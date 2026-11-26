@@ -331,12 +331,15 @@ def outside_fences(body):
 
 
 def path_missing(body):
-    """No plain `A → B` line right before the first checkbox, no label before it."""
+    """No plain `A → B` line right before the first checkbox (a prerequisite sentence may sit between), no label before it."""
     lines = outside_fences(body)
     first = next((i for i, l in enumerate(lines) if CHECKBOX.match(l)), None)
     if first is None:
         return False
-    prev = next((l.strip() for l in reversed(lines[:first]) if l.strip()), "")
+    before = [l.strip() for l in lines[:first] if l.strip()]
+    prev = before[-1] if before else ""
+    if len(before) > 1 and "→" not in prev and prev.endswith(".") and not prev.startswith(("-", "*", "#", "<", "|")):
+        prev = before[-2]
     head = prev.split("→")[0]
     return "→" not in prev or prev.startswith(("-", "*", "#", "<", "|")) or ":" in head
 

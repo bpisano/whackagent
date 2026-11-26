@@ -39,6 +39,13 @@ has "$out" "To test: UI changed, no path line" "swift path with label"
 rm -f "$tmp"
 [ "$fail" = 0 ] && echo "✅ swift path with label fails"
 
+tmp=$(mktemp); sed 's/^Lancement → écran Calculatrice$/Lancement → écran Calculatrice\
+\
+Il faut un Duo sous iOS 26./' $F/swift/body-good.md > "$tmp"
+scripts/pr-check check "$tmp" --diff $F/swift/diff.patch >/dev/null \
+  && echo "✅ swift path with prerequisite green" || err "swift path with prerequisite red"
+rm -f "$tmp"
+
 tmp=$(mktemp); awk '/^<details>/ && !h {skip=1} skip && /^<\/details>/ {skip=0; h=1; next} !skip' \
   $F/swift/body-good.md > "$tmp"
 out=$(scripts/pr-check check "$tmp" --diff $F/swift/diff.patch) && err "swift body without overview green"
