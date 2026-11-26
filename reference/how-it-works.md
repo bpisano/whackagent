@@ -34,8 +34,8 @@ Cap: 2 Overview types, 2 diagrams, 4 parts. Over → split the line, never cut.
 
 ≥ 3 new types over ≥ 2 lines → `<details>` under the intro sentence, before `Changes`, `<summary>` = `Overview` translated. One real scenario, end to end:
 
-1. Bold title = the trigger: `**Duo à moitié plié, pli vertical**`.
-2. Numbered steps: subject + what it does. Values from code or tests only.
+1. Title and steps → **phrasing → Overview**.
+2. Values from code or tests only.
 3. `→` the visible result.
 
 Branches → `flowchart TD` of steps instead (**Diagram**). No code.
@@ -82,12 +82,7 @@ From the repo: `pr-check check <body.md> <base-branch>` on the final body. ❌ �
 
 ## Words
 
-**voice → Human style**, **Tics**, plus:
-
-- **Part title** starts with the situation: `How` / `When` / `If` (`Comment`, `Quand`, `Si`). Subject + verb, no comma, no `?`: `Quand les 3 sessions sont occupées`.
-- ≥ 2 facts → bullets. Condition → `Si …, …`, never `<case> : <result>`.
-- Concept named in the code → the code's word, never translated: borrow, `giveBack`, idle.
-- Concrete subject, never `on` / `we`.
+**phrasing**. ≥ 2 facts → bullets.
 
 ## Truth
 

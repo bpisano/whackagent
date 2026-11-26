@@ -7,7 +7,7 @@ description: Finishes a task: reviews it if needed, updates the wiki, commits, l
 
 Lands a tested task: review if missing, wiki, commit, branch.
 
-Read: voice, pr, how-it-works, steps, shots, components, tasks, git, store
+Read: voice, pr, phrasing, how-it-works, steps, shots, components, tasks, git, store
 
 ## Steps
 

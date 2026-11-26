@@ -4,15 +4,13 @@ Sur l'iPhone Duo, le clavier utilise toute la largeur de l'écran dès qu'aucune
 <summary>Vue d'ensemble</summary>
 <br>
 
-**Duo fermé, en paysage, caméra à gauche**
-
-1. `HingeStatusChangeModifier` lit la charnière : `.closed`.
+1. Lorsque l'utilisateur tourne le Duo fermé en paysage, `HingeStatusChangeModifier` voit la charnière fermée.
 2. `HingeRule` laisse `SizeClassRule` choisir le layout.
-3. `SizeClassRule` renvoie `.unoccludedScreenEdges` : clavier jusqu'aux bords.
-4. `ScreenOcclusionsModifier` lit la caméra : une occlusion à gauche.
+3. `SizeClassRule` étend le clavier jusqu'aux bords de l'écran.
+4. `ScreenOcclusionsModifier` trouve la caméra à gauche.
 5. `KeypadScreenEdgesModifier` étend le clavier à droite seulement.
 
-→ Clavier à 14 pt du bord droit, safe area à gauche.
+→ Le clavier est à 14 pt du bord droit et garde la safe area à gauche.
 
 </details>
 
@@ -172,12 +170,11 @@ enum KeypadEdgeReach { // jusqu'où le clavier s'étend sur ses côtés
 ## À tester
 Lancement → écran Calculatrice
 
-- [ ] Duo fermé, en portrait → le pager prend toute la largeur, sans saut au lancement
-- [ ] Duo fermé, en paysage, caméra en haut à gauche → le clavier est à 14 pt du bord gauche
-- [ ] Duo fermé, en paysage, caméra en bas à droite → rien ne change
-- [ ] Duo ouvert à plat, en paysage → le clavier Étendu est à 14 pt des bords
-- [ ] iPhone en paysage → le clavier est à 14 pt du côté sans Dynamic Island
-- [ ] iPad et iPhone en portrait → rien ne change
+- [ ] Lancer l'app sur le Duo fermé en portrait → le pager prend toute la largeur dès le lancement
+- [ ] Tourner le Duo fermé en paysage, caméra en haut à gauche → le clavier est à 14 pt du bord gauche
+- [ ] Tourner le Duo fermé en paysage, caméra en bas à droite → le clavier garde la safe area du côté de la caméra
+- [ ] Ouvrir le Duo à plat en paysage → le clavier Étendu est à 14 pt des bords
+- [ ] Tourner un iPhone en paysage → le clavier est à 14 pt du bord sans Dynamic Island
 
 ## Vocabulaire
 

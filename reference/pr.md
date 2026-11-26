@@ -57,7 +57,7 @@ One change a line, glossary terms. `commit.steps: on` → one line a step, build
 - Each group of checks starts with its path: plain line, no label, bullet or emoji, first screen after launch → screen to test: `Onglet Entraînement → Créer une séance → Séries`.
 - Path read in the code (tab, push, sheet). Words on screen, glossary **Screens** first. Several ways in → shortest.
 - One group per area, app order. No screen → last group, no path.
-- Check = an action, then what the screen shows. Never an untestable negation (`Aucun chemin ne retire une carte`).
+- Check, prerequisite → **phrasing → To test**.
 
 ## How it works
 
@@ -65,9 +65,9 @@ One change a line, glossary terms. `commit.steps: on` → one line a step, build
 
 ## Vocabulary
 
-Term a dev new to the PR may not know → numbered, defined in one fold.
+Term a reader outside the project may not know → numbered, defined in one fold.
 
-- Yes: concept named in the code (borrow, idle), rare trade word (watchdog), non-obvious protocol command (EXAMINE). No: common dev words (retry, timeout), glossary terms, Overview types.
+- Yes: concept named in the code (borrow, idle), rare trade word (watchdog), non-obvious protocol command (EXAMINE). Glossary terms too: the glossary isn't in the repo. No: common dev words (retry, timeout), Overview types.
 - First prose occurrence only, never in code. ≤ 8, central mechanism first.
 - Mark: `watchdog<sup><a href="#user-content-watchdog">1</a></sup>`, appearance order.
 - `## Vocabulary` (`Vocabulaire`) after `## Notes`, before `Closes`, even if the template lacks it. Under it `<details><summary>7 terms</summary>`, one numbered line each: `1. <a id="watchdog"></a>**watchdog** : …`.

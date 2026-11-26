@@ -7,6 +7,7 @@ Plugin of skills (`skills/`), agents (`agents/`), shared rules (`reference/`). E
 - Shared rules live in `reference/`, one topic per file:
   - `voice.md` — how to write (output, words, glossary, learning, titles)
   - `pr.md` — PR titles, body, changes patterns
+  - `phrasing.md` — how PR sentences are built, each rule with ❌/✅
   - `components.md` — every shape shown to the user
   - `tasks.md` — config, paths, states, ids, sprints, blockers
   - `git.md` — commits, branches, test branch, stacking
