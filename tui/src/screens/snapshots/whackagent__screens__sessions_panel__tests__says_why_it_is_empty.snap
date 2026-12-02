@@ -3,13 +3,12 @@ source: src/screens/sessions_panel.rs
 assertion_line: 346
 expression: backend
 ---
-"                                      "
-"  Agents                              "
-"                                      "
-"  Aucun agent en cours.               "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
+"┆  Agents                             "
+"┆                                     "
+"┆  Aucun agent en cours.              "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "

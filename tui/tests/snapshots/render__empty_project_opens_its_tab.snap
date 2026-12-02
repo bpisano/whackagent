@@ -6,29 +6,29 @@ expression: "render::to_text(&app, TERMINAL)?"
 
  (･ᴥ･)  whackagent
 
-  weathr    whackagent                                                             Agents
-
- Rien en cours.                                                                    Aucun agent en cours.
-
- n pour noter une idée
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  weathr    whackagent                                                               ┆  Agents
+                                                                                     ┆
+ Rien en cours.                                                                      ┆  Aucun agent en cours.
+                                                                                     ┆
+ n pour noter une idée                                                               ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
+                                                                                     ┆
 
  ↵ conversation   o historique   n idée   g griller   a autopilot   c close   espace sélection   [ ] projet

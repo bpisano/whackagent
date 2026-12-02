@@ -1,15 +1,14 @@
 ---
 source: src/screens/sessions_panel.rs
-assertion_line: 355
+assertion_line: 354
 expression: backend
 ---
-"                                      "
-"  Agents                              "
-"                                      "
-"  Chargement des agents…              "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
+"┆  Agents                             "
+"┆                                     "
+"┆  Chargement des agents…             "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "

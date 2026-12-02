@@ -52,6 +52,8 @@ pub const SPRINT_TOP: &str = "┌─";
 pub const RAIL: &str = "│";
 /// Bottom of a sprint bracket.
 pub const SPRINT_END: &str = "└─";
+/// Dashed line between the board and a side panel, one per row.
+pub const DIVIDER: &str = "┆";
 /// Before an agent listed under its session, more agents below.
 pub const TREE_BRANCH: &str = "├─";
 /// Before the last agent listed under its session.

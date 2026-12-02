@@ -8,15 +8,18 @@ pub const SECTION_GAP: u16 = 1;
 pub const BOARD_MAX_WIDTH: u16 = 100;
 /// Narrowest screen that shows the agents panel next to the board.
 pub const PANEL_MIN_SCREEN_WIDTH: u16 = 102;
-/// Width of the agents panel.
-pub const PANEL_WIDTH: u16 = 38;
-/// Between the board and the agents panel.
-pub const PANEL_GAP: u16 = 4;
-/// Inside a panel, left and right: twice the rows, a terminal cell being about twice as tall as
-/// wide.
-pub const PANEL_PADDING_X: u16 = 2;
-/// Inside a panel, top and bottom.
-pub const PANEL_PADDING_Y: u16 = 1;
+/// Share of the screen width the agents panel takes, in percent, within its bounds below.
+pub const PANEL_WIDTH_PERCENT: u16 = 28;
+/// Narrowest the agents panel gets, divider and padding included.
+pub const PANEL_MIN_WIDTH: u16 = 34;
+/// Widest the agents panel grows, divider and padding included.
+pub const PANEL_MAX_WIDTH: u16 = 64;
+/// Between the board and the panel's divider.
+pub const PANEL_GAP: u16 = 3;
+/// Width of a panel's divider.
+pub const DIVIDER_WIDTH: u16 = 1;
+/// Inside a panel, after its divider and before its right end.
+pub const PANEL_PADDING: u16 = 2;
 /// Inside a tab, on each side of its name.
 pub const TAB_PADDING: u16 = 1;
 /// Between two tabs.

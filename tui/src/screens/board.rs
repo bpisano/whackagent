@@ -193,19 +193,20 @@ impl<'a> Board<'a> {
         nav_bar
     }
 
-    /// The board column, and the agents panel at its right when the terminal is wide enough.
+    /// The board column, capped at its widest; with the agents panel, the board fills what the
+    /// panel leaves and the panel sits at the right end.
     fn columns(self, area: Rect) -> (Rect, Option<Rect>) {
-        let board = Constraint::Max(spacing::BOARD_MAX_WIDTH);
         if !self.app.shows_sessions_panel() {
-            let [column] = Layout::horizontal([board]).flex(Flex::Start).areas(area);
+            let [column] = Layout::horizontal([Constraint::Max(spacing::BOARD_MAX_WIDTH)])
+                .flex(Flex::Start)
+                .areas(area);
             return (column, None);
         }
         let [column, _, panel] = Layout::horizontal([
-            board,
+            Constraint::Fill(1),
             Constraint::Length(spacing::PANEL_GAP),
-            Constraint::Length(spacing::PANEL_WIDTH),
+            Constraint::Length(panel_width(area.width)),
         ])
-        .flex(Flex::Start)
         .areas(area);
         (column, Some(panel))
     }
@@ -234,20 +235,15 @@ impl StatefulWidget for Board<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
         let footer = Footer::new(self.app);
-        let [nav, middle, footer_area] = Layout::vertical([
+        let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
+            Constraint::Length(spacing::SECTION_GAP),
             Constraint::Fill(1),
+            Constraint::Length(spacing::SECTION_GAP),
             Constraint::Length(footer.height()),
         ])
         .areas(area);
-        let [_, content, _] = Layout::vertical([
-            Constraint::Length(spacing::SECTION_GAP),
-            Constraint::Fill(1),
-            Constraint::Length(spacing::SECTION_GAP),
-        ])
-        .areas(middle);
-        let (column, _) = self.columns(content);
-        let (_, panel) = self.columns(middle);
+        let (column, panel) = self.columns(content);
         let [tabs, _, body] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -281,6 +277,14 @@ impl StatefulWidget for Board<'_> {
         }
         footer.render(footer_area, buf);
     }
+}
+
+/// The agents panel's share of `width`, within its bounds.
+fn panel_width(width: u16) -> u16 {
+    let share = (u32::from(width) * u32::from(spacing::PANEL_WIDTH_PERCENT) + 50) / 100;
+    u16::try_from(share)
+        .unwrap_or(u16::MAX)
+        .clamp(spacing::PANEL_MIN_WIDTH, spacing::PANEL_MAX_WIDTH)
 }
 
 fn is_empty(project: &Project) -> bool {
@@ -409,6 +413,13 @@ mod tests {
         let mut app = App::new(Vec::new());
         crate::app::update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         assert_eq!(press(&app, KeyCode::Tab), Some(Msg::SwitchFocus));
+    }
+
+    #[test]
+    fn the_panel_takes_its_share_of_the_screen_within_bounds() {
+        assert_eq!(panel_width(102), spacing::PANEL_MIN_WIDTH);
+        assert_eq!(panel_width(158), 44);
+        assert_eq!(panel_width(400), spacing::PANEL_MAX_WIDTH);
     }
 
     #[test]

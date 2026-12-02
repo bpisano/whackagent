@@ -1,12 +1,11 @@
 ---
 source: src/screens/sessions_panel.rs
-assertion_line: 296
+assertion_line: 295
 expression: "draw_small(&whackagent(SessionStatus::Running, Vec::new()))?"
 ---
-"                                      "
-"  Agents                              "
-"                                      "
-"  ⠋  Wa-autopilot TUI     whackagent  "
-"                                      "
-"                                      "
-"                                      "
+"┆  Agents                             "
+"┆                                     "
+"┆  ⠋  Wa-autopilot TUI    whackagent  "
+"┆                                     "
+"┆                                     "
+"┆                                     "

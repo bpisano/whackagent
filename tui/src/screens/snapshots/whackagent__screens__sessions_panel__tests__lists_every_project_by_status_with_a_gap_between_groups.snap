@@ -3,13 +3,12 @@ source: src/screens/sessions_panel.rs
 assertion_line: 239
 expression: backend
 ---
-"                                      "
-"  Agents                              "
-"                                      "
-"  ?  Ajouter le mode sombre   weathr  "
-"                                      "
-"  ✗  Lire les vidéos HDR         Vue  "
-"                                      "
-"  ⠋  /wa-code #9                 Vue  "
-"  ⠋  autopilot 1.9        2/3 weathr  "
-"                                      "
+"┆  Agents                             "
+"┆                                     "
+"┆  ?  Ajouter le mode sombre  weathr  "
+"┆                                     "
+"┆  ✗  Lire les vidéos HDR        Vue  "
+"┆                                     "
+"┆  ⠋  /wa-code #9                Vue  "
+"┆  ⠋  autopilot 1.9       2/3 weathr  "
+"┆                                     "

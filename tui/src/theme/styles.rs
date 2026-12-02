@@ -6,8 +6,6 @@ use super::colors;
 
 /// Row under the cursor.
 pub const SELECTED_ROW: Style = Style::new().bg(colors::SELECTION);
-/// Side panel fill.
-pub const PANEL: Style = Style::new().bg(colors::PANEL);
 /// Row out of the selection while there is one: secondary.
 pub const MUTED_ROW: Style = Style::new().fg(colors::DIM).remove_modifier(Modifier::BOLD);
 /// Title of a picked row: its colors, bold.

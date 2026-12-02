@@ -224,7 +224,7 @@ mod tests {
     }
 
     fn draw(app: &App) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(38, 10))?;
+        let mut terminal = Terminal::new(TestBackend::new(38, 9))?;
         terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
         Ok(terminal.backend().clone())
     }
@@ -238,18 +238,17 @@ mod tests {
         let backend = draw(&app())?;
         insta::assert_snapshot!(backend);
         let buffer = backend.buffer();
-        assert_eq!(buffer[(0, 0)].bg, colors::PANEL);
-        assert_eq!(buffer[(37, 9)].bg, colors::PANEL);
-        assert_eq!(buffer[(2, 3)].fg, colors::QUESTION);
-        assert_eq!(buffer[(5, 3)].fg, colors::FOREGROUND);
-        assert_eq!(buffer[(5, 7)].fg, colors::DIM);
+        assert_eq!(buffer[(0, 8)].fg, colors::FAINT);
+        assert_eq!(buffer[(3, 2)].fg, colors::QUESTION);
+        assert_eq!(buffer[(6, 2)].fg, colors::FOREGROUND);
+        assert_eq!(buffer[(6, 6)].fg, colors::DIM);
         Ok(())
     }
 
     #[test]
     fn an_autopilot_shows_the_task_in_flight() -> anyhow::Result<()> {
         let backend = draw(&app())?;
-        let line: String = (0..38).map(|x| backend.buffer()[(x, 8)].symbol()).collect();
+        let line: String = (0..38).map(|x| backend.buffer()[(x, 7)].symbol()).collect();
         assert!(line.contains(&format!("2{}3", glyphs::FRACTION)), "{line}");
         Ok(())
     }
@@ -271,7 +270,7 @@ mod tests {
     }
 
     fn draw_small(app: &App) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(38, 7))?;
+        let mut terminal = Terminal::new(TestBackend::new(38, 6))?;
         terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
         Ok(terminal.backend().clone())
     }
@@ -287,7 +286,7 @@ mod tests {
         );
         let backend = draw_small(&app)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(2, 4)].fg, colors::FAINT);
+        assert_eq!(backend.buffer()[(3, 3)].fg, colors::FAINT);
         Ok(())
     }
 
@@ -325,17 +324,18 @@ mod tests {
         );
     }
 
-    /// Whether row `y` starts its text two cells in, the title's column, and leaves two cells
-    /// before the edge.
+    /// Whether row `y` starts its text two cells after the divider, the title's column, and leaves
+    /// two cells before the edge.
     fn padded_like_the_title(backend: &TestBackend, y: u16) -> bool {
         let buffer = backend.buffer();
         let width = buffer.area.width;
         let blank = |x: u16| buffer[(x, y)].symbol() == " ";
-        blank(0)
+        buffer[(0, y)].symbol() == glyphs::DIVIDER
             && blank(1)
-            && !blank(2)
-            && buffer[(1, 1)].symbol() == " "
-            && buffer[(2, 1)].symbol() != " "
+            && blank(2)
+            && !blank(3)
+            && buffer[(2, 0)].symbol() == " "
+            && buffer[(3, 0)].symbol() != " "
             && blank(width - 2)
             && blank(width - 1)
     }
@@ -344,8 +344,7 @@ mod tests {
     fn says_why_it_is_empty() -> anyhow::Result<()> {
         let backend = draw(&App::new(vec![Project::new("weathr")]))?;
         insta::assert_snapshot!(backend);
-        assert!(padded_like_the_title(&backend, 3));
-        assert_eq!(backend.buffer()[(2, 3)].bg, colors::PANEL);
+        assert!(padded_like_the_title(&backend, 2));
         Ok(())
     }
 
@@ -353,15 +352,15 @@ mod tests {
     fn waits_for_the_first_projects() -> anyhow::Result<()> {
         let backend = draw(&App::loading())?;
         insta::assert_snapshot!(backend);
-        assert!(padded_like_the_title(&backend, 3));
+        assert!(padded_like_the_title(&backend, 2));
         Ok(())
     }
 
     #[test]
     fn rows_share_the_title_padding() -> anyhow::Result<()> {
         let backend = draw(&app())?;
-        assert!(padded_like_the_title(&backend, 3));
-        assert!(padded_like_the_title(&backend, 8));
+        assert!(padded_like_the_title(&backend, 2));
+        assert!(padded_like_the_title(&backend, 7));
         Ok(())
     }
 
@@ -369,11 +368,15 @@ mod tests {
     fn the_cursor_shows_only_with_the_focus() -> anyhow::Result<()> {
         let mut app = app();
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        assert_eq!(draw(&app)?.buffer()[(2, 3)].bg, colors::PANEL);
+        assert_ne!(draw(&app)?.buffer()[(3, 2)].bg, colors::SELECTION);
         update(&mut app, Msg::SwitchFocus);
         let backend = draw(&app)?;
-        assert_eq!(backend.buffer()[(2, 3)].bg, colors::SELECTION);
-        assert_eq!(backend.buffer()[(2, 5)].bg, colors::PANEL);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(3, 2)].bg, colors::SELECTION);
+        assert_eq!(buffer[(35, 2)].bg, colors::SELECTION);
+        assert_ne!(buffer[(2, 2)].bg, colors::SELECTION);
+        assert_ne!(buffer[(36, 2)].bg, colors::SELECTION);
+        assert_ne!(buffer[(3, 4)].bg, colors::SELECTION);
         Ok(())
     }
 
