@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -16,11 +17,13 @@ use crate::{
     sources::{
         Change, Git, GithubSource, LinksSource, Listed, PlaneSource, Processes, ProjectConfig,
         ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource,
-        Watch, WatchError,
+        Watch, WatchError, github_stamp,
     },
 };
 
 const GIT_FOLDER: &str = ".git";
+/// Quiet time after a board stamp before the board is fetched: one write touches it in a burst.
+const STAMP_DEBOUNCE: Duration = Duration::from_millis(300);
 /// Watched with what they hold: branch tips, loose and logged.
 const REF_FOLDERS: [&str; 2] = [".git/refs", ".git/logs/refs"];
 /// What moves when git writes a ref, inside `.git`: a push, a fetch, a commit, a `pack-refs`.
@@ -42,7 +45,7 @@ pub struct Ttls {
 impl Default for Ttls {
     fn default() -> Self {
         Self {
-            board: Duration::from_secs(60),
+            board: Duration::from_secs(30),
             pull_requests: Duration::from_secs(20),
             git: Duration::from_secs(10),
             sessions: Duration::from_secs(2),
@@ -127,6 +130,10 @@ struct Collector {
     links: BTreeMap<PathBuf, Vec<SessionLink>>,
     /// Projects whose task files or refs changed since their last read: true when refs moved.
     touched: BTreeMap<PathBuf, bool>,
+    /// The folder the board scripts stamp after each write, none when it can't be watched.
+    stamps: Option<PathBuf>,
+    /// Projects whose board was stamped, with when their board is fetched.
+    stamped: BTreeMap<PathBuf, Instant>,
     progress: SyncProgress,
     discovered_at: Option<Instant>,
     sessions_at: Option<Instant>,
@@ -134,8 +141,11 @@ struct Collector {
 }
 
 impl Collector {
-    fn new(config: SyncConfig, out: Sender<Msg>, events: Sender<Event>, watch: Watch) -> Self {
+    fn new(config: SyncConfig, out: Sender<Msg>, events: Sender<Event>, mut watch: Watch) -> Self {
+        let stamps = watch_stamps(&mut watch, &config.cache.board_stamps());
         Self {
+            stamps,
+            stamped: BTreeMap::new(),
             git: Git::new(Arc::clone(&config.runner)),
             sessions_source: SessionsSource::new(
                 &config.claude_home,
@@ -167,7 +177,10 @@ impl Collector {
         let tick = self.tick();
         loop {
             self.round();
-            match inbox.recv_timeout(tick) {
+            let wait = self.stamped.values().min().map_or(tick, |at| {
+                at.saturating_duration_since(Instant::now()).min(tick)
+            });
+            match inbox.recv_timeout(wait) {
                 Ok(event) => self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -209,6 +222,16 @@ impl Collector {
 
     fn round(&mut self) {
         let ttls = self.config.ttls;
+        let now = Instant::now();
+        let (due, waiting) = std::mem::take(&mut self.stamped)
+            .into_iter()
+            .partition(|(_, at)| *at <= now);
+        self.stamped = waiting;
+        for (root, _) in due {
+            if let Some(sync) = self.projects.get_mut(&root) {
+                sync.board.last = None;
+            }
+        }
         if self.discovered_at.is_none_or(|at| at.elapsed() >= ttls.git) {
             self.discovered_at = Some(Instant::now());
             self.roots.clear();
@@ -419,6 +442,10 @@ impl Collector {
             }
             Event::Files(Change::Paths(paths)) => {
                 for path in &paths {
+                    if let Some(stamp) = self.stamp_of(path) {
+                        self.board_stamped(&stamp);
+                        continue;
+                    }
                     let (Some(root), Some(moved)) = (self.watch.project_of(path), moved(path))
                     else {
                         continue;
@@ -439,6 +466,24 @@ impl Collector {
                     sync.pull_requests.last = None;
                     sync.git_fetch.last = None;
                 }
+            }
+        }
+    }
+
+    /// The board stamp `path` is, none when it is no stamp.
+    fn stamp_of(&self, path: &Path) -> Option<String> {
+        let stamps = self.stamps.as_deref()?;
+        (path.parent()? == stamps).then(|| path.file_name()?.to_str().map(str::to_owned))?
+    }
+
+    /// Fetches the board of each GitHub project whose board is `stamp`, once the burst is over.
+    fn board_stamped(&mut self, stamp: &str) {
+        let at = Instant::now() + STAMP_DEBOUNCE;
+        for (root, sync) in &self.projects {
+            if sync.project.backend == Backend::Github
+                && github_stamp(root).as_deref() == Some(stamp)
+            {
+                self.stamped.insert(root.clone(), at);
             }
         }
     }
@@ -513,6 +558,15 @@ fn moved(path: &Path) -> Option<Moved> {
 
 /// The main checkout of the repo `cwd` is in, asked to `git` once per discovery; `cwd` itself
 /// outside git.
+/// Watches the board stamps `folder`, created when missing: its canonical path, none when it can't
+/// be watched and boards refresh on their TTL alone.
+fn watch_stamps(watch: &mut Watch, folder: &Path) -> Option<PathBuf> {
+    fs::create_dir_all(folder).ok()?;
+    let folder = folder.canonicalize().ok()?;
+    watch.add_shallow(&folder, &folder).ok()?;
+    Some(folder)
+}
+
 fn resolve_root(roots: &mut HashMap<PathBuf, PathBuf>, git: &Git, cwd: &Path) -> PathBuf {
     roots
         .entry(cwd.to_path_buf())
@@ -1033,6 +1087,55 @@ mod tests {
                 .calls()
                 .iter()
                 .any(|call| call.starts_with("/plugin/scripts/plane-board list"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_board_stamp_fetches_its_board_without_waiting_the_ttl() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        fs::create_dir_all(fixture.repo.join(".git/whackagent"))?;
+        fs::write(
+            fixture.repo.join(".git/whackagent/github-cache.json"),
+            r#"{"owner": "bpisano", "project_number": 3}"#,
+        )?;
+        let runner = Arc::new(fixture.runner(answer("coding")));
+        let (sender, inbox) = mpsc::channel();
+        let config = SyncConfig {
+            claude_home: fixture.home.path().join(".claude"),
+            cache: fixture.cache(),
+            plugin_root: Some(PathBuf::from("/plugin")),
+            runner: Arc::clone(&runner) as Arc<dyn Runner>,
+            processes: Arc::new(AllAlive),
+            links: LinksSource::in_home(fixture.home.path()),
+            machine: Machine::new("test-mbp"),
+            ttls: ttls(LONG, LONG),
+        };
+        let _worker = Worker::spawn(config, sender)?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        let board_calls = || {
+            runner
+                .calls()
+                .iter()
+                .filter(|call| call.contains("github-board list"))
+                .count()
+        };
+        let stamps = fixture.cache().board_stamps();
+        fs::write(stamps.join("someone-9.stamp"), "claim")?;
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(board_calls(), 1, "another board's stamp fetched this one");
+        let stamped = Instant::now();
+        fs::write(stamps.join("bpisano-3.stamp"), "claim")?;
+        while board_calls() < 2 && stamped.elapsed() < WAIT {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            board_calls() == 2 && stamped.elapsed() < Duration::from_secs(1),
+            "fetched {} times after {:?}",
+            board_calls(),
+            stamped.elapsed()
         );
         Ok(())
     }

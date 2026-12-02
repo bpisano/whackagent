@@ -11,6 +11,7 @@ use super::{Merge, json_file::JsonFile};
 use crate::domain::Project;
 
 const SNAPSHOT: &str = ".cache/whackagent/snapshot.json";
+const BOARD_STAMPS: &str = "board";
 
 #[derive(Serialize)]
 struct SnapshotRef<'a> {
@@ -66,6 +67,12 @@ impl Cache {
     #[must_use]
     pub fn in_home(home: &Path) -> Self {
         Self::new(home.join(SNAPSHOT))
+    }
+
+    /// The folder beside the snapshot where the board scripts stamp each write to a board.
+    #[must_use]
+    pub fn board_stamps(&self) -> PathBuf {
+        self.file.path().with_file_name(BOARD_STAMPS)
     }
 
     /// The last snapshot, none before the first one.
