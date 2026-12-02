@@ -125,7 +125,9 @@ impl LinksSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Holder, Lock, Mark, SessionTarget, Task, TaskState, resolve};
+    use crate::domain::{
+        Holder, Local, Lock, Machine, Mark, SessionTarget, Task, TaskState, resolve,
+    };
 
     /// What `scripts/board-hook` wrote: a claim, then an autopilot worker's claim.
     const WRITTEN: &str = r#"{"links": [
@@ -192,11 +194,17 @@ mod tests {
                 TaskState::Coding,
             )
         };
+        let machine = Machine::new("me-mbp");
+        let checkouts = [PathBuf::from("/repo")];
         let resolution = resolve(
             &task,
-            links.get(Path::new("/repo")).map_or(&[], Vec::as_slice),
-            Path::new("/repo"),
-            SystemTime::now(),
+            &Local {
+                machine: Some(&machine),
+                checkouts: &checkouts,
+                links: links.get(Path::new("/repo")).map_or(&[][..], Vec::as_slice),
+                sessions: &[],
+                now: SystemTime::now(),
+            },
         );
         assert_eq!(resolution.mark, Some(Mark::Interrupted));
         assert_eq!(

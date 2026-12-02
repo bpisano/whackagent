@@ -381,16 +381,20 @@ mod tests {
     const TASK_219: TaskKey = TaskKey::Number(TaskId(219));
 
     #[test]
-    fn enter_opens_the_conversation_never_the_pr() {
-        let mut app = weathr_then_quiet();
+    fn enter_opens_the_session_of_the_task_never_the_pr() {
+        let start = SessionTarget::Start {
+            command: "/wa-close #194".to_owned(),
+            cwd: "/Users/me/Dev/weathr".into(),
+        };
+        let mut weathr = fixture::weathr();
+        for task in &mut weathr.tasks {
+            task.target = Some(start.clone());
+        }
+        let mut app = App::new(vec![weathr]);
         let msg = press(&app, KeyCode::Enter);
         assert_eq!(msg, Some(Msg::Open(PR_194)));
         let flow = msg.map(|msg| crate::app::update(&mut app, msg));
-        assert!(matches!(
-            flow,
-            Some(crate::app::Flow::Open(SessionTarget::Start { command, .. }))
-                if command.ends_with(" #194")
-        ));
+        assert_eq!(flow, Some(crate::app::Flow::Open(start)));
     }
 
     #[test]

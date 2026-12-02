@@ -12,7 +12,7 @@ use std::{
 use super::{Board, Cache, Merge, project_sync::ProjectSync};
 use crate::{
     app::{Msg, SyncProgress},
-    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
+    domain::{Backend, Machine, Project, PullRequest, Session, SessionLink, TaskKey},
     sources::{
         Change, Git, GithubSource, LinksSource, Listed, PlaneSource, Processes, ProjectConfig,
         ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource,
@@ -64,6 +64,8 @@ pub struct SyncConfig {
     pub processes: Arc<dyn Processes>,
     /// The sessions of this machine linked to tasks.
     pub links: LinksSource,
+    /// This machine, as board claims name it.
+    pub machine: Machine,
     /// How often each source runs.
     pub ttls: Ttls,
 }
@@ -258,6 +260,7 @@ impl Collector {
             self.cached.remove(&root),
         );
         sync.links = self.links.get(&root).cloned().unwrap_or_default();
+        sync.machine = Some(self.config.machine.clone());
         self.projects.insert(root, sync);
         self.changed = true;
     }
@@ -647,6 +650,7 @@ mod tests {
                 }),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
+                machine: Machine::new("test-mbp"),
                 ttls,
             };
             Ok((Worker::spawn(config, sender)?, inbox))
@@ -807,6 +811,7 @@ mod tests {
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
+                machine: Machine::new("test-mbp"),
                 ttls,
             };
             Ok((Worker::spawn(config, sender)?, inbox))
@@ -1002,6 +1007,7 @@ mod tests {
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),
+            machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
         };
         let _worker = Worker::spawn(config, sender)?;

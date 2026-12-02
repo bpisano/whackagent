@@ -3,13 +3,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    time::SystemTime,
 };
 
 use crate::{
     domain::{
-        Project, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
-        TaskState, history, resolve,
+        Project, Session, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs, Task,
+        TaskKey, TaskState, history,
     },
     theme::spacing,
 };
@@ -315,11 +314,10 @@ impl App {
         self.notice.as_deref()
     }
 
-    /// Where ↵ on the task `key` of the open project leads at `now`.
+    /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it.
     #[must_use]
-    pub fn target(&self, key: &TaskKey, now: SystemTime) -> Option<SessionTarget> {
-        let project = self.open_project()?;
-        resolve(self.task(key)?, &project.links, project.root(), now).target
+    pub fn target(&self, key: &TaskKey) -> Option<SessionTarget> {
+        self.task(key)?.target.clone()
     }
 
     /// Where going to the live session `id` leads: its tab, or its background job.
@@ -329,10 +327,7 @@ impl App {
             .iter()
             .flat_map(|project| &project.sessions)
             .find(|session| session.id == *id)
-            .map(|session| match &session.job {
-                Some(job) => SessionTarget::Attach { job: job.clone() },
-                None => SessionTarget::Focus { pid: session.pid },
-            })
+            .map(Session::target)
     }
 
     fn task(&self, key: &TaskKey) -> Option<&Task> {
@@ -462,7 +457,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 app.history = None;
                 app.mode = Mode::Board;
             }
-            if let Some(target) = app.target(&key, SystemTime::now()) {
+            if let Some(target) = app.target(&key) {
                 return Flow::Open(target);
             }
         }
@@ -482,15 +477,27 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{LinkEvent, Running, Session, TaskId};
+    use crate::domain::{LinkEvent, Local, Running, TaskId, resolve};
+    use std::time::SystemTime;
 
+    /// Task `#14` of `/repo`, its target resolved from `links` as the sync does.
     fn with_task_14(links: Vec<SessionLink>) -> App {
         let mut project = Project::new("/repo");
-        project.tasks = vec![Task::new(
+        let mut task = Task::new(
             TaskKey::Number(TaskId(14)),
             "Link sessions",
             TaskState::Todo,
-        )];
+        );
+        let checkouts = [PathBuf::from("/repo")];
+        let local = Local {
+            machine: None,
+            checkouts: &checkouts,
+            links: &links,
+            sessions: &[],
+            now: SystemTime::now(),
+        };
+        task.target = resolve(&task, &local).target;
+        project.tasks = vec![task];
         project.links = links;
         App::new(vec![project])
     }

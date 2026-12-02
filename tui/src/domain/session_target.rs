@@ -1,19 +1,19 @@
 use std::{
     cmp::Reverse,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::{Holder, Running, SessionId, SessionLink, Task, TaskKey, TaskState};
+use super::{Holder, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey, TaskState};
 
 /// A lock someone else took longer ago than this is an orphan: the board's default
 /// `WA_STALE_AFTER_HOURS`.
 const STALE_AFTER: Duration = Duration::from_hours(24);
 
 /// Where ↵ on a task takes the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionTarget {
     /// Its session runs in a terminal tab here: bring the tab to the front.
     Focus {
@@ -69,13 +69,28 @@ pub enum Mark {
 #[derive(Clone, Copy)]
 enum Hold<'a> {
     Free,
-    /// A session here, by its latest link for the lock's step.
-    Here(&'a SessionLink),
+    /// This machine, with the latest link of the lock's step here when the hook saw the claim.
+    Here(Option<&'a SessionLink>),
     Elsewhere(&'a Holder),
 }
 
-/// The mark of `task` in the project checked out at `root`, and where ↵ takes the user, from
-/// the sessions `links` of this machine, at `now`.
+/// What this machine knows of a project: who it is, where the project is checked out, the
+/// sessions that run in it and those linked to its tasks.
+#[derive(Debug, Clone, Copy)]
+pub struct Local<'a> {
+    /// This machine, none when its name can't be read: no claim is then from it.
+    pub machine: Option<&'a Machine>,
+    /// The main checkout, then its worktrees.
+    pub checkouts: &'a [PathBuf],
+    /// Sessions of this machine linked to the project's tasks.
+    pub links: &'a [SessionLink],
+    /// Sessions running in the project now.
+    pub sessions: &'a [Session],
+    /// The time marks are computed at.
+    pub now: SystemTime,
+}
+
+/// The mark of a task, and where ↵ takes the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
     /// What its row shows beside its state.
@@ -84,22 +99,38 @@ pub struct Resolution {
     pub target: Option<SessionTarget>,
 }
 
-/// Resolves `task` from the `links` of its project, checked out at `root`, at `now`.
+/// Resolves `task` from what `local` knows of its project.
 ///
-/// Several sessions → the latest. An autopilot worker's link names its parent session.
+/// Several sessions → the latest. An autopilot worker's link names its parent session. A lock
+/// is interrupted only when a link proves a session here held it and nothing runs where it
+/// was taken.
 #[must_use]
-pub fn resolve(task: &Task, links: &[SessionLink], root: &Path, now: SystemTime) -> Resolution {
-    let latest = links_of(&task.key, links).max_by_key(|link| link.at);
-    let hold = hold(task, links);
+pub fn resolve(task: &Task, local: &Local) -> Resolution {
+    let latest = links_of(&task.key, local.links).max_by_key(|link| link.at);
+    let hold = hold(task, local);
+    let live_at_claim = task.lock.as_ref().and_then(|lock| {
+        local
+            .sessions
+            .iter()
+            .find(|session| Some(session.cwd.as_path()) == lock.holder.folder())
+    });
     let mark = match hold {
-        Hold::Elsewhere(holder) if is_stale(holder, now) => Some(Mark::Orphan(holder.clone())),
+        Hold::Elsewhere(holder) if is_stale(holder, local.now) => {
+            Some(Mark::Orphan(holder.clone()))
+        }
         Hold::Elsewhere(holder) => Some(Mark::Held(holder.clone())),
-        Hold::Here(link) if link.running.is_none() => Some(Mark::Interrupted),
+        Hold::Here(Some(link)) if link.running.is_none() && live_at_claim.is_none() => {
+            Some(Mark::Interrupted)
+        }
         Hold::Free | Hold::Here(_) => task.unpushed.then_some(Mark::Unpushed),
     };
     let target = match (hold, latest) {
+        (Hold::Here(_), Some(link)) if link.running.is_some() => Some(target_of(link)),
+        (Hold::Here(_), _) if live_at_claim.is_some() => live_at_claim.map(Session::target),
         (Hold::Free | Hold::Here(_), Some(link)) => Some(target_of(link)),
-        (Hold::Elsewhere(_), _) | (_, None) => start(task, root),
+        (Hold::Elsewhere(_), _) | (Hold::Free | Hold::Here(_), None) => {
+            start(task, local.checkouts)
+        }
     };
     Resolution { mark, target }
 }
@@ -129,16 +160,26 @@ fn links_of<'a, 'k>(
     links.iter().filter(move |link| link.task == *key)
 }
 
-/// The lock is held here when the latest link of its step here still holds it.
-fn hold<'a>(task: &'a Task, links: &'a [SessionLink]) -> Hold<'a> {
+/// The lock is held here when its claim names this machine and one of the project's
+/// checkouts, or when the latest link of its step here still holds it and the claim names no
+/// machine.
+fn hold<'a>(task: &'a Task, local: &Local<'a>) -> Hold<'a> {
     let Some(lock) = &task.lock else {
         return Hold::Free;
     };
-    links_of(&task.key, links)
+    let link = links_of(&task.key, local.links)
         .filter(|link| link.phase == lock.phase)
         .max_by_key(|link| link.at)
-        .filter(|link| link.event.holds())
-        .map_or(Hold::Elsewhere(&lock.holder), Hold::Here)
+        .filter(|link| link.event.holds());
+    let names_a_machine = lock.holder.agent.contains(':');
+    let on_this_machine = local
+        .machine
+        .is_some_and(|machine| lock.holder.is_on(machine, local.checkouts));
+    if on_this_machine || (link.is_some() && !names_a_machine) {
+        Hold::Here(link)
+    } else {
+        Hold::Elsewhere(&lock.holder)
+    }
 }
 
 fn is_stale(holder: &Holder, now: SystemTime) -> bool {
@@ -163,8 +204,10 @@ fn target_of(link: &SessionLink) -> SessionTarget {
     )
 }
 
-/// A new session running the skill of the task's state, none once it is closed.
-fn start(task: &Task, root: &Path) -> Option<SessionTarget> {
+/// A new session in the main checkout running the skill of the task's state, none once it is
+/// closed.
+fn start(task: &Task, checkouts: &[PathBuf]) -> Option<SessionTarget> {
+    let root = checkouts.first()?;
     let skill = match task.state {
         TaskState::Draft | TaskState::Grilling => "/wa-task",
         TaskState::Todo | TaskState::Coding => "/wa-code",
@@ -178,7 +221,7 @@ fn start(task: &Task, root: &Path) -> Option<SessionTarget> {
     };
     Some(SessionTarget::Start {
         command: format!("{skill} {task}"),
-        cwd: root.to_path_buf(),
+        cwd: root.clone(),
     })
 }
 
@@ -237,7 +280,22 @@ mod tests {
     }
 
     fn resolved(task: &Task, links: &[SessionLink]) -> Resolution {
-        resolve(task, links, Path::new(ROOT), now())
+        resolved_with(task, links, &[])
+    }
+
+    fn resolved_with(task: &Task, links: &[SessionLink], sessions: &[Session]) -> Resolution {
+        let machine = Machine::new("me-mbp");
+        let checkouts = [PathBuf::from(ROOT), PathBuf::from("/wt/14")];
+        resolve(
+            task,
+            &Local {
+                machine: Some(&machine),
+                checkouts: &checkouts,
+                links,
+                sessions,
+                now: now(),
+            },
+        )
     }
 
     fn resume(session: &str) -> SessionTarget {
@@ -490,5 +548,84 @@ mod tests {
         ] {
             assert!(!source.contains(word));
         }
+    }
+
+    /// The claim `github-board list --owners` prints for a task this machine locked before the
+    /// hook was installed: no link.
+    fn claimed_by(agent: &str, hours_ago: u64) -> Task {
+        locked(14, agent, at(100 - hours_ago))
+    }
+
+    #[test]
+    fn a_claim_of_this_machine_without_link_is_no_mark() {
+        let claimed = claimed_by("Me-MBP:/repo", 1);
+        assert_eq!(
+            resolved(&claimed, &[]),
+            Resolution {
+                mark: None,
+                target: Some(start_code(14)),
+            }
+        );
+    }
+
+    #[test]
+    fn a_claim_of_this_machine_focuses_the_session_running_where_it_was_taken() {
+        let claimed = claimed_by("me-mbp:/wt/14", 1);
+        let elsewhere = Session {
+            pid: 3,
+            ..Session::sample()
+        };
+        let there = Session {
+            pid: 9,
+            cwd: PathBuf::from("/wt/14"),
+            ..Session::sample()
+        };
+        assert_eq!(
+            resolved_with(&claimed, &[], &[elsewhere, there]),
+            Resolution {
+                mark: None,
+                target: Some(SessionTarget::Focus { pid: 9 }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_dead_linked_session_with_another_running_at_the_claim_is_no_mark() {
+        let there = Session {
+            pid: 9,
+            ..Session::sample()
+        };
+        let links = [link(14, "s1", LinkEvent::Claim, 90)];
+        assert_eq!(
+            resolved_with(&mine(14), &links, &[there]),
+            Resolution {
+                mark: None,
+                target: Some(SessionTarget::Focus { pid: 9 }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_claim_of_another_machine_is_held() {
+        let claimed = claimed_by("alice-mbp:/repo", 1);
+        assert!(matches!(
+            resolved(&claimed, &[]).mark,
+            Some(Mark::Held(holder)) if holder.machine() == "alice-mbp"
+        ));
+    }
+
+    #[test]
+    fn a_stale_claim_of_another_machine_is_an_orphan() {
+        let claimed = claimed_by("alice-mbp:/repo", 30);
+        assert!(matches!(
+            resolved(&claimed, &[]).mark,
+            Some(Mark::Orphan(_))
+        ));
+    }
+
+    #[test]
+    fn a_claim_of_this_machine_in_another_clone_is_held() {
+        let claimed = claimed_by("me-mbp:/tmp/other-clone", 1);
+        assert!(matches!(resolved(&claimed, &[]).mark, Some(Mark::Held(_))));
     }
 }

@@ -167,6 +167,7 @@ impl SessionsSource {
                             status,
                             pid: file.pid,
                             project: project.clone(),
+                            cwd: file.cwd.clone(),
                             autopilot: None,
                             job: job.clone(),
                         }),
@@ -181,6 +182,7 @@ impl SessionsSource {
                 },
                 pid: file.pid,
                 project,
+                cwd: file.cwd,
                 autopilot,
                 job,
             });
@@ -379,6 +381,7 @@ mod tests {
                 status: SessionStatus::Running,
                 pid: 42,
                 project: PathBuf::from("/repo"),
+                cwd: PathBuf::from("/wt/10-x"),
                 autopilot: None,
                 job: None,
             }]

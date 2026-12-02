@@ -2,7 +2,7 @@ use std::{fmt, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Mark, PrState, PullRequest, TaskState};
+use super::{Lock, Mark, PrState, PullRequest, SessionTarget, TaskState};
 
 /// Number of a task, as in `#9`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,6 +69,9 @@ pub struct Task {
     /// What its row shows beside its state, computed from this machine's sessions.
     #[serde(default)]
     pub mark: Option<Mark>,
+    /// Where ↵ on it leads, computed with its mark.
+    #[serde(default)]
+    pub target: Option<SessionTarget>,
 }
 
 impl Task {
@@ -88,6 +91,7 @@ impl Task {
             lock: None,
             unpushed: false,
             mark: None,
+            target: None,
         }
     }
 

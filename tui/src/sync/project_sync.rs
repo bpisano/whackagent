@@ -1,12 +1,15 @@
 use std::{
-    path::Path,
+    iter,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Instant, SystemTime},
 };
 
 use super::Merge;
 use crate::{
-    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey, resolve},
+    domain::{
+        Backend, Local, Machine, Project, PullRequest, Session, SessionLink, TaskKey, resolve,
+    },
     sources::{
         Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig, SourceError,
         TaskBranches, TaskSource,
@@ -52,6 +55,8 @@ pub(super) struct ProjectSync {
     pub(super) links: Vec<SessionLink>,
     /// Branches whose worktree has work not pushed.
     pub(super) unpushed: Vec<String>,
+    /// This machine, as claims name it.
+    pub(super) machine: Option<Machine>,
     branches: Option<TaskBranches>,
     config_failed: bool,
     local_failed: bool,
@@ -105,6 +110,7 @@ impl ProjectSync {
             merge,
             links: Vec::new(),
             unpushed: Vec::new(),
+            machine: None,
             config_failed,
             local_failed: false,
             listed: None,
@@ -168,7 +174,21 @@ impl ProjectSync {
             None => self.project.tasks.clone(),
         };
         project.links.clone_from(&self.links);
-        let (root, now) = (self.project.root(), SystemTime::now());
+        let checkouts: Vec<PathBuf> = iter::once(self.checkouts.root.clone())
+            .chain(
+                self.checkouts
+                    .worktrees
+                    .iter()
+                    .map(|worktree| worktree.path.clone()),
+            )
+            .collect();
+        let local = Local {
+            machine: self.machine.as_ref(),
+            checkouts: &checkouts,
+            links: &self.links,
+            sessions: &project.sessions,
+            now: SystemTime::now(),
+        };
         for task in &mut project.tasks {
             task.pr = self
                 .prs
@@ -179,7 +199,9 @@ impl ProjectSync {
                 .branch
                 .as_ref()
                 .is_some_and(|branch| self.unpushed.contains(branch));
-            task.mark = resolve(task, &self.links, root, now).mark;
+            let resolution = resolve(task, &local);
+            task.mark = resolution.mark;
+            task.target = resolution.target;
         }
         project.stale = self.config_failed
             || self.local_failed
@@ -252,7 +274,16 @@ mod tests {
         sync.board.start();
         sync.board_answered(Err(offline()));
         sync.rebuild(&[]);
-        assert_eq!(sync.project.tasks, cached().tasks);
+        let shown: Vec<Task> = sync
+            .project
+            .tasks
+            .iter()
+            .map(|task| Task {
+                target: None,
+                ..task.clone()
+            })
+            .collect();
+        assert_eq!(shown, cached().tasks);
         assert!(sync.project.stale);
     }
 
@@ -332,6 +363,7 @@ mod tests {
             )
         });
         sync.links = vec![SessionLink::sample()];
+        sync.machine = Some(Machine::new("me-mbp"));
         sync.rebuild(&[]);
         assert_eq!(sync.project.links, vec![SessionLink::sample()]);
         assert_eq!(sync.project.tasks[0].mark, Some(Mark::Interrupted));

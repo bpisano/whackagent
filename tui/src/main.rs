@@ -21,7 +21,7 @@ use whackagent::{
     actions::{self, OpenError},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{Project, SessionTarget, Tabs},
+    domain::{Machine, Project, SessionTarget, Tabs},
     hyperlinks, render,
     screens::ActiveScreen,
     sources::{LinksSource, SystemProcesses, SystemRunner},
@@ -115,6 +115,7 @@ fn sync_config(home: &Path) -> SyncConfig {
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new),
+        machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }
 }

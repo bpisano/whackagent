@@ -33,7 +33,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
-stacked on: wa/12-add-agents-panel @ 41b6d11
+stacked on: wa/12-add-agents-panel @ 229c129
 
 - `board-hook`: each `github-board|plane-board claim|release <n> <phase>` records `{project, task, session_id, agent_id, phase, event, cwd, at}` in `~/.cache/whackagent/links.json` (`$WA_LINKS_FILE` in tests), file lock + tmp/rename, last 500 rows, `"taken": true` skipped. Hook input carries `agent_id` inside a subagent (session_id = parent). `/clear`: `SessionEnd clear` → `clear-end`, `SessionStart clear` → `clear-start`, new id takes over held tasks. `scripts/test-board-hook` (8 checks).
 - TUI: `sources/links.rs`, claims parsed into `Lock` (`list --owners`), `git::unpushed`. `domain/session_target.rs` `resolve`: held by someone else → `⊗` (orphan > 24h), ↵ = new session with the state's command (`/wa-task`, `/wa-code`, `/wa-feedback`, `/wa-close`); else latest link: focus iTerm tab (interactive), `claude attach <8 chars>` (background), `claude --resume <id>` (ended). Interrupted `‖` = held here, session dead. Unpushed `↑` = worktree ahead or dirty.
@@ -44,6 +44,8 @@ stacked on: wa/12-add-agents-panel @ 41b6d11
 
 - Round 2 (feedback): restacked on #12 (was #10). ↵ on a board task → `resolve` → `actions::open`; ↵ on Terminés still toggles; ↵ in the agents panel → focus tab or `claude attach <job>` (`Session.job`). `o` → history (toolbar, after ↵). Marks `‖ ⊗ ↑` on board rows, done rows neutral. 297 tests + hook 8/8.
 
+- Round 3 (feedback): a claim whose host is this machine (`Machine` from `uname`, before the first dot, case-insensitive) and whose folder is one of this project's checkouts is held here, links or not. `‖` only when a link proves a dead session of ours and nothing runs in the claim's folder. ↵ held here: linked live session, else a live session in the claim's folder, else resume, else start. `resolve` runs in `ProjectSync::rebuild` (`task.target`). Live check on the real machine: no `⊗` / `‖`. 325 tests + hook 8/8.
+
 ## Review
 
 ## Verification
@@ -51,5 +53,7 @@ stacked on: wa/12-add-agents-panel @ 41b6d11
 manual validation — not run by agent (`verify.mode: off`). iTerm focus and `claude` spawning: yours.
 
 ## Feedback
+
+- Round 3 · ⊗ on #10 and #12 held by this machine · "Fix tout ça c'est vraiment inutilisable pour le moment" → defect: own claim seen as elsewhere without a link (new hook not installed yet). Review deferred. Run: yours.
 
 - Round 2 · "Ça globalement il faut fix absolument. C'est le bordel un peu." → restacked on #12 so the test branch carries every TUI task; stubs of #11 / #12 wired to the real resolution. Review deferred. Run: yours.
