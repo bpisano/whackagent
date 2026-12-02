@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use super::{gap, width_of};
-use crate::theme::{Tone, colors, spacing, styles};
+use crate::theme::{Tone, colors, glyphs, spacing, styles};
 
 /// How a project tab reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,13 +25,27 @@ pub enum TabState {
 pub struct Tab<'a> {
     name: &'a str,
     state: TabState,
+    focused: bool,
 }
 
 impl<'a> Tab<'a> {
     /// A tab for the project `name`.
     #[must_use]
     pub const fn new(name: &'a str, state: TabState) -> Self {
-        Self { name, state }
+        Self {
+            name,
+            state,
+            focused: false,
+        }
+    }
+
+    /// Marks the tab on both sides, in its padding: the tabs have the keys.
+    #[must_use]
+    pub const fn focused(self) -> Self {
+        Self {
+            focused: true,
+            ..self
+        }
     }
 
     /// Cells the tab takes.
@@ -49,10 +63,20 @@ impl<'a> Tab<'a> {
             TabState::Busy => styles::busy_tab(hue),
             TabState::Quiet => Style::from(Tone::Dim),
         };
+        if !self.focused {
+            return Line::from(vec![
+                gap(spacing::TAB_PADDING).style(style),
+                Span::styled(self.name, style),
+                gap(spacing::TAB_PADDING).style(style),
+            ]);
+        }
+        let rest = spacing::TAB_PADDING.saturating_sub(1);
         Line::from(vec![
-            gap(spacing::TAB_PADDING).style(style),
+            gap(rest).style(style),
+            Span::styled(glyphs::FOCUS_START, style),
             Span::styled(self.name, style),
-            gap(spacing::TAB_PADDING).style(style),
+            Span::styled(glyphs::FOCUS_END, style),
+            gap(rest).style(style),
         ])
     }
 }
@@ -97,5 +121,18 @@ mod tests {
     #[test]
     fn width_pads_the_name() {
         assert_eq!(Tab::new("weathr", TabState::Quiet).width(), 8);
+    }
+
+    #[test]
+    fn a_focused_tab_marks_its_padding_without_growing() -> anyhow::Result<()> {
+        let tab = Tab::new("weathr", TabState::Open).focused();
+        assert_eq!(tab.width(), Tab::new("weathr", TabState::Open).width());
+        let backend = draw(tab, 8, 1)?;
+        insta::assert_snapshot!(backend);
+        assert!(styled(
+            &backend.buffer()[(0, 0)],
+            styles::open_tab(colors::project("weathr"))
+        ));
+        Ok(())
     }
 }

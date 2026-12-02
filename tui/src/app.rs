@@ -15,8 +15,8 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Project, Selection, Session, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs,
-        Task, TaskKey, TaskState, history,
+        Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
+        TaskState,
     },
     theme::spacing,
 };
@@ -28,8 +28,6 @@ pub enum Mode {
     Board,
     /// The legend, over the board.
     Help,
-    /// The sessions of this machine linked to a task, over the board.
-    History,
     /// A task's conversation, attached under the nav bar.
     Conversation,
 }
@@ -51,6 +49,8 @@ pub enum Focus {
     Board,
     /// The agents panel.
     Sessions,
+    /// The project tabs.
+    Projects,
 }
 
 /// A way along the tab bar.
@@ -114,8 +114,9 @@ pub enum Msg {
     Tick,
     /// The terminal is now this many columns wide.
     Resize(u16),
-    /// Move the keys between the board and the agents panel.
-    SwitchFocus,
+    /// Give the keys to this area. Going to the project tabs remembers the area left, for
+    /// [`App::focus_below`].
+    Focus(Focus),
     /// Put the panel cursor on this session.
     SelectSession(SessionId),
     /// Go to this session: its tab, or its background job.
@@ -125,10 +126,6 @@ pub enum Msg {
     Open(TaskKey),
     /// Opening a session failed: why, in the user's words.
     OpenFailed(String),
-    /// List the sessions of this machine linked to a task of the open project.
-    ShowHistory(TaskKey),
-    /// Back to the board from the history.
-    HideHistory,
     /// The conversation's background job is attached: `claude attach <job>`.
     Attached(String),
     /// A key for the conversation.
@@ -206,8 +203,8 @@ pub struct App {
     frame: usize,
     width: u16,
     focus: Focus,
+    focus_below: Focus,
     selected_session: Option<SessionId>,
-    history: Option<TaskKey>,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     attach_failed: Option<u32>,
@@ -239,8 +236,8 @@ impl App {
             frame: 0,
             width: 0,
             focus: Focus::Board,
+            focus_below: Focus::Board,
             selected_session: None,
-            history: None,
             notice: None,
             conversation: None,
             attach_failed: None,
@@ -350,13 +347,22 @@ impl App {
         self.width >= spacing::PANEL_MIN_SCREEN_WIDTH
     }
 
-    /// Where the keys go: always the board while the agents panel is hidden.
+    /// Where the keys go: never the agents panel while it is hidden.
     #[must_use]
     pub const fn focus(&self) -> Focus {
-        if self.shows_sessions_panel() {
-            self.focus
-        } else {
-            Focus::Board
+        self.shown(self.focus)
+    }
+
+    /// The area under the project tabs the keys go back to: the one they came from.
+    #[must_use]
+    pub const fn focus_below(&self) -> Focus {
+        self.shown(self.focus_below)
+    }
+
+    const fn shown(&self, focus: Focus) -> Focus {
+        match focus {
+            Focus::Sessions if !self.shows_sessions_panel() => Focus::Board,
+            Focus::Board | Focus::Sessions | Focus::Projects => focus,
         }
     }
 
@@ -388,14 +394,6 @@ impl App {
             Launch::Syncing(progress) => progress,
             Launch::Synced => None,
         }
-    }
-
-    /// The task whose history is shown, with its sessions of this machine, newest first.
-    #[must_use]
-    pub fn history(&self) -> Option<(&Task, Vec<&SessionLink>)> {
-        let project = self.open_project()?;
-        let task = self.task(self.history.as_ref()?)?;
-        Some((task, history(&task.key, &project.links)))
     }
 
     /// Why the last session failed to open or the last action failed, until the next one is
@@ -555,11 +553,12 @@ impl App {
         }
     }
 
-    fn switch_focus(&mut self) {
-        self.focus = match self.focus() {
-            Focus::Board if self.shows_sessions_panel() => Focus::Sessions,
-            Focus::Board | Focus::Sessions => Focus::Board,
-        };
+    fn move_focus(&mut self, focus: Focus) {
+        let left = self.focus();
+        if focus == Focus::Projects && left != Focus::Projects {
+            self.focus_below = left;
+        }
+        self.focus = self.shown(focus);
     }
 
     fn toggle_done(&mut self) {
@@ -675,9 +674,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Resize(width) => {
             app.width = width;
             app.focus = app.focus();
+            app.focus_below = app.focus_below();
             return Flow::Resize;
         }
-        Msg::SwitchFocus => app.switch_focus(),
+        Msg::Focus(focus) => app.move_focus(focus),
         Msg::SelectSession(id) => app.selected_session = Some(id),
         Msg::OpenSession(id) => {
             app.notice = None;
@@ -689,10 +689,6 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Open(key) => {
             app.notice = None;
-            if app.mode == Mode::History {
-                app.history = None;
-                app.mode = Mode::Board;
-            }
             if let Some(target) = app.target(&key) {
                 app.enter_conversation(&target, SubjectKey::Task(key));
                 return Flow::Open(target);
@@ -701,14 +697,6 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::OpenFailed(why) => {
             app.notice = Some(why);
             app.leave_conversation();
-        }
-        Msg::ShowHistory(key) => {
-            app.history = Some(key);
-            app.mode = Mode::History;
-        }
-        Msg::HideHistory => {
-            app.history = None;
-            app.mode = Mode::Board;
         }
         Msg::Attached(job) => {
             if let Some(SubjectKey::Task(key)) = app.conversation.clone() {
@@ -743,7 +731,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{LinkEvent, Local, Running, TaskId, resolve};
+    use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, resolve};
     use std::time::SystemTime;
 
     #[test]
@@ -989,26 +977,37 @@ mod tests {
     }
 
     #[test]
-    fn switch_focus_goes_to_the_panel_and_back() {
+    fn the_focus_goes_to_the_panel_and_back() {
         let mut app = wide();
-        update(&mut app, Msg::SwitchFocus);
+        update(&mut app, Msg::Focus(Focus::Sessions));
         assert_eq!(app.focus(), Focus::Sessions);
-        update(&mut app, Msg::SwitchFocus);
+        update(&mut app, Msg::Focus(Focus::Board));
         assert_eq!(app.focus(), Focus::Board);
     }
 
     #[test]
-    fn switch_focus_stays_on_the_board_while_the_panel_is_hidden() {
+    fn the_focus_stays_on_the_board_while_the_panel_is_hidden() {
         let mut app = App::new(Vec::new());
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH - 1));
-        update(&mut app, Msg::SwitchFocus);
+        update(&mut app, Msg::Focus(Focus::Sessions));
         assert_eq!(app.focus(), Focus::Board);
+    }
+
+    #[test]
+    fn the_project_tabs_remember_the_area_they_were_reached_from() {
+        let mut app = wide();
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        update(&mut app, Msg::Focus(Focus::Projects));
+        assert_eq!(app.focus(), Focus::Projects);
+        assert_eq!(app.focus_below(), Focus::Sessions);
+        update(&mut app, Msg::Focus(Focus::Projects));
+        assert_eq!(app.focus_below(), Focus::Sessions);
     }
 
     #[test]
     fn a_narrower_terminal_gives_the_keys_back_to_the_board() {
         let mut app = wide();
-        update(&mut app, Msg::SwitchFocus);
+        update(&mut app, Msg::Focus(Focus::Sessions));
         update(&mut app, Msg::Resize(80));
         assert_eq!(app.focus(), Focus::Board);
     }
@@ -1272,25 +1271,5 @@ mod tests {
         update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
         assert_eq!(app.mode(), Mode::Board);
         assert_eq!(app.notice(), Some("claude --bg a échoué"));
-    }
-
-    #[test]
-    fn the_history_lists_the_sessions_of_the_task() {
-        let running = SessionLink {
-            session: SessionId("s2".to_owned()),
-            running: Some(Running::Terminal { pid: 7 }),
-            at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60),
-            ..SessionLink::sample()
-        };
-        let mut app = with_task_14(vec![SessionLink::sample(), running]);
-        update(&mut app, Msg::ShowHistory(task_14()));
-        assert_eq!(app.mode(), Mode::History);
-        let sessions: Vec<&str> = app.history().map_or_default(|(_, links)| {
-            links.iter().map(|link| link.session.0.as_str()).collect()
-        });
-        assert_eq!(sessions, ["s2", "s1"]);
-        update(&mut app, Msg::HideHistory);
-        assert_eq!(app.mode(), Mode::Board);
-        assert!(app.history().is_none());
     }
 }

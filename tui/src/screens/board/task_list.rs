@@ -5,6 +5,7 @@ use ratatui::{
 };
 
 use super::{
+    super::ScreenState,
     sections::{Group, Sections, Sprint},
     task_row::{Columns, TaskRow},
 };
@@ -97,9 +98,9 @@ fn group_blocks<'a>(group: &'a Group<'a>) -> Vec<Block<'a>> {
 }
 
 impl StatefulWidget for TaskList<'_> {
-    type State = Vec<PlacedLink>;
+    type State = ScreenState;
 
-    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let blocks = self.blocks();
         let gaps = count(blocks.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
         let height = blocks
@@ -124,7 +125,7 @@ impl StatefulWidget for TaskList<'_> {
         for (block, slot) in blocks.iter().zip(slots.iter()) {
             page.draw_block(block, *slot);
         }
-        page.show(area, buf, links);
+        page.show(area, buf, state);
     }
 }
 
@@ -227,11 +228,12 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// Copies the lines that fit in `area`, scrolled just enough to show the cursor's row.
-    fn show(self, area: Rect, buf: &mut Buffer, links: &mut Vec<PlacedLink>) {
-        let top = self
-            .cursor_line
-            .map_or(0, |line| line.saturating_add(1).saturating_sub(area.height));
+    /// Copies the lines that fit in `area`, from where the list was scrolled, moved only to keep
+    /// the cursor's row clear of the edges.
+    fn show(self, area: Rect, buf: &mut Buffer, state: &mut ScreenState) {
+        let top = state
+            .tasks
+            .follow(self.cursor_line, area.height, self.buffer.area.height);
         let shown = top..top.saturating_add(area.height);
         for (screen_y, page_y) in (area.top()..area.bottom()).zip(shown.clone()) {
             for x in area.left()..area.right() {
@@ -244,7 +246,7 @@ impl<'a> Page<'a> {
                 *target = cell.clone();
             }
         }
-        links.extend(
+        state.links.extend(
             self.links
                 .into_iter()
                 .filter(|link| shown.contains(&link.position.y))
@@ -300,15 +302,15 @@ mod tests {
         (width, height): (u16, u16),
     ) -> anyhow::Result<(TestBackend, Vec<PlacedLink>)> {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-        let mut links = Vec::new();
+        let mut state = ScreenState::default();
         terminal.draw(|frame| {
             frame.render_stateful_widget(
                 TaskList::new(project, cursor, unfolded, 0).with_selection(selection),
                 frame.area(),
-                &mut links,
+                &mut state,
             );
         })?;
-        Ok((terminal.backend().clone(), links))
+        Ok((terminal.backend().clone(), state.links))
     }
 
     #[test]
@@ -360,7 +362,7 @@ mod tests {
         let cursor = BoardRow::Task(TaskKey::Number(TaskId(188)));
         let (backend, _) = draw(&project, Some(&cursor), true, 64, 8)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(2, 7)].bg, crate::theme::colors::SELECTION);
+        assert_eq!(backend.buffer()[(2, 6)].bg, crate::theme::colors::SELECTION);
         Ok(())
     }
 
@@ -369,15 +371,9 @@ mod tests {
         let project = fixture::weathr();
         let cursor = BoardRow::Task(TaskKey::Number(TaskId(232)));
         let (_, links) = draw(&project, Some(&cursor), true, 64, 8)?;
-        let link = |number: &str, url: &str| {
-            crate::components::Link::new(number, url).placed_at(Position::new(60, 0))
-        };
-        let secret = link("#121", "https://github.com/acme/weathr/pull/121");
-        let icons = PlacedLink {
-            position: Position::new(60, 5),
-            ..link("#231", "https://github.com/acme/weathr/pull/231")
-        };
-        assert_eq!(links, vec![secret, icons]);
+        let icons = crate::components::Link::new("#231", "https://github.com/acme/weathr/pull/231")
+            .placed_at(Position::new(60, 3));
+        assert_eq!(links, vec![icons]);
         Ok(())
     }
 
@@ -415,6 +411,37 @@ mod tests {
         assert_eq!(
             links.iter().map(|link| link.position.x).collect::<Vec<_>>(),
             [32, 31]
+        );
+        Ok(())
+    }
+
+    fn first_line(
+        project: &Project,
+        cursor: u32,
+        state: &mut ScreenState,
+    ) -> anyhow::Result<String> {
+        let mut terminal = Terminal::new(TestBackend::new(64, 8))?;
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(cursor)));
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                TaskList::new(project, Some(&cursor), true, 0),
+                frame.area(),
+                state,
+            );
+        })?;
+        let buffer = terminal.backend().buffer();
+        Ok((0..64).map(|x| buffer[(x, 0)].symbol()).collect())
+    }
+
+    #[test]
+    fn moving_up_from_the_bottom_keeps_the_view() -> anyhow::Result<()> {
+        let project = fixture::weathr();
+        let mut state = ScreenState::default();
+        let scrolled = first_line(&project, 188, &mut state)?;
+        assert_eq!(first_line(&project, 190, &mut state)?, scrolled);
+        assert_ne!(
+            first_line(&project, 232, &mut ScreenState::default())?,
+            scrolled
         );
         Ok(())
     }

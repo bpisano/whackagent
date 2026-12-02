@@ -22,7 +22,7 @@ pub use pull_request::{PrState, PullRequest};
 pub use selection::Selection;
 pub use session::{Session, SessionId, SessionStatus, TitleSource};
 pub use session_link::{AgentId, LinkEvent, Running, SessionLink};
-pub use session_target::{Local, Mark, Resolution, SessionTarget, history, resolve};
+pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};

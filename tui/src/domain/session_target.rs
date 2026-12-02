@@ -1,5 +1,4 @@
 use std::{
-    cmp::Reverse,
     path::PathBuf,
     time::{Duration, SystemTime},
 };
@@ -131,24 +130,6 @@ pub fn resolve(task: &Task, local: &Local) -> Resolution {
         }
     };
     Resolution { mark, target }
-}
-
-/// Sessions of this machine that worked on `key`, newest first, each once.
-#[must_use]
-pub fn history<'a>(key: &TaskKey, links: &'a [SessionLink]) -> Vec<&'a SessionLink> {
-    let mut sessions: Vec<&SessionLink> = Vec::new();
-    for link in links_of(key, links) {
-        match sessions
-            .iter_mut()
-            .find(|kept| kept.session == link.session)
-        {
-            Some(kept) if kept.at < link.at => *kept = link,
-            Some(_) => {}
-            None => sessions.push(link),
-        }
-    }
-    sessions.sort_by_key(|link| Reverse(link.at));
-    sessions
 }
 
 fn links_of<'a, 'k>(
@@ -471,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn a_take_over_lists_the_new_session_in_the_history() {
+    fn a_take_over_resumes_the_new_session() {
         let mut links = vec![link(14, "mine-before", LinkEvent::Release, 50)];
         let taken = task(14, TaskState::Todo);
         assert_eq!(resolved(&taken, &links).target, Some(resume("mine-before")));
@@ -480,11 +461,6 @@ mod tests {
 
         links.push(running(link(14, "taken-over", LinkEvent::Claim, 95), 7));
         let mine_now = locked(14, "me-mbp:/repo", at(95));
-        let sessions: Vec<&str> = history(&mine_now.key, &links)
-            .iter()
-            .map(|link| link.session.0.as_str())
-            .collect();
-        assert_eq!(sessions, ["taken-over", "mine-before"]);
         assert_eq!(
             resolved(&mine_now, &links).target,
             Some(SessionTarget::Focus { pid: 7 })
@@ -524,24 +500,6 @@ mod tests {
     #[test]
     fn a_closed_task_nobody_worked_on_here_goes_nowhere() {
         assert_eq!(resolved(&task(9, TaskState::Done), &[]).target, None);
-    }
-
-    #[test]
-    fn the_history_keeps_each_session_once_newest_first() {
-        let links = [
-            link(14, "s1", LinkEvent::Claim, 10),
-            link(14, "s2", LinkEvent::Claim, 20),
-            link(14, "s1", LinkEvent::Release, 30),
-            link(15, "s3", LinkEvent::Claim, 40),
-        ];
-        let sessions: Vec<(&str, LinkEvent)> = history(&TaskKey::Number(TaskId(14)), &links)
-            .iter()
-            .map(|link| (link.session.0.as_str(), link.event))
-            .collect();
-        assert_eq!(
-            sessions,
-            [("s1", LinkEvent::Release), ("s2", LinkEvent::Claim)]
-        );
     }
 
     #[test]

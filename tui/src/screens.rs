@@ -3,14 +3,12 @@
 mod board;
 mod conversation;
 mod help;
-mod history;
 mod sessions_panel;
 mod state_badge;
 
 pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
-pub use history::History;
 pub use sessions_panel::SessionsPanel;
 
 use ratatui::{
@@ -22,14 +20,23 @@ use ratatui::{
 
 use crate::{
     app::{App, Focus, Mode, Msg},
-    components::PlacedLink,
+    components::{PlacedLink, Scroll},
     theme::spacing,
 };
 
+/// What the screens keep from one frame to the next: where each list is scrolled, and the links
+/// of the last frame for the terminal to print again as hyperlinks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScreenState {
+    /// Links placed on the last frame: empty them before drawing the next.
+    pub links: Vec<PlacedLink>,
+    tasks: Scroll,
+    sessions: Scroll,
+}
+
 /// The screen the app's mode asks for.
 ///
-/// Drawn as a [`StatefulWidget`], it gives the links placed on the frame, for the terminal to
-/// print again as hyperlinks.
+/// Drawn as a [`StatefulWidget`] over a [`ScreenState`] kept between frames.
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveScreen<'a> {
     app: &'a App,
@@ -69,37 +76,33 @@ impl<'a> ActiveScreen<'a> {
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         match self.app.mode() {
             Mode::Conversation => Conversation::new(self.app, self.terminal).on_key(key),
-            Mode::Board | Mode::Help | Mode::History if control_c => Some(Msg::Quit),
+            Mode::Board | Mode::Help if control_c => Some(Msg::Quit),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
                 Focus::Sessions => SessionsPanel::new(self.app).on_key(key),
+                Focus::Projects => Board::new(self.app).on_tabs_key(key),
             },
             Mode::Help => Help.on_key(key),
-            Mode::History => History::new(self.app).on_key(key),
         }
     }
 }
 
 impl StatefulWidget for ActiveScreen<'_> {
-    type State = Vec<PlacedLink>;
+    type State = ScreenState;
 
-    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let area = screen_area(area);
         if self.app.mode() == Mode::Conversation {
             Conversation::new(self.app, self.terminal).render(area, buf);
-            links.clear();
+            state.links.clear();
             return;
         }
-        Board::new(self.app).render(area, buf, links);
+        Board::new(self.app).render(area, buf, state);
         match self.app.mode() {
             Mode::Board | Mode::Conversation => {}
             Mode::Help => {
                 Help.render(area, buf);
-                links.clear();
-            }
-            Mode::History => {
-                History::new(self.app).render(area, buf);
-                links.clear();
+                state.links.clear();
             }
         }
     }
@@ -127,14 +130,17 @@ mod tests {
         let mut app = App::new(Vec::new());
         crate::app::update(&mut app, Msg::ShowHelp);
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
-        let mut links = vec![
-            crate::components::Link::new("#195", "u195")
-                .placed_at(ratatui::layout::Position::new(0, 0)),
-        ];
+        let mut state = ScreenState {
+            links: vec![
+                crate::components::Link::new("#195", "u195")
+                    .placed_at(ratatui::layout::Position::new(0, 0)),
+            ],
+            ..ScreenState::default()
+        };
         terminal.draw(|frame| {
-            frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut links);
+            frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut state);
         })?;
-        assert_eq!(links, Vec::new());
+        assert_eq!(state.links, Vec::new());
         Ok(())
     }
 

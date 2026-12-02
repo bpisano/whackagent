@@ -26,7 +26,7 @@ use whackagent::{
     cli::{self, Command},
     domain::{Machine, Project, SessionTarget, Tabs, TaskKey},
     hyperlinks, render,
-    screens::ActiveScreen,
+    screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
     terminal::{Output, PtySession},
@@ -191,9 +191,10 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
     let mut conversation: Option<PtySession> = None;
     let mut stale_frame = true;
     let mut last_tick = Instant::now();
+    let mut screen_state = ScreenState::default();
     loop {
         if stale_frame {
-            let mut links = Vec::new();
+            screen_state.links.clear();
             let frame = terminal
                 .draw(|frame| {
                     let screen = ActiveScreen::new(&app);
@@ -201,10 +202,10 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                         Some(session) => screen.with_terminal(session.screen()),
                         None => screen,
                     };
-                    frame.render_stateful_widget(screen, frame.area(), &mut links);
+                    frame.render_stateful_widget(screen, frame.area(), &mut screen_state);
                 })
                 .context("drawing the frame")?;
-            hyperlinks::print(&mut io::stdout(), &links, frame.buffer)
+            hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
                 .context("printing the links")?;
             stale_frame = false;
         }

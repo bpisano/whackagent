@@ -4,7 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use ratatui::layout::Size;
 use whackagent::{
-    app::{App, Msg, SyncProgress, update},
+    app::{App, Focus, Msg, SyncProgress, update},
     domain::{
         AutopilotProgress, Project, Session, SessionId, SessionStatus, Task, TaskId, TaskKey,
         TaskState, TitleSource,
@@ -147,7 +147,7 @@ fn projects_with_agents() -> Vec<Project> {
 fn wide_screen_shows_every_agent_beside_the_board() -> anyhow::Result<()> {
     let mut app = App::new(projects_with_agents());
     update(&mut app, Msg::Resize(TERMINAL.width));
-    update(&mut app, Msg::SwitchFocus);
+    update(&mut app, Msg::Focus(Focus::Sessions));
     insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
     Ok(())
 }

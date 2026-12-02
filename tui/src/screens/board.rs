@@ -14,13 +14,11 @@ use footer::Footer;
 use sections::Sections;
 use task_list::TaskList;
 
-use super::SessionsPanel;
+use super::{ScreenState, SessionsPanel};
 use crate::{
     actions::Action,
     app::{App, BoardRow, Focus, Msg, Purpose, Side},
-    components::{
-        Badge, EmptyState, NavBar, PlacedLink, Progress, Shortcut, Tab, TabBar, TabState,
-    },
+    components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
     domain::{Project, Task, TaskId, TaskKey, TaskState},
     theme::{Tone, glyphs, spacing},
 };
@@ -39,7 +37,8 @@ const STALE: Badge =
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
 ///
-/// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
+/// Drawn as a [`StatefulWidget`], it scrolls its lists from where they were and adds the PR
+/// links it shows to the frame's.
 #[derive(Debug, Clone, Copy)]
 pub struct Board<'a> {
     app: &'a App,
@@ -63,21 +62,23 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
-            KeyCode::Tab => self.app.shows_sessions_panel().then_some(Msg::SwitchFocus),
-            KeyCode::Char(']' | 'l') | KeyCode::Right => Some(Msg::SwitchTab(Side::Right)),
-            KeyCode::Char('[' | 'h') | KeyCode::Left => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char(']') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
             KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('{') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Right | KeyCode::Char('l') => self
+                .app
+                .shows_sessions_panel()
+                .then_some(Msg::Focus(Focus::Sessions)),
             KeyCode::Down | KeyCode::Char('j') => self.row_near(1).map(Msg::Select),
-            KeyCode::Up | KeyCode::Char('k') => self.row_near(-1).map(Msg::Select),
+            KeyCode::Up | KeyCode::Char('k') => Some(
+                self.row_near(-1)
+                    .map_or(Msg::Focus(Focus::Projects), Msg::Select),
+            ),
             KeyCode::Enter => self.row_near(0).map(|row| match row {
                 BoardRow::Task(task) => Msg::Open(task),
                 BoardRow::DoneSection => Msg::ToggleDone,
             }),
-            KeyCode::Char('o') => match self.row_near(0)? {
-                BoardRow::Task(task) => Some(Msg::ShowHistory(task)),
-                BoardRow::DoneSection => None,
-            },
             KeyCode::Char(' ') => self
                 .cursor_task()
                 .filter(|task| task.state.is_live())
@@ -101,6 +102,25 @@ impl<'a> Board<'a> {
                 .cursor_task()
                 .filter(|task| task.state == TaskState::ToClose)
                 .map(|task| Msg::Act(Action::Close(task.key.clone()))),
+            _ => None,
+        }
+    }
+
+    /// The message `key` asks for while the project tabs have the keys: ←/→ open the next
+    /// project, ↓ goes back to the area the keys came from.
+    #[must_use]
+    pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
+        match key.code {
+            KeyCode::Right | KeyCode::Char(']' | 'l') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Left | KeyCode::Char('[' | 'h') => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('{') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Esc => {
+                Some(Msg::Focus(self.app.focus_below()))
+            }
+            KeyCode::Char('?') => Some(Msg::ShowHelp),
+            KeyCode::Char('r') => Some(Msg::Refresh),
+            KeyCode::Char('q') => Some(Msg::Quit),
             _ => None,
         }
     }
@@ -217,23 +237,29 @@ impl<'a> Board<'a> {
             .iter()
             .enumerate()
             .map(|(index, project)| {
-                let state = if Some(index) == self.app.open() {
+                let open = Some(index) == self.app.open();
+                let state = if open {
                     TabState::Open
                 } else if project.is_active() {
                     TabState::Busy
                 } else {
                     TabState::Quiet
                 };
-                Tab::new(project.name(), state)
+                let tab = Tab::new(project.name(), state);
+                if open && self.app.focus() == Focus::Projects {
+                    tab.focused()
+                } else {
+                    tab
+                }
             })
             .collect()
     }
 }
 
 impl StatefulWidget for Board<'_> {
-    type State = Vec<PlacedLink>;
+    type State = ScreenState;
 
-    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let footer = Footer::new(self.app);
         let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
@@ -269,11 +295,11 @@ impl StatefulWidget for Board<'_> {
                     self.app.frame(),
                 )
                 .with_selection(self.app.selection())
-                .render(body, buf, links);
+                .render(body, buf, state);
             }
         }
         if let Some(panel) = panel {
-            SessionsPanel::new(self.app).render(panel, buf);
+            SessionsPanel::new(self.app).render(panel, buf, &mut state.sessions);
         }
         footer.render(footer_area, buf);
     }
@@ -409,10 +435,43 @@ mod tests {
     }
 
     #[test]
-    fn tab_moves_the_focus_when_the_panel_shows() {
+    fn right_moves_the_focus_to_the_agents_when_the_panel_shows() {
         let mut app = App::new(Vec::new());
+        assert_eq!(press(&app, KeyCode::Right), None);
         crate::app::update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        assert_eq!(press(&app, KeyCode::Tab), Some(Msg::SwitchFocus));
+        assert_eq!(
+            press(&app, KeyCode::Right),
+            Some(Msg::Focus(Focus::Sessions))
+        );
+        assert_eq!(press(&app, KeyCode::Tab), None);
+    }
+
+    #[test]
+    fn up_on_the_first_row_focuses_the_project_tabs() {
+        assert_eq!(
+            press(&weathr_then_quiet(), KeyCode::Up),
+            Some(Msg::Focus(Focus::Projects))
+        );
+    }
+
+    #[test]
+    fn the_focused_tabs_switch_projects_and_go_back_down() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Focus(Focus::Projects));
+        let tabs = |code| Board::new(&app).on_tabs_key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert_eq!(tabs(KeyCode::Right), Some(Msg::SwitchTab(Side::Right)));
+        assert_eq!(tabs(KeyCode::Left), Some(Msg::SwitchTab(Side::Left)));
+        assert_eq!(tabs(KeyCode::Down), Some(Msg::Focus(Focus::Board)));
+    }
+
+    #[test]
+    fn the_focused_tabs_mark_the_open_tab_and_hide_the_cursor() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Focus(Focus::Projects));
+        let (buffer, _) = draw(&app, 80, 24)?;
+        assert_eq!(buffer[(0, 2)].symbol(), glyphs::FOCUS_START);
+        assert_ne!(buffer[(4, 5)].bg, crate::theme::colors::SELECTION);
+        Ok(())
     }
 
     #[test]
@@ -470,31 +529,11 @@ mod tests {
     }
 
     #[test]
-    fn o_shows_the_history_of_the_task_under_the_cursor() {
-        assert_eq!(
-            press(&weathr_then_quiet(), KeyCode::Char('o')),
-            Some(Msg::ShowHistory(PR_194))
-        );
-    }
-
-    #[test]
-    fn o_on_the_done_section_does_nothing() {
-        let mut app = weathr_then_quiet();
-        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
-        assert_eq!(press(&app, KeyCode::Char('o')), None);
-    }
-
-    #[test]
     fn down_moves_the_cursor_to_the_next_row() {
         assert_eq!(
             press(&weathr_then_quiet(), KeyCode::Down),
             Some(Msg::Select(BoardRow::Task(TASK_219)))
         );
-    }
-
-    #[test]
-    fn up_on_the_first_row_stays() {
-        assert_eq!(press(&weathr_then_quiet(), KeyCode::Up), None);
     }
 
     #[test]
@@ -537,14 +576,18 @@ mod tests {
         );
     }
 
-    fn draw(app: &App, width: u16, height: u16) -> anyhow::Result<(Buffer, Vec<PlacedLink>)> {
+    fn draw(
+        app: &App,
+        width: u16,
+        height: u16,
+    ) -> anyhow::Result<(Buffer, Vec<crate::components::PlacedLink>)> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
-        let mut links = Vec::new();
+        let mut state = ScreenState::default();
         terminal.draw(|frame| {
-            frame.render_stateful_widget(Board::new(app), frame.area(), &mut links);
+            frame.render_stateful_widget(Board::new(app), frame.area(), &mut state);
         })?;
-        Ok((terminal.backend().buffer().clone(), links))
+        Ok((terminal.backend().buffer().clone(), state.links))
     }
 
     #[test]
@@ -653,7 +696,11 @@ mod tests {
     fn snapshot(app: &App, width: u16, height: u16) -> anyhow::Result<TestBackend> {
         let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| {
-            frame.render_stateful_widget(Board::new(app), frame.area(), &mut Vec::new());
+            frame.render_stateful_widget(
+                Board::new(app),
+                frame.area(),
+                &mut ScreenState::default(),
+            );
         })?;
         Ok(terminal.backend().clone())
     }

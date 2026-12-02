@@ -4,7 +4,7 @@ use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Flex, Layout, Rect},
-    widgets::Widget,
+    widgets::{StatefulWidget, Widget},
 };
 
 mod session_row;
@@ -14,7 +14,7 @@ use session_row::SessionRow;
 use super::Board;
 use crate::{
     app::{App, Focus, Msg},
-    components::{EmptyState, Panel},
+    components::{EmptyState, Panel, Scroll},
     domain::{Project, Session, SessionId, SessionStatus},
     theme::glyphs,
 };
@@ -34,6 +34,9 @@ enum Entry<'a> {
 }
 
 /// Every project's agents that wait on something or work: questions, then blocked, then running.
+///
+/// Drawn as a [`StatefulWidget`], it scrolls from where it was, only to keep the cursor clear of
+/// the edges.
 #[derive(Debug, Clone, Copy)]
 pub struct SessionsPanel<'a> {
     app: &'a App,
@@ -59,7 +62,11 @@ impl<'a> SessionsPanel<'a> {
             Some(Msg::SelectSession((*next).clone()))
         };
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => moved(|index| index.checked_sub(1)),
+            KeyCode::Up | KeyCode::Char('k') => {
+                Some(moved(|index| index.checked_sub(1)).unwrap_or(Msg::Focus(Focus::Projects)))
+            }
+            KeyCode::Left | KeyCode::Char('h') => Some(Msg::Focus(Focus::Board)),
+            KeyCode::Right | KeyCode::Char('l') => None,
             KeyCode::Down | KeyCode::Char('j') => moved(|index| index.checked_add(1)),
             KeyCode::Enter => cursor.cloned().map(Msg::OpenSession),
             _ => Board::new(self.app).on_key(key),
@@ -133,11 +140,13 @@ impl<'a> SessionsPanel<'a> {
     }
 }
 
-impl Widget for SessionsPanel<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+impl StatefulWidget for SessionsPanel<'_> {
+    type State = Scroll;
+
+    fn render(self, area: Rect, buf: &mut Buffer, scroll: &mut Self::State) {
         Panel::new(TITLE).render(area, buf);
         let inner = Panel::inner(area);
-        let mut entries = self.entries();
+        let entries = self.entries();
         if self.app.is_loading() {
             LOADING.render(inner, buf);
             return;
@@ -149,11 +158,19 @@ impl Widget for SessionsPanel<'_> {
         let cursor = (self.app.focus() == Focus::Sessions)
             .then(|| self.cursor(&sessions(&entries)))
             .flatten();
-        entries.truncate(usize::from(inner.height));
-        let slots = Layout::vertical(entries.iter().map(|_| Constraint::Length(1)))
+        let cursor_line = entries.iter().position(
+            |entry| matches!(entry, Entry::Session(_, session, _) if Some(&session.id) == cursor),
+        );
+        let top = scroll.follow(cursor_line.map(line), inner.height, line(entries.len()));
+        let shown: Vec<&Entry> = entries
+            .iter()
+            .skip(usize::from(top))
+            .take(usize::from(inner.height))
+            .collect();
+        let slots = Layout::vertical(shown.iter().map(|_| Constraint::Length(1)))
             .flex(Flex::Start)
             .split(inner);
-        for (entry, slot) in entries.iter().zip(slots.iter()) {
+        for (entry, slot) in shown.into_iter().zip(slots.iter()) {
             if let Entry::Session(project, session, guide) = entry {
                 let selected = Some(&session.id) == cursor;
                 SessionRow::new(session, project, selected, self.app.frame())
@@ -162,6 +179,10 @@ impl Widget for SessionsPanel<'_> {
             }
         }
     }
+}
+
+fn line(index: usize) -> u16 {
+    u16::try_from(index).unwrap_or(u16::MAX)
 }
 
 /// The sessions of `entries`, in order.
@@ -236,7 +257,13 @@ mod tests {
 
     fn draw(app: &App) -> anyhow::Result<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(38, 9))?;
-        terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                SessionsPanel::new(app),
+                frame.area(),
+                &mut Scroll::default(),
+            );
+        })?;
         Ok(terminal.backend().clone())
     }
 
@@ -282,7 +309,13 @@ mod tests {
 
     fn draw_small(app: &App) -> anyhow::Result<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(38, 6))?;
-        terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                SessionsPanel::new(app),
+                frame.area(),
+                &mut Scroll::default(),
+            );
+        })?;
         Ok(terminal.backend().clone())
     }
 
@@ -412,7 +445,7 @@ mod tests {
         let mut app = app();
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         assert_ne!(draw(&app)?.buffer()[(3, 2)].bg, colors::SELECTION);
-        update(&mut app, Msg::SwitchFocus);
+        update(&mut app, Msg::Focus(crate::app::Focus::Sessions));
         let backend = draw(&app)?;
         let buffer = backend.buffer();
         assert_eq!(buffer[(3, 2)].bg, colors::SELECTION);
@@ -440,11 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn up_stops_at_the_first_agent() {
-        assert_eq!(press(&app(), KeyCode::Up), None);
-    }
-
-    #[test]
     fn enter_opens_the_agent_under_the_cursor() {
         let mut app = app();
         update(&mut app, Msg::SelectSession(SessionId("v2".to_owned())));
@@ -462,5 +490,37 @@ mod tests {
             press(&app, KeyCode::Enter),
             Some(Msg::OpenSession(SessionId("w2".to_owned())))
         );
+    }
+
+    #[test]
+    fn left_gives_the_keys_back_to_the_tasks() {
+        assert_eq!(press(&app(), KeyCode::Left), Some(Msg::Focus(Focus::Board)));
+    }
+
+    #[test]
+    fn up_on_the_first_agent_focuses_the_project_tabs() {
+        assert_eq!(
+            press(&app(), KeyCode::Up),
+            Some(Msg::Focus(Focus::Projects))
+        );
+    }
+
+    #[test]
+    fn the_panel_scrolls_only_near_its_edges() -> anyhow::Result<()> {
+        let mut app = app();
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Focus(crate::app::Focus::Sessions));
+        let mut scroll = Scroll::default();
+        let mut tops = Vec::new();
+        for id in ["v1", "w1", "v2", "w3", "v2", "w1"] {
+            update(&mut app, Msg::SelectSession(SessionId(id.to_owned())));
+            let mut terminal = Terminal::new(TestBackend::new(38, 6))?;
+            terminal.draw(|frame| {
+                frame.render_stateful_widget(SessionsPanel::new(&app), frame.area(), &mut scroll);
+            })?;
+            tops.push(scroll.follow(None, 4, 8));
+        }
+        assert_eq!(tops, [0, 3, 3, 4, 3, 3]);
+        Ok(())
     }
 }

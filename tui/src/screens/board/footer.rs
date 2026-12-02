@@ -18,9 +18,8 @@ enum Needs {
     Board,
 }
 
-const SHORTCUTS: [(Shortcut, Needs); 13] = [
+const SHORTCUTS: [(Shortcut, Needs); 11] = [
     (Shortcut::new(glyphs::ENTER, "conversation"), Needs::Nothing),
-    (Shortcut::new("o", "historique"), Needs::Nothing),
     (Shortcut::new("n", "idée"), Needs::Nothing),
     (Shortcut::new("g", "griller"), Needs::Nothing),
     (Shortcut::new("a", "autopilot"), Needs::Nothing),
@@ -30,7 +29,6 @@ const SHORTCUTS: [(Shortcut, Needs); 13] = [
     (Shortcut::new("espace", "sélection"), Needs::Nothing),
     (Shortcut::new("[ ]", "projet"), Needs::Nothing),
     (Shortcut::new("{ }", "déplacer"), Needs::Nothing),
-    (Shortcut::new(glyphs::TAB, "agents"), Needs::Nothing),
     (Shortcut::new("?", "aide"), Needs::Nothing),
 ];
 const SELECTION_SHORTCUTS: [(Shortcut, Needs); 5] = [

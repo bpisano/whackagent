@@ -54,3 +54,5 @@ pub const DIALOG_OFFSET: u16 = 4;
 pub const DIALOG_MAX_WIDTH: u16 = 64;
 /// Inside a dialog border, left and right.
 pub const DIALOG_PADDING: u16 = 1;
+/// Lines kept in view past the cursor, above and below, before a list scrolls.
+pub const SCROLL_PADDING: u16 = 2;
