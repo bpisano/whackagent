@@ -1,6 +1,20 @@
-# Swift — UI (SwiftUI)
+# Swift — UI
 
-> whackagent convention module · reviewer: **conventions**. Trait `ui` in Swift: SwiftUI views.
+> whackagent convention module · verifier: **conventions**. Trait `ui` in Swift: SwiftUI views. Rules in `project/ui.md`; here, how in SwiftUI.
+
+## Design system
+
+Tokens = static members on the SwiftUI type they feed, so call sites read dotted: `.foregroundStyle(.accent)`, `.padding(.spacingM)`, `.font(.title)`.
+
+```swift
+extension CGFloat {
+    static let spacingM: Self = 12
+}
+```
+
+- Colors in the asset catalog, named by role, used through Xcode's generated symbols: `Color(.accent)`, `.foregroundStyle(.accent)`. Never `Color("Accent")`. Icons = SF Symbol names behind one enum, never string literals in views.
+- System semantic values (`.primary`, `.secondary`, `.body`, `.headline`) act as tokens. Named hues (`.red`, `.blue`) don't.
+- Primitives = views and styles (`ButtonStyle`, `LabelStyle`) in the design-system folder.
 
 ## View structure
 
@@ -14,7 +28,7 @@ View = Swift type — general member order still apply: `static` constants top, 
 
 ```swift
 struct ProfileView: View {
-    private static let spacing: CGFloat = 16
+    private static let maxTitleLines: Int = 2
 
     private let title: String
 
@@ -23,7 +37,8 @@ struct ProfileView: View {
     @Binding private var selection: Item?
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.userStore) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.theme) private var theme
 
     var body: some View {
         /* ... */
@@ -31,7 +46,13 @@ struct ProfileView: View {
 }
 ```
 
-Decompose views into small reusable components, each own file even if private to parent. No nested types for views.
+Component in its own file even if private to its parent. No nested view types.
+
+## Data in, events out
+
+- Inputs = `let` properties, or a private `var` set by a modifier method. User actions = closures named by the action: `let onSend: () -> Void`.
+- `@Binding` only for a value the parent owns and the component edits (text, toggle).
+- `@State` only for ephemeral UI state. Domain state lives in the view model or store, never in a component's `@State`.
 
 ## View init
 
@@ -49,7 +70,7 @@ struct ProfileView: View {
 
 ## Modifier-style customization
 
-Expose optional/customization props through view-modifier methods, not init params. Give default value when possible.
+Variants and optional props through view-modifier methods or a custom style, not init params. Give default value when possible.
 
 ```swift
 struct ProfileView: View {
@@ -123,7 +144,7 @@ TextField("Email", text: $email)
 
 lint: view_has_preview
 
-Every View has `#Preview` in its file. Multiple states → one preview per state.
+Every View has `#Preview` in its file. Multiple states → one preview per state: a screen previews content, empty, loading, error with a mock view model.
 
 ```swift
 struct Badge: View {
