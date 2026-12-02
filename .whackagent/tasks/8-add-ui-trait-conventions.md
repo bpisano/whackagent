@@ -1,6 +1,6 @@
 ---
 issue: 8
-status: to-test
+status: to-close
 wiki: [[architecture]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -24,7 +24,7 @@ created: 2026-12-02
 
 ## Implementation
 
-stacked on: wa/6-change-conventions-to-traits @ a3eb995
+stacked on: wa/6-change-conventions-to-traits @ 2dd7144
 
 - `conventions/project/ui.md` (548 words): definitions (token, primitive, domain component, screen) + Design system, Components, Composition, Self-documenting code, States; each bullet a pass/fail check with its review category.
 - Choices past the spec: zero and platform semantic values count as tokens; callbacks named after the user action; empty / error content rules; each state reachable without the backend (preview, story, test); framework base view (UIView, React class) exempt from no-inheritance.
@@ -32,6 +32,12 @@ stacked on: wa/6-change-conventions-to-traits @ a3eb995
 - Proof: `scripts/lint-skills` ✅.
 
 ## Review
+
+### Round validation — 2026-12-02
+
+- Round 1: 7 findings (1 🟠, 6 🟡). "System colors" exemption let named hues through (`.red`, `systemBlue`); rules restated principles (single responsibility, DRY, self-documenting); "architecture" category isn't a lens; ProfileView read a store; `Color("Accent")` clashed with Xcode's generated symbol; "inputs = let" contradicted modifier-set vars.
+- Autofix: all 7 applied. Round 2: 1 new 🟡 (example used `\.dismiss`, i.e. navigation) → replaced by `horizontalSizeClass` + custom `\.theme`.
+- Round 3: clean. LENSES style ✓ elegance ✓ structure ✓ correctness ✓.
 
 ## Verification
 

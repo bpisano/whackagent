@@ -7,17 +7,13 @@
 Tokens = static members on the SwiftUI type they feed, so call sites read dotted: `.foregroundStyle(.accent)`, `.padding(.spacingM)`, `.font(.title)`.
 
 ```swift
-extension ShapeStyle where Self == Color {
-    static var accent: Self { Color("Accent") }
-}
-
 extension CGFloat {
     static let spacingM: Self = 12
 }
 ```
 
-- Colors in the asset catalog, named by role. Icons = SF Symbol names behind one enum, never string literals in views.
-- System semantic values (`.primary`, `.secondary`, `.body`, `.headline`) act as tokens.
+- Colors in the asset catalog, named by role, used through Xcode's generated symbols: `Color(.accent)`, `.foregroundStyle(.accent)`. Never `Color("Accent")`. Icons = SF Symbol names behind one enum, never string literals in views.
+- System semantic values (`.primary`, `.secondary`, `.body`, `.headline`) act as tokens. Named hues (`.red`, `.blue`) don't.
 - Primitives = views and styles (`ButtonStyle`, `LabelStyle`) in the design-system folder.
 
 ## View structure
@@ -41,7 +37,8 @@ struct ProfileView: View {
     @Binding private var selection: Item?
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.userStore) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.theme) private var theme
 
     var body: some View {
         /* ... */
@@ -53,7 +50,7 @@ Component in its own file even if private to its parent. No nested view types.
 
 ## Data in, events out
 
-- Inputs = `let` properties. User actions = closures named by the action: `let onSend: () -> Void`.
+- Inputs = `let` properties, or a private `var` set by a modifier method. User actions = closures named by the action: `let onSend: () -> Void`.
 - `@Binding` only for a value the parent owns and the component edits (text, toggle).
 - `@State` only for ephemeral UI state. Domain state lives in the view model or store, never in a component's `@State`.
 

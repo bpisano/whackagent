@@ -12,19 +12,19 @@ Each bullet = one check on a diff: pass, or a finding.
 ## Design system (style category)
 
 - **No literal value in a screen or a component.** Colors, spacing, typography, icons come from tokens. Hex, RGB, raw size, font name, icon path outside the design system = finding.
-- **Exempt**: zero, and the platform's semantic values (system colors, text styles). They act as tokens.
+- **Exempt**: zero, and the platform's role-named semantic values (label, background, primary, secondary, text styles). They act as tokens. A named hue (`red`, `systemBlue`) = finding.
 - **Tokens named by role, never by value**: `accent`, `danger`, `spacing.m`. Never `blue`, `gray2`, `sixteen`.
 - **New value → new token** in the design system, then used. Never a one-off literal.
 - Tokens and primitives live in one design-system folder.
 
-## Components (architecture category)
+## Components (structure category)
 
-- **One file, one component, one responsibility.** Two components in one file = finding.
+- **One component per file** (→ principles → Single responsibility, small files). Two components in one file = finding.
 - **Layers point down**: primitives → domain components → screens. A primitive using a domain type, or a component using a screen = finding.
 - **A screen assembles, never draws.** Screen = components + layout (stacks, grids, spacing tokens) + event wiring. Color, font, border, shape, shadow set in a screen = finding: move it into a component.
-- **Used twice → extracted.** Same UI block in two places = finding. Reuse the component.
+- **Used twice → extracted** (→ principles → DRY). Same UI block in two places = finding.
 
-## Composition (architecture category)
+## Composition (structure category)
 
 - **No inheritance between components** (→ principles → Composition over inheritance). Subclassing one of your components = finding. Only exception: the framework's own base view type when the platform requires it.
 - **Variants by parameter or style.** One component + a parameter (`variant: primary`) or a style. One copied component per variant (`PrimaryButton`, `SecondaryButton` with the same body) = finding.
@@ -36,7 +36,7 @@ Each bullet = one check on a diff: pass, or a finding.
 
 - **Components named by what they show or do**: `UnreadBadge`, `SendButton`. Never by look or place: `RedCircle`, `TopView`, `Container2`.
 - **Callbacks named by the user action**: `onSend`, `onSelect(message)`. Never `onClick2`, `callback`, `action`.
-- **No comment paraphrasing code** (`// title label` above the title). Comment only a non-obvious why.
+- **No comment paraphrasing code** (→ principles → Self-documenting code): `// title label` above the title = finding.
 
 ## States (correctness category)
 
