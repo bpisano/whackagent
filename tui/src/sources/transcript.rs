@@ -11,6 +11,8 @@ const BLOCKED: &str = "BLOCKED";
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const COMMAND_OPEN: &str = "<command-name>";
 const COMMAND_CLOSE: &str = "</command-name>";
+const AI_TITLE: &str = "ai-title";
+const CUSTOM_TITLE: &str = "custom-title";
 
 /// The last turns of a Claude transcript, newest first.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -86,24 +88,26 @@ impl Transcript {
     }
 }
 
-/// The last slash command the user typed in a transcript, read up to `offset`. The transcript
-/// only grows: each scan reads the lines added since the last one.
+/// What a transcript says about its whole conversation, read up to `offset`: the user's last
+/// slash command and the conversation title. The transcript only grows: each scan reads the lines
+/// added since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct CommandScan {
+pub(super) struct TranscriptScan {
     offset: u64,
     command: Option<String>,
+    ai_title: Option<String>,
+    custom_title: Option<String>,
 }
 
-impl CommandScan {
-    /// The last command of the transcript at `path`, after reading what it gained since the last
-    /// scan. A file shorter than the offset was replaced: it is read again from the start. None
-    /// when the file doesn't exist or holds no command.
-    pub(super) fn update(&mut self, path: &Path) -> io::Result<Option<&str>> {
+impl TranscriptScan {
+    /// Reads what the transcript at `path` gained since the last scan. A file shorter than the
+    /// offset was replaced: it is read again from the start. A missing file holds nothing.
+    pub(super) fn update(&mut self, path: &Path) -> io::Result<&Self> {
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 *self = Self::default();
-                return Ok(None);
+                return Ok(self);
             }
             Err(error) => return Err(error),
         };
@@ -115,7 +119,17 @@ impl CommandScan {
             file.seek(SeekFrom::Start(self.offset))?;
             self.read_lines(BufReader::new(file))?;
         }
-        Ok(self.command.as_deref())
+        Ok(self)
+    }
+
+    /// The user's last slash command.
+    pub(super) fn command(&self) -> Option<&str> {
+        self.command.as_deref()
+    }
+
+    /// The conversation title Claude shows: the user's `/rename` first, else Claude's own.
+    pub(super) fn title(&self) -> Option<&str> {
+        self.custom_title.as_deref().or(self.ai_title.as_deref())
     }
 
     /// Reads whole lines only: a line still being written is read at the next scan.
@@ -128,22 +142,38 @@ impl CommandScan {
                 return Ok(());
             }
             self.offset += u64::try_from(read).unwrap_or(u64::MAX);
-            if let Some(command) = command_of(&line) {
-                self.command = Some(command);
+            self.read_line(&line);
+        }
+    }
+
+    fn read_line(&mut self, line: &str) {
+        if ![COMMAND_OPEN, AI_TITLE, CUSTOM_TITLE]
+            .iter()
+            .any(|mark| line.contains(mark))
+        {
+            return;
+        }
+        let Ok(turn) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let text = |field: &str| turn[field].as_str().map(str::to_owned);
+        match turn["type"].as_str() {
+            Some("user") => {
+                if let Some(command) = command_of(&turn) {
+                    self.command = Some(command);
+                }
             }
+            Some(AI_TITLE) => self.ai_title = text("aiTitle").or(self.ai_title.take()),
+            Some(CUSTOM_TITLE) => {
+                self.custom_title = text("customTitle").or(self.custom_title.take());
+            }
+            _ => {}
         }
     }
 }
 
-/// The slash command a user turn carries, none for any other line.
-fn command_of(line: &str) -> Option<String> {
-    if !line.contains(COMMAND_OPEN) {
-        return None;
-    }
-    let turn = serde_json::from_str::<Value>(line).ok()?;
-    if turn["type"] != "user" {
-        return None;
-    }
+/// The slash command a user turn carries.
+fn command_of(turn: &Value) -> Option<String> {
     turn["message"]["content"]
         .as_str()?
         .split_once(COMMAND_OPEN)?
@@ -221,7 +251,7 @@ mod tests {
             user("/whackagent:wa-autopilot") + &user("/whackagent:wa-feedback") + &quoted + "\n",
         )?;
         assert_eq!(
-            CommandScan::default().update(&path)?,
+            TranscriptScan::default().update(&path)?.command(),
             Some("/whackagent:wa-feedback")
         );
         Ok(())
@@ -232,10 +262,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, user("/whackagent:wa-feedback"))?;
-        let mut scan = CommandScan::default();
+        let mut scan = TranscriptScan::default();
         scan.update(&path)?;
         std::fs::write(&path, user("/whackagent:wa-validate"))?;
-        assert_eq!(scan.update(&path)?, Some("/whackagent:wa-feedback"));
+        assert_eq!(
+            scan.update(&path)?.command(),
+            Some("/whackagent:wa-feedback")
+        );
         Ok(())
     }
 
@@ -244,14 +277,17 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, user("/whackagent:wa-feedback"))?;
-        let mut scan = CommandScan::default();
+        let mut scan = TranscriptScan::default();
         scan.update(&path)?;
         let first = scan.offset;
         std::fs::OpenOptions::new()
             .append(true)
             .open(&path)?
             .write_all(user("/whackagent:wa-autopilot").as_bytes())?;
-        assert_eq!(scan.update(&path)?, Some("/whackagent:wa-autopilot"));
+        assert_eq!(
+            scan.update(&path)?.command(),
+            Some("/whackagent:wa-autopilot")
+        );
         assert_eq!(scan.offset, std::fs::metadata(&path)?.len());
         assert!(scan.offset > first);
         Ok(())
@@ -263,10 +299,63 @@ mod tests {
         let path = dir.path().join("t.jsonl");
         let line = user("/whackagent:wa-autopilot");
         std::fs::write(&path, line.trim_end())?;
-        let mut scan = CommandScan::default();
-        assert_eq!(scan.update(&path)?, None);
+        let mut scan = TranscriptScan::default();
+        assert_eq!(scan.update(&path)?.command(), None);
         std::fs::write(&path, &line)?;
-        assert_eq!(scan.update(&path)?, Some("/whackagent:wa-autopilot"));
+        assert_eq!(
+            scan.update(&path)?.command(),
+            Some("/whackagent:wa-autopilot")
+        );
+        Ok(())
+    }
+
+    fn title_line(kind: &str, field: &str, title: &str) -> String {
+        format!(r#"{{"type":"{kind}","{field}":"{title}","sessionId":"s1"}}"#) + "\n"
+    }
+
+    fn title_of(lines: &[String]) -> anyhow::Result<Option<String>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, lines.concat())?;
+        Ok(TranscriptScan::default()
+            .update(&path)?
+            .title()
+            .map(str::to_owned))
+    }
+
+    #[test]
+    fn the_title_is_the_one_claude_gave() -> anyhow::Result<()> {
+        let lines = [
+            user("/whackagent:wa-autopilot"),
+            title_line("ai-title", "aiTitle", "Wa-autopilot TUI"),
+        ];
+        assert_eq!(title_of(&lines)?, Some("Wa-autopilot TUI".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_title_replaces_an_earlier_one() -> anyhow::Result<()> {
+        let lines = [
+            title_line("ai-title", "aiTitle", "Wa-autopilot TUI"),
+            title_line("ai-title", "aiTitle", "Agents panel fixes"),
+        ];
+        assert_eq!(title_of(&lines)?, Some("Agents panel fixes".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_renamed_conversation_keeps_the_users_title() -> anyhow::Result<()> {
+        let lines = [
+            title_line("custom-title", "customTitle", "Merge des PR"),
+            title_line("ai-title", "aiTitle", "Wa-autopilot TUI"),
+        ];
+        assert_eq!(title_of(&lines)?, Some("Merge des PR".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn no_title_line_gives_no_title() -> anyhow::Result<()> {
+        assert_eq!(title_of(&[user("/whackagent:wa-feedback")])?, None);
         Ok(())
     }
 

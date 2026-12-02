@@ -1,0 +1,11 @@
+---
+source: src/screens/sessions_panel.rs
+assertion_line: 289
+expression: backend
+---
+" Agents                               "
+"                                      "
+"   ?  Wa-autopilot TUI     whackagent "
+"   ├─ ⠋  Implement #12 agents panel   "
+"   └─ ⠋  Verify #12                   "
+"                                      "

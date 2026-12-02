@@ -14,11 +14,20 @@ use crate::{
     app::{App, Focus, Msg},
     components::{EmptyState, Panel},
     domain::{Project, Session, SessionId, SessionStatus},
+    theme::glyphs,
 };
 
 const TITLE: &str = "Agents";
 const EMPTY: EmptyState = EmptyState::new("Aucun agent en cours.");
 const LOADING: EmptyState = EmptyState::new("Chargement des agents…");
+
+/// One line of the panel: a session with its project and its tree guide when it is an agent, or
+/// the blank line between two groups.
+#[derive(Debug, Clone, Copy)]
+enum Entry<'a> {
+    Gap,
+    Session(&'a Project, &'a Session, Option<&'static str>),
+}
 
 /// Every project's agents that wait on something or work: questions, then blocked, then running.
 #[derive(Debug, Clone, Copy)]
@@ -37,8 +46,8 @@ impl<'a> SessionsPanel<'a> {
     /// panel leaves alone.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
-        let sessions = self.sessions();
-        let ids: Vec<&SessionId> = sessions.iter().map(|(_, session)| &session.id).collect();
+        let sessions = sessions(&self.entries());
+        let ids: Vec<&SessionId> = sessions.iter().map(|session| &session.id).collect();
         let cursor = self.cursor(&sessions);
         let at = ids.iter().position(|id| Some(*id) == cursor);
         let moved = |step: fn(usize) -> Option<usize>| {
@@ -53,9 +62,10 @@ impl<'a> SessionsPanel<'a> {
         }
     }
 
-    /// Sessions shown, each with its project, by status then project then title.
-    fn sessions(self) -> Vec<(&'a Project, &'a Session)> {
-        let mut sessions: Vec<(&Project, &Session)> = self
+    /// Sessions by group then project then title, each followed by its agents, a blank line
+    /// between two groups. A session with an agent at work shows even when idle.
+    fn entries(self) -> Vec<Entry<'a>> {
+        let mut tops: Vec<(u8, &Project, &Session, Vec<&Session>)> = self
             .app
             .projects()
             .iter()
@@ -63,27 +73,53 @@ impl<'a> SessionsPanel<'a> {
                 project
                     .sessions
                     .iter()
-                    .filter(|session| group(session.status).is_some())
-                    .map(move |session| (project, session))
+                    .filter(|session| !has_parent_in(session, project))
+                    .filter_map(move |session| {
+                        let agents: Vec<&Session> = project
+                            .sessions
+                            .iter()
+                            .filter(|agent| agent.parent.as_ref() == Some(&session.id))
+                            .filter(|agent| group(agent.status).is_some())
+                            .collect();
+                        let rank = group(session.status).or_else(|| {
+                            agents.iter().filter_map(|agent| group(agent.status)).min()
+                        })?;
+                        Some((rank, project, session, agents))
+                    })
             })
             .collect();
-        sessions.sort_by_cached_key(|(project, session)| {
-            (
-                group(session.status),
-                project.name().to_lowercase(),
-                session.title.clone(),
-            )
+        tops.sort_by_cached_key(|(rank, project, session, _)| {
+            (*rank, project.name().to_lowercase(), session.title.clone())
         });
-        sessions
+        let mut entries = Vec::new();
+        let mut previous = None;
+        for (rank, project, session, agents) in tops {
+            if previous.is_some_and(|previous| previous != rank) {
+                entries.push(Entry::Gap);
+            }
+            previous = Some(rank);
+            entries.push(Entry::Session(project, session, None));
+            let last = agents.len().saturating_sub(1);
+            entries.extend(agents.into_iter().enumerate().map(|(index, agent)| {
+                let guide = if index == last {
+                    glyphs::TREE_LAST
+                } else {
+                    glyphs::TREE_BRANCH
+                };
+                Entry::Session(project, agent, Some(guide))
+            }));
+        }
+        entries
     }
 
     /// The session under the cursor: the one picked while it is still listed, else the first.
-    fn cursor(self, sessions: &[(&'a Project, &'a Session)]) -> Option<&'a SessionId> {
-        let ids = sessions.iter().map(|(_, session)| &session.id);
+    fn cursor(self, sessions: &[&'a Session]) -> Option<&'a SessionId> {
         let picked = self.app.selected_session();
-        ids.clone()
+        sessions
+            .iter()
+            .map(|session| &session.id)
             .find(|id| Some(*id) == picked)
-            .or_else(|| ids.clone().next())
+            .or_else(|| sessions.first().map(|session| &session.id))
     }
 }
 
@@ -91,39 +127,52 @@ impl Widget for SessionsPanel<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         Panel::new(TITLE).render(area, buf);
         let inner = Panel::inner(area);
-        let sessions = self.sessions();
+        let mut entries = self.entries();
         if self.app.is_loading() {
             LOADING.render(inner, buf);
             return;
         }
-        if sessions.is_empty() {
+        if entries.is_empty() {
             EMPTY.render(inner, buf);
             return;
         }
         let cursor = (self.app.focus() == Focus::Sessions)
-            .then(|| self.cursor(&sessions))
+            .then(|| self.cursor(&sessions(&entries)))
             .flatten();
-        let mut lines: Vec<Option<(&Project, &Session)>> = Vec::new();
-        for (index, entry) in sessions.iter().enumerate() {
-            let previous = index
-                .checked_sub(1)
-                .and_then(|previous| sessions.get(previous));
-            if previous.is_some_and(|(_, session)| group(session.status) != group(entry.1.status)) {
-                lines.push(None);
-            }
-            lines.push(Some(*entry));
-        }
-        lines.truncate(usize::from(inner.height));
-        let slots = Layout::vertical(lines.iter().map(|_| Constraint::Length(1)))
+        entries.truncate(usize::from(inner.height));
+        let slots = Layout::vertical(entries.iter().map(|_| Constraint::Length(1)))
             .flex(Flex::Start)
             .split(inner);
-        for (line, slot) in lines.iter().zip(slots.iter()) {
-            if let Some((project, session)) = line {
+        for (entry, slot) in entries.iter().zip(slots.iter()) {
+            if let Entry::Session(project, session, guide) = entry {
                 let selected = Some(&session.id) == cursor;
-                SessionRow::new(session, project, selected, self.app.frame()).render(*slot, buf);
+                SessionRow::new(session, project, selected, self.app.frame())
+                    .with_guide(*guide)
+                    .render(*slot, buf);
             }
         }
     }
+}
+
+/// The sessions of `entries`, in order.
+fn sessions<'a>(entries: &[Entry<'a>]) -> Vec<&'a Session> {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Session(_, session, _) => Some(*session),
+            Entry::Gap => None,
+        })
+        .collect()
+}
+
+/// Whether `session` is an agent of another session listed in `project`.
+fn has_parent_in(session: &Session, project: &Project) -> bool {
+    session.parent.as_ref().is_some_and(|parent| {
+        project
+            .sessions
+            .iter()
+            .any(|candidate| &candidate.id == parent)
+    })
 }
 
 /// Questions first, then blockers, then work in progress; idle sessions are left out.
@@ -203,6 +252,77 @@ mod tests {
         let line: String = (0..38).map(|x| backend.buffer()[(x, 7)].symbol()).collect();
         assert!(line.contains(&format!("2{}3", glyphs::FRACTION)), "{line}");
         Ok(())
+    }
+
+    fn agent(id: &str, title: &str, parent: &str) -> Session {
+        Session {
+            parent: Some(SessionId(parent.to_owned())),
+            ..session(id, title, SessionStatus::Running)
+        }
+    }
+
+    fn whackagent(parent_status: SessionStatus, agents: Vec<Session>) -> App {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.sessions = agents;
+        project
+            .sessions
+            .push(session("p", "Wa-autopilot TUI", parent_status));
+        App::new(vec![project])
+    }
+
+    fn draw_small(app: &App) -> anyhow::Result<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(38, 6))?;
+        terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
+        Ok(terminal.backend().clone())
+    }
+
+    #[test]
+    fn agents_hang_under_their_session() -> anyhow::Result<()> {
+        let app = whackagent(
+            SessionStatus::Question,
+            vec![
+                agent("a1", "Implement #12 agents panel", "p"),
+                agent("a2", "Verify #12", "p"),
+            ],
+        );
+        let backend = draw_small(&app)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(backend.buffer()[(3, 3)].fg, colors::FAINT);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_without_agents_stands_alone() -> anyhow::Result<()> {
+        insta::assert_snapshot!(draw_small(&whackagent(SessionStatus::Running, Vec::new()))?);
+        Ok(())
+    }
+
+    #[test]
+    fn an_idle_session_shows_while_its_agent_works() {
+        let app = whackagent(SessionStatus::Idle, vec![agent("a1", "Implement #12", "p")]);
+        let ids: Vec<&str> = sessions(&SessionsPanel::new(&app).entries())
+            .iter()
+            .map(|session| session.id.0.as_str())
+            .collect();
+        assert_eq!(ids, vec!["p", "a1"]);
+    }
+
+    #[test]
+    fn an_idle_session_without_agents_is_left_out() {
+        let app = whackagent(SessionStatus::Idle, Vec::new());
+        assert!(SessionsPanel::new(&app).entries().is_empty());
+    }
+
+    #[test]
+    fn the_cursor_walks_into_the_agents() {
+        let app = whackagent(
+            SessionStatus::Question,
+            vec![agent("a1", "Implement #12", "p")],
+        );
+        assert_eq!(
+            press(&app, KeyCode::Down),
+            Some(Msg::SelectSession(SessionId("a1".to_owned())))
+        );
     }
 
     #[test]

@@ -35,6 +35,7 @@ pub struct Row<'a> {
     badges: &'a [Badge<'a>],
     link: Option<Link<'a>>,
     project: Option<&'a str>,
+    guide: Option<&'a str>,
     selected: bool,
     emphasis: Emphasis,
 }
@@ -51,6 +52,7 @@ impl<'a> Row<'a> {
             badges: &[],
             link: None,
             project: None,
+            guide: None,
             selected: false,
             emphasis: Emphasis::Plain,
         }
@@ -86,6 +88,15 @@ impl<'a> Row<'a> {
         Self { title_tone, ..self }
     }
 
+    /// Shows the tree `guide`, such as `├─`, before the glyph: the row hangs under the one above.
+    #[must_use]
+    pub const fn with_guide(self, guide: &'a str) -> Self {
+        Self {
+            guide: Some(guide),
+            ..self
+        }
+    }
+
     /// Shows the project `name` in its hue at the right end, after the link.
     #[must_use]
     pub const fn with_project(self, name: &'a str) -> Self {
@@ -112,6 +123,10 @@ impl<'a> Row<'a> {
 
     fn lead(&self) -> Line<'a> {
         let mut lead = Line::from(gap(spacing::ROW_INDENT));
+        if let Some(guide) = self.guide {
+            lead.spans.push(Span::styled(guide, Tone::Faint));
+            lead.spans.push(gap(spacing::WORD_GAP));
+        }
         lead.spans.extend(self.icon.into_line().spans);
         lead.spans.push(gap(spacing::ICON_GAP));
         if let Some(reference) = self.reference {
@@ -302,6 +317,15 @@ mod tests {
         assert!(styled(&buffer[(2, 0)], styles::MUTED_ROW));
         assert!(!styled(&buffer[(2, 0)], styles::MARKED_TITLE));
         assert!(styled(&buffer[(5, 0)], styles::MUTED_ROW));
+        Ok(())
+    }
+
+    #[test]
+    fn hangs_under_the_row_above_with_its_guide() -> anyhow::Result<()> {
+        let row = Row::new(READY, "Implement #12").with_guide(glyphs::TREE_LAST);
+        let backend = draw(row, 24, 1)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(backend.buffer()[(2, 0)].fg, colors::FAINT);
         Ok(())
     }
 

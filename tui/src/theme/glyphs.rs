@@ -52,6 +52,10 @@ pub const SPRINT_TOP: &str = "┌─";
 pub const RAIL: &str = "│";
 /// Bottom of a sprint bracket.
 pub const SPRINT_END: &str = "└─";
+/// Before an agent listed under its session, more agents below.
+pub const TREE_BRANCH: &str = "├─";
+/// Before the last agent listed under its session.
+pub const TREE_LAST: &str = "└─";
 /// A folded section.
 pub const FOLDED: &str = "▸";
 /// An unfolded section.

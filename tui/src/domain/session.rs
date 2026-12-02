@@ -55,6 +55,9 @@ pub struct Session {
     /// Its batch, when it runs an autopilot: its implementers show through it, never alone.
     #[serde(default)]
     pub autopilot: Option<AutopilotProgress>,
+    /// The session running it, when it is an agent.
+    #[serde(default)]
+    pub parent: Option<SessionId>,
 }
 
 impl Session {
@@ -82,6 +85,7 @@ impl Session {
             cwd: PathBuf::from("/repo"),
             autopilot: None,
             job: None,
+            parent: None,
         }
     }
 }

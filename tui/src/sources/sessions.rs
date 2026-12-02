@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::{
     Processes,
-    transcript::{self, CommandScan, Transcript},
+    transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus};
 
@@ -78,10 +78,11 @@ struct Implementer {
     finished: bool,
 }
 
-/// What a session's agents folder holds: agents active now, every implementer it ran.
+/// What a session's agents folder holds: agents active now, oldest first, with when their meta
+/// was written; every implementer it ran.
 #[derive(Debug, Default)]
 struct Agents {
-    active: Vec<(String, String, SessionStatus)>,
+    active: Vec<(Option<SystemTime>, (String, String, SessionStatus))>,
     implementers: Vec<Implementer>,
 }
 
@@ -103,7 +104,7 @@ pub enum SessionError {
 pub struct SessionsSource {
     claude_home: PathBuf,
     processes: Arc<dyn Processes>,
-    commands: HashMap<PathBuf, CommandScan>,
+    scans: HashMap<PathBuf, TranscriptScan>,
 }
 
 impl SessionsSource {
@@ -113,7 +114,7 @@ impl SessionsSource {
         Self {
             claude_home: claude_home.into(),
             processes,
-            commands: HashMap::new(),
+            scans: HashMap::new(),
         }
     }
 
@@ -145,30 +146,30 @@ impl SessionsSource {
             }
             let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
             let job = file.job();
-            let autopilot = match autopilot(&agents.implementers) {
-                Some(progress) if self.runs_autopilot(&transcript_path)? => Some(progress),
-                Some(_) | None => None,
-            };
+            let scan = self.scan(&transcript_path)?;
+            let title = scan.title().map(str::to_owned).unwrap_or(file.name);
+            let runs_autopilot = scan
+                .command()
+                .is_some_and(|command| command.ends_with(AUTOPILOT));
+            let autopilot = autopilot(&agents.implementers).filter(|_| runs_autopilot);
             if autopilot.is_none() {
-                sessions.extend(
-                    agents
-                        .active
-                        .into_iter()
-                        .map(|(id, title, status)| Session {
-                            id: SessionId(id),
-                            title,
-                            status,
-                            pid: file.pid,
-                            project: project.clone(),
-                            cwd: file.cwd.clone(),
-                            autopilot: None,
-                            job: job.clone(),
-                        }),
-                );
+                sessions.extend(agents.active.into_iter().map(|(_, (id, title, status))| {
+                    Session {
+                        id: SessionId(id),
+                        title,
+                        status,
+                        pid: file.pid,
+                        project: project.clone(),
+                        cwd: file.cwd.clone(),
+                        autopilot: None,
+                        job: job.clone(),
+                        parent: Some(file.session_id.clone()),
+                    }
+                }));
             }
             sessions.push(Session {
                 id: file.session_id,
-                title: file.name,
+                title,
                 status: match (status, autopilot) {
                     (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
                     _ => status,
@@ -178,6 +179,7 @@ impl SessionsSource {
                 cwd: file.cwd,
                 autopilot,
                 job,
+                parent: None,
             });
         }
         Ok(sessions)
@@ -199,18 +201,16 @@ impl SessionsSource {
             .collect())
     }
 
-    /// The user's last slash command in the transcript at `path` is the autopilot.
-    fn runs_autopilot(&mut self, path: &Path) -> Result<bool, SessionError> {
-        let command = self
-            .commands
+    /// What the transcript at `path` says about its conversation, read since the last list.
+    fn scan(&mut self, path: &Path) -> Result<&TranscriptScan, SessionError> {
+        self.scans
             .entry(path.to_path_buf())
             .or_default()
             .update(path)
             .map_err(|source| SessionError::Read {
                 path: path.to_path_buf(),
                 source,
-            })?;
-        Ok(command.is_some_and(|command| command.ends_with(AUTOPILOT)))
+            })
     }
 
     fn session_files(&self) -> Result<Vec<SessionFile>, SessionError> {
@@ -258,14 +258,16 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
         let active = fs::metadata(&log)
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < AGENT_ACTIVE));
-        let written = fs::metadata(&meta).and_then(|metadata| metadata.modified());
+        let written = fs::metadata(&meta)
+            .and_then(|metadata| metadata.modified())
+            .ok();
         let Some(meta) = fs::read_to_string(&meta)
             .ok()
             .and_then(|text| serde_json::from_str::<AgentMeta>(&text).ok())
         else {
             continue;
         };
-        if let Ok(written) = written
+        if let Some(written) = written
             && meta.agent_type.ends_with(IMPLEMENTER)
         {
             agents.implementers.push(Implementer {
@@ -281,8 +283,11 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
         } else {
             SessionStatus::Running
         };
-        agents.active.push((id, meta.description, status));
+        agents
+            .active
+            .push((written, (id, meta.description, status)));
     }
+    agents.active.sort_by_key(|(written, _)| *written);
     Ok(agents)
 }
 
@@ -363,6 +368,24 @@ mod tests {
     }
 
     #[test]
+    fn a_session_shows_its_conversation_title() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let folder = transcript::folder(home.path(), Path::new("/wt/10-x"));
+        fs::create_dir_all(&folder)?;
+        fs::write(
+            folder.join("abc.jsonl"),
+            "{\"type\":\"ai-title\",\"aiTitle\":\"Wa-autopilot TUI\",\"sessionId\":\"abc\"}\n",
+        )?;
+        let titles: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.title)
+            .collect();
+        assert_eq!(titles, vec!["Wa-autopilot TUI".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
     fn a_busy_session_runs_in_its_project() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         session_file(home.path(), "busy", now_ms()?)?;
@@ -377,6 +400,7 @@ mod tests {
                 cwd: PathBuf::from("/wt/10-x"),
                 autopilot: None,
                 job: None,
+                parent: None,
             }]
         );
         Ok(())
@@ -403,12 +427,38 @@ mod tests {
         fs::write(agents.join("a1.jsonl"), "")?;
         let titles: Vec<_> = list(home.path())?
             .into_iter()
-            .map(|session| session.title)
+            .map(|session| (session.title, session.parent))
             .collect();
         assert_eq!(
             titles,
-            vec!["Code #10".to_owned(), "wa-code #10".to_owned()]
+            vec![
+                ("Code #10".to_owned(), Some(SessionId("abc".to_owned()))),
+                ("wa-code #10".to_owned(), None)
+            ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn agents_come_oldest_first() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let agents = transcript::folder(home.path(), Path::new("/wt/10-x")).join("abc/subagents");
+        fs::create_dir_all(&agents)?;
+        for (id, minutes) in [("b", 1), ("a", 5)] {
+            let meta = agents.join(format!("{id}.meta.json"));
+            fs::write(&meta, format!(r#"{{"description": "Code {id}"}}"#))?;
+            fs::write(agents.join(format!("{id}.jsonl")), "")?;
+            fs::File::options()
+                .append(true)
+                .open(&meta)?
+                .set_modified(SystemTime::now() - Duration::from_mins(minutes))?;
+        }
+        let titles: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.title)
+            .collect();
+        assert_eq!(titles, vec!["Code a", "Code b", "wa-code #10"]);
         Ok(())
     }
 
