@@ -1,34 +1,33 @@
 ---
 source: tests/render.rs
-assertion_line: 79
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent                                         ! données en cache · r réessayer   ⠋ synchro ███░░░░░░░  1/3
 
-  weathr                                                                             ┆  Agents
-                                                                                     ┆
-     ✓  #12 Add Apple login                                                          ┆  Aucun agent en cours.
-                                                                                     ┆
-     ○  #13 Show the forecast                                                        ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
+  weathr                                                                        ┆  Agents
+                                                                                ┆
+     ✓  #12 Add Apple login                                                     ┆  Aucun agent en cours.
+                                                                                ┆
+     ○  #13 Show the forecast                                                   ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
 
  ↵ conversation   o historique   n idée   g griller   a autopilot   c close   espace sélection   [ ] projet

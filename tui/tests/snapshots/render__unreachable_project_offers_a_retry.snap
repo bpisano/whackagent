@@ -1,34 +1,33 @@
 ---
 source: tests/render.rs
-assertion_line: 66
 expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr                                                                             ┆  Agents
-                                                                                     ┆
- Tâches injoignables : board hors ligne, rien en cache.                              ┆  Aucun agent en cours.
-                                                                                     ┆
- r pour réessayer                                                                    ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
+  weathr                                                                        ┆  Agents
+                                                                                ┆
+ Tâches injoignables : board hors ligne, rien en cache.                         ┆  Aucun agent en cours.
+                                                                                ┆
+ r pour réessayer                                                               ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
 
  ↵ conversation   o historique   n idée   g griller   a autopilot   c close   espace sélection   [ ] projet

@@ -1,34 +1,33 @@
 ---
 source: tests/render.rs
-assertion_line: 149
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr    Vue                                                                      ┆  Agents
-                                                                                     ┆
-     ✓  #12 Add Apple login                                                          ┆  ?  Ajouter le mode so… weathr
-                                                                                     ┆
-     ○  #13 Show the forecast                                                        ┆  ✗  Lire les vidéos HDR    Vue
-                                                                                     ┆
-                                                                                     ┆  ⠋  autopilot 1.9   2/3 weathr
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
+  weathr    Vue                                                                 ┆  Agents
+                                                                                ┆
+     ✓  #12 Add Apple login                                                     ┆  ?  Ajouter le mode sombre   weathr
+                                                                                ┆
+     ○  #13 Show the forecast                                                   ┆  ✗  Lire les vidéos HDR         Vue
+                                                                                ┆
+                                                                                ┆  ⠋  autopilot 1.9        2/3 weathr
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
 
  ↵ conversation   o historique   n idée   g griller   a autopilot   c close   espace sélection   [ ] projet

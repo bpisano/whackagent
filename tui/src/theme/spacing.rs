@@ -9,7 +9,7 @@ pub const BOARD_MAX_WIDTH: u16 = 100;
 /// Narrowest screen that shows the agents panel next to the board.
 pub const PANEL_MIN_SCREEN_WIDTH: u16 = 102;
 /// Share of the screen width the agents panel takes, in percent, within its bounds below.
-pub const PANEL_WIDTH_PERCENT: u16 = 28;
+pub const PANEL_WIDTH_PERCENT: u16 = 33;
 /// Narrowest the agents panel gets, divider and padding included.
 pub const PANEL_MIN_WIDTH: u16 = 34;
 /// Widest the agents panel grows, divider and padding included.

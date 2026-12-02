@@ -1,34 +1,33 @@
 ---
 source: tests/render.rs
-assertion_line: 91
 expression: "render::to_text(&common::proto_app(), Size::new(120, 30))?"
 ---
 
  (･ᴥ･)  whackagent
 
-  Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    whackage   ┆  Agents
-                                                                                     ┆
- ┌─ 1.9                                                                              ┆  ?  Fusionner les … french-map
- │     #194 Ajouter les badges de jours de visite                         PR #195   ┆
- │                                                                                   ┆  ✗  Fusionner les boîtes   Vue
- │   ⠋  #219 Afficher la pluie heure par heure                                       ┆
- │   ⠋  #220 Corriger le fond de la météo la nuit                                    ┆  ⠋  Fusionner les bo… Courriel
- │   ⠋  #221 Ajouter le mode sombre au widget                                        ┆
- │   ⠋  #222 Ajouter l'alerte canicule                                               ┆
- │                                                                                   ┆
- │   ○  #218 Agrandir le feu d'artifice                                              ┆
- └─                                                                                  ┆
-                                                                                     ┆
- ┌─ Le secret                                                                        ┆
- │   ✓  #120 Ajouter l'écran secret                                        PR #121   ┆
- │                                                                                   ┆
- │   ✎  #125 Cacher l'œuf de Pâques                                                  ┆
- └─                                                                                  ┆
-                                                                                     ┆
-       #230 Mettre à jour les icônes                                      PR #231   ┆
-                                                                                     ┆
-     ○  #232 Ajouter la vue semaine                                                  ┆
-                                                                                     ┆
-     ✎  #233 Partager une ville                                                      ┆
+  Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    wha   ┆  Agents
+                                                                                ┆
+ ┌─ 1.9                                                                         ┆  ?  Fusionner les boîtes french-map
+ │     #194 Ajouter les badges de jours de visite                    PR #195   ┆
+ │                                                                              ┆  ✗  Fusionner les boîtes        Vue
+ │   ⠋  #219 Afficher la pluie heure par heure                                  ┆
+ │   ⠋  #220 Corriger le fond de la météo la nuit                               ┆  ⠋  Fusionner les boîtes   Courriel
+ │   ⠋  #221 Ajouter le mode sombre au widget                                   ┆
+ │   ⠋  #222 Ajouter l'alerte canicule                                          ┆
+ │                                                                              ┆
+ │   ○  #218 Agrandir le feu d'artifice                                         ┆
+ └─                                                                             ┆
+                                                                                ┆
+ ┌─ Le secret                                                                   ┆
+ │   ✓  #120 Ajouter l'écran secret                                   PR #121   ┆
+ │                                                                              ┆
+ │   ✎  #125 Cacher l'œuf de Pâques                                             ┆
+ └─                                                                             ┆
+                                                                                ┆
+       #230 Mettre à jour les icônes                                 PR #231   ┆
+                                                                                ┆
+     ○  #232 Ajouter la vue semaine                                             ┆
+                                                                                ┆
+     ✎  #233 Partager une ville                                                 ┆
 
  ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection

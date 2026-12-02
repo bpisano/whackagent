@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn the_panel_takes_its_share_of_the_screen_within_bounds() {
         assert_eq!(panel_width(102), spacing::PANEL_MIN_WIDTH);
-        assert_eq!(panel_width(158), 44);
+        assert_eq!(panel_width(158), 52);
         assert_eq!(panel_width(400), spacing::PANEL_MAX_WIDTH);
     }
 

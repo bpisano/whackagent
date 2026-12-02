@@ -1,34 +1,33 @@
 ---
 source: tests/render.rs
-assertion_line: 35
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-                                                                                     ┆  Agents
-                                                                                     ┆
- Rien┌──────────────────────────────────────────────────────────────┐                ┆  Aucun agent en cours.
-     │ Légende                                                      │                ┆
- n po│   ?  question                                                │                ┆
-     │   ✗  bloquée                                                 │                ┆
-     │     PR à merger                                             │                ┆
-     │     à clôturer                                              │                ┆
-     │   ✓  à tester                                                │                ┆
-     │   ⠋  en cours                                                │                ┆
-     │   ○  to do                                                   │                ┆
-     │   ✎  idée                                                    │                ┆
-     │   ‖  interrompue : conversation fermée, verrou gardé         │                ┆
-     │   ⊗  tenue par quelqu'un d'autre, ou verrou orphelin         │                ┆
-     │   ↑  travail non poussé                                      │                ┆
-     │                                                              │                ┆
-     │ ⌘ clic sur un #n ouvre la PR                                 │                ┆
-     └──────────────────────────────────────────────────────────────┘                ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
-                                                                                     ┆
+                                                                                ┆  Agents
+                                                                                ┆
+ Rien┌──────────────────────────────────────────────────────────────┐           ┆  Aucun agent en cours.
+     │ Légende                                                      │           ┆
+ n po│   ?  question                                                │           ┆
+     │   ✗  bloquée                                                 │           ┆
+     │     PR à merger                                             │           ┆
+     │     à clôturer                                              │           ┆
+     │   ✓  à tester                                                │           ┆
+     │   ⠋  en cours                                                │           ┆
+     │   ○  to do                                                   │           ┆
+     │   ✎  idée                                                    │           ┆
+     │   ‖  interrompue : conversation fermée, verrou gardé         │           ┆
+     │   ⊗  tenue par quelqu'un d'autre, ou verrou orphelin         │           ┆
+     │   ↑  travail non poussé                                      │           ┆
+     │                                                              │           ┆
+     │ ⌘ clic sur un #n ouvre la PR                                 │           ┆
+     └──────────────────────────────────────────────────────────────┘           ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
 
  ↵ conversation   o historique   n idée   g griller   a autopilot   c close   espace sélection   [ ] projet
