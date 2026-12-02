@@ -138,15 +138,22 @@ impl Merge {
     ) -> Vec<Task> {
         let shown = match &self.board {
             Some(board) => {
-                note_local_changes(&mut self.pending, board, local);
+                note_local_changes(&mut self.pending, board, local, &self.done);
                 note_merges(&mut self.pending, &mut self.merges, board, prs);
+                let done = &self.done;
                 self.pending.retain(|pending| {
+                    let reopens =
+                        pending.state.is_live() && done.iter().any(|done| done.key == pending.key);
                     let now = board.state_of(&pending.key);
-                    now != Some(pending.state) && now == pending.over
+                    let still_local = pending.state == TaskState::Done
+                        || local.iter().any(|listed| {
+                            listed.task.key == pending.key && listed.task.state == pending.state
+                        });
+                    !reopens && still_local && now != Some(pending.state) && now == pending.over
                 });
                 self.unlisted
                     .retain(|task| local.iter().any(|listed| listed.task.key == task.key));
-                shown(board, &self.pending, &self.unlisted, local)
+                shown(board, &self.pending, &self.unlisted, local, prs)
             }
             None => local.iter().map(|listed| listed.task.clone()).collect(),
         };
@@ -197,13 +204,16 @@ impl Merge {
     }
 }
 
-/// Notes each task file changed after the board last moved its task, unless its task is already
-/// done locally.
-fn note_local_changes(pending: &mut Vec<Pending>, board: &Board, local: &[Listed]) {
+/// Notes each task file changed after the board last moved its task, unless its task is done:
+/// on the board, locally, or in the last week.
+fn note_local_changes(pending: &mut Vec<Pending>, board: &Board, local: &[Listed], done: &[Task]) {
     for listed in local {
         let task = &listed.task;
         let on_board = board.find(&task.key);
         let over = on_board.map(|shown| shown.task.state);
+        if over == Some(TaskState::Done) || done.iter().any(|done| done.key == task.key) {
+            continue;
+        }
         let moved_at = on_board.map_or(board.fetched_at, |shown| shown.changed_at);
         let settled = pending.iter().any(|pending| {
             pending.key == task.key
@@ -251,8 +261,14 @@ fn note_merges(
 }
 
 /// The board's tasks in their pending states, then the local tasks it doesn't list that are
-/// pending or done, with what the board last showed of them.
-fn shown(board: &Board, pending: &[Pending], unlisted: &[Task], local: &[Listed]) -> Vec<Task> {
+/// pending or done, with what the board last showed of them: done once their pull request merged.
+fn shown(
+    board: &Board,
+    pending: &[Pending],
+    unlisted: &[Task],
+    local: &[Listed],
+    prs: &[(TaskKey, PullRequest)],
+) -> Vec<Task> {
     let pending_of = |key: &TaskKey| pending.iter().find(|pending| pending.key == *key);
     let local_of = |key: &TaskKey| local.iter().find(|listed| listed.task.key == *key);
     let on_board = board.tasks.iter().map(|listed| {
@@ -280,6 +296,12 @@ fn shown(board: &Board, pending: &[Pending], unlisted: &[Task], local: &[Listed]
                 task.title.clone_from(&last.title);
                 task.size.clone_from(&last.size);
                 task.sprint.clone_from(&last.sprint);
+            }
+            if prs
+                .iter()
+                .any(|(key, pr)| *key == task.key && pr.state == PrState::Merged)
+            {
+                task.state = TaskState::Done;
             }
             task
         });
@@ -479,10 +501,59 @@ mod tests {
         let mut restored: Merge = serde_json::from_str(&serde_json::to_string(&merge)?)?;
         restored.board_answered([task(TaskState::Coding)], at(500));
         assert_eq!(
-            states(&restored.tasks(&local(TaskState::Coding, 50), &[], at(1_000))),
+            states(&restored.tasks(&local(TaskState::ToTest, 110), &[], at(1_000))),
             vec![TaskState::ToTest]
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_local_state_no_task_file_shows_anymore_is_dropped() -> anyhow::Result<()> {
+        let mut merge = board(TaskState::ToTest, 100);
+        merge.tasks(&local(TaskState::Todo, 110), &[], at(1_000));
+        let mut restored: Merge = serde_json::from_str(&serde_json::to_string(&merge)?)?;
+        restored.board_answered([task(TaskState::ToTest)], at(500));
+        assert_eq!(
+            states(&restored.tasks(&local(TaskState::ToTest, 90), &[], at(1_000))),
+            vec![TaskState::ToTest]
+        );
+        assert_eq!(restored.pending, Vec::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_merged_pull_request_beats_the_task_file_of_an_unlisted_task() {
+        let mut merge = Merge::from(Board::new([], at(100)));
+        let shown = merge.tasks(
+            &local(TaskState::ToClose, 110),
+            &pr(PrState::Merged, Some(105)),
+            at(1_000),
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .map(|task| (task.state, task.done_at))
+                .collect::<Vec<_>>(),
+            vec![(TaskState::Done, Some(at(105)))]
+        );
+    }
+
+    #[test]
+    fn a_merged_task_stays_done_when_its_pull_requests_are_offline() {
+        let mut merge = Merge::from(Board::new([], at(100)));
+        let file = local(TaskState::ToClose, 110);
+        merge.tasks(&file, &pr(PrState::Merged, Some(105)), at(1_000));
+        assert_eq!(
+            states(&merge.tasks(&file, &[], at(2_000))),
+            vec![TaskState::Done]
+        );
+    }
+
+    #[test]
+    fn a_newer_task_file_never_reopens_a_task_done_on_the_board() {
+        let shown =
+            board(TaskState::Done, 100).tasks(&local(TaskState::ToClose, 110), &[], at(1_000));
+        assert_eq!(states(&shown), vec![TaskState::Done]);
     }
 
     #[test]

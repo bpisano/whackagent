@@ -559,6 +559,7 @@ mod tests {
     /// Real `git`, a fake board printing `board`, `gh` without pull requests.
     struct BoardOverGit {
         board: BoardAnswer,
+        prs: String,
     }
 
     impl Runner for BoardOverGit {
@@ -571,6 +572,9 @@ mod tests {
         ) -> Result<String, RunError> {
             if program == Path::new("git") {
                 return SystemRunner.run_with_input(program, args, cwd, input);
+            }
+            if program == Path::new("gh") {
+                return Ok(self.prs.clone());
             }
             if !program.ends_with("github-board") {
                 return Ok("[]".to_owned());
@@ -640,6 +644,15 @@ mod tests {
             board: &BoardAnswer,
             ttls: Ttls,
         ) -> anyhow::Result<(Worker, Receiver<Msg>)> {
+            self.start_with_prs(board, "[]", ttls)
+        }
+
+        fn start_with_prs(
+            &self,
+            board: &BoardAnswer,
+            prs: &str,
+            ttls: Ttls,
+        ) -> anyhow::Result<(Worker, Receiver<Msg>)> {
             let (sender, inbox) = mpsc::channel();
             let config = SyncConfig {
                 claude_home: self.home.path().join(".claude"),
@@ -647,6 +660,7 @@ mod tests {
                 plugin_root: Some(PathBuf::from("/plugin")),
                 runner: Arc::new(BoardOverGit {
                     board: Arc::clone(board),
+                    prs: prs.to_owned(),
                 }),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
@@ -1115,6 +1129,63 @@ mod tests {
                 format!("---\nissue: {number}\nstatus: to-close\n---\n"),
             )?;
         }
+        let shown = after_refresh(&worker, &inbox, shown)?;
+        let tasks: Vec<_> = shown
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .map(|task| (task.id(), task.state, task.branch.as_deref()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![
+                (Some(TaskId(10)), TaskState::ToTest, Some(BRANCH)),
+                (Some(TaskId(6)), TaskState::Done, None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sibling_branch_copies_and_a_merged_task_file_change_no_task() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        delivery.write_status("to-test")?;
+        testing::git(&delivery.worktree, &["commit", "-q", "-am", "deliver"])?;
+        let checkout = |name: &str| -> anyhow::Result<PathBuf> {
+            let path = delivery.worktree.with_file_name(name);
+            delivery.repo.git(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("wa/{name}"),
+                &path.to_string_lossy(),
+            ])?;
+            Ok(path)
+        };
+        let (sibling, merged) = (checkout("12-add-panel")?, checkout("6-add-traits")?);
+        let board: BoardAnswer = Arc::new(Mutex::new(Ok(r#"[
+            {"number": 6, "title": "Add traits", "state": "done"},
+            {"number": 10, "title": "Add collection", "state": "to-test"}]"#
+            .to_owned())));
+        let prs = r#"[{"number": 17, "state": "MERGED", "isDraft": false,
+            "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "2026-12-01T10:00:00Z"}]"#;
+        let (worker, inbox) = delivery.start_with_prs(&board, prs, ttls(LONG, LONG))?;
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        thread::sleep(Duration::from_secs(1));
+        testing::commit(
+            &sibling,
+            TASK_FILE,
+            "---\nissue: 10\nstatus: todo\n---\n",
+            None,
+        )?;
+        testing::commit(
+            &merged,
+            ".whackagent/tasks/6-add-traits.md",
+            "---\nissue: 6\nstatus: to-close\n---\n",
+            None,
+        )?;
         let shown = after_refresh(&worker, &inbox, shown)?;
         let tasks: Vec<_> = shown
             .iter()

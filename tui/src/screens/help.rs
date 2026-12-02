@@ -21,7 +21,7 @@ const LEGEND: [(Badge, &str); 11] = [
     (state_badge::TO_CLOSE, "à clôturer"),
     (state_badge::TO_TEST, "à tester"),
     (state_badge::RUNNING, "en cours"),
-    (state_badge::READY, "prête"),
+    (state_badge::READY, "to do"),
     (state_badge::IDEA, "idée"),
     (
         state_badge::INTERRUPTED,

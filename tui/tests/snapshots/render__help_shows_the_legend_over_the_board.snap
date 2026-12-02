@@ -16,7 +16,7 @@ expression: "render::to_text(&app, TERMINAL)?"
      │     à clôturer                                              │
      │   ✓  à tester                                                │
      │   ⠋  en cours                                                │
-     │   ○  prête                                                   │
+     │   ○  to do                                                   │
      │   ✎  idée                                                    │
      │   ‖  interrompue : conversation fermée, verrou gardé         │
      │   ⊗  tenue par quelqu'un d'autre, ou verrou orphelin         │
