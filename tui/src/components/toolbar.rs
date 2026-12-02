@@ -22,6 +22,12 @@ impl<'a> Shortcut<'a> {
         Self { key, label }
     }
 
+    /// The shortcut as a line, to compose with other text.
+    #[must_use]
+    pub fn into_line(self) -> Line<'a> {
+        Line::from_iter(self.spans())
+    }
+
     fn spans(self) -> [Span<'a>; 3] {
         [
             Span::styled(self.key, Tone::Strong),

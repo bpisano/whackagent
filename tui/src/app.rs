@@ -5,6 +5,8 @@ use std::{
     path::PathBuf,
 };
 
+use ratatui::crossterm::event::KeyEvent;
+
 use crate::{
     domain::{
         Project, Session, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs, Task,
@@ -22,6 +24,8 @@ pub enum Mode {
     Help,
     /// The sessions of this machine linked to a task, over the board.
     History,
+    /// A task's conversation, attached under the nav bar.
+    Conversation,
 }
 
 /// Slow work in flight: board and pull request fetches.
@@ -59,6 +63,22 @@ pub enum BoardRow {
     Task(TaskKey),
     /// The header of the done tasks.
     DoneSection,
+}
+
+/// What the conversation on screen is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject<'a> {
+    /// A task of the open project, opened from the board.
+    Task(&'a Task),
+    /// A live session, opened from the agents panel.
+    Session(&'a Session),
+}
+
+/// What a conversation was opened on, by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SubjectKey {
+    Task(TaskKey),
+    Session(SessionId),
 }
 
 /// A change asked by the user or brought by the sync.
@@ -103,6 +123,13 @@ pub enum Msg {
     ShowHistory(TaskKey),
     /// Back to the board from the history.
     HideHistory,
+    /// The conversation's background job is attached: `claude attach <job>`.
+    Attached(String),
+    /// A key for the conversation.
+    Input(KeyEvent),
+    /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
+    /// keeps running.
+    Detach,
 }
 
 /// The sync's progress as shown: only the first sync after launch.
@@ -127,6 +154,12 @@ pub enum Flow {
     Quit,
     /// Take the user to a session, then draw.
     Open(SessionTarget),
+    /// Fit the conversation's terminal to the window, then draw.
+    Resize,
+    /// Send a key to the conversation.
+    Input(KeyEvent),
+    /// Close the conversation's `claude attach`, never its job, then draw.
+    Detach,
 }
 
 /// Everything the TUI shows, owned in one place.
@@ -145,6 +178,8 @@ pub struct App {
     selected_session: Option<SessionId>,
     history: Option<TaskKey>,
     notice: Option<String>,
+    conversation: Option<SubjectKey>,
+    jobs: BTreeMap<TaskKey, String>,
 }
 
 impl App {
@@ -173,6 +208,8 @@ impl App {
             selected_session: None,
             history: None,
             notice: None,
+            conversation: None,
+            jobs: BTreeMap::new(),
         }
     }
 
@@ -235,9 +272,12 @@ impl App {
     }
 
     /// Whether something on screen moves: the first sync after launch, or a task in progress on
-    /// the open board.
+    /// the open board. Nothing does under a conversation: it redraws when Claude prints.
     #[must_use]
     pub fn is_animating(&self) -> bool {
+        if self.mode == Mode::Conversation {
+            return false;
+        }
         matches!(self.launch, Launch::Syncing(_))
             || self.open_project().is_some_and(|project| {
                 project
@@ -314,10 +354,33 @@ impl App {
         self.notice.as_deref()
     }
 
-    /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it.
+    /// The project and subject of the conversation on screen.
+    #[must_use]
+    pub fn conversation(&self) -> Option<(&Project, Subject<'_>)> {
+        match self.conversation.as_ref()? {
+            SubjectKey::Task(key) => Some((self.open_project()?, Subject::Task(self.task(key)?))),
+            SubjectKey::Session(id) => self.projects().iter().find_map(|project| {
+                project
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *id)
+                    .map(|session| (project, Subject::Session(session)))
+            }),
+        }
+    }
+
+    /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it. A job
+    /// this TUI attached for it wins over resuming or starting one: the sync may not know it yet.
     #[must_use]
     pub fn target(&self, key: &TaskKey) -> Option<SessionTarget> {
-        self.task(key)?.target.clone()
+        let resolved = self.task(key)?.target.clone();
+        match (resolved, self.jobs.get(key)) {
+            (Some(live @ (SessionTarget::Focus { .. } | SessionTarget::Attach { .. })), _) => {
+                Some(live)
+            }
+            (_, Some(job)) => Some(SessionTarget::Attach { job: job.clone() }),
+            (resolved, None) => resolved,
+        }
     }
 
     /// Where going to the live session `id` leads: its tab, or its background job.
@@ -412,6 +475,21 @@ impl App {
             self.unfolded_done.insert(open);
         }
     }
+
+    /// Shows the conversation of `subject` when `target` opens inside the TUI.
+    fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
+        if target.takes_terminal() {
+            self.mode = Mode::Conversation;
+            self.conversation = Some(subject);
+        }
+    }
+
+    fn leave_conversation(&mut self) {
+        if self.mode == Mode::Conversation {
+            self.mode = Mode::Board;
+        }
+        self.conversation = None;
+    }
 }
 
 /// Applies `msg` to `app`.
@@ -442,12 +520,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Resize(width) => {
             app.width = width;
             app.focus = app.focus();
+            return Flow::Resize;
         }
         Msg::SwitchFocus => app.switch_focus(),
         Msg::SelectSession(id) => app.selected_session = Some(id),
         Msg::OpenSession(id) => {
             app.notice = None;
             if let Some(target) = app.session_target(&id) {
+                app.enter_conversation(&target, SubjectKey::Session(id));
                 return Flow::Open(target);
             }
         }
@@ -458,10 +538,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 app.mode = Mode::Board;
             }
             if let Some(target) = app.target(&key) {
+                app.enter_conversation(&target, SubjectKey::Task(key));
                 return Flow::Open(target);
             }
         }
-        Msg::OpenFailed(why) => app.notice = Some(why),
+        Msg::OpenFailed(why) => {
+            app.notice = Some(why);
+            app.leave_conversation();
+        }
         Msg::ShowHistory(key) => {
             app.history = Some(key);
             app.mode = Mode::History;
@@ -469,6 +553,16 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::HideHistory => {
             app.history = None;
             app.mode = Mode::Board;
+        }
+        Msg::Attached(job) => {
+            if let Some(SubjectKey::Task(key)) = app.conversation.clone() {
+                app.jobs.insert(key, job);
+            }
+        }
+        Msg::Input(key) => return Flow::Input(key),
+        Msg::Detach => {
+            app.leave_conversation();
+            return Flow::Detach;
         }
     }
     Flow::Continue
@@ -753,6 +847,56 @@ mod tests {
     }
 
     #[test]
+    fn open_session_on_a_background_session_shows_its_conversation() {
+        let background = Session {
+            job: Some("110c2922".to_owned()),
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![background.clone()];
+        let mut app = App::new(vec![project]);
+        assert_eq!(
+            update(&mut app, Msg::OpenSession(background.id.clone())),
+            Flow::Open(SessionTarget::Attach {
+                job: "110c2922".to_owned()
+            })
+        );
+        assert_eq!(app.mode(), Mode::Conversation);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&background))
+        );
+    }
+
+    #[test]
+    fn open_session_on_a_tab_stays_on_the_board() {
+        let mut project = Project::new("/repo");
+        project.sessions = vec![Session::sample()];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::OpenSession(Session::sample().id));
+        assert_eq!(app.mode(), Mode::Board);
+    }
+
+    #[test]
+    fn nothing_animates_under_a_conversation() {
+        let mut app = with_task_14(Vec::new());
+        update(
+            &mut app,
+            Msg::Progress(Some(SyncProgress { done: 0, total: 2 })),
+        );
+        update(&mut app, Msg::Open(task_14()));
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_resize_fits_the_conversation() {
+        assert_eq!(
+            update(&mut App::new(Vec::new()), Msg::Resize(120)),
+            Flow::Resize
+        );
+    }
+
+    #[test]
     fn open_session_on_an_ended_session_does_nothing() {
         let id = SessionId("gone".to_owned());
         assert_eq!(
@@ -802,6 +946,105 @@ mod tests {
         assert_eq!(app.notice(), Some("Onglet introuvable."));
         update(&mut app, Msg::Open(task_14()));
         assert_eq!(app.notice(), None);
+    }
+
+    fn background_14() -> SessionLink {
+        SessionLink {
+            session: SessionId("110c2922-255f".to_owned()),
+            running: Some(Running::Background {
+                job: "110c2922".to_owned(),
+            }),
+            ..SessionLink::sample()
+        }
+    }
+
+    #[test]
+    fn open_on_a_background_session_shows_its_conversation() {
+        let mut app = with_task_14(vec![background_14()]);
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Attach {
+                job: "110c2922".to_owned()
+            })
+        );
+        assert_eq!(app.mode(), Mode::Conversation);
+        assert!(matches!(
+            app.conversation(),
+            Some((_, Subject::Task(task))) if task.key == task_14()
+        ));
+    }
+
+    #[test]
+    fn open_on_a_tab_stays_on_the_board() {
+        let tab = SessionLink {
+            running: Some(Running::Terminal { pid: 7 }),
+            ..SessionLink::sample()
+        };
+        let mut app = with_task_14(vec![tab]);
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Focus { pid: 7 })
+        );
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.conversation().is_none());
+    }
+
+    #[test]
+    fn keys_of_the_conversation_go_to_it() {
+        let mut app = with_task_14(vec![background_14()]);
+        update(&mut app, Msg::Open(task_14()));
+        let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('o'));
+        assert_eq!(update(&mut app, Msg::Input(key)), Flow::Input(key));
+    }
+
+    #[test]
+    fn detaching_goes_back_to_the_board() {
+        let mut app = with_task_14(vec![background_14()]);
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.conversation().is_none());
+    }
+
+    #[test]
+    fn open_again_attaches_the_job_started_before() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::Open(task_14()));
+        update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
+        update(&mut app, Msg::Detach);
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Attach {
+                job: "5f0c1d2e".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_newer_tab_wins_over_the_job_started_before() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::Open(task_14()));
+        update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
+        update(&mut app, Msg::Detach);
+        let tab = SessionLink {
+            running: Some(Running::Terminal { pid: 7 }),
+            ..SessionLink::sample()
+        };
+        app.projects = Some(with_task_14(vec![tab]).projects().to_vec());
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Focus { pid: 7 })
+        );
+    }
+
+    #[test]
+    fn a_conversation_that_fails_to_open_goes_back_to_the_board() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(app.mode(), Mode::Conversation);
+        update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
+        assert_eq!(app.mode(), Mode::Board);
+        assert_eq!(app.notice(), Some("claude --bg a échoué"));
     }
 
     #[test]

@@ -33,3 +33,9 @@ pub const fn project_name(hue: Color) -> Style {
 pub const fn busy_tab(hue: Color) -> Style {
     Style::new().fg(hue)
 }
+
+/// Name of the project a screen belongs to, in its hue.
+#[must_use]
+pub const fn project_title(hue: Color) -> Style {
+    Style::new().fg(hue).add_modifier(Modifier::BOLD)
+}

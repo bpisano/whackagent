@@ -4,8 +4,8 @@
 //! Layers point down: [`theme`] → [`components`] → [`screens`]. [`domain`] is plain data,
 //! [`app`] owns the state. [`sources`] does the I/O, [`sync`] runs it on worker threads and
 //! sends the result to [`app`] as messages. [`hyperlinks`] makes the PR links of a frame
-//! clickable once it is out. [`actions`] runs what the user asks outside the TUI: opening a
-//! session.
+//! clickable once it is out. [`actions`] runs what the user asks: opening a session, its
+//! conversation attached in a [`terminal`] under the nav bar.
 
 pub mod actions;
 pub mod app;
@@ -17,4 +17,5 @@ pub mod render;
 pub mod screens;
 pub mod sources;
 pub mod sync;
+pub mod terminal;
 pub mod theme;

@@ -8,6 +8,8 @@ pub const ENTER: &str = "↵";
 pub const TAB: &str = "⇥";
 /// Command key.
 pub const COMMAND: &str = "⌘";
+/// Control-Z, leaving a conversation. Two columns.
+pub const CONTROL_Z: &str = "⌃Z";
 /// Between a text field label and its value.
 pub const PROMPT: &str = "›";
 /// End of a cut text.

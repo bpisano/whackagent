@@ -9,7 +9,7 @@ use super::state_badge;
 use crate::{
     app::{App, Msg},
     components::{Badge, Dialog, EmptyState, Row, Shortcut, Toolbar},
-    domain::{LinkEvent, LockPhase, SessionLink, Task, TaskKey},
+    domain::{LinkEvent, LockPhase, SessionLink},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -21,8 +21,6 @@ const CLOSE: Shortcut = Shortcut::new("échap", "fermer");
 const SHORTCUTS: [Shortcut; 2] = [Shortcut::new(glyphs::ENTER, "ouvrir la dernière"), CLOSE];
 /// Rows the empty state takes.
 const EMPTY_HEIGHT: u16 = 3;
-/// `claude --bg` names a session by the start of its id: the same name here.
-const SHORT_ID: usize = 8;
 
 /// The sessions of this machine linked to a task, newest first, over the board.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +57,7 @@ impl Widget for History<'_> {
         };
         let rows: Vec<(String, String, &SessionLink)> = links
             .iter()
-            .map(|link| (short_id(link), label(link), *link))
+            .map(|link| (link.session.job().to_owned(), label(link), *link))
             .collect();
         let list_height = if rows.is_empty() {
             EMPTY_HEIGHT
@@ -68,7 +66,7 @@ impl Widget for History<'_> {
         };
         let content_height = list_height.saturating_add(spacing::SECTION_GAP + 1);
         let dialog = Dialog::area(area, content_height);
-        let title = format!("{TITLE} · {}", reference(task));
+        let title = format!("{TITLE} · {}", task.key);
         Dialog::new(&title).render(dialog, buf);
 
         let [list, _, toolbar] = Layout::vertical([
@@ -103,21 +101,6 @@ impl Widget for History<'_> {
     }
 }
 
-fn reference(task: &Task) -> String {
-    match &task.key {
-        TaskKey::Number(id) => id.to_string(),
-        TaskKey::Slug(slug) => slug.clone(),
-    }
-}
-
-fn short_id(link: &SessionLink) -> String {
-    link.session
-        .0
-        .get(..SHORT_ID)
-        .unwrap_or(&link.session.0)
-        .to_owned()
-}
-
 fn label(link: &SessionLink) -> String {
     let phase = match link.phase {
         LockPhase::Grilling => "grill",
@@ -137,7 +120,7 @@ mod tests {
     use crate::{
         app::update,
         components::snapshot::{draw, styled},
-        domain::{AgentId, Project, Running, SessionId, TaskId, TaskState},
+        domain::{AgentId, Project, Running, SessionId, Task, TaskId, TaskKey, TaskState},
     };
     use ratatui::crossterm::event::KeyModifiers;
     use std::time::{Duration, SystemTime};

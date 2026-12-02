@@ -1,0 +1,259 @@
+use std::{
+    io::{self, Read, Write},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+};
+
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use ratatui::{crossterm::event::KeyEvent, layout::Size};
+
+use super::keys;
+
+/// Bytes the reader takes from the program at once.
+const READ_CHUNK: usize = 4096;
+/// The program's lines kept above the screen.
+const SCROLLBACK: usize = 0;
+
+/// A pseudo-terminal that failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PtyError {
+    /// It could not open, start its program or resize.
+    #[error("terminal indisponible : {0:#}")]
+    Pty(anyhow::Error),
+    /// Its program could not get a key, or be hung up.
+    #[error("terminal : {0}")]
+    Io(#[from] io::Error),
+}
+
+/// What the program printed since the last look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// Nothing.
+    Quiet,
+    /// Something: the screen changed.
+    Changed,
+    /// It ended: nothing more will come.
+    Ended,
+}
+
+/// A program running in a pseudo-terminal, its screen as it draws it.
+pub struct PtySession {
+    child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn MasterPty + Send>,
+    /// Boxed: a screen of cells is large, the session moves around.
+    parser: Box<vt100::Parser>,
+    output: Receiver<Vec<u8>>,
+}
+
+impl PtySession {
+    /// Runs `program` with `args` in a pseudo-terminal of `size`. A thread reads what it prints
+    /// until it ends; [`Self::pump`] draws it.
+    ///
+    /// # Errors
+    /// [`PtyError::Pty`] when the pseudo-terminal can't open or the program can't start.
+    pub fn spawn(program: &str, args: &[&str], size: Size) -> Result<Self, PtyError> {
+        let pair = native_pty_system()
+            .openpty(pty_size(size))
+            .map_err(PtyError::Pty)?;
+        let mut command = CommandBuilder::new(program);
+        command.args(args);
+        let child = pair.slave.spawn_command(command).map_err(PtyError::Pty)?;
+        // The program's end reaches the reader only once no slave is open here.
+        drop(pair.slave);
+        let reader = pair.master.try_clone_reader().map_err(PtyError::Pty)?;
+        let writer = pair.master.take_writer().map_err(PtyError::Pty)?;
+        Ok(Self {
+            child,
+            writer,
+            master: pair.master,
+            parser: Box::new(vt100::Parser::new(size.height, size.width, SCROLLBACK)),
+            output: read_in_background(reader),
+        })
+    }
+
+    /// The program's screen.
+    #[must_use]
+    pub fn screen(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
+    /// Draws what the program printed since the last call.
+    pub fn pump(&mut self) -> Output {
+        let mut output = Output::Quiet;
+        loop {
+            match self.output.try_recv() {
+                Ok(bytes) => {
+                    self.parser.process(&bytes);
+                    output = Output::Changed;
+                }
+                Err(TryRecvError::Empty) => return output,
+                Err(TryRecvError::Disconnected) => return Output::Ended,
+            }
+        }
+    }
+
+    /// Sends `key` to the program as a terminal would.
+    ///
+    /// # Errors
+    /// [`PtyError::Io`] when the program can't get it.
+    pub fn press(&mut self, key: KeyEvent) -> Result<(), PtyError> {
+        let Some(bytes) = keys::bytes_of(key, self.screen().application_cursor()) else {
+            return Ok(());
+        };
+        self.writer.write_all(&bytes)?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    /// Fits the pseudo-terminal and the screen to `size`; the program hears of it.
+    ///
+    /// # Errors
+    /// [`PtyError::Pty`] when the pseudo-terminal refuses the size.
+    pub fn resize(&mut self, size: Size) -> Result<(), PtyError> {
+        if self.screen().size() == (size.height, size.width) {
+            return Ok(());
+        }
+        self.master.resize(pty_size(size)).map_err(PtyError::Pty)?;
+        self.parser.set_size(size.height, size.width);
+        Ok(())
+    }
+
+    /// Hangs the program up and waits for its end.
+    ///
+    /// # Errors
+    /// [`PtyError::Io`] when it can't be signaled or waited for.
+    pub fn close(mut self) -> Result<(), PtyError> {
+        self.hang_up()?;
+        Ok(())
+    }
+
+    fn hang_up(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_none() {
+            self.child.kill()?;
+            self.child.wait()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PtySession {
+    /// The writer sends a newline then end-of-file as it drops: the program must be gone
+    /// first, or the newline reaches it as ↵. A drop has no one to tell of a failure:
+    /// [`PtySession::close`] does.
+    fn drop(&mut self) {
+        self.hang_up().ok();
+    }
+}
+
+/// What the program prints, chunk by chunk, until it ends.
+fn read_in_background(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+    let (sender, output) = mpsc::channel();
+    thread::spawn(move || {
+        let mut chunk = [0; READ_CHUNK];
+        // An error is how macOS says the program closed the terminal: the end, like 0 bytes.
+        while let Ok(read @ 1..) = reader.read(&mut chunk) {
+            let Some(bytes) = chunk.get(..read) else {
+                break;
+            };
+            if sender.send(bytes.to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    output
+}
+
+const fn pty_size(size: Size) -> PtySize {
+    PtySize {
+        rows: size.height,
+        cols: size.width,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    use std::time::{Duration, Instant};
+
+    const SIZE: Size = Size::new(80, 24);
+    const PATIENCE: Duration = Duration::from_secs(5);
+    const TICK: Duration = Duration::from_millis(10);
+
+    fn sh(script: &str) -> Result<PtySession, PtyError> {
+        PtySession::spawn("sh", &["-c", script], SIZE)
+    }
+
+    /// Pumps until the screen shows `text`.
+    fn wait_for(session: &mut PtySession, text: &str) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            session.pump();
+            if session.screen().contents().contains(text) {
+                return true;
+            }
+            thread::sleep(TICK);
+        }
+        false
+    }
+
+    fn type_text(session: &mut PtySession, text: &str) -> Result<(), PtyError> {
+        for letter in text.chars() {
+            session.press(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE))?;
+        }
+        session.press(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn draws_what_the_program_prints() -> anyhow::Result<()> {
+        let mut session = sh("echo bonjour; sleep 5")?;
+        assert!(wait_for(&mut session, "bonjour"));
+        Ok(())
+    }
+
+    #[test]
+    fn typing_reaches_the_program() -> anyhow::Result<()> {
+        let mut session = sh("read line; echo reçu:$line; sleep 5")?;
+        type_text(&mut session, "salut")?;
+        assert!(wait_for(&mut session, "reçu:salut"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_resize_reaches_the_program_and_the_screen() -> anyhow::Result<()> {
+        let mut session = sh("read line; stty size; sleep 5")?;
+        session.resize(Size::new(100, 30))?;
+        assert_eq!(session.screen().size(), (30, 100));
+        type_text(&mut session, "")?;
+        assert!(wait_for(&mut session, "30 100"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_ended_program_says_so() -> anyhow::Result<()> {
+        let mut session = sh("echo fin")?;
+        let deadline = Instant::now() + PATIENCE;
+        while session.pump() != Output::Ended && Instant::now() < deadline {
+            thread::sleep(TICK);
+        }
+        assert_eq!(session.pump(), Output::Ended);
+        assert!(session.screen().contents().contains("fin"));
+        Ok(())
+    }
+
+    #[test]
+    fn closing_hangs_up_before_any_newline_reaches_the_program() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let proof = folder.path().join("entrée");
+        let script = format!("echo prêt; read line; touch '{}'", proof.display());
+        let mut session = sh(&script)?;
+        assert!(wait_for(&mut session, "prêt"));
+        session.close()?;
+        thread::sleep(Duration::from_millis(200));
+        assert!(!proof.exists());
+        Ok(())
+    }
+}

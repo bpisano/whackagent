@@ -4,9 +4,20 @@ use serde::{Deserialize, Serialize};
 
 use super::{AutopilotProgress, SessionTarget};
 
+/// `claude --bg` names a background session by the start of its id.
+const JOB_ID_LENGTH: usize = 8;
+
 /// Id of a Claude session, as Claude names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub String);
+
+impl SessionId {
+    /// The job `claude --bg` names it by: the start of its id.
+    #[must_use]
+    pub fn job(&self) -> &str {
+        self.0.get(..JOB_ID_LENGTH).unwrap_or(&self.0)
+    }
+}
 
 /// What a session waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,5 +83,21 @@ impl Session {
             autopilot: None,
             job: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_job_is_the_start_of_the_id() {
+        let id = SessionId("110c2922-255f-49cb-9c75-8b2407466e53".to_owned());
+        assert_eq!(id.job(), "110c2922");
+    }
+
+    #[test]
+    fn a_short_id_is_its_own_job() {
+        assert_eq!(SessionId("s1".to_owned()).job(), "s1");
     }
 }

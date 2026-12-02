@@ -1,8 +1,9 @@
-//! Entry point: terminal setup and teardown, the terminal handed to a session and back, event
-//! loop, sync wiring, saved tabs, `--render` dispatch.
+//! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
+//! wiring, saved tabs, `--render` dispatch.
 
 use std::{
     env,
+    fmt::Display,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
@@ -16,9 +17,10 @@ use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{self, Event, KeyEventKind},
+    layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, OpenError},
+    actions::{self, Opened},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
     domain::{Machine, Project, SessionTarget, Tabs},
@@ -26,6 +28,7 @@ use whackagent::{
     screens::ActiveScreen,
     sources::{LinksSource, SystemProcesses, SystemRunner},
     sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
+    terminal::{Output, PtySession},
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
@@ -150,6 +153,7 @@ fn run(
 ) -> Result<()> {
     let width = terminal.size().context("reading the terminal size")?.width;
     update(&mut app, Msg::Resize(width));
+    let mut conversation: Option<PtySession> = None;
     let mut stale_frame = true;
     let mut last_tick = Instant::now();
     loop {
@@ -157,7 +161,12 @@ fn run(
             let mut links = Vec::new();
             let frame = terminal
                 .draw(|frame| {
-                    frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut links);
+                    let screen = ActiveScreen::new(&app);
+                    let screen = match &conversation {
+                        Some(session) => screen.with_terminal(session.screen()),
+                        None => screen,
+                    };
+                    frame.render_stateful_widget(screen, frame.area(), &mut links);
                 })
                 .context("drawing the frame")?;
             hyperlinks::print(&mut io::stdout(), &links, frame.buffer)
@@ -168,6 +177,11 @@ fn run(
         if app.is_animating() && last_tick.elapsed() >= TICK {
             msgs.push(Msg::Tick);
             last_tick = Instant::now();
+        }
+        match conversation.as_mut().map(PtySession::pump) {
+            None | Some(Output::Quiet) => {}
+            Some(Output::Changed) => stale_frame = true,
+            Some(Output::Ended) => msgs.push(Msg::Detach),
         }
         if event::poll(FRAME).context("waiting for a key")? {
             match event::read().context("reading a key")? {
@@ -189,7 +203,26 @@ fn run(
                 Flow::SaveTabs => preferences.save(&app.tabs()).context("saving the tabs")?,
                 Flow::Quit => return Ok(()),
                 Flow::Open(target) => {
-                    if let Err(error) = open(terminal, &target)? {
+                    let size = conversation_size(terminal)?;
+                    conversation = open(&mut app, &target, size);
+                }
+                Flow::Resize => {
+                    let size = conversation_size(terminal)?;
+                    if let Some(Err(error)) =
+                        conversation.as_mut().map(|session| session.resize(size))
+                    {
+                        fail(&mut app, &mut conversation, error);
+                    }
+                }
+                Flow::Input(key) => {
+                    if let Some(Err(error)) =
+                        conversation.as_mut().map(|session| session.press(key))
+                    {
+                        fail(&mut app, &mut conversation, error);
+                    }
+                }
+                Flow::Detach => {
+                    if let Some(Err(error)) = conversation.take().map(PtySession::close) {
                         update(&mut app, Msg::OpenFailed(error.to_string()));
                     }
                 }
@@ -198,17 +231,30 @@ fn run(
     }
 }
 
-/// Takes the user to `target`. A session run in this terminal gets it until it ends, then the
-/// TUI draws again.
-fn open(terminal: &mut DefaultTerminal, target: &SessionTarget) -> Result<Result<(), OpenError>> {
-    if !target.takes_terminal() {
-        return Ok(actions::open(target, &SystemRunner));
+/// Takes the user to `target`: the conversation attached in a terminal of `size`, none for a
+/// tab brought to the front or a failure, which `app` shows.
+fn open(app: &mut App, target: &SessionTarget, size: Size) -> Option<PtySession> {
+    match actions::open(target, &SystemRunner, size) {
+        Ok(Opened::Focused) => None,
+        Ok(Opened::Embedded { job, terminal }) => {
+            update(app, Msg::Attached(job));
+            Some(terminal)
+        }
+        Err(error) => {
+            update(app, Msg::OpenFailed(error.to_string()));
+            None
+        }
     }
-    ratatui::restore();
-    let opened = actions::open(target, &SystemRunner);
-    *terminal = ratatui::init();
-    terminal
-        .clear()
-        .context("drawing again after the session")?;
-    Ok(opened)
+}
+
+/// Shows why the conversation failed and hangs it up; its job keeps running.
+fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Display) {
+    update(app, Msg::OpenFailed(error.to_string()));
+    *conversation = None;
+}
+
+/// The conversation's terminal size in the window as it is now.
+fn conversation_size(terminal: &DefaultTerminal) -> Result<Size> {
+    let window = terminal.size().context("reading the window size")?;
+    Ok(ActiveScreen::conversation_area(Rect::from((Position::ORIGIN, window))).as_size())
 }

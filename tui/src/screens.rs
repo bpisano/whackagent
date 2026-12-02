@@ -1,12 +1,14 @@
 //! Screens: assemble components and map keys to messages. No style here.
 
 mod board;
+mod conversation;
 mod help;
 mod history;
 mod sessions_panel;
 mod state_badge;
 
 pub use board::Board;
+pub use conversation::Conversation;
 pub use help::Help;
 pub use history::History;
 pub use sessions_panel::SessionsPanel;
@@ -31,22 +33,43 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveScreen<'a> {
     app: &'a App,
+    terminal: Option<&'a vt100::Screen>,
 }
 
 impl<'a> ActiveScreen<'a> {
     /// The screen for `app` as it is now.
     #[must_use]
     pub const fn new(app: &'a App) -> Self {
-        Self { app }
+        Self {
+            app,
+            terminal: None,
+        }
     }
 
-    /// The message `key` asks for on this screen. `^C` quits from anywhere.
+    /// Draws the conversation from `terminal`, its `claude attach` screen.
+    #[must_use]
+    pub const fn with_terminal(self, terminal: &'a vt100::Screen) -> Self {
+        Self {
+            terminal: Some(terminal),
+            ..self
+        }
+    }
+
+    /// Where the conversation's terminal goes in a window of `window`.
+    #[must_use]
+    pub fn conversation_area(window: Rect) -> Rect {
+        Conversation::terminal_area(screen_area(window))
+    }
+
+    /// The message `key` asks for on this screen. `^C` quits from anywhere but a
+    /// conversation, which gets it.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            return Some(Msg::Quit);
-        }
+        let control_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         match self.app.mode() {
+            Mode::Conversation => Conversation::new(self.app, self.terminal).on_key(key),
+            Mode::Board | Mode::Help | Mode::History if control_c => Some(Msg::Quit),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
                 Focus::Sessions => SessionsPanel::new(self.app).on_key(key),
@@ -61,10 +84,15 @@ impl StatefulWidget for ActiveScreen<'_> {
     type State = Vec<PlacedLink>;
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
-        let area = area.inner(Margin::new(spacing::SCREEN_MARGIN, spacing::SCREEN_MARGIN));
+        let area = screen_area(area);
+        if self.app.mode() == Mode::Conversation {
+            Conversation::new(self.app, self.terminal).render(area, buf);
+            links.clear();
+            return;
+        }
         Board::new(self.app).render(area, buf, links);
         match self.app.mode() {
-            Mode::Board => {}
+            Mode::Board | Mode::Conversation => {}
             Mode::Help => {
                 Help.render(area, buf);
                 links.clear();
@@ -75,6 +103,11 @@ impl StatefulWidget for ActiveScreen<'_> {
             }
         }
     }
+}
+
+/// The window inside its margin.
+fn screen_area(window: Rect) -> Rect {
+    window.inner(Margin::new(spacing::SCREEN_MARGIN, spacing::SCREEN_MARGIN))
 }
 
 #[cfg(test)]
@@ -103,5 +136,33 @@ mod tests {
         })?;
         assert_eq!(links, Vec::new());
         Ok(())
+    }
+
+    #[test]
+    fn the_conversation_keeps_the_screen_margin() {
+        assert_eq!(
+            ActiveScreen::conversation_area(Rect::new(0, 0, 120, 40)),
+            Rect::new(1, 3, 118, 36)
+        );
+    }
+
+    #[test]
+    fn control_c_reaches_the_conversation() {
+        let mut project = crate::domain::Project::new("/repo");
+        let task_key = crate::domain::TaskKey::Number(crate::domain::TaskId(16));
+        project.tasks = vec![crate::domain::Task {
+            target: Some(crate::domain::SessionTarget::Attach {
+                job: "110c2922".to_owned(),
+            }),
+            ..crate::domain::Task::new(
+                task_key.clone(),
+                "Embed conversations",
+                crate::domain::TaskState::Coding,
+            )
+        }];
+        let mut app = App::new(vec![project]);
+        crate::app::update(&mut app, Msg::Open(task_key));
+        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Input(key)));
     }
 }

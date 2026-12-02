@@ -20,15 +20,13 @@ const AGENT_META: &str = ".meta.json";
 const IMPLEMENTER: &str = "wa-implementer";
 const AUTOPILOT: &str = "wa-autopilot";
 const BACKGROUND: &str = "background";
-/// `claude --bg` names a background session by the start of its id.
-const JOB_ID_LENGTH: usize = 8;
 
 /// A session file of `~/.claude/sessions`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionFile {
     pid: u32,
-    session_id: String,
+    session_id: SessionId,
     cwd: PathBuf,
     #[serde(default)]
     name: String,
@@ -50,12 +48,7 @@ impl SessionFile {
 
     /// The id `claude attach` takes, none for a session in a terminal tab.
     fn job(&self) -> Option<String> {
-        (self.kind == BACKGROUND).then(|| {
-            self.session_id
-                .get(..JOB_ID_LENGTH)
-                .unwrap_or(&self.session_id)
-                .to_owned()
-        })
+        (self.kind == BACKGROUND).then(|| self.session_id.job().to_owned())
     }
 }
 
@@ -140,7 +133,7 @@ impl SessionsSource {
             }
             let project = project_of(&file.cwd);
             let folder = transcript::folder(&self.claude_home, &file.cwd);
-            let transcript_path = folder.join(format!("{}.jsonl", file.session_id));
+            let transcript_path = folder.join(format!("{}.jsonl", file.session_id.0));
             let transcript = read_tail(&transcript_path)?;
             let status = status_of(&file.status, &transcript);
             let updated = UNIX_EPOCH + Duration::from_millis(file.status_updated_at);
@@ -150,7 +143,7 @@ impl SessionsSource {
             if status == SessionStatus::Idle && long_idle {
                 continue;
             }
-            let agents = agents(&folder.join(&file.session_id).join("subagents"), now)?;
+            let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
             let job = file.job();
             let autopilot = match autopilot(&agents.implementers) {
                 Some(progress) if self.runs_autopilot(&transcript_path)? => Some(progress),
@@ -174,7 +167,7 @@ impl SessionsSource {
                 );
             }
             sessions.push(Session {
-                id: SessionId(file.session_id),
+                id: file.session_id,
                 title: file.name,
                 status: match (status, autopilot) {
                     (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
@@ -201,7 +194,7 @@ impl SessionsSource {
             .filter(|file| self.processes.is_alive(file.pid))
             .map(|file| {
                 let running = file.running();
-                (SessionId(file.session_id), running)
+                (file.session_id, running)
             })
             .collect())
     }

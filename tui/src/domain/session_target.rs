@@ -20,19 +20,20 @@ pub enum SessionTarget {
         /// The session's Claude process.
         pid: u32,
     },
-    /// Its session runs in the background here: `claude attach <job>`.
+    /// Its session runs in the background here: `claude attach <job>` inside the TUI.
     Attach {
         /// The id `claude --bg` printed.
         job: String,
     },
-    /// Its session ended here: `claude --resume <session>` in `cwd`.
+    /// Its session ended here: `claude --bg --resume <session>` in `cwd`, then attached.
     Resume {
         /// The session.
         session: SessionId,
         /// Where it ran.
         cwd: PathBuf,
     },
-    /// No session here: a new one running the command of the task's state.
+    /// No session here: a new background one running the command of the task's state, then
+    /// attached.
     Start {
         /// `/wa-code #14`.
         command: String,
@@ -42,7 +43,7 @@ pub enum SessionTarget {
 }
 
 impl SessionTarget {
-    /// Whether the TUI hands the terminal over until it ends: everything but a focused tab.
+    /// Whether the session shows inside the TUI: everything but a focused tab.
     #[must_use]
     pub const fn takes_terminal(&self) -> bool {
         match self {
@@ -215,12 +216,8 @@ fn start(task: &Task, checkouts: &[PathBuf]) -> Option<SessionTarget> {
         TaskState::ToClose => "/wa-close",
         TaskState::Done | TaskState::Canceled => return None,
     };
-    let task = match &task.key {
-        TaskKey::Number(id) => id.to_string(),
-        TaskKey::Slug(slug) => slug.clone(),
-    };
     Some(SessionTarget::Start {
-        command: format!("{skill} {task}"),
+        command: format!("{skill} {}", task.key),
         cwd: root.clone(),
     })
 }

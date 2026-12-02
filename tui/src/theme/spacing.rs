@@ -20,6 +20,8 @@ pub const TAB_PADDING: u16 = 1;
 pub const TAB_GAP: u16 = 2;
 /// Between the logo and the title.
 pub const LOGO_GAP: u16 = 2;
+/// Between the title and the subtitle of the nav bar.
+pub const SUBTITLE_GAP: u16 = 2;
 /// Between a key and its label.
 pub const KEY_GAP: u16 = 1;
 /// Between the items at the right of the nav bar.
