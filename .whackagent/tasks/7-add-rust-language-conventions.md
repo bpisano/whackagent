@@ -1,6 +1,6 @@
 ---
 issue: 7
-status: todo
+status: to-test
 wiki: [[architecture]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -24,8 +24,17 @@ created: 2026-12-02
 
 ## Implementation
 
+stacked on: wa/6-change-conventions-to-traits @ a3eb995
+
+- New `conventions/language/rust/`: `style.md` (naming, modules by feature, thiserror / anyhow, `///` + public_doc, tracing, clippy pedantic in `[lints]`), `elegance.md` (ownership, iterators, enums over flags, no unwrap outside proven invariants, newtypes), `testing.md` (`#[cfg(test)]`, `tests/`, TestBackend + insta snapshots), `ui.md` (ratatui: Widget / StatefulWidget, pure render, Msg + update, theme tokens, no global state). Each rule with a ❌/✅ example, ≤ 600 words.
+- Detection already in wa-setup (`Cargo.toml` → rust); Combination copies `ui.md` with trait `ui`. No change elsewhere.
+- No `lint:` tags: no clippy template yet.
+- Proof: `scripts/lint-skills` ✅.
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent
 
 ## Feedback
