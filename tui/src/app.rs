@@ -438,14 +438,16 @@ impl App {
         }
     }
 
-    /// Where going to the live session `id` leads: its tab, or its background job.
-    #[must_use]
-    pub fn session_target(&self, id: &SessionId) -> Option<SessionTarget> {
-        self.projects()
-            .iter()
-            .flat_map(|project| &project.sessions)
-            .find(|session| session.id == *id)
-            .map(Session::target)
+    /// The live session `id`, or for an agent the session running it: where going to it leads.
+    fn owning_session(&self, id: &SessionId) -> Option<&Session> {
+        let find = |id: &SessionId| {
+            self.projects()
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .find(|session| session.id == *id)
+        };
+        let session = find(id)?;
+        Some(session.parent.as_ref().and_then(find).unwrap_or(session))
     }
 
     fn task(&self, key: &TaskKey) -> Option<&Task> {
@@ -651,8 +653,9 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SelectSession(id) => app.selected_session = Some(id),
         Msg::OpenSession(id) => {
             app.notice = None;
-            if let Some(target) = app.session_target(&id) {
-                app.enter_conversation(&target, SubjectKey::Session(id));
+            if let Some(owner) = app.owning_session(&id) {
+                let (target, owner) = (owner.target(), owner.id.clone());
+                app.enter_conversation(&target, SubjectKey::Session(owner));
                 return Flow::Open(target);
             }
         }
@@ -1041,6 +1044,29 @@ mod tests {
             update(&mut App::new(Vec::new()), Msg::Resize(120)),
             Flow::Resize
         );
+    }
+
+    #[test]
+    fn open_session_on_an_agent_goes_to_the_tab_of_its_session() {
+        let parent = Session {
+            id: SessionId("s1".to_owned()),
+            pid: 42,
+            ..Session::sample()
+        };
+        let agent = Session {
+            id: SessionId("a1".to_owned()),
+            parent: Some(parent.id.clone()),
+            pid: 0,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![parent, agent.clone()];
+        let mut app = App::new(vec![project]);
+        assert_eq!(
+            update(&mut app, Msg::OpenSession(agent.id)),
+            Flow::Open(SessionTarget::Focus { pid: 42 })
+        );
+        assert_eq!(app.mode(), Mode::Board);
     }
 
     #[test]

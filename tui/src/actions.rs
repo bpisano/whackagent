@@ -6,12 +6,12 @@
 
 mod action;
 mod background;
-mod iterm;
 mod open_session;
+mod terminal_tab;
 
 pub use action::Action;
-pub use iterm::FocusError;
 pub use open_session::{OpenError, Opened, open};
+pub use terminal_tab::FocusError;
 
 use std::{
     path::{Path, PathBuf},

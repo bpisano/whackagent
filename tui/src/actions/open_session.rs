@@ -3,7 +3,7 @@ use ratatui::layout::Size;
 use super::{
     FocusError,
     background::{self, CLAUDE},
-    iterm,
+    terminal_tab,
 };
 use crate::{
     domain::SessionTarget,
@@ -17,7 +17,7 @@ const ATTACH: &str = "attach";
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     /// Its tab could not be brought to the front.
-    #[error("onglet introuvable : {0}")]
+    #[error("{0}")]
     Focus(#[from] FocusError),
     /// `claude --bg` could not start it in the background.
     #[error("claude --bg a échoué : {0}")]
@@ -63,7 +63,7 @@ fn background_job(
 ) -> Result<Option<String>, OpenError> {
     let session = match target {
         SessionTarget::Focus { pid } => {
-            iterm::focus(runner, *pid)?;
+            terminal_tab::focus(runner, *pid)?;
             return Ok(None);
         }
         SessionTarget::Attach { job } => return Ok(Some(job.clone())),
