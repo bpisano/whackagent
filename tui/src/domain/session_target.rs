@@ -166,7 +166,7 @@ fn hold<'a>(task: &'a Task, local: &Local<'a>) -> Hold<'a> {
         return Hold::Free;
     };
     let link = links_of(&task.key, local.links)
-        .filter(|link| link.phase == lock.phase)
+        .filter(|link| link.phase == lock.phase && link.event.is_lock())
         .max_by_key(|link| link.at)
         .filter(|link| link.event.holds());
     let names_a_machine = lock.holder.agent.contains(':');
@@ -298,6 +298,37 @@ mod tests {
     /// terminal, a quit iTerm and a reboot all leave.
     fn ended_while_holding() -> Resolution {
         resolved(&mine(14), &[link(14, "s1", LinkEvent::Claim, 90)])
+    }
+
+    #[test]
+    fn a_job_opened_here_for_a_free_task_is_attached_again() {
+        let opened = SessionLink {
+            running: Some(Running::Background {
+                job: "bf7a0cc4".to_owned(),
+            }),
+            ..link(14, "bf7a0cc4-1d2e", LinkEvent::Open, 95)
+        };
+        assert_eq!(
+            resolved(&task(14, TaskState::Todo), &[opened]),
+            Resolution {
+                mark: None,
+                target: Some(SessionTarget::Attach {
+                    job: "bf7a0cc4".to_owned()
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_job_opened_here_never_holds_a_lock() {
+        let links = [link(14, "s1", LinkEvent::Open, 95)];
+        assert_eq!(
+            resolved(&locked(14, "teammate", at(90)), &links).mark,
+            Some(Mark::Held(Holder {
+                agent: "teammate".to_owned(),
+                since: at(90),
+            }))
+        );
     }
 
     #[test]

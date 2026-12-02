@@ -9,7 +9,8 @@
 
 On a `<backend>-board claim|release`, post-tool also links the task to the session (and the
 agent, for an autopilot worker) in ~/.cache/whackagent/links.json ($WA_LINKS_FILE in tests),
-read by the TUI. Only this hook writes it, never the model.
+read by the TUI. Only this hook and the TUI (`open` rows, for the jobs it starts) write it,
+never the model.
 
 Calls `<backend>-board reconcile`. Never fails the tool call, never prints: an error lands in
 <git-common-dir>/whackagent/reconcile.log, read by /wa-board; the next good run deletes it.
@@ -181,9 +182,10 @@ def clear_started(event, cwd):
         last = {}
         for row in data["links"]:
             if row["session_id"] == left["session_id"]:
-                last[(row["project"], row["task"], row["phase"])] = row
+                last[(row["project"], row["task"], row["phase"], row["event"] == "open")] = row
         data["links"].extend(
-            {**row, "session_id": session, "agent_id": None, "event": "clear", "at": now}
+            {**row, "session_id": session, "agent_id": None, "at": now,
+             "event": "open" if row["event"] == "open" else "clear"}
             for row in last.values()
             if row["event"] != "release"
         )

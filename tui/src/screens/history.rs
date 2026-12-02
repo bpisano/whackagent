@@ -101,7 +101,12 @@ impl Widget for History<'_> {
     }
 }
 
+const OPENED_HERE: &str = "agent ouvert ici";
+
 fn label(link: &SessionLink) -> String {
+    if link.event == LinkEvent::Open {
+        return OPENED_HERE.to_owned();
+    }
     let phase = match link.phase {
         LockPhase::Grilling => "grill",
         LockPhase::Coding => "code",
@@ -110,6 +115,7 @@ fn label(link: &SessionLink) -> String {
         LinkEvent::Claim => "verrou pris",
         LinkEvent::Release => "verrou rendu",
         LinkEvent::Clear => "reprise après /clear",
+        LinkEvent::Open => OPENED_HERE,
     };
     format!("{phase} · {event}")
 }

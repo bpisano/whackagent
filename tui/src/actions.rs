@@ -6,10 +6,12 @@
 
 mod action;
 mod background;
+mod link_job;
 mod open_session;
 mod terminal_tab;
 
 pub use action::Action;
+pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, Opened, open};
 pub use terminal_tab::FocusError;
 

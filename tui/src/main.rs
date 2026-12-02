@@ -21,13 +21,13 @@ use ratatui::{
     layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, Actions, Opened, Request},
+    actions::{self, Actions, JobLink, JobLinker, Opened, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{Machine, Project, SessionTarget, Tabs},
+    domain::{Machine, Project, SessionTarget, Tabs, TaskKey},
     hyperlinks, render,
     screens::ActiveScreen,
-    sources::{LinksSource, SystemProcesses, SystemRunner},
+    sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
     terminal::{Output, PtySession},
 };
@@ -44,6 +44,7 @@ const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(500);
 /// Where `scripts/board-hook` writes the links, in tests.
 const LINKS_VAR: &str = "WA_LINKS_FILE";
+const CLAUDE_HOME: &str = ".claude";
 
 fn main() -> Result<()> {
     match cli::parse(env::args().skip(1)).context("reading arguments")? {
@@ -56,12 +57,17 @@ fn main() -> Result<()> {
             let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
             let worker = Worker::spawn(sync_config(&home, plugin_root), sender.clone())
                 .context("starting the sync")?;
+            let linker = JobLinker::new(
+                SessionsSource::new(home.join(CLAUDE_HOME), Arc::new(SystemProcesses)),
+                links_source(&home),
+            );
             let mut terminal = ratatui::init();
             let loop_io = LoopIo {
                 worker: &worker,
                 inbox: &inbox,
                 preferences: &preferences,
                 actions: &actions,
+                linker: &linker,
                 outbox: &sender,
             };
             let result = run(&mut terminal, app, &loop_io);
@@ -124,15 +130,19 @@ fn home() -> Result<PathBuf> {
 
 fn sync_config(home: &Path, plugin_root: Option<PathBuf>) -> SyncConfig {
     SyncConfig {
-        claude_home: home.join(".claude"),
+        claude_home: home.join(CLAUDE_HOME),
         cache: Cache::in_home(home),
         plugin_root,
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
-        links: env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new),
+        links: links_source(home),
         machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }
+}
+
+fn links_source(home: &Path) -> LinksSource {
+    env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new)
 }
 
 /// The tabs as the user left them; none from a file an older build wrote.
@@ -162,6 +172,7 @@ struct LoopIo<'a> {
     inbox: &'a Receiver<Msg>,
     preferences: &'a Preferences,
     actions: &'a Actions,
+    linker: &'a JobLinker,
     /// Back into the inbox: what the action threads report.
     outbox: &'a Sender<Msg>,
 }
@@ -172,6 +183,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
         inbox,
         preferences,
         actions,
+        linker,
         outbox,
     } = io;
     let width = terminal.size().context("reading the terminal size")?.width;
@@ -230,6 +242,9 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 Flow::Open(target) => {
                     let size = conversation_size(terminal)?;
                     conversation = open(&mut app, &target, size);
+                    if let Some(job) = started_job(&app, &target) {
+                        link(linker, job, outbox);
+                    }
                 }
                 Flow::Resize => {
                     let size = conversation_size(terminal)?;
@@ -271,6 +286,36 @@ fn open(app: &mut App, target: &SessionTarget, size: Size) -> Option<PtySession>
             None
         }
     }
+}
+
+/// The job just started for a task of the open project, to link to it: none when the
+/// conversation runs a session that was already running, or failed.
+fn started_job(app: &App, target: &SessionTarget) -> Option<JobLink> {
+    let cwd = match target {
+        SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd,
+        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
+    };
+    let TaskKey::Number(task) = app.conversation_task()? else {
+        return None;
+    };
+    Some(JobLink {
+        project: app.open_project()?.root().to_path_buf(),
+        task: *task,
+        job: app.job(&TaskKey::Number(*task))?.to_owned(),
+        cwd: cwd.clone(),
+    })
+}
+
+/// Links `job` to its task on its own thread: Claude writes its session file a moment after
+/// `claude --bg` returns. A failure comes back as a message.
+fn link(linker: &JobLinker, job: JobLink, outbox: &Sender<Msg>) {
+    let (linker, outbox) = (linker.clone(), outbox.clone());
+    thread::spawn(move || {
+        if let Err(error) = linker.link(&job) {
+            // The inbox only closes once the user quits: nobody is left to tell.
+            outbox.send(Msg::ActionFailed(error.to_string())).ok();
+        }
+    });
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;

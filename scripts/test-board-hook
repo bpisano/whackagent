@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Proves scripts/board-hook links tasks to sessions: claim, release, taken claim, /clear,
+# Proves scripts/board-hook links tasks to sessions: claim, release, taken claim, /clear (TUI
+# links too),
 # autopilot claims side by side. Hermetic: temp repo, $WA_LINKS_FILE in a temp folder.
 # Run before any commit touching scripts/board-hook.
 set -uo pipefail
@@ -83,6 +84,23 @@ got=$(links session_id task event | tail -n 1)
 [ "$(links session_id | grep -c new)" = 1 ] || err "/clear: released task moved too"
 python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["clears"] != {})' "$WA_LINKS_FILE" || err "/clear: pending clear kept"
 [ "$fail" = 0 ] && echo "✅ /clear"
+
+# /clear of a job the TUI opened: its open link moves as is, the claim beside it stays held.
+reset
+post old "" "github-board claim 14 coding"
+python3 - "$WA_LINKS_FILE" "$REPO" "$WT" <<'EOF'
+import json, sys
+path, project, cwd = sys.argv[1:]
+data = json.load(open(path))
+data["links"].append({"project": project, "task": 14, "session_id": "old", "agent_id": None,
+                      "phase": "coding", "event": "open", "cwd": cwd, "at": 0})
+json.dump(data, open(path, "w"))
+EOF
+session clear-end old
+session clear-start new
+got=$(links session_id event | grep new | sort | tr '\n' ' ')
+[ "$got" = "new clear new open " ] || err "TUI open /clear: got '$got'"
+[ "$fail" = 0 ] && echo "✅ /clear keeps a TUI link apart"
 
 # A start without a /clear before it changes nothing.
 reset

@@ -15,10 +15,11 @@ use super::{
 use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus, TitleSource};
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
+const IDLE_KEPT: Duration = Duration::from_hours(48);
 const AGENT_META: &str = ".meta.json";
 const IMPLEMENTER: &str = "wa-implementer";
 const AUTOPILOT: &str = "wa-autopilot";
-const BACKGROUND: &str = "background";
+const BACKGROUND: &str = "bg";
 
 /// A session file of `~/.claude/sessions`.
 #[derive(Debug, Deserialize)]
@@ -31,6 +32,8 @@ struct SessionFile {
     status: String,
     #[serde(default)]
     kind: String,
+    #[serde(skip)]
+    modified: Option<SystemTime>,
 }
 
 impl SessionFile {
@@ -133,6 +136,12 @@ impl SessionsSource {
             let transcript = read_tail(&transcript_path)?;
             let status = status_of(&file.status, &transcript);
             let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
+            let last_active = modified(&transcript_path).or(file.modified);
+            let long_idle = last_active
+                .is_some_and(|at| now.duration_since(at).is_ok_and(|idle| idle > IDLE_KEPT));
+            if status == SessionStatus::Idle && agents.active.is_empty() && long_idle {
+                continue;
+            }
             let job = file.job();
             let scan = self.scan(&transcript_path)?;
             let (title, title_source) = match scan.title() {
@@ -194,6 +203,18 @@ impl SessionsSource {
             .collect())
     }
 
+    /// The session of the background `job`, none before Claude writes its session file.
+    ///
+    /// # Errors
+    /// [`SessionError::Read`] when the sessions folder can't be read.
+    pub fn of_job(&self, job: &str) -> Result<Option<SessionId>, SessionError> {
+        Ok(self
+            .session_files()?
+            .into_iter()
+            .find(|file| file.job().as_deref() == Some(job))
+            .map(|file| file.session_id))
+    }
+
     /// What the transcript at `path` says about its conversation, read since the last list.
     fn scan(&mut self, path: &Path) -> Result<&TranscriptScan, SessionError> {
         self.scans
@@ -213,10 +234,23 @@ impl SessionsSource {
         };
         Ok(paths
             .iter()
-            .filter_map(|path| fs::read_to_string(path).ok())
-            .filter_map(|text| serde_json::from_str(&text).ok())
+            .filter_map(|path| {
+                let text = fs::read_to_string(path).ok()?;
+                let file: SessionFile = serde_json::from_str(&text).ok()?;
+                Some(SessionFile {
+                    modified: modified(path),
+                    ..file
+                })
+            })
             .collect())
     }
+}
+
+/// When `path` last changed, none when it can't be told.
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 /// The last folder of `cwd`, what a session without a title yet is called by.
@@ -370,6 +404,23 @@ mod tests {
     }
 
     #[test]
+    fn a_background_job_names_its_session() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("sessions"))?;
+        fs::write(
+            home.path().join("sessions/7.json"),
+            r#"{"pid": 7, "sessionId": "bf7a0cc4-1d2e-4f5a", "cwd": "/repo", "kind": "bg"}"#,
+        )?;
+        let source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        assert_eq!(
+            source.of_job("bf7a0cc4")?,
+            Some(SessionId("bf7a0cc4-1d2e-4f5a".to_owned()))
+        );
+        assert_eq!(source.of_job("c0fb7be2")?, None);
+        Ok(())
+    }
+
+    #[test]
     fn a_session_shows_its_conversation_title() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         session_file(home.path(), "busy", now_ms()?)?;
@@ -409,15 +460,49 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_session_idle_for_days_still_shows() -> anyhow::Result<()> {
+    fn statuses_after(status: &str, quiet: Duration) -> anyhow::Result<Vec<SessionStatus>> {
         let home = tempfile::tempdir()?;
-        session_file(home.path(), "idle", 0)?;
-        let statuses: Vec<_> = list(home.path())?
+        session_file(home.path(), status, 0)?;
+        let folder = transcript::folder(home.path(), Path::new("/wt/10-x"));
+        fs::create_dir_all(&folder)?;
+        let transcript = folder.join("abc.jsonl");
+        fs::write(&transcript, "")?;
+        for path in [home.path().join("sessions/42.json"), transcript] {
+            fs::File::options()
+                .append(true)
+                .open(path)?
+                .set_modified(SystemTime::now() - quiet)?;
+        }
+        Ok(list(home.path())?
             .into_iter()
             .map(|session| session.status)
-            .collect();
-        assert_eq!(statuses, vec![SessionStatus::Idle]);
+            .collect())
+    }
+
+    #[test]
+    fn a_session_idle_for_47_hours_shows() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("idle", Duration::from_hours(47))?,
+            vec![SessionStatus::Idle]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_idle_for_49_hours_is_left_out() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("idle", Duration::from_hours(49))?,
+            Vec::new()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_at_work_shows_however_quiet() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("busy", Duration::from_hours(5 * 24))?,
+            vec![SessionStatus::Running]
+        );
         Ok(())
     }
 
@@ -645,7 +730,7 @@ mod tests {
         fs::create_dir_all(home.path().join("sessions"))?;
         fs::write(
             home.path().join("sessions/7.json"),
-            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "background"}"#,
+            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "bg"}"#,
         )?;
         let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
         assert_eq!(

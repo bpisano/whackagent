@@ -280,6 +280,21 @@ impl App {
             .position(|project| project.root() == open)
     }
 
+    /// The task the open conversation was opened on, none for a session or no conversation.
+    #[must_use]
+    pub const fn conversation_task(&self) -> Option<&TaskKey> {
+        match &self.conversation {
+            Some(SubjectKey::Task(key)) => Some(key),
+            Some(SubjectKey::Session(_)) | None => None,
+        }
+    }
+
+    /// The background job this TUI attached for the task `key`.
+    #[must_use]
+    pub fn job(&self, key: &TaskKey) -> Option<&str> {
+        self.jobs.get(key).map(String::as_str)
+    }
+
     /// The open project.
     #[must_use]
     pub fn open_project(&self) -> Option<&Project> {
