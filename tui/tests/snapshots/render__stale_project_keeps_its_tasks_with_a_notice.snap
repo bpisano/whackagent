@@ -1,14 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 77
+assertion_line: 79
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent                                         ! données en cache · r réessayer   ⠋ synchro ███░░░░░░░  1/3
 
-  weathr                                                                          Agents
+  weathr                                                                           Agents
 
-     ✓  #12 Add Apple login                                                       Aucun agent en cours.
+     ✓  #12 Add Apple login                                                        Aucun agent en cours.
 
      ○  #13 Show the forecast
 

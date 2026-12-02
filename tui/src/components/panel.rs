@@ -34,7 +34,10 @@ impl<'a> Panel<'a> {
             Constraint::Length(spacing::SECTION_GAP),
             Constraint::Fill(1),
         ])
-        .areas(area.inner(Margin::new(spacing::PANEL_PADDING, spacing::PANEL_PADDING)))
+        .areas(area.inner(Margin::new(
+            spacing::PANEL_PADDING_X,
+            spacing::PANEL_PADDING_Y,
+        )))
     }
 }
 
@@ -58,12 +61,12 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(0, 0)].bg, colors::PANEL);
         assert_eq!(buffer[(9, 3)].bg, colors::PANEL);
-        assert_eq!(buffer[(1, 1)].fg, colors::FOREGROUND);
+        assert_eq!(buffer[(2, 1)].fg, colors::FOREGROUND);
         Ok(())
     }
 
     #[test]
-    fn pads_its_content_by_one_cell_on_every_side() {
-        assert_eq!(Panel::inner(Rect::new(0, 0, 10, 6)), Rect::new(1, 3, 8, 2));
+    fn pads_its_content_by_one_row_and_two_columns() {
+        assert_eq!(Panel::inner(Rect::new(0, 0, 10, 6)), Rect::new(2, 3, 6, 2));
     }
 }

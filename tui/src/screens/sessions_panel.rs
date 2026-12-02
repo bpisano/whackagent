@@ -240,9 +240,9 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(0, 0)].bg, colors::PANEL);
         assert_eq!(buffer[(37, 9)].bg, colors::PANEL);
-        assert_eq!(buffer[(1, 3)].fg, colors::QUESTION);
-        assert_eq!(buffer[(4, 3)].fg, colors::FOREGROUND);
-        assert_eq!(buffer[(4, 7)].fg, colors::DIM);
+        assert_eq!(buffer[(2, 3)].fg, colors::QUESTION);
+        assert_eq!(buffer[(5, 3)].fg, colors::FOREGROUND);
+        assert_eq!(buffer[(5, 7)].fg, colors::DIM);
         Ok(())
     }
 
@@ -287,7 +287,7 @@ mod tests {
         );
         let backend = draw_small(&app)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(1, 4)].fg, colors::FAINT);
+        assert_eq!(backend.buffer()[(2, 4)].fg, colors::FAINT);
         Ok(())
     }
 
@@ -325,15 +325,43 @@ mod tests {
         );
     }
 
+    /// Whether row `y` starts its text two cells in, the title's column, and leaves two cells
+    /// before the edge.
+    fn padded_like_the_title(backend: &TestBackend, y: u16) -> bool {
+        let buffer = backend.buffer();
+        let width = buffer.area.width;
+        let blank = |x: u16| buffer[(x, y)].symbol() == " ";
+        blank(0)
+            && blank(1)
+            && !blank(2)
+            && buffer[(1, 1)].symbol() == " "
+            && buffer[(2, 1)].symbol() != " "
+            && blank(width - 2)
+            && blank(width - 1)
+    }
+
     #[test]
     fn says_why_it_is_empty() -> anyhow::Result<()> {
-        insta::assert_snapshot!(draw(&App::new(vec![Project::new("weathr")]))?);
+        let backend = draw(&App::new(vec![Project::new("weathr")]))?;
+        insta::assert_snapshot!(backend);
+        assert!(padded_like_the_title(&backend, 3));
+        assert_eq!(backend.buffer()[(2, 3)].bg, colors::PANEL);
         Ok(())
     }
 
     #[test]
     fn waits_for_the_first_projects() -> anyhow::Result<()> {
-        insta::assert_snapshot!(draw(&App::loading())?);
+        let backend = draw(&App::loading())?;
+        insta::assert_snapshot!(backend);
+        assert!(padded_like_the_title(&backend, 3));
+        Ok(())
+    }
+
+    #[test]
+    fn rows_share_the_title_padding() -> anyhow::Result<()> {
+        let backend = draw(&app())?;
+        assert!(padded_like_the_title(&backend, 3));
+        assert!(padded_like_the_title(&backend, 8));
         Ok(())
     }
 
@@ -341,11 +369,11 @@ mod tests {
     fn the_cursor_shows_only_with_the_focus() -> anyhow::Result<()> {
         let mut app = app();
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        assert_eq!(draw(&app)?.buffer()[(1, 3)].bg, colors::PANEL);
+        assert_eq!(draw(&app)?.buffer()[(2, 3)].bg, colors::PANEL);
         update(&mut app, Msg::SwitchFocus);
         let backend = draw(&app)?;
-        assert_eq!(backend.buffer()[(1, 3)].bg, colors::SELECTION);
-        assert_eq!(backend.buffer()[(1, 5)].bg, colors::PANEL);
+        assert_eq!(backend.buffer()[(2, 3)].bg, colors::SELECTION);
+        assert_eq!(backend.buffer()[(2, 5)].bg, colors::PANEL);
         Ok(())
     }
 

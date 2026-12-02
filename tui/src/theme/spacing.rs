@@ -12,8 +12,11 @@ pub const PANEL_MIN_SCREEN_WIDTH: u16 = 102;
 pub const PANEL_WIDTH: u16 = 38;
 /// Between the board and the agents panel.
 pub const PANEL_GAP: u16 = 4;
-/// Inside a panel, left and right.
-pub const PANEL_PADDING: u16 = 1;
+/// Inside a panel, left and right: twice the rows, a terminal cell being about twice as tall as
+/// wide.
+pub const PANEL_PADDING_X: u16 = 2;
+/// Inside a panel, top and bottom.
+pub const PANEL_PADDING_Y: u16 = 1;
 /// Inside a tab, on each side of its name.
 pub const TAB_PADDING: u16 = 1;
 /// Between two tabs.

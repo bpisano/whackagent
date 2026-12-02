@@ -1,12 +1,12 @@
 ---
 source: src/screens/sessions_panel.rs
-assertion_line: 330
-expression: "draw(&App::new(vec![Project::new(\"weathr\")]))?"
+assertion_line: 346
+expression: backend
 ---
 "                                      "
-" Agents                               "
+"  Agents                              "
 "                                      "
-" Aucun agent en cours.                "
+"  Aucun agent en cours.               "
 "                                      "
 "                                      "
 "                                      "

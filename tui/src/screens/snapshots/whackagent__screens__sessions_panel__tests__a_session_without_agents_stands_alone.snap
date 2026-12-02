@@ -4,9 +4,9 @@ assertion_line: 296
 expression: "draw_small(&whackagent(SessionStatus::Running, Vec::new()))?"
 ---
 "                                      "
-" Agents                               "
+"  Agents                              "
 "                                      "
-" ⠋  Wa-autopilot TUI       whackagent "
+"  ⠋  Wa-autopilot TUI     whackagent  "
 "                                      "
 "                                      "
 "                                      "
