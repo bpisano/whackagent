@@ -6,7 +6,7 @@ use std::{
 
 use super::Merge;
 use crate::{
-    domain::{Backend, Project, PullRequest, Session, TaskKey},
+    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey, resolve},
     sources::{
         Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig, SourceError,
         TaskBranches, TaskSource,
@@ -48,6 +48,10 @@ pub(super) struct ProjectSync {
     pub(super) pull_requests: Fetch,
     pub(super) git_fetch: Fetch,
     pub(super) merge: Merge,
+    /// Sessions of this machine linked to its tasks.
+    pub(super) links: Vec<SessionLink>,
+    /// Branches whose worktree has work not pushed.
+    pub(super) unpushed: Vec<String>,
     branches: Option<TaskBranches>,
     config_failed: bool,
     local_failed: bool,
@@ -99,6 +103,8 @@ impl ProjectSync {
             pull_requests: Fetch::default(),
             git_fetch: Fetch::default(),
             merge,
+            links: Vec::new(),
+            unpushed: Vec::new(),
             config_failed,
             local_failed: false,
             listed: None,
@@ -161,12 +167,19 @@ impl ProjectSync {
             Some(listed) => self.merge.tasks(listed, &self.prs, SystemTime::now()),
             None => self.project.tasks.clone(),
         };
+        project.links.clone_from(&self.links);
+        let (root, now) = (self.project.root(), SystemTime::now());
         for task in &mut project.tasks {
             task.pr = self
                 .prs
                 .iter()
                 .find(|(key, _)| *key == task.key)
                 .map(|(_, pr)| pr.clone());
+            task.unpushed = task
+                .branch
+                .as_ref()
+                .is_some_and(|branch| self.unpushed.contains(branch));
+            task.mark = resolve(task, &self.links, root, now).mark;
         }
         project.stale = self.config_failed
             || self.local_failed
@@ -182,7 +195,7 @@ impl ProjectSync {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Task, TaskId, TaskState},
+        domain::{Holder, Lock, LockPhase, Mark, Task, TaskId, TaskState},
         sources::{GithubSource, RunError, testing::FakeRunner},
         sync::Board,
     };
@@ -288,6 +301,56 @@ mod tests {
         };
         sync.rebuild(&[Session::sample(), elsewhere]);
         assert_eq!(sync.project.sessions, vec![Session::sample()]);
+    }
+
+    fn showing(task: Task) -> ProjectSync {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![task];
+        ProjectSync::new(
+            Path::new("/repo"),
+            Ok(None),
+            github,
+            &git(),
+            Some((project, Merge::default())),
+        )
+    }
+
+    #[test]
+    fn a_task_interrupted_here_is_marked() {
+        let mut sync = showing(Task {
+            lock: Some(Lock {
+                phase: LockPhase::Coding,
+                holder: Holder {
+                    agent: "me-mbp:/repo".to_owned(),
+                    since: SystemTime::now(),
+                },
+            }),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::Coding,
+            )
+        });
+        sync.links = vec![SessionLink::sample()];
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.links, vec![SessionLink::sample()]);
+        assert_eq!(sync.project.tasks[0].mark, Some(Mark::Interrupted));
+    }
+
+    #[test]
+    fn a_task_whose_worktree_has_work_not_pushed_is_marked() {
+        let mut sync = showing(Task {
+            branch: Some("wa/14-link".to_owned()),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::ToTest,
+            )
+        });
+        sync.unpushed = vec!["wa/14-link".to_owned()];
+        sync.rebuild(&[]);
+        assert!(sync.project.tasks[0].unpushed);
+        assert_eq!(sync.project.tasks[0].mark, Some(Mark::Unpushed));
     }
 
     #[test]

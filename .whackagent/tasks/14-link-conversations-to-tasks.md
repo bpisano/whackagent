@@ -1,6 +1,6 @@
 ---
 issue: 14
-status: todo
+status: to-test
 wiki: [[tui]], [[scripts-and-hooks]], [[skills]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -33,8 +33,23 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
+stacked on: wa/12-add-agents-panel @ 41b6d11
+
+- `board-hook`: each `github-board|plane-board claim|release <n> <phase>` records `{project, task, session_id, agent_id, phase, event, cwd, at}` in `~/.cache/whackagent/links.json` (`$WA_LINKS_FILE` in tests), file lock + tmp/rename, last 500 rows, `"taken": true` skipped. Hook input carries `agent_id` inside a subagent (session_id = parent). `/clear`: `SessionEnd clear` → `clear-end`, `SessionStart clear` → `clear-start`, new id takes over held tasks. `scripts/test-board-hook` (8 checks).
+- TUI: `sources/links.rs`, claims parsed into `Lock` (`list --owners`), `git::unpushed`. `domain/session_target.rs` `resolve`: held by someone else → `⊗` (orphan > 24h), ↵ = new session with the state's command (`/wa-task`, `/wa-code`, `/wa-feedback`, `/wa-close`); else latest link: focus iTerm tab (interactive), `claude attach <8 chars>` (background), `claude --resume <id>` (ended). Interrupted `‖` = held here, session dead. Unpushed `↑` = worktree ahead or dirty.
+- `actions/` (open_session, iterm AppleScript). History overlay (`screens/history.rs`), `Msg::ShowHistory` → bind `o` once #11 merges; `Msg::Open(TaskKey)` replaces #11's stub.
+- Lock never released, status never changed by the TUI. No task inferred from agent description (grep test in both suites).
+- Not done: worker state on the row (links carry `agent`), `files` backend has no claims → no links, `tui-legacy/` not deleted (main checkout, user), README + CLAUDE.md Release (`test-board-hook`) at release.
+- Proof: clippy clean, build ✅, 208 + 6 tests (one per edge case: /exit, terminal closed, iTerm quit, reboot, /clear, autopilot killed, take-over + history, orphan, TUI killed), `test-board-hook` 8/8. Not driven live.
+
+- Round 2 (feedback): restacked on #12 (was #10). ↵ on a board task → `resolve` → `actions::open`; ↵ on Terminés still toggles; ↵ in the agents panel → focus tab or `claude attach <job>` (`Session.job`). `o` → history (toolbar, after ↵). Marks `‖ ⊗ ↑` on board rows, done rows neutral. 297 tests + hook 8/8.
+
 ## Review
 
 ## Verification
 
+manual validation — not run by agent (`verify.mode: off`). iTerm focus and `claude` spawning: yours.
+
 ## Feedback
+
+- Round 2 · "Ça globalement il faut fix absolument. C'est le bordel un peu." → restacked on #12 so the test branch carries every TUI task; stubs of #11 / #12 wired to the real resolution. Review deferred. Run: yours.

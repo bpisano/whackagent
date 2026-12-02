@@ -31,4 +31,4 @@ expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
 
 
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet
+ ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection

@@ -1,6 +1,6 @@
 ---
 source: tests/render.rs
-assertion_line: 146
+assertion_line: 152
 expression: "render::to_text(&app, NARROW)?"
 ---
 
@@ -13,4 +13,4 @@ expression: "render::to_text(&app, NARROW)?"
      ○  #13 Show the forecast
 
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler
+ ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler

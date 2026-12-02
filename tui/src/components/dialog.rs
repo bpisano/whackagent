@@ -1,6 +1,6 @@
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Flex, Layout, Rect},
     style::Style,
     text::Span,
     widgets::{Block, Clear, Padding, Widget},
@@ -19,6 +19,25 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub const fn new(title: &'a str) -> Self {
         Self { title }
+    }
+
+    /// Where a dialog with `content_height` rows of content sits over a screen drawn in `area`:
+    /// near its top left corner.
+    #[must_use]
+    pub fn area(area: Rect, content_height: u16) -> Rect {
+        let [_, band] = Layout::vertical([
+            Constraint::Length(spacing::DIALOG_OFFSET),
+            Constraint::Length(Self::height(content_height)),
+        ])
+        .flex(Flex::Start)
+        .areas(area);
+        let [_, dialog] = Layout::horizontal([
+            Constraint::Length(spacing::DIALOG_OFFSET),
+            Constraint::Max(spacing::DIALOG_MAX_WIDTH),
+        ])
+        .flex(Flex::Start)
+        .areas(band);
+        dialog
     }
 
     /// Where the content goes, below the title of the dialog drawn in `area`.

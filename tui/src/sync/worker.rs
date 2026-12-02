@@ -12,10 +12,11 @@ use std::{
 use super::{Board, Cache, Merge, project_sync::ProjectSync};
 use crate::{
     app::{Msg, SyncProgress},
-    domain::{Backend, Project, PullRequest, Session, TaskKey},
+    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
     sources::{
-        Change, Git, GithubSource, Listed, PlaneSource, Processes, ProjectConfig, ProjectFinder,
-        PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource, Watch, WatchError,
+        Change, Git, GithubSource, LinksSource, Listed, PlaneSource, Processes, ProjectConfig,
+        ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource,
+        Watch, WatchError,
     },
 };
 
@@ -61,6 +62,8 @@ pub struct SyncConfig {
     pub runner: Arc<dyn Runner>,
     /// Tells which Claude processes still run.
     pub processes: Arc<dyn Processes>,
+    /// The sessions of this machine linked to tasks.
+    pub links: LinksSource,
     /// How often each source runs.
     pub ttls: Ttls,
 }
@@ -119,6 +122,7 @@ struct Collector {
     projects: BTreeMap<PathBuf, ProjectSync>,
     cached: HashMap<PathBuf, (Project, Merge)>,
     sessions: Vec<Session>,
+    links: BTreeMap<PathBuf, Vec<SessionLink>>,
     /// Projects whose task files or refs changed since their last read: true when refs moved.
     touched: BTreeMap<PathBuf, bool>,
     progress: SyncProgress,
@@ -145,6 +149,7 @@ impl Collector {
             projects: BTreeMap::new(),
             cached: HashMap::new(),
             sessions: Vec::new(),
+            links: BTreeMap::new(),
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
             discovered_at: None,
@@ -218,6 +223,7 @@ impl Collector {
         {
             self.sessions_at = Some(Instant::now());
             self.read_sessions();
+            self.read_links();
         }
         self.start_fetches();
     }
@@ -244,13 +250,14 @@ impl Collector {
     fn track(&mut self, root: PathBuf) {
         let runner = Arc::clone(&self.config.runner);
         let plugin_root = self.config.plugin_root.clone();
-        let sync = ProjectSync::new(
+        let mut sync = ProjectSync::new(
             &root,
             ProjectConfig::read(&root),
             |config| remote_for(config.backend, runner, plugin_root.as_deref()),
             &self.git,
             self.cached.remove(&root),
         );
+        sync.links = self.links.get(&root).cloned().unwrap_or_default();
         self.projects.insert(root, sync);
         self.changed = true;
     }
@@ -264,6 +271,14 @@ impl Collector {
         if let Ok(checkouts) = checkouts {
             sync.checkouts = checkouts;
         }
+        sync.unpushed = sync
+            .checkouts
+            .worktrees
+            .iter()
+            // A worktree git can't read shows no mark: its work is unknown, not unpushed.
+            .filter(|worktree| self.git.unpushed(&worktree.path).unwrap_or(false))
+            .filter_map(|worktree| worktree.branch.clone())
+            .collect();
         let mut folders: Vec<PathBuf> = sync
             .local
             .iter()
@@ -301,6 +316,28 @@ impl Collector {
         self.sessions = sessions;
         for sync in self.projects.values_mut() {
             self.changed |= sync.rebuild(&self.sessions);
+        }
+    }
+
+    /// Links each project to the sessions of this machine that took its tasks' locks.
+    fn read_links(&mut self) {
+        // Unreadable session files or links keep the links last seen.
+        let Ok(running) = self.sessions_source.running() else {
+            return;
+        };
+        let Ok(links) = self.config.links.list(&running) else {
+            return;
+        };
+        if links == self.links {
+            return;
+        }
+        self.links = links;
+        for (root, sync) in &mut self.projects {
+            let links = self.links.get(root).cloned().unwrap_or_default();
+            if links != sync.links {
+                sync.links = links;
+                self.changed |= sync.rebuild(&self.sessions);
+            }
         }
     }
 
@@ -609,6 +646,7 @@ mod tests {
                     board: Arc::clone(board),
                 }),
                 processes: Arc::new(AllAlive),
+                links: LinksSource::in_home(self.home.path()),
                 ttls,
             };
             Ok((Worker::spawn(config, sender)?, inbox))
@@ -768,6 +806,7 @@ mod tests {
                 plugin_root: Some(PathBuf::from("/plugin")),
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
+                links: LinksSource::in_home(self.home.path()),
                 ttls,
             };
             Ok((Worker::spawn(config, sender)?, inbox))
@@ -962,6 +1001,7 @@ mod tests {
             plugin_root: Some(PathBuf::from("/plugin")),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
+            links: LinksSource::in_home(fixture.home.path()),
             ttls: ttls(LONG, LONG),
         };
         let _worker = Worker::spawn(config, sender)?;

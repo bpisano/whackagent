@@ -4,8 +4,10 @@
 //! Layers point down: [`theme`] → [`components`] → [`screens`]. [`domain`] is plain data,
 //! [`app`] owns the state. [`sources`] does the I/O, [`sync`] runs it on worker threads and
 //! sends the result to [`app`] as messages. [`hyperlinks`] makes the PR links of a frame
-//! clickable once it is out.
+//! clickable once it is out. [`actions`] runs what the user asks outside the TUI: opening a
+//! session.
 
+pub mod actions;
 pub mod app;
 pub mod cli;
 pub mod components;

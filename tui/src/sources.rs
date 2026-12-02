@@ -1,4 +1,5 @@
-//! Where the data comes from: task files, boards, pull requests, git, Claude sessions.
+//! Where the data comes from: task files, boards, pull requests, git, Claude sessions and the
+//! tasks they are linked to.
 //! I/O only, run on worker threads, never on the UI thread.
 
 mod board_script;
@@ -6,6 +7,7 @@ mod branches;
 mod files;
 mod git;
 mod github;
+mod links;
 mod plane;
 mod processes;
 mod project_config;
@@ -23,6 +25,7 @@ pub use branches::TaskBranches;
 pub use files::{Copies, FilesSource};
 pub use git::{Checkouts, Git, Ref, Worktree};
 pub use github::GithubSource;
+pub use links::{LinksError, LinksSource};
 pub use plane::PlaneSource;
 pub use processes::{Processes, SystemProcesses};
 pub use project_config::{ConfigError, ProjectConfig};

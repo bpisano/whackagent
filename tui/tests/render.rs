@@ -104,6 +104,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         pid: 1,
         project: project.into(),
         autopilot: None,
+        job: None,
     }
 }
 

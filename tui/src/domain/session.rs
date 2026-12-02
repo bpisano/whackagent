@@ -34,6 +34,10 @@ pub struct Session {
     pub pid: u32,
     /// Main checkout of the repo it runs in.
     pub project: PathBuf,
+    /// The id `claude attach` takes when it runs in the background, none in a terminal tab. An
+    /// agent has its session's.
+    #[serde(default)]
+    pub job: Option<String>,
     /// Its batch, when it runs an autopilot: its implementers show through it, never alone.
     #[serde(default)]
     pub autopilot: Option<AutopilotProgress>,
@@ -51,6 +55,7 @@ impl Session {
             pid: 1,
             project: PathBuf::from("/repo"),
             autopilot: None,
+            job: None,
         }
     }
 }

@@ -2,11 +2,13 @@
 
 mod board;
 mod help;
+mod history;
 mod sessions_panel;
 mod state_badge;
 
 pub use board::Board;
 pub use help::Help;
+pub use history::History;
 pub use sessions_panel::SessionsPanel;
 
 use ratatui::{
@@ -50,6 +52,7 @@ impl<'a> ActiveScreen<'a> {
                 Focus::Sessions => SessionsPanel::new(self.app).on_key(key),
             },
             Mode::Help => Help.on_key(key),
+            Mode::History => History::new(self.app).on_key(key),
         }
     }
 }
@@ -64,6 +67,10 @@ impl StatefulWidget for ActiveScreen<'_> {
             Mode::Board => {}
             Mode::Help => {
                 Help.render(area, buf);
+                links.clear();
+            }
+            Mode::History => {
+                History::new(self.app).render(area, buf);
                 links.clear();
             }
         }

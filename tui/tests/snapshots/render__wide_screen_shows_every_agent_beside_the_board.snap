@@ -1,6 +1,6 @@
 ---
 source: tests/render.rs
-assertion_line: 139
+assertion_line: 145
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
@@ -31,4 +31,4 @@ expression: "render::to_text(&app, TERMINAL)?"
 
 
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet
+ ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection

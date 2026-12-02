@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Backend, Session, SessionStatus, Task, TaskState};
+use super::{Backend, Session, SessionLink, SessionStatus, Task, TaskState};
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,9 @@ pub struct Project {
     pub tasks: Vec<Task>,
     /// Claude sessions running in it.
     pub sessions: Vec<Session>,
+    /// Sessions of this machine that took or gave back the lock of one of its tasks.
+    #[serde(default)]
+    pub links: Vec<SessionLink>,
     /// A source failed on its last run: the tasks shown are the last ones it gave.
     pub stale: bool,
 }
@@ -34,6 +37,7 @@ impl Project {
             backend: Backend::default(),
             tasks: Vec::new(),
             sessions: Vec::new(),
+            links: Vec::new(),
             stale: false,
         }
     }

@@ -1,6 +1,6 @@
 ---
 source: tests/render.rs
-assertion_line: 91
+assertion_line: 95
 expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
 ---
 
@@ -25,4 +25,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
  │   ✎  #125 Cacher l'œuf de Pâques
  └─
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close
+ ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint

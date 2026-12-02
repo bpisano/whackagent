@@ -1,5 +1,5 @@
-//! Entry point: terminal setup and teardown, event loop, sync wiring, saved tabs, `--render`
-//! dispatch.
+//! Entry point: terminal setup and teardown, the terminal handed to a session and back, event
+//! loop, sync wiring, saved tabs, `--render` dispatch.
 
 use std::{
     env,
@@ -18,12 +18,13 @@ use ratatui::{
     crossterm::event::{self, Event, KeyEventKind},
 };
 use whackagent::{
+    actions::{self, OpenError},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{Project, Tabs},
+    domain::{Project, SessionTarget, Tabs},
     hyperlinks, render,
     screens::ActiveScreen,
-    sources::{SystemProcesses, SystemRunner},
+    sources::{LinksSource, SystemProcesses, SystemRunner},
     sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
 };
 
@@ -37,6 +38,8 @@ const BOARD_SCRIPT: &str = "scripts/github-board";
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Quiet time after the first answers: the projects they rebuilt still have to land.
 const SETTLE: Duration = Duration::from_millis(500);
+/// Where `scripts/board-hook` writes the links, in tests.
+const LINKS_VAR: &str = "WA_LINKS_FILE";
 
 fn main() -> Result<()> {
     match cli::parse(env::args().skip(1)).context("reading arguments")? {
@@ -111,6 +114,7 @@ fn sync_config(home: &Path) -> SyncConfig {
         plugin_root: plugin_root(),
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
+        links: env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new),
         ttls: Ttls::default(),
     }
 }
@@ -179,12 +183,31 @@ fn run(
         for msg in msgs {
             stale_frame = true;
             match update(&mut app, msg) {
-                // Which conversation opens, and how, comes with #14: never the PR.
-                Flow::Continue | Flow::Open(_) | Flow::OpenSession(_) => {}
+                Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
                 Flow::SaveTabs => preferences.save(&app.tabs()).context("saving the tabs")?,
                 Flow::Quit => return Ok(()),
+                Flow::Open(target) => {
+                    if let Err(error) = open(terminal, &target)? {
+                        update(&mut app, Msg::OpenFailed(error.to_string()));
+                    }
+                }
             }
         }
     }
+}
+
+/// Takes the user to `target`. A session run in this terminal gets it until it ends, then the
+/// TUI draws again.
+fn open(terminal: &mut DefaultTerminal, target: &SessionTarget) -> Result<Result<(), OpenError>> {
+    if !target.takes_terminal() {
+        return Ok(actions::open(target, &SystemRunner));
+    }
+    ratatui::restore();
+    let opened = actions::open(target, &SystemRunner);
+    *terminal = ratatui::init();
+    terminal
+        .clear()
+        .context("drawing again after the session")?;
+    Ok(opened)
 }
