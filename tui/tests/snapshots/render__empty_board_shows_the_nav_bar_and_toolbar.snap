@@ -1,20 +1,16 @@
 ---
 source: tests/render.rs
-assertion_line: 12
+assertion_line: 14
 expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
 ---
-(･ᴥ･)  whackagent
+
+ (･ᴥ･)  whackagent
 
 
 
-Rien en cours.
+ Rien en cours.
 
-n pour noter une idée
-
-
-
-
-
+ n pour noter une idée
 
 
 
@@ -32,4 +28,7 @@ n pour noter une idée
 
 
 
-↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet
+
+
+
+ ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet

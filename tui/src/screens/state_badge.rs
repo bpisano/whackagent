@@ -19,14 +19,20 @@ pub(super) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warn
 pub(super) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
 pub(super) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
 
-/// The glyph of `task`: an open pull request ready to merge first, else its state.
-pub(super) fn of_task(task: &Task) -> Badge<'static> {
+/// The glyph of `task` at animation `frame`: done ones neutral, an open pull request ready to
+/// merge first, else its state.
+pub(super) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
+    if !task.state.is_live() {
+        return DONE;
+    }
     if task.has_pr_to_merge() {
         return PULL_REQUEST;
     }
     match task.state {
         TaskState::Draft => IDEA,
-        TaskState::Grilling | TaskState::Coding => RUNNING,
+        TaskState::Grilling | TaskState::Coding => {
+            Badge::new(glyphs::spinner(frame), Tone::Running)
+        }
         TaskState::Todo => READY,
         TaskState::Done | TaskState::Canceled => DONE,
         TaskState::ToTest => TO_TEST,
@@ -54,6 +60,31 @@ mod tests {
                 TaskState::ToClose,
             )
         };
-        assert_eq!(of_task(&task), PULL_REQUEST);
+        assert_eq!(of_task(&task, 0), PULL_REQUEST);
+    }
+
+    #[test]
+    fn a_done_task_with_a_merged_pull_request_stays_neutral() {
+        let task = Task {
+            pr: Some(PullRequest {
+                number: 31,
+                state: PrState::Merged,
+                url: "u31".to_owned(),
+                merged_at: None,
+            }),
+            ..Task::new(
+                TaskKey::Number(TaskId(10)),
+                "Add collection",
+                TaskState::Done,
+            )
+        };
+        assert_eq!(of_task(&task, 0), DONE);
+    }
+
+    #[test]
+    fn a_task_in_progress_spins_with_the_frame() {
+        let task = Task::new(TaskKey::Number(TaskId(11)), "Add board", TaskState::Coding);
+        assert_eq!(of_task(&task, 0), RUNNING);
+        assert_ne!(of_task(&task, 1), of_task(&task, 0));
     }
 }

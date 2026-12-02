@@ -1,8 +1,11 @@
 //! App state, the messages that change it, and the one `update` applying them.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
-use crate::domain::{Project, Tabs, TaskKey};
+use crate::domain::{Project, Tabs, TaskKey, TaskState};
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +34,15 @@ pub enum Side {
     Right,
 }
 
+/// A row the cursor of a board can stand on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoardRow {
+    /// A task.
+    Task(TaskKey),
+    /// The header of the done tasks.
+    DoneSection,
+}
+
 /// A change asked by the user or brought by the sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -50,8 +62,12 @@ pub enum Msg {
     SwitchTab(Side),
     /// Move the open project's tab one slot to that side.
     MoveTab(Side),
-    /// Put the cursor of the open project on this task.
-    Select(TaskKey),
+    /// Put the cursor of the open project on this row.
+    Select(BoardRow),
+    /// Fold or unfold the done tasks of the open project.
+    ToggleDone,
+    /// Time for the next frame of the animations.
+    Tick,
     /// Open the conversation of this task.
     Open(TaskKey),
 }
@@ -86,9 +102,11 @@ pub struct App {
     projects: Option<Vec<Project>>,
     open: Option<PathBuf>,
     tab_order: Vec<PathBuf>,
-    cursors: BTreeMap<PathBuf, TaskKey>,
+    cursors: BTreeMap<PathBuf, BoardRow>,
+    unfolded_done: BTreeSet<PathBuf>,
     mode: Mode,
     launch: Launch,
+    frame: usize,
 }
 
 impl App {
@@ -108,8 +126,10 @@ impl App {
             open: None,
             tab_order: Vec::new(),
             cursors: BTreeMap::new(),
+            unfolded_done: BTreeSet::new(),
             mode: Mode::Board,
             launch: Launch::Syncing(None),
+            frame: 0,
         }
     }
 
@@ -151,10 +171,37 @@ impl App {
         self.projects().get(self.open()?)
     }
 
-    /// The task under the cursor of the open project, none before the user moves it there.
+    /// The row under the cursor of the open project, none before the user moves it there.
     #[must_use]
-    pub fn cursor(&self) -> Option<&TaskKey> {
+    pub fn cursor(&self) -> Option<&BoardRow> {
         self.cursors.get(self.open.as_ref()?)
+    }
+
+    /// Whether the done tasks of the open project show, folded by default.
+    #[must_use]
+    pub fn is_done_unfolded(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| self.unfolded_done.contains(open))
+    }
+
+    /// Frame of the animations, one more each tick.
+    #[must_use]
+    pub const fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// Whether something on screen moves: the first sync after launch, or a task in progress on
+    /// the open board.
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        matches!(self.launch, Launch::Syncing(_))
+            || self.open_project().is_some_and(|project| {
+                project
+                    .tasks
+                    .iter()
+                    .any(|task| matches!(task.state, TaskState::Coding | TaskState::Grilling))
+            })
     }
 
     /// The tabs to restore at the next launch.
@@ -235,9 +282,18 @@ impl App {
         self.tab_order.splice(0..0, shown);
     }
 
-    fn select(&mut self, task: TaskKey) {
+    fn select(&mut self, row: BoardRow) {
         if let Some(open) = self.open.clone() {
-            self.cursors.insert(open, task);
+            self.cursors.insert(open, row);
+        }
+    }
+
+    fn toggle_done(&mut self) {
+        let Some(open) = self.open.clone() else {
+            return;
+        };
+        if !self.unfolded_done.remove(&open) {
+            self.unfolded_done.insert(open);
         }
     }
 }
@@ -264,7 +320,9 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.move_tab(side);
             return Flow::SaveTabs;
         }
-        Msg::Select(task) => app.select(task),
+        Msg::Select(row) => app.select(row),
+        Msg::ToggleDone => app.toggle_done(),
+        Msg::Tick => app.frame = app.frame.wrapping_add(1),
         Msg::Open(task) => return Flow::Open(task),
     }
     Flow::Continue
@@ -389,11 +447,11 @@ mod tests {
     #[test]
     fn switching_tabs_keeps_the_cursor_of_each_project() {
         let mut app = three_projects();
-        let login = TaskKey::Number(TaskId(12));
+        let login = BoardRow::Task(TaskKey::Number(TaskId(12)));
         update(&mut app, Msg::Select(login.clone()));
         update(&mut app, Msg::SwitchTab(Side::Right));
         assert_eq!(app.cursor(), None);
-        update(&mut app, Msg::Select(TaskKey::Number(TaskId(40))));
+        update(&mut app, Msg::Select(BoardRow::DoneSection));
         update(&mut app, Msg::SwitchTab(Side::Left));
         assert_eq!(app.cursor(), Some(&login));
     }
@@ -442,5 +500,42 @@ mod tests {
             update(&mut three_projects(), Msg::Open(task.clone())),
             Flow::Open(task)
         );
+    }
+
+    #[test]
+    fn done_tasks_start_folded_and_toggle_per_project() {
+        let mut app = three_projects();
+        assert!(!app.is_done_unfolded());
+        update(&mut app, Msg::ToggleDone);
+        assert!(app.is_done_unfolded());
+        update(&mut app, Msg::SwitchTab(Side::Right));
+        assert!(!app.is_done_unfolded());
+        update(&mut app, Msg::SwitchTab(Side::Left));
+        update(&mut app, Msg::ToggleDone);
+        assert!(!app.is_done_unfolded());
+    }
+
+    #[test]
+    fn a_tick_moves_to_the_next_frame() {
+        let mut app = three_projects();
+        update(&mut app, Msg::Tick);
+        assert_eq!(app.frame(), 1);
+    }
+
+    #[test]
+    fn animates_during_the_launch_sync_only() {
+        let mut app = three_projects();
+        update(
+            &mut app,
+            Msg::Progress(Some(SyncProgress { done: 0, total: 2 })),
+        );
+        assert!(app.is_animating());
+        update(&mut app, Msg::Progress(None));
+        assert!(!app.is_animating());
+        update(
+            &mut app,
+            Msg::Progress(Some(SyncProgress { done: 0, total: 1 })),
+        );
+        assert!(!app.is_animating());
     }
 }

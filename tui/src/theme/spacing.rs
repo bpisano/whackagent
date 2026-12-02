@@ -1,5 +1,7 @@
 //! Spacing, in terminal cells.
 
+/// Blank cells around the whole screen.
+pub const SCREEN_MARGIN: u16 = 1;
 /// Blank line between the nav bar, the tabs and the board.
 pub const SECTION_GAP: u16 = 1;
 /// Widest the board grows.

@@ -13,11 +13,11 @@ use sections::Sections;
 use task_list::TaskList;
 
 use crate::{
-    app::{App, Msg, Side},
+    app::{App, BoardRow, Msg, Side},
     components::{
         Badge, EmptyState, NavBar, PlacedLink, Progress, Shortcut, Tab, TabBar, TabState, Toolbar,
     },
-    domain::{Project, Task, TaskKey},
+    domain::Project,
     theme::{Tone, glyphs, spacing},
 };
 
@@ -74,44 +74,40 @@ impl<'a> Board<'a> {
             KeyCode::Char('[' | 'h') | KeyCode::Left => Some(Msg::SwitchTab(Side::Left)),
             KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('{') => Some(Msg::MoveTab(Side::Left)),
-            KeyCode::Down | KeyCode::Char('j') => self.task_near(1).map(Msg::Select),
-            KeyCode::Up | KeyCode::Char('k') => self.task_near(-1).map(Msg::Select),
-            KeyCode::Enter => self.task_near(0).map(Msg::Open),
+            KeyCode::Down | KeyCode::Char('j') => self.row_near(1).map(Msg::Select),
+            KeyCode::Up | KeyCode::Char('k') => self.row_near(-1).map(Msg::Select),
+            KeyCode::Enter => self.row_near(0).map(|row| match row {
+                BoardRow::Task(task) => Msg::Open(task),
+                BoardRow::DoneSection => Msg::ToggleDone,
+            }),
             _ => None,
         }
     }
 
-    /// The key of the task `offset` rows from the cursor's.
-    fn task_near(self, offset: isize) -> Option<TaskKey> {
-        let tasks = self.tasks();
-        let row = self.cursor_row(&tasks)?.checked_add_signed(offset)?;
-        tasks.get(row).map(|task| task.key.clone())
+    /// The row `offset` rows from the cursor's.
+    fn row_near(self, offset: isize) -> Option<BoardRow> {
+        let rows = self.rows();
+        let row = self.cursor_row(&rows)?.checked_add_signed(offset)?;
+        rows.get(row).cloned()
     }
 
-    fn tasks(self) -> Vec<&'a Task> {
-        self.app
-            .open_project()
-            .map_or_else(Vec::new, |project| Sections::of(project).tasks().collect())
+    fn rows(self) -> Vec<BoardRow> {
+        self.app.open_project().map_or_else(Vec::new, |project| {
+            Sections::of(project).rows(self.app.is_done_unfolded())
+        })
     }
 
-    /// Row of the cursor: on the first task until the user moves it, or once its task is gone.
-    fn cursor_row(self, tasks: &[&Task]) -> Option<usize> {
-        if tasks.is_empty() {
+    /// Row of the cursor: on the first row until the user moves it, or once its row is gone.
+    fn cursor_row(self, rows: &[BoardRow]) -> Option<usize> {
+        if rows.is_empty() {
             return None;
         }
         let cursor = self.app.cursor();
         Some(
-            tasks
-                .iter()
-                .position(|task| Some(&task.key) == cursor)
+            rows.iter()
+                .position(|row| Some(row) == cursor)
                 .unwrap_or_default(),
         )
-    }
-
-    fn cursor(self) -> Option<&'a TaskKey> {
-        let tasks = self.tasks();
-        let row = self.cursor_row(&tasks)?;
-        tasks.get(row).map(|task| &task.key)
     }
 
     fn nav_bar(self) -> NavBar<'a> {
@@ -124,8 +120,10 @@ impl<'a> Board<'a> {
             nav_bar = nav_bar.with_notice(STALE);
         }
         if let Some(progress) = self.app.progress() {
-            nav_bar =
-                nav_bar.with_progress(Progress::new(SYNC_LABEL, progress.done, progress.total));
+            nav_bar = nav_bar.with_progress(
+                Progress::new(SYNC_LABEL, progress.done, progress.total)
+                    .with_spinner(glyphs::spinner(self.app.frame())),
+            );
         }
         nav_bar
     }
@@ -178,7 +176,16 @@ impl StatefulWidget for Board<'_> {
             None => EMPTY.render(body, buf),
             Some(project) if is_empty(project) && project.stale => UNREACHABLE.render(body, buf),
             Some(project) if is_empty(project) => EMPTY.render(body, buf),
-            Some(project) => TaskList::new(project, self.cursor()).render(body, buf, links),
+            Some(project) => {
+                let cursor = self.row_near(0);
+                TaskList::new(
+                    project,
+                    cursor.as_ref(),
+                    self.app.is_done_unfolded(),
+                    self.app.frame(),
+                )
+                .render(body, buf, links);
+            }
         }
         Toolbar::new(&SHORTCUTS).render(toolbar, buf);
     }
@@ -190,10 +197,19 @@ fn is_empty(project: &Project) -> bool {
 
 #[cfg(test)]
 mod fixture {
+    use std::time::{Duration, SystemTime};
+
     use crate::domain::{PrState, Project, PullRequest, Task, TaskId, TaskKey, TaskState};
 
     fn task(number: u32, title: &str, state: TaskState) -> Task {
         Task::new(TaskKey::Number(TaskId(number)), title, state)
+    }
+
+    fn done(number: u32, title: &str) -> Task {
+        Task {
+            done_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(number))),
+            ..task(number, title, TaskState::Done)
+        }
     }
 
     fn with_pr(task: Task, number: u32, state: PrState) -> Task {
@@ -215,7 +231,7 @@ mod fixture {
         }
     }
 
-    /// The weathr board of the prototype: two sprints, tasks in no sprint, five done.
+    /// The weathr board of the prototype: two sprints, tasks in no sprint, four done.
     pub(super) fn weathr() -> Project {
         let mut project = Project::new("/Users/me/Dev/weathr");
         project.tasks = vec![
@@ -269,10 +285,10 @@ mod fixture {
             ),
             task(232, "Ajouter la vue semaine", TaskState::Todo),
             task(233, "Partager une ville", TaskState::Draft),
-            task(190, "Corriger le crash au lancement", TaskState::Done),
-            task(188, "Ajouter Paris par défaut", TaskState::Done),
-            task(185, "Changer la police des degrés", TaskState::Done),
-            task(180, "Ajouter le widget", TaskState::Done),
+            done(190, "Corriger le crash au lancement"),
+            done(188, "Ajouter Paris par défaut"),
+            in_sprint(done(185, "Changer la police des degrés"), "1.9"),
+            done(180, "Ajouter le widget"),
         ];
         project
     }
@@ -281,6 +297,7 @@ mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{TaskId, TaskKey};
     use ratatui::crossterm::event::KeyModifiers;
 
     fn press(app: &App, code: KeyCode) -> Option<Msg> {
@@ -318,8 +335,8 @@ mod tests {
         ])
     }
 
-    const PR_194: TaskKey = TaskKey::Number(crate::domain::TaskId(194));
-    const TASK_220: TaskKey = TaskKey::Number(crate::domain::TaskId(220));
+    const PR_194: TaskKey = TaskKey::Number(TaskId(194));
+    const TASK_219: TaskKey = TaskKey::Number(TaskId(219));
 
     #[test]
     fn enter_opens_the_conversation_never_the_pr() {
@@ -334,7 +351,7 @@ mod tests {
     fn down_moves_the_cursor_to_the_next_row() {
         assert_eq!(
             press(&weathr_then_quiet(), KeyCode::Down),
-            Some(Msg::Select(TASK_220))
+            Some(Msg::Select(BoardRow::Task(TASK_219)))
         );
     }
 
@@ -346,13 +363,28 @@ mod tests {
     #[test]
     fn the_cursor_comes_back_with_its_project() {
         let mut app = weathr_then_quiet();
-        crate::app::update(&mut app, Msg::Select(TASK_220));
+        crate::app::update(&mut app, Msg::Select(BoardRow::Task(TASK_219)));
         for key in [KeyCode::Char(']'), KeyCode::Char('[')] {
             if let Some(msg) = press(&app, key) {
                 crate::app::update(&mut app, msg);
             }
         }
-        assert_eq!(press(&app, KeyCode::Enter), Some(Msg::Open(TASK_220)));
+        assert_eq!(press(&app, KeyCode::Enter), Some(Msg::Open(TASK_219)));
+    }
+
+    #[test]
+    fn enter_on_the_done_section_unfolds_it() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
+        let msg = press(&app, KeyCode::Enter);
+        assert_eq!(msg, Some(Msg::ToggleDone));
+        if let Some(msg) = msg {
+            crate::app::update(&mut app, msg);
+        }
+        assert_eq!(
+            press(&app, KeyCode::Down),
+            Some(Msg::Select(BoardRow::Task(TaskKey::Number(TaskId(185)))))
+        );
     }
 
     #[test]

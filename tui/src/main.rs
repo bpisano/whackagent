@@ -29,6 +29,8 @@ use whackagent::{
 
 /// Longest wait for a key before the loop takes the sync's messages.
 const FRAME: Duration = Duration::from_millis(30);
+/// Time between two frames of the animations.
+const TICK: Duration = Duration::from_millis(100);
 const PLUGIN_ROOT_VAR: &str = "WHACKAGENT_ROOT";
 const BOARD_SCRIPT: &str = "scripts/github-board";
 /// Longest wait for every project's first answer in `--render --live`.
@@ -142,6 +144,7 @@ fn run(
     preferences: &Preferences,
 ) -> Result<()> {
     let mut stale_frame = true;
+    let mut last_tick = Instant::now();
     loop {
         if stale_frame {
             let mut links = Vec::new();
@@ -155,6 +158,10 @@ fn run(
             stale_frame = false;
         }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
+        if app.is_animating() && last_tick.elapsed() >= TICK {
+            msgs.push(Msg::Tick);
+            last_tick = Instant::now();
+        }
         if event::poll(FRAME).context("waiting for a key")? {
             if let Event::Key(key) = event::read().context("reading a key")? {
                 if key.kind == KeyEventKind::Press {

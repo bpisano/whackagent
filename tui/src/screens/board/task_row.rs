@@ -15,15 +15,17 @@ pub(super) struct TaskRow<'a> {
     reference: Option<String>,
     pr_number: Option<String>,
     selected: bool,
+    frame: usize,
 }
 
 impl<'a> TaskRow<'a> {
-    pub(super) fn new(task: &'a Task, selected: bool) -> Self {
+    pub(super) fn new(task: &'a Task, selected: bool, frame: usize) -> Self {
         Self {
             task,
             reference: task.id().map(|id| id.to_string()),
             pr_number: task.pr.as_ref().map(|pr| format!("#{}", pr.number)),
             selected,
+            frame,
         }
     }
 
@@ -49,8 +51,11 @@ impl StatefulWidget for TaskRow<'_> {
             .map(|blocker| Badge::new(blocker, Tone::Dim).with_symbol(glyphs::BLOCKER))
             .collect();
         badges.extend(link.map(|_| PR_LABEL));
-        let mut row =
-            Row::new(state_badge::of_task(self.task), &self.task.title).with_badges(&badges);
+        let mut row = Row::new(
+            state_badge::of_task(self.task, self.frame),
+            &self.task.title,
+        )
+        .with_badges(&badges);
         if let Some(reference) = &self.reference {
             row = row.with_reference(reference);
         }

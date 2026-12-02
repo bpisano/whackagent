@@ -10,13 +10,14 @@ pub use help::Help;
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::Rect,
+    layout::{Margin, Rect},
     widgets::{StatefulWidget, Widget},
 };
 
 use crate::{
     app::{App, Mode, Msg},
     components::PlacedLink,
+    theme::spacing,
 };
 
 /// The screen the app's mode asks for.
@@ -52,6 +53,7 @@ impl StatefulWidget for ActiveScreen<'_> {
     type State = Vec<PlacedLink>;
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+        let area = area.inner(Margin::new(spacing::SCREEN_MARGIN, spacing::SCREEN_MARGIN));
         Board::new(self.app).render(area, buf, links);
         match self.app.mode() {
             Mode::Board => {}

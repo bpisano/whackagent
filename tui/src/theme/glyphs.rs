@@ -23,8 +23,10 @@ pub const PULL_REQUEST: &str = "\u{f418}";
 pub const TO_CLOSE: &str = "\u{f407}";
 /// Task to test.
 pub const TO_TEST: &str = "✓";
+/// Frames of the spinner, one per tick.
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// Task in progress, first frame of the spinner.
-pub const RUNNING: &str = "⠋";
+pub const RUNNING: &str = SPINNER[0];
 /// Task ready to code.
 pub const READY: &str = "○";
 /// Idea not yet a task.
@@ -48,8 +50,10 @@ pub const SPRINT_TOP: &str = "┌─";
 pub const RAIL: &str = "│";
 /// Bottom of a sprint bracket.
 pub const SPRINT_END: &str = "└─";
-/// Before the count of done tasks left out of a list.
-pub const MORE: &str = "+";
+/// A folded section.
+pub const FOLDED: &str = "▸";
+/// An unfolded section.
+pub const UNFOLDED: &str = "▾";
 
 /// Filled progress cell.
 pub const PROGRESS_DONE: &str = "█";
@@ -57,3 +61,9 @@ pub const PROGRESS_DONE: &str = "█";
 pub const PROGRESS_LEFT: &str = "░";
 /// Between a done count and its total.
 pub const FRACTION: &str = "/";
+
+/// The spinner frame shown at tick `frame`.
+#[must_use]
+pub const fn spinner(frame: usize) -> &'static str {
+    SPINNER[frame % SPINNER.len()]
+}

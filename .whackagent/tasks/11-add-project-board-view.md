@@ -20,16 +20,21 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Acceptance criteria
 
+- 1-cell margin around the screen.
+- Done tasks in a "Terminés" section at the bottom, collapsed by default, ↵ toggles, grouped by sprint, icon not colored.
+- A project with a task to test or to close, or a running agent, shows a colored tab.
+- The progress indicator animates while a sync runs.
+- Rows keep their order across refreshes.
+
 - Rendering matches the proto at 150, 120 and 80 columns (`--render`).
 - ↵ on any row never opens a URL.
 - cmd+click on `PR #54` opens the PR in iTerm.
 - Switching tab keeps the cursor per project.
 - `}` then relaunch: the project stays in its new slot.
-- A project with no agent and no PR to merge shows a grey tab.
 
 ## Implementation
 
-stacked on: wa/10-add-conversation-and-task-collection @ 96f9cbd
+stacked on: wa/10-add-conversation-and-task-collection @ 408cf9e
 
 - Board by sprint with bracket, rows sorted by step, blank line between steps, unsprinted last, done section (last 3 + `+ n finis`, display only).
 - Tabs (`components/tab_bar.rs`): open tab in project color, others in theirs, grey when no busy session and no PR to merge. `[ ]` `← →` `h l` switch (wrap), `{ }` move (saved in `~/.cache/whackagent/tabs.json` with the open root, restored at launch).
@@ -42,6 +47,9 @@ stacked on: wa/10-add-conversation-and-task-collection @ 96f9cbd
 - Rebased on #10 round 2: conflict in `sync/cache.rs` resolved (JsonFile + merges).
 - Proof: clippy clean, build ✅, 197 tests (render 150x40 / 120x30 / 80x24 from the proto's 7 projects, ↵ never a URL, OSC 8 escape and positions, cursor per project, `}` survives relaunch, grey tab).
 
+- Round 2 (feedback): 1-cell screen margin (`spacing::SCREEN_MARGIN`); done tasks in one "Terminés" row at the bottom, folded by default, ↵ toggles (per project, not saved), unfolded grouped by sprint, newest first; tab colored when a session runs or a task is to-test / to-close; spinner on a 100 ms `Msg::Tick` only while syncing or a task codes; rows sorted by (step, key), sprints by name; done icon blank + dim. Cursor = `BoardRow { Task, DoneSection }`. 215 tests.
+- Open: at 150 columns the margin pushes `? aide` off the toolbar.
+
 ## Review
 
 ## Verification
@@ -49,3 +57,5 @@ stacked on: wa/10-add-conversation-and-task-collection @ 96f9cbd
 manual validation — not run by agent (`verify.mode: off`). cmd+click on a PR in iTerm: yours.
 
 ## Feedback
+
+- Round 2 · "padding de 1 … plus aéré" · "section collapsable \"Terminés\" … masqués par défaut" · "le projet \"whackagent\" est pas affiché en couleur" · "l'animation du progress indicator ne bouge pas" · "L'ordre des taches change" · "L'icone des mergées/done ne doit pas être colorée … garder le groupement dans le sprint" → adjustments 1, 2, 3, 6 (criteria updated), defects 4, 5. Implementer. Review deferred. Run: yours.

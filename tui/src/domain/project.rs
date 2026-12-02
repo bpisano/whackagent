@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Backend, Session, SessionStatus, Task};
+use super::{Backend, Session, SessionStatus, Task, TaskState};
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,13 +50,17 @@ impl Project {
         &self.root
     }
 
-    /// Whether something goes on: a session at work or waiting on the user, or a PR to merge.
+    /// Whether something goes on: a session at work or waiting on the user, or a task waiting on
+    /// the user to test or close it, its PR to merge included.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.sessions
             .iter()
             .any(|session| session.status != SessionStatus::Idle)
-            || self.tasks.iter().any(Task::has_pr_to_merge)
+            || self
+                .tasks
+                .iter()
+                .any(|task| matches!(task.state, TaskState::ToTest | TaskState::ToClose))
     }
 }
 
@@ -104,5 +108,27 @@ mod tests {
             )
         }];
         assert!(project.is_active());
+    }
+
+    #[test]
+    fn a_task_to_test_makes_it_active() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(10)),
+            "Add collection",
+            TaskState::ToTest,
+        )];
+        assert!(project.is_active());
+    }
+
+    #[test]
+    fn tasks_to_code_leave_it_quiet() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(11)),
+            "Add board",
+            TaskState::Todo,
+        )];
+        assert!(!project.is_active());
     }
 }
