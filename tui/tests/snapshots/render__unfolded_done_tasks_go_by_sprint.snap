@@ -1,5 +1,6 @@
 ---
 source: tests/render.rs
+assertion_line: 186
 expression: "render::to_text(&app, Size::new(80, 24))?"
 ---
 
@@ -14,12 +15,12 @@ expression: "render::to_text(&app, Size::new(80, 24))?"
      ▾  Terminés 4
 
  ┌─ Conventions
- │      #8 Add ui trait conventions
- │      #7 Add rust language conventions
- │      #6 Change conventions to traits
+ │       #8 Add ui trait conventions
+ │       #7 Add rust language conventions
+ │       #6 Change conventions to traits
  └─
 
-        #4 Fix the hook path
+         #4 Fix the hook path
 
 
 

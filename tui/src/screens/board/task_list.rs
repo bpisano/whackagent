@@ -6,7 +6,7 @@ use ratatui::{
 
 use super::{
     sections::{Group, Sections, Sprint},
-    task_row::TaskRow,
+    task_row::{Columns, TaskRow},
 };
 use crate::{
     app::BoardRow,
@@ -44,6 +44,7 @@ pub struct TaskList<'a> {
     selection: Option<&'a Selection>,
     unfolded: bool,
     frame: usize,
+    columns: Columns,
 }
 
 impl<'a> TaskList<'a> {
@@ -62,6 +63,7 @@ impl<'a> TaskList<'a> {
             selection: None,
             unfolded,
             frame,
+            columns: Columns::of(project.tasks.iter()),
         }
     }
 
@@ -109,6 +111,7 @@ impl StatefulWidget for TaskList<'_> {
             self.cursor,
             self.selection,
             self.frame,
+            self.columns,
         );
         let slots = Layout::vertical(
             blocks
@@ -133,6 +136,7 @@ struct Page<'a> {
     selection: Option<&'a Selection>,
     cursor_line: Option<u16>,
     frame: usize,
+    columns: Columns,
 }
 
 impl<'a> Page<'a> {
@@ -141,6 +145,7 @@ impl<'a> Page<'a> {
         cursor: Option<&'a BoardRow>,
         selection: Option<&'a Selection>,
         frame: usize,
+        columns: Columns,
     ) -> Self {
         Self {
             buffer: Buffer::empty(area),
@@ -149,6 +154,7 @@ impl<'a> Page<'a> {
             selection,
             cursor_line: None,
             frame,
+            columns,
         }
     }
 
@@ -210,11 +216,14 @@ impl<'a> Page<'a> {
         let rows = Layout::vertical(tasks.iter().map(|_| Constraint::Length(1))).split(area);
         for (task, row) in tasks.iter().zip(rows.iter()) {
             let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), row.y);
-            TaskRow::new(task, selected, self.emphasis(task), self.frame).render(
-                *row,
-                &mut self.buffer,
-                &mut self.links,
-            );
+            TaskRow::new(
+                task,
+                self.columns,
+                selected,
+                self.emphasis(task),
+                self.frame,
+            )
+            .render(*row, &mut self.buffer, &mut self.links);
         }
     }
 
@@ -369,6 +378,44 @@ mod tests {
             ..link("#231", "https://github.com/acme/weathr/pull/231")
         };
         assert_eq!(links, vec![secret, icons]);
+        Ok(())
+    }
+
+    fn numbered(number: u32, pr: Option<u32>) -> Task {
+        Task {
+            pr: pr.map(|pr| crate::domain::PullRequest {
+                number: pr,
+                state: crate::domain::PrState::Draft,
+                url: format!("https://github.com/acme/whackagent/pull/{pr}"),
+                merged_at: None,
+            }),
+            ..Task::new(
+                TaskKey::Number(TaskId(number)),
+                "Add TUI",
+                crate::domain::TaskState::Todo,
+            )
+        }
+    }
+
+    #[test]
+    fn lines_up_titles_and_pr_labels_across_number_widths() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            numbered(9, Some(9)),
+            numbered(10, Some(21)),
+            numbered(12, None),
+            Task::new(
+                TaskKey::Slug("add-login".to_owned()),
+                "Add login",
+                crate::domain::TaskState::Todo,
+            ),
+        ];
+        let (backend, links) = draw(&project, None, false, 34, 4)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(
+            links.iter().map(|link| link.position.x).collect::<Vec<_>>(),
+            [32, 31]
+        );
         Ok(())
     }
 }
