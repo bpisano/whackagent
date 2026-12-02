@@ -63,7 +63,7 @@ impl<'a> SessionsPanel<'a> {
     }
 
     /// Sessions by group then project then title, each followed by its agents, a blank line
-    /// between two groups. A session with an agent at work shows even when idle.
+    /// between two groups. Every live session shows, idle ones last.
     fn entries(self) -> Vec<Entry<'a>> {
         let mut tops: Vec<(u8, &Project, &Session, Vec<&Session>)> = self
             .app
@@ -74,22 +74,27 @@ impl<'a> SessionsPanel<'a> {
                     .sessions
                     .iter()
                     .filter(|session| !has_parent_in(session, project))
-                    .filter_map(move |session| {
+                    .map(move |session| {
                         let agents: Vec<&Session> = project
                             .sessions
                             .iter()
                             .filter(|agent| agent.parent.as_ref() == Some(&session.id))
-                            .filter(|agent| group(agent.status).is_some())
+                            .filter(|agent| agent.status != SessionStatus::Idle)
                             .collect();
-                        let rank = group(session.status).or_else(|| {
-                            agents.iter().filter_map(|agent| group(agent.status)).min()
-                        })?;
-                        Some((rank, project, session, agents))
+                        let rank = agents
+                            .iter()
+                            .map(|agent| group(agent.status))
+                            .fold(group(session.status), u8::min);
+                        (rank, project, session, agents)
                     })
             })
             .collect();
         tops.sort_by_cached_key(|(rank, project, session, _)| {
-            (*rank, project.name().to_lowercase(), session.title.clone())
+            (
+                *rank,
+                project.name().to_lowercase(),
+                project.session_title(session).into_owned(),
+            )
         });
         let mut entries = Vec::new();
         let mut previous = None;
@@ -175,13 +180,13 @@ fn has_parent_in(session: &Session, project: &Project) -> bool {
     })
 }
 
-/// Questions first, then blockers, then work in progress; idle sessions are left out.
-const fn group(status: SessionStatus) -> Option<u8> {
+/// Questions first, then blockers, then work in progress, idle sessions last.
+const fn group(status: SessionStatus) -> u8 {
     match status {
-        SessionStatus::Question => Some(0),
-        SessionStatus::Blocked => Some(1),
-        SessionStatus::Running => Some(2),
-        SessionStatus::Idle => None,
+        SessionStatus::Question => 0,
+        SessionStatus::Blocked => 1,
+        SessionStatus::Running => 2,
+        SessionStatus::Idle => 3,
     }
 }
 
@@ -307,9 +312,20 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_session_without_agents_is_left_out() {
-        let app = whackagent(SessionStatus::Idle, Vec::new());
-        assert!(SessionsPanel::new(&app).entries().is_empty());
+    fn an_idle_session_shows_last_and_dim() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.sessions = vec![
+            session("i", "Lier les conversations", SessionStatus::Idle),
+            session("q", "On garde le cache ?", SessionStatus::Question),
+        ];
+        let app = App::new(vec![project]);
+        let backend = draw_small(&app)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(3, 4)].symbol(), glyphs::READY);
+        assert_eq!(buffer[(3, 4)].fg, colors::DIM);
+        assert_eq!(buffer[(6, 4)].fg, colors::DIM);
+        Ok(())
     }
 
     #[test]

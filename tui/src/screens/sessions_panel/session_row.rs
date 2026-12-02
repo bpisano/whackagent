@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
 use super::super::state_badge;
@@ -12,6 +14,7 @@ use crate::{
 pub(super) struct SessionRow<'a> {
     session: &'a Session,
     project: &'a Project,
+    title: Cow<'a, str>,
     step: Option<String>,
     selected: bool,
     frame: usize,
@@ -28,6 +31,7 @@ impl<'a> SessionRow<'a> {
         Self {
             session,
             project,
+            title: project.session_title(session),
             step: session.autopilot.map(|progress| {
                 format!("{}{}{}", progress.step(), glyphs::FRACTION, progress.total)
             }),
@@ -55,7 +59,7 @@ impl Widget for SessionRow<'_> {
             .iter()
             .map(|step| Badge::new(step, Tone::Dim))
             .collect();
-        let row = Row::new(icon, &self.session.title)
+        let row = Row::new(icon, &self.title)
             .flush()
             .with_title_tone(title_tone)
             .with_badges(&badges);

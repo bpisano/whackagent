@@ -7,7 +7,7 @@ use whackagent::{
     app::{App, Msg, SyncProgress, update},
     domain::{
         AutopilotProgress, Project, Session, SessionId, SessionStatus, Task, TaskId, TaskKey,
-        TaskState,
+        TaskState, TitleSource,
     },
     render,
 };
@@ -102,6 +102,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
     Session {
         id: SessionId(id.to_owned()),
         title: title.to_owned(),
+        title_source: TitleSource::Conversation,
         status,
         pid: 1,
         project: project.into(),

@@ -20,7 +20,7 @@ pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use project::Project;
 pub use pull_request::{PrState, PullRequest};
 pub use selection::Selection;
-pub use session::{Session, SessionId, SessionStatus};
+pub use session::{Session, SessionId, SessionStatus, TitleSource};
 pub use session_link::{AgentId, LinkEvent, Running, SessionLink};
 pub use session_target::{Local, Mark, Resolution, SessionTarget, history, resolve};
 pub use tabs::Tabs;

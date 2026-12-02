@@ -3,7 +3,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
@@ -12,9 +12,8 @@ use super::{
     Processes,
     transcript::{self, Transcript, TranscriptScan},
 };
-use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus};
+use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus, TitleSource};
 
-const IDLE_KEPT: Duration = Duration::from_hours(24);
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
 const AGENT_META: &str = ".meta.json";
 const IMPLEMENTER: &str = "wa-implementer";
@@ -29,11 +28,7 @@ struct SessionFile {
     session_id: SessionId,
     cwd: PathBuf,
     #[serde(default)]
-    name: String,
-    #[serde(default)]
     status: String,
-    #[serde(default)]
-    status_updated_at: u64,
     #[serde(default)]
     kind: String,
 }
@@ -137,17 +132,13 @@ impl SessionsSource {
             let transcript_path = folder.join(format!("{}.jsonl", file.session_id.0));
             let transcript = read_tail(&transcript_path)?;
             let status = status_of(&file.status, &transcript);
-            let updated = UNIX_EPOCH + Duration::from_millis(file.status_updated_at);
-            let long_idle = now
-                .duration_since(updated)
-                .is_ok_and(|idle| idle > IDLE_KEPT);
-            if status == SessionStatus::Idle && long_idle {
-                continue;
-            }
             let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
             let job = file.job();
             let scan = self.scan(&transcript_path)?;
-            let title = scan.title().map(str::to_owned).unwrap_or(file.name);
+            let (title, title_source) = match scan.title() {
+                Some(title) => (title.to_owned(), TitleSource::Conversation),
+                None => (folder_name(&file.cwd), TitleSource::Folder),
+            };
             let runs_autopilot = scan
                 .command()
                 .is_some_and(|command| command.ends_with(AUTOPILOT));
@@ -157,6 +148,7 @@ impl SessionsSource {
                     Session {
                         id: SessionId(id),
                         title,
+                        title_source: TitleSource::Conversation,
                         status,
                         pid: file.pid,
                         project: project.clone(),
@@ -170,6 +162,7 @@ impl SessionsSource {
             sessions.push(Session {
                 id: file.session_id,
                 title,
+                title_source,
                 status: match (status, autopilot) {
                     (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
                     _ => status,
@@ -224,6 +217,14 @@ impl SessionsSource {
             .filter_map(|text| serde_json::from_str(&text).ok())
             .collect())
     }
+}
+
+/// The last folder of `cwd`, what a session without a title yet is called by.
+fn folder_name(cwd: &Path) -> String {
+    cwd.file_name()
+        .unwrap_or(cwd.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `waiting` or a question in the transcript → question; `BLOCKED` → blocked; `busy` → running.
@@ -347,6 +348,7 @@ fn read_tail(path: &Path) -> Result<Transcript, SessionError> {
 mod tests {
     use super::*;
     use crate::sources::testing::AllAlive;
+    use std::time::UNIX_EPOCH;
 
     fn now_ms() -> anyhow::Result<u128> {
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())
@@ -393,7 +395,8 @@ mod tests {
             list(home.path())?,
             vec![Session {
                 id: SessionId("abc".to_owned()),
-                title: "wa-code #10".to_owned(),
+                title: "10-x".to_owned(),
+                title_source: TitleSource::Folder,
                 status: SessionStatus::Running,
                 pid: 42,
                 project: PathBuf::from("/repo"),
@@ -407,10 +410,32 @@ mod tests {
     }
 
     #[test]
-    fn a_session_idle_for_days_is_left_out() -> anyhow::Result<()> {
+    fn a_session_idle_for_days_still_shows() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         session_file(home.path(), "idle", 0)?;
-        assert_eq!(list(home.path())?, Vec::new());
+        let statuses: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.status)
+            .collect();
+        assert_eq!(statuses, vec![SessionStatus::Idle]);
+        Ok(())
+    }
+
+    struct AllEnded;
+
+    impl Processes for AllEnded {
+        fn is_alive(&self, _: u32) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_ended_session_is_left_out() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "idle", now_ms()?)?;
+        let sessions = SessionsSource::new(home.path(), Arc::new(AllEnded))
+            .list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(sessions, Vec::new());
         Ok(())
     }
 
@@ -433,7 +458,7 @@ mod tests {
             titles,
             vec![
                 ("Code #10".to_owned(), Some(SessionId("abc".to_owned()))),
-                ("wa-code #10".to_owned(), None)
+                ("10-x".to_owned(), None)
             ]
         );
         Ok(())
@@ -458,7 +483,7 @@ mod tests {
             .into_iter()
             .map(|session| session.title)
             .collect();
-        assert_eq!(titles, vec!["Code a", "Code b", "wa-code #10"]);
+        assert_eq!(titles, vec!["Code a", "Code b", "10-x"]);
         Ok(())
     }
 
@@ -487,7 +512,7 @@ mod tests {
         let meta = r#"{"description": "Implement #13", "finished": true}"#;
         assert_eq!(
             agent_titles(meta, Duration::from_mins(1))?,
-            vec!["wa-code #10".to_owned()]
+            vec!["10-x".to_owned()]
         );
         Ok(())
     }
@@ -497,7 +522,7 @@ mod tests {
         let meta = r#"{"description": "Implement #13", "finished": false}"#;
         assert_eq!(
             agent_titles(meta, Duration::from_mins(1))?,
-            vec!["Implement #13".to_owned(), "wa-code #10".to_owned()]
+            vec!["Implement #13".to_owned(), "10-x".to_owned()]
         );
         Ok(())
     }
@@ -507,7 +532,7 @@ mod tests {
         let meta = r#"{"description": "Implement #13"}"#;
         assert_eq!(
             agent_titles(meta, Duration::from_mins(20))?,
-            vec!["wa-code #10".to_owned()]
+            vec!["10-x".to_owned()]
         );
         Ok(())
     }
@@ -563,7 +588,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 ("Code a0", SessionStatus::Running, None),
-                ("wa-code #10", SessionStatus::Idle, None),
+                ("10-x", SessionStatus::Idle, None),
             ]
         );
         Ok(())

@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Backend, Session, SessionLink, SessionStatus, Task, TaskState};
+use super::{Backend, Session, SessionLink, SessionStatus, Task, TaskState, TitleSource};
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +70,23 @@ impl Project {
                 .any(|task| matches!(task.state, TaskState::ToTest | TaskState::ToClose))
     }
 
+    /// What `session` is called: its conversation title, else the task it last worked on, such as
+    /// `#14 Link conversations to tasks`, else its folder.
+    #[must_use]
+    pub fn session_title<'a>(&'a self, session: &'a Session) -> Cow<'a, str> {
+        if session.title_source == TitleSource::Conversation {
+            return Cow::Borrowed(&session.title);
+        }
+        self.links
+            .iter()
+            .filter(|link| link.session == session.id)
+            .max_by_key(|link| link.at)
+            .and_then(|link| self.tasks.iter().find(|task| task.key == link.task))
+            .map_or(Cow::Borrowed(&session.title), |task| {
+                Cow::Owned(format!("{} {}", task.key, task.title))
+            })
+    }
+
     /// The first sprint of its live tasks whose name starts with `prefix`, case aside. None
     /// for an empty prefix, or once the name is typed exactly.
     #[must_use]
@@ -88,6 +108,47 @@ impl Project {
 mod tests {
     use super::*;
     use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
+
+    fn untitled(id: &str) -> Session {
+        Session {
+            id: crate::domain::SessionId(id.to_owned()),
+            title: "wt-14".to_owned(),
+            title_source: TitleSource::Folder,
+            ..Session::sample()
+        }
+    }
+
+    fn with_task_14() -> Project {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(14)),
+            "Link conversations to tasks",
+            TaskState::Coding,
+        )];
+        project.links = vec![SessionLink::sample()];
+        project
+    }
+
+    #[test]
+    fn a_titled_session_keeps_its_conversation_title() {
+        let session = Session::sample();
+        assert_eq!(with_task_14().session_title(&session), "Add Apple login");
+    }
+
+    #[test]
+    fn an_untitled_session_is_called_by_its_task() {
+        let session = untitled("s1");
+        assert_eq!(
+            with_task_14().session_title(&session),
+            "#14 Link conversations to tasks"
+        );
+    }
+
+    #[test]
+    fn an_untitled_session_without_task_is_called_by_its_folder() {
+        let session = untitled("s2");
+        assert_eq!(with_task_14().session_title(&session), "wt-14");
+    }
 
     #[test]
     fn is_named_after_its_folder() {

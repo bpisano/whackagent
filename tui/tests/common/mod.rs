@@ -4,7 +4,7 @@ use whackagent::{
     app::{App, Msg, update},
     domain::{
         Backend, PrState, Project, PullRequest, Session, SessionId, SessionStatus, Tabs, Task,
-        TaskId, TaskKey, TaskState,
+        TaskId, TaskKey, TaskState, TitleSource,
     },
 };
 
@@ -40,6 +40,7 @@ fn session(name: &str, status: SessionStatus) -> Session {
     Session {
         id: SessionId(format!("{name}-1")),
         title: "Fusionner les boîtes".to_owned(),
+        title_source: TitleSource::Conversation,
         status,
         pid: 1,
         project: root(name),

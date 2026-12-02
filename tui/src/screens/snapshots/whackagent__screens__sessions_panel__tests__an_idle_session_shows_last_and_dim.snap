@@ -1,0 +1,11 @@
+---
+source: src/screens/sessions_panel.rs
+assertion_line: 323
+expression: backend
+---
+"┆  Agents                             "
+"┆                                     "
+"┆  ?  On garde le cache ? whackagent  "
+"┆                                     "
+"┆  ○  Lier les conversat… whackagent  "
+"┆                                     "

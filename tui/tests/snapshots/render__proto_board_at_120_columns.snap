@@ -1,5 +1,6 @@
 ---
 source: tests/render.rs
+assertion_line: 91
 expression: "render::to_text(&common::proto_app(), Size::new(120, 30))?"
 ---
 
@@ -13,7 +14,7 @@ expression: "render::to_text(&common::proto_app(), Size::new(120, 30))?"
  │   ⠋  #219 Afficher la pluie heure par heure                                  ┆
  │   ⠋  #220 Corriger le fond de la météo la nuit                               ┆  ⠋  Fusionner les boîtes   Courriel
  │   ⠋  #221 Ajouter le mode sombre au widget                                   ┆
- │   ⠋  #222 Ajouter l'alerte canicule                                          ┆
+ │   ⠋  #222 Ajouter l'alerte canicule                                          ┆  ○  Fusionner les boîtes    MacSnow
  │                                                                              ┆
  │   ○  #218 Agrandir le feu d'artifice                                         ┆
  └─                                                                             ┆

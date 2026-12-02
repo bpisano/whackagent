@@ -32,6 +32,16 @@ pub enum SessionStatus {
     Idle,
 }
 
+/// Where a session's title comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TitleSource {
+    /// The conversation: Claude's title or the user's `/rename`, or an agent's description.
+    #[default]
+    Conversation,
+    /// The folder it runs in, while its conversation has no title yet.
+    Folder,
+}
+
 /// One running Claude process, or one agent it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -39,6 +49,9 @@ pub struct Session {
     pub id: SessionId,
     /// What it works on, as Claude names it.
     pub title: String,
+    /// Where its title comes from.
+    #[serde(default)]
+    pub title_source: TitleSource,
     /// What it waits on.
     pub status: SessionStatus,
     /// Its Claude process; an agent shares its session's.
@@ -79,6 +92,7 @@ impl Session {
         Self {
             id: SessionId("s1".to_owned()),
             title: "Add Apple login".to_owned(),
+            title_source: TitleSource::Conversation,
             status: SessionStatus::Running,
             pid: 1,
             project: PathBuf::from("/repo"),
