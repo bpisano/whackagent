@@ -38,6 +38,7 @@ pub struct Row<'a> {
     guide: Option<&'a str>,
     selected: bool,
     emphasis: Emphasis,
+    indent: u16,
 }
 
 impl<'a> Row<'a> {
@@ -55,6 +56,7 @@ impl<'a> Row<'a> {
             guide: None,
             selected: false,
             emphasis: Emphasis::Plain,
+            indent: spacing::ROW_INDENT,
         }
     }
 
@@ -106,6 +108,12 @@ impl<'a> Row<'a> {
         }
     }
 
+    /// Starts the glyph at the left edge, for a container that pads its rows itself.
+    #[must_use]
+    pub const fn flush(self) -> Self {
+        Self { indent: 0, ..self }
+    }
+
     /// Marks the row as the one under the cursor.
     #[must_use]
     pub const fn selected(self) -> Self {
@@ -122,7 +130,7 @@ impl<'a> Row<'a> {
     }
 
     fn lead(&self) -> Line<'a> {
-        let mut lead = Line::from(gap(spacing::ROW_INDENT));
+        let mut lead = Line::from(gap(self.indent));
         if let Some(guide) = self.guide {
             lead.spans.push(Span::styled(guide, Tone::Faint));
             lead.spans.push(gap(spacing::WORD_GAP));

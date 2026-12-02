@@ -1,7 +1,9 @@
 ---
 source: src/screens/sessions_panel.rs
+assertion_line: 336
 expression: "draw(&App::loading())?"
 ---
+"                                      "
 " Agents                               "
 "                                      "
 " Chargement des agents…               "

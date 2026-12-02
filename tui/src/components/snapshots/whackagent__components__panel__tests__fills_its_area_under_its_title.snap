@@ -1,7 +1,9 @@
 ---
 source: src/components/panel.rs
+assertion_line: 60
 expression: backend
 ---
+"          "
 " Agents   "
 "          "
 "          "

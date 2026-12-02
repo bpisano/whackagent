@@ -224,7 +224,7 @@ mod tests {
     }
 
     fn draw(app: &App) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(38, 9))?;
+        let mut terminal = Terminal::new(TestBackend::new(38, 10))?;
         terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
         Ok(terminal.backend().clone())
     }
@@ -239,17 +239,17 @@ mod tests {
         insta::assert_snapshot!(backend);
         let buffer = backend.buffer();
         assert_eq!(buffer[(0, 0)].bg, colors::PANEL);
-        assert_eq!(buffer[(37, 8)].bg, colors::PANEL);
-        assert_eq!(buffer[(3, 2)].fg, colors::QUESTION);
-        assert_eq!(buffer[(6, 2)].fg, colors::FOREGROUND);
-        assert_eq!(buffer[(6, 6)].fg, colors::DIM);
+        assert_eq!(buffer[(37, 9)].bg, colors::PANEL);
+        assert_eq!(buffer[(1, 3)].fg, colors::QUESTION);
+        assert_eq!(buffer[(4, 3)].fg, colors::FOREGROUND);
+        assert_eq!(buffer[(4, 7)].fg, colors::DIM);
         Ok(())
     }
 
     #[test]
     fn an_autopilot_shows_the_task_in_flight() -> anyhow::Result<()> {
         let backend = draw(&app())?;
-        let line: String = (0..38).map(|x| backend.buffer()[(x, 7)].symbol()).collect();
+        let line: String = (0..38).map(|x| backend.buffer()[(x, 8)].symbol()).collect();
         assert!(line.contains(&format!("2{}3", glyphs::FRACTION)), "{line}");
         Ok(())
     }
@@ -271,7 +271,7 @@ mod tests {
     }
 
     fn draw_small(app: &App) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(38, 6))?;
+        let mut terminal = Terminal::new(TestBackend::new(38, 7))?;
         terminal.draw(|frame| frame.render_widget(SessionsPanel::new(app), frame.area()))?;
         Ok(terminal.backend().clone())
     }
@@ -287,7 +287,7 @@ mod tests {
         );
         let backend = draw_small(&app)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(3, 3)].fg, colors::FAINT);
+        assert_eq!(backend.buffer()[(1, 4)].fg, colors::FAINT);
         Ok(())
     }
 
@@ -341,11 +341,11 @@ mod tests {
     fn the_cursor_shows_only_with_the_focus() -> anyhow::Result<()> {
         let mut app = app();
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        assert_eq!(draw(&app)?.buffer()[(1, 2)].bg, colors::PANEL);
+        assert_eq!(draw(&app)?.buffer()[(1, 3)].bg, colors::PANEL);
         update(&mut app, Msg::SwitchFocus);
         let backend = draw(&app)?;
-        assert_eq!(backend.buffer()[(1, 2)].bg, colors::SELECTION);
-        assert_eq!(backend.buffer()[(1, 4)].bg, colors::PANEL);
+        assert_eq!(backend.buffer()[(1, 3)].bg, colors::SELECTION);
+        assert_eq!(backend.buffer()[(1, 5)].bg, colors::PANEL);
         Ok(())
     }
 

@@ -234,15 +234,20 @@ impl StatefulWidget for Board<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
         let footer = Footer::new(self.app);
-        let [nav, _, content, _, footer_area] = Layout::vertical([
+        let [nav, middle, footer_area] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(spacing::SECTION_GAP),
             Constraint::Fill(1),
-            Constraint::Length(spacing::SECTION_GAP),
             Constraint::Length(footer.height()),
         ])
         .areas(area);
-        let (column, panel) = self.columns(content);
+        let [_, content, _] = Layout::vertical([
+            Constraint::Length(spacing::SECTION_GAP),
+            Constraint::Fill(1),
+            Constraint::Length(spacing::SECTION_GAP),
+        ])
+        .areas(middle);
+        let (column, _) = self.columns(content);
+        let (_, panel) = self.columns(middle);
         let [tabs, _, body] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),

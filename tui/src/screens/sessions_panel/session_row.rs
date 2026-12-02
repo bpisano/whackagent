@@ -56,6 +56,7 @@ impl Widget for SessionRow<'_> {
             .map(|step| Badge::new(step, Tone::Dim))
             .collect();
         let row = Row::new(icon, &self.session.title)
+            .flush()
             .with_title_tone(title_tone)
             .with_badges(&badges);
         let row = match self.guide {

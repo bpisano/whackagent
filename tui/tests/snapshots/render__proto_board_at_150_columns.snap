@@ -1,6 +1,6 @@
 ---
 source: tests/render.rs
-assertion_line: 83
+assertion_line: 85
 expression: "render::to_text(&common::proto_app(), Size::new(150, 40))?"
 ---
 
@@ -8,11 +8,11 @@ expression: "render::to_text(&common::proto_app(), Size::new(150, 40))?"
 
   Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    whackagent                      Agents
 
- ┌─ 1.9                                                                                                     ?  Fusionner les boîtes french-map
+ ┌─ 1.9                                                                                                   ?  Fusionner les boîtes   french-map
  │     #194 Ajouter les badges de jours de visite                                            PR #195
- │                                                                                                          ✗  Fusionner les boîtes        Vue
+ │                                                                                                        ✗  Fusionner les boîtes          Vue
  │   ⠋  #219 Afficher la pluie heure par heure
- │   ⠋  #220 Corriger le fond de la météo la nuit                                                           ⠋  Fusionner les boîtes   Courriel
+ │   ⠋  #220 Corriger le fond de la météo la nuit                                                         ⠋  Fusionner les boîtes     Courriel
  │   ⠋  #221 Ajouter le mode sombre au widget
  │   ⠋  #222 Ajouter l'alerte canicule
  │
