@@ -87,6 +87,11 @@ impl ProjectSync {
             Some((cached, _)) => (cached, Merge::default()),
             None => (project, Merge::default()),
         };
+        let prs = project
+            .tasks
+            .iter()
+            .filter_map(|task| Some((task.key.clone(), task.pr.clone()?)))
+            .collect();
         Self {
             project,
             checkouts: Checkouts::main_only(root.to_path_buf()),
@@ -114,7 +119,7 @@ impl ProjectSync {
             config_failed,
             local_failed: false,
             listed: None,
-            prs: Vec::new(),
+            prs,
         }
     }
 

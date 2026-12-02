@@ -1092,6 +1092,71 @@ mod tests {
     }
 
     #[test]
+    fn pull_requests_stay_shown_until_gh_answers() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        let mut cached = Project::new(&fixture.repo);
+        cached.backend = Backend::Github;
+        cached.tasks = vec![crate::domain::Task {
+            pr: Some(PullRequest {
+                number: 30,
+                state: crate::domain::PrState::Open,
+                url: "u30".to_owned(),
+                merged_at: None,
+            }),
+            ..crate::domain::Task::new(
+                TaskKey::Number(TaskId(10)),
+                "Add collection",
+                TaskState::Coding,
+            )
+        }];
+        fixture
+            .cache()
+            .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
+        let repo = fixture.repo.clone();
+        let runner = FakeRunner::with(move |command| {
+            if command.starts_with("git rev-parse") {
+                Ok(format!("{}/.git\n", repo.display()))
+            } else if command.starts_with("git worktree") {
+                Ok(format!(
+                    "worktree {}\nbranch refs/heads/main\n",
+                    repo.display()
+                ))
+            } else if command.contains("-board list") {
+                Ok(board_json("coding"))
+            } else if command.starts_with("gh pr list") {
+                thread::sleep(QUIET * 2);
+                Ok(format!(
+                    r#"[{{"number": 31, "state": "OPEN", "isDraft": false,
+                        "headRefName": "{BRANCH}", "url": "u31", "mergedAt": null}}]"#
+                ))
+            } else {
+                Ok("[]".to_owned())
+            }
+        });
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG, LONG))?;
+        let pr_of = |projects: &[Project]| {
+            projects
+                .iter()
+                .flat_map(|project| &project.tasks)
+                .find(|task| task.id() == Some(TaskId(10)))
+                .and_then(|task| task.pr.as_ref().map(|pr| pr.number))
+        };
+        let mut shown = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while shown.last() != Some(&Some(31)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Msg::Projects(projects) = inbox.recv_timeout(left)? {
+                shown.push(pr_of(&projects));
+            }
+        }
+        assert!(
+            shown.iter().all(Option::is_some),
+            "pull requests shown: {shown:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_board_stamp_fetches_its_board_without_waiting_the_ttl() -> anyhow::Result<()> {
         let fixture = Fixture::new("github")?;
         fs::create_dir_all(fixture.repo.join(".git/whackagent"))?;
