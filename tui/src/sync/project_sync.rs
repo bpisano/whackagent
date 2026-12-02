@@ -1,0 +1,278 @@
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
+
+use super::{Board, Merge};
+use crate::{
+    domain::{Backend, Project, PullRequest, Session, TaskKey},
+    sources::{
+        Checkouts, ConfigError, FilesSource, Listed, ProjectConfig, SourceError, TaskSource,
+    },
+};
+
+/// When a slow fetch last ran, and whether one runs now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Fetch {
+    pub(super) last: Option<Instant>,
+    pub(super) running: bool,
+    pub(super) failed: bool,
+}
+
+impl Fetch {
+    /// Whether a new fetch should start: none running, and none since `ttl`.
+    pub(super) fn is_due(&self, ttl: std::time::Duration) -> bool {
+        !self.running && self.last.is_none_or(|last| last.elapsed() >= ttl)
+    }
+
+    pub(super) fn start(&mut self) {
+        self.running = true;
+        self.last = Some(Instant::now());
+    }
+
+    pub(super) fn finish(&mut self, failed: bool) {
+        self.running = false;
+        self.failed = failed;
+    }
+}
+
+/// Everything the sync holds about one project, and the project it builds from it.
+pub(super) struct ProjectSync {
+    pub(super) project: Project,
+    pub(super) checkouts: Checkouts,
+    pub(super) local: Option<FilesSource>,
+    pub(super) remote: Option<Arc<dyn TaskSource>>,
+    pub(super) board: Fetch,
+    pub(super) pull_requests: Fetch,
+    config_failed: bool,
+    local_failed: bool,
+    listed: Option<Vec<Listed>>,
+    known_board: Option<Board>,
+    prs: Vec<(TaskKey, PullRequest)>,
+    merge: Merge,
+}
+
+impl ProjectSync {
+    /// The project at `root` with `config`, its sources picked by `remote_for`, starting from
+    /// the `cached` project of the last snapshot saved at `saved_at`.
+    pub(super) fn new(
+        root: &Path,
+        config: Result<Option<ProjectConfig>, ConfigError>,
+        remote_for: impl FnOnce(&ProjectConfig) -> Option<Arc<dyn TaskSource>>,
+        cached: Option<(Project, SystemTime)>,
+    ) -> Self {
+        let config_failed = config.is_err();
+        let config = config.ok().flatten();
+        let mut project = Project::new(root);
+        if let Some(config) = &config {
+            project.backend = config.backend;
+        }
+        let remote = config.as_ref().and_then(remote_for);
+        let unreachable = project.backend != Backend::Files && remote.is_none();
+        let known_board = remote
+            .as_ref()
+            .zip(cached.as_ref())
+            .map(|(_, (project, saved_at))| Board {
+                tasks: project.tasks.clone(),
+                fetched_at: *saved_at,
+            });
+        let project = cached.map_or(project, |(cached, _)| cached);
+        Self {
+            project,
+            checkouts: Checkouts::main_only(root.to_path_buf()),
+            local: config.map(|config| FilesSource::new(config.tasks)),
+            remote,
+            board: Fetch {
+                failed: unreachable,
+                ..Fetch::default()
+            },
+            pull_requests: Fetch::default(),
+            config_failed,
+            local_failed: false,
+            listed: None,
+            known_board,
+            prs: Vec::new(),
+            merge: Merge::default(),
+        }
+    }
+
+    /// Re-reads the task files of every checkout.
+    pub(super) fn read_local(&mut self) {
+        let Some(local) = &self.local else {
+            self.listed = Some(Vec::new());
+            return;
+        };
+        match local.list(&self.checkouts) {
+            Ok(listed) => {
+                self.listed = Some(listed);
+                self.local_failed = false;
+            }
+            Err(_) => self.local_failed = true,
+        }
+    }
+
+    /// Takes the board's answer; a failure keeps the last tasks and marks the project stale.
+    pub(super) fn board_answered(&mut self, answer: Result<Vec<Listed>, SourceError>) {
+        self.board.finish(answer.is_err());
+        if let Ok(listed) = answer {
+            self.known_board = Some(Board {
+                tasks: listed.into_iter().map(|listed| listed.task).collect(),
+                fetched_at: SystemTime::now(),
+            });
+        }
+    }
+
+    /// Takes `gh`'s answer; a failure keeps the last pull requests and marks the project stale.
+    pub(super) fn pull_requests_answered(
+        &mut self,
+        answer: Result<Vec<(TaskKey, PullRequest)>, SourceError>,
+    ) {
+        self.pull_requests.finish(answer.is_err());
+        if let Ok(prs) = answer {
+            self.prs = prs;
+        }
+    }
+
+    /// Builds the project from what is known, with its `sessions`. True when it changed.
+    pub(super) fn rebuild(&mut self, sessions: &[Session]) -> bool {
+        let mut project = Project::new(self.project.root());
+        project.backend = self.project.backend;
+        project.sessions = sessions
+            .iter()
+            .filter(|session| session.project == project.root())
+            .cloned()
+            .collect();
+        project.tasks = match &self.listed {
+            Some(listed) => self.merge.tasks(self.known_board.as_ref(), listed),
+            None => self.project.tasks.clone(),
+        };
+        for task in &mut project.tasks {
+            task.pr = self
+                .prs
+                .iter()
+                .find(|(key, _)| *key == task.key)
+                .map(|(_, pr)| pr.clone());
+        }
+        project.stale = self.config_failed
+            || self.local_failed
+            || self.board.failed
+            || self.pull_requests.failed;
+        let changed = project != self.project;
+        self.project = project;
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::{Task, TaskId, TaskState},
+        sources::{GithubSource, RunError, testing::FakeRunner},
+    };
+    use std::{path::PathBuf, time::Duration};
+
+    fn github(config: &ProjectConfig) -> Option<Arc<dyn TaskSource>> {
+        (config.backend == Backend::Github).then(|| {
+            Arc::new(GithubSource::new(
+                Arc::new(FakeRunner::answering("[]")),
+                Path::new("/plugin"),
+            )) as Arc<dyn TaskSource>
+        })
+    }
+
+    fn cached() -> Project {
+        let mut project = Project::new("/repo");
+        project.backend = Backend::Github;
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(10)),
+            "Add collection",
+            TaskState::Coding,
+        )];
+        project
+    }
+
+    fn offline() -> SourceError {
+        SourceError::Run(RunError::Failed {
+            program: PathBuf::from("gh"),
+            stderr: "offline".to_owned(),
+        })
+    }
+
+    #[test]
+    fn an_offline_board_keeps_the_cached_tasks_and_goes_stale() {
+        let config = ProjectConfig {
+            backend: Backend::Github,
+            tasks: PathBuf::from("/nowhere"),
+        };
+        let saved_at = SystemTime::now() - Duration::from_secs(60);
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(Some(config)),
+            github,
+            Some((cached(), saved_at)),
+        );
+        sync.listed = Some(Vec::new());
+        sync.board.start();
+        sync.board_answered(Err(offline()));
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.tasks, cached().tasks);
+        assert!(sync.project.stale);
+    }
+
+    #[test]
+    fn a_board_answer_clears_the_stale_mark() {
+        let config = ProjectConfig {
+            backend: Backend::Github,
+            tasks: PathBuf::from("/nowhere"),
+        };
+        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, None);
+        sync.listed = Some(Vec::new());
+        sync.board_answered(Err(offline()));
+        sync.rebuild(&[]);
+        sync.board_answered(Ok(Vec::new()));
+        sync.rebuild(&[]);
+        assert!(!sync.project.stale);
+    }
+
+    #[test]
+    fn a_task_gets_the_pull_request_of_its_branch() {
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(None),
+            github,
+            Some((cached(), SystemTime::now())),
+        );
+        let pr = PullRequest {
+            number: 31,
+            state: crate::domain::PrState::Open,
+            url: "u31".to_owned(),
+        };
+        sync.pull_requests_answered(Ok(vec![(TaskKey::Number(TaskId(10)), pr.clone())]));
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.tasks[0].pr, Some(pr));
+    }
+
+    #[test]
+    fn keeps_the_sessions_of_its_repo() {
+        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(None), github, None);
+        let elsewhere = Session {
+            project: PathBuf::from("/other"),
+            ..Session::sample()
+        };
+        sync.rebuild(&[Session::sample(), elsewhere]);
+        assert_eq!(sync.project.sessions, vec![Session::sample()]);
+    }
+
+    #[test]
+    fn a_fetch_is_due_once_its_ttl_passed() {
+        let mut fetch = Fetch::default();
+        assert!(fetch.is_due(Duration::from_secs(60)));
+        fetch.start();
+        assert!(!fetch.is_due(Duration::ZERO));
+        fetch.finish(false);
+        assert!(!fetch.is_due(Duration::from_secs(60)));
+        assert!(fetch.is_due(Duration::ZERO));
+    }
+}

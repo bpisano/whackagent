@@ -26,10 +26,12 @@ impl<'a> Progress<'a> {
     /// Cells the progress takes.
     #[must_use]
     pub fn width(&self) -> u16 {
-        width_of(&self.line())
+        width_of(&self.into_line())
     }
 
-    fn line(&self) -> Line<'a> {
+    /// The progress as a line, to compose with other text.
+    #[must_use]
+    pub fn into_line(self) -> Line<'a> {
         let cells = usize::from(spacing::PROGRESS_WIDTH);
         let filled = (self.done.min(self.total) * cells)
             .checked_div(self.total)
@@ -50,7 +52,7 @@ impl<'a> Progress<'a> {
 
 impl Widget for Progress<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        self.line().render(area, buf);
+        self.into_line().render(area, buf);
     }
 }
 

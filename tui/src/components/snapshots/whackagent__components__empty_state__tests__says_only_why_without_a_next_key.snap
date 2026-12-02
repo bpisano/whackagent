@@ -1,0 +1,8 @@
+---
+source: src/components/empty_state.rs
+assertion_line: 69
+expression: backend
+---
+"Chargement…   "
+"              "
+"              "

@@ -1,6 +1,6 @@
 ---
 issue: 10
-status: todo
+status: to-test
 wiki: [[tui]], [[scripts-and-hooks]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -28,8 +28,25 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
+stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
+
+- `sources/`: one `TaskSource` trait, `FilesSource` / `GithubSource` / `PlaneSource` picked from each project's `tasks.backend`; sessions (`~/.claude/sessions`, transcripts, subagents), pull requests, git, `runner` (subprocess, faked in tests), `watch` (`notify` on task files + git refs, main checkout and `../.wa-worktrees/*`).
+- `sync/`: worker thread on TTLs (board 60 s, PR 20 s, git 10 s), `cache` (snapshot `{saved_at, projects}` in `~/.cache/whackagent/snapshot.json`, tmp + rename), `merge` (local change wins until the board agrees or moves on its own).
+- UI thread does no IO: `Msg::Projects`, `Msg::Progress` (nav bar `synchro`), `Msg::Refresh` (`r`).
+- Failing source → project `stale`, last data kept, nav bar notice `! données en cache · r réessayer`.
+- Board: loading, error (`r pour réessayer`), stale, minimal list (sessions waiting, tasks, sprint brackets). Full look = #11.
+- Liveness: `rustix::process::test_kill_process`, no unsafe.
+- Domain: `Task.key: TaskKey` (number or slug, `files` backend), `Project::new(root)`, `Session` status/pid/project.
+- Plugin root: `$WHACKAGENT_ROOT`, else parent of the binary holding `scripts/github-board`.
+- Legacy snapshot fails to parse → empty start, replaced at next save.
+- UI strings French (proto) while `ui_strings_language: en` → to settle.
+- Proof: clippy clean, build ✅, `cargo test` 142 unit + 6 render. Hermetic tests per criterion: snapshot first (<100 ms on 20×60), offline board stale + kept, Plane like GitHub, board move within TTL, worktree `status: to-test` <1 s via watcher only.
+- Manual: real launch feel, no frame > 50 ms while holding ↓ (no scrolling before #11).
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent (`verify.mode: off`). Criteria proved by hermetic tests, see Implementation.
 
 ## Feedback

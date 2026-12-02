@@ -1,0 +1,8 @@
+---
+source: src/screens/board/task_list.rs
+assertion_line: 222
+expression: terminal.backend()
+---
+"  ?  On garde le cache ?                "
+"  ✎  Add Apple login                    "
+"                                        "
