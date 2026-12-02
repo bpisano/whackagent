@@ -8,6 +8,8 @@ created: 2026-12-02
 
 ## Context / Decisions
 
+proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (validated v7)
+
 - Task (file + branch) = the only shared truth. Conversations are a local index per machine: a session id is useless on another machine.
 - `board-hook` writes the link, never the model: on each `claim` / `release` it records `session_id` (+ `agent_id` for autopilot workers; check it reaches hook input) → `~/.cache/whackagent/links.json`: task → list of sessions (phase, date).
 - Liveness from the session pid (`~/.claude/sessions`), not from `SessionEnd` (missing on kill, reboot, power loss).
