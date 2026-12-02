@@ -19,6 +19,8 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Acceptance criteria
 
+- A task whose PR is merged shows done within one PR TTL, even while the board still lags; it keeps its sprint.
+
 - Launch shows the cached snapshot in < 100 ms, then live data.
 - Holding ↓ during a board refresh scrolls without a stutter (no frame > 50 ms).
 - `gh` offline: tasks from the last snapshot stay, a stale marker shows, nothing freezes.
@@ -43,6 +45,8 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 - Proof: clippy clean, build ✅, `cargo test` 142 unit + 6 render. Hermetic tests per criterion: snapshot first (<100 ms on 20×60), offline board stale + kept, Plane like GitHub, board move within TTL, worktree `status: to-test` <1 s via watcher only.
 - Round 2 (feedback): task file read from task branch tips (`sources/branches.rs`: `for-each-ref` on `refs/heads/<prefix>*` + `refs/remotes/origin/<prefix>*`, one `cat-file --batch`, no network). Newest copy wins across worktree file, local branch, remote-tracking ref (`Listed::newest`). Merge state (board + pending) saved in the snapshot, restored at launch. Local copy wins when newer than the date the board first showed its current state (lagging board no longer beats a pushed state). Ref watcher covers `refs/**`, `logs/refs/**`, `packed-refs`, `FETCH_HEAD`; a push's event burst re-reads each project once. Background `git fetch --quiet --prune origin` every 60 s and on `r`. Claim `coding` still from the board only. First launch without cache: board wins.
 - Round 2 proof: 157 unit + 6 render. Real-git scenarios: pushed delivery shows < 1 s, survives worktree removal + restart while board says `coding`; delivery pushed while TUI closed shows from its branch; teammate push shows after next fetch.
+- Round 3 (feedback): merged PR (own head branch) → local `done` until the board agrees or moves (PR number kept, applied once); done tasks kept 7 days with `done_at` (PR `mergedAt`, else file date, else first seen), saved in the snapshot; board fields (title, size, sprint) kept for tasks it stops listing (`Merge.unlisted`); done task files shown without a board entry; `Listed::newest` through a BTreeMap → stable order. `tasks()` = live then done. Dep `humantime` (mergedAt).
+- Round 3 proof: 165 unit + 6 render. Merged PR → done < 2× PR TTL, survives restart with gh offline, board stops listing → done with merge date, gone after 8 days; closed unmerged → board kept; Conventions sprint kept after unlisting.
 - Manual: real launch feel, no frame > 50 ms while holding ↓ (no scrolling before #11).
 
 ## Review
@@ -52,5 +56,7 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 manual validation — not run by agent (`verify.mode: off`). Criteria proved by hermetic tests, see Implementation.
 
 ## Feedback
+
+- Round 3 · "\"Conventions\" est mergé donc je devrais plus le voir ici" · "On peut garder le groupement dans le sprint" · "L'ordre des taches change" → defects: merged PR → done, sprint kept for unlisted tasks, stable order. Review deferred (on_validation). Run: yours.
 
 - Round 2 · "pendant un autopilot le board était pas à jour. Tu as livré la #10 mais c'était pas affiché. Je veux vraiment une synchro parfaite" → state read from pushed task branches + persisted merge (see Implementation).

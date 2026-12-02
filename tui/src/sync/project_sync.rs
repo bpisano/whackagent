@@ -152,7 +152,7 @@ impl ProjectSync {
             .cloned()
             .collect();
         project.tasks = match &self.listed {
-            Some(listed) => self.merge.tasks(listed),
+            Some(listed) => self.merge.tasks(listed, &self.prs, SystemTime::now()),
             None => self.project.tasks.clone(),
         };
         for task in &mut project.tasks {
@@ -266,6 +266,7 @@ mod tests {
             number: 31,
             state: crate::domain::PrState::Open,
             url: "u31".to_owned(),
+            merged_at: None,
         };
         sync.pull_requests_answered(Ok(vec![(TaskKey::Number(TaskId(10)), pr.clone())]));
         sync.rebuild(&[]);

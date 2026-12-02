@@ -725,8 +725,23 @@ mod tests {
 
         /// A runner playing `git` for this repo, `gh` without pull requests, and a board
         /// printing `board`.
-        fn runner(&self, board: Arc<Mutex<Result<String, String>>>) -> FakeRunner {
+        fn runner(&self, board: BoardAnswer) -> FakeRunner {
+            self.runner_with_prs(board, Arc::new(Mutex::new(Ok("[]".to_owned()))))
+        }
+
+        /// A runner playing `git` for this repo, a board printing `board` and `gh` printing `prs`.
+        fn runner_with_prs(&self, board: BoardAnswer, prs: BoardAnswer) -> FakeRunner {
             let repo = self.repo.clone();
+            let answer = |answer: &BoardAnswer| {
+                answer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                    .map_err(|stderr| RunError::Failed {
+                        program: PathBuf::from("gh"),
+                        stderr,
+                    })
+            };
             FakeRunner::with(move |command| {
                 if command.starts_with("git rev-parse") {
                     Ok(format!("{}/.git\n", repo.display()))
@@ -736,14 +751,9 @@ mod tests {
                         repo.display()
                     ))
                 } else if command.contains("-board list") {
-                    board
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone()
-                        .map_err(|stderr| RunError::Failed {
-                            program: PathBuf::from("gh"),
-                            stderr,
-                        })
+                    answer(&board)
+                } else if command.starts_with("gh pr list") {
+                    answer(&prs)
                 } else {
                     Ok("[]".to_owned())
                 }
@@ -859,6 +869,60 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_pull_request_shows_done_within_its_ttl_while_the_board_lags() -> anyhow::Result<()>
+    {
+        let fixture = Fixture::new("github")?;
+        let board = answer("to-close");
+        let prs: BoardAnswer = Arc::new(Mutex::new(Ok("[]".to_owned())));
+        let ttl = Duration::from_millis(200);
+        let fast_prs = Ttls {
+            pull_requests: ttl,
+            ..ttls(LONG, LONG)
+        };
+        let runner = || fixture.runner_with_prs(Arc::clone(&board), Arc::clone(&prs));
+        let (worker, inbox) = fixture.start(runner(), fast_prs)?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToClose)
+        })?;
+        let merged_at = humantime::format_rfc3339_seconds(SystemTime::now() - QUIET);
+        *prs.lock().unwrap_or_else(PoisonError::into_inner) = Ok(format!(
+            r#"[{{"number": 30, "state": "MERGED", "isDraft": false, "headRefName": "{BRANCH}",
+                "url": "u30", "mergedAt": "{merged_at}"}}]"#
+        ));
+        let merged = Instant::now();
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Done)
+        })?;
+        assert!(
+            merged.elapsed() < ttl * 2,
+            "shown after {:?}",
+            merged.elapsed()
+        );
+        drop((worker, inbox));
+
+        *prs.lock().unwrap_or_else(PoisonError::into_inner) = Err("offline".to_owned());
+        let (worker, inbox) = fixture.start(runner(), ttls(LONG, LONG))?;
+        let cached = wait_for(&inbox, |_| true)?;
+        let restarted = after_refresh(&worker, &inbox, cached)?;
+        assert_eq!(state_of(&restarted), Some(TaskState::Done));
+        *board.lock().unwrap_or_else(PoisonError::into_inner) = Ok("[]".to_owned());
+        let closed = after_refresh(&worker, &inbox, restarted)?;
+        let done_at = closed
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .find(|task| task.id() == Some(TaskId(10)))
+            .and_then(|task| task.done_at);
+        assert_eq!(
+            (state_of(&closed), done_at),
+            (
+                Some(TaskState::Done),
+                Some(humantime::parse_rfc3339(&merged_at.to_string())?)
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
     fn an_offline_board_keeps_its_tasks_and_goes_stale() -> anyhow::Result<()> {
         let fixture = Fixture::new("github")?;
         let mut cached = Project::new(&fixture.repo);
@@ -948,7 +1012,7 @@ mod tests {
         assert_eq!(state_of(&agreed), Some(TaskState::ToTest));
         set(&board, "done");
         let closed = after_refresh(&worker, &inbox, agreed)?;
-        assert_eq!(state_of(&closed), None);
+        assert_eq!(state_of(&closed), Some(TaskState::Done));
         Ok(())
     }
 

@@ -56,6 +56,7 @@ mod tests {
                 number: 31,
                 state: PrState::Open,
                 url: "u31".to_owned(),
+                merged_at: None,
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(10)),

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io, path::PathBuf, time::SystemTime};
+use std::{collections::BTreeMap, io, path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,9 +15,9 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// One copy per task, the newest; on a tie, the one met first.
+    /// One copy per task, the newest, in task order; on a tie, the one met first.
     pub fn newest(copies: impl IntoIterator<Item = Self>) -> Vec<Self> {
-        let mut newest: HashMap<TaskKey, Self> = HashMap::new();
+        let mut newest: BTreeMap<TaskKey, Self> = BTreeMap::new();
         for copy in copies {
             match newest.get(&copy.task.key) {
                 Some(kept) if kept.changed_at >= copy.changed_at => {}
@@ -56,4 +56,29 @@ pub trait TaskSource: Send + Sync {
     /// # Errors
     /// [`SourceError`] when the source can't be read: the caller keeps its last tasks.
     fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{TaskId, TaskState};
+
+    fn copy(number: u32) -> Listed {
+        Listed {
+            task: Task::new(TaskKey::Number(TaskId(number)), "x", TaskState::Todo),
+            changed_at: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn the_newest_copies_come_in_task_order() {
+        let keys: Vec<TaskKey> = Listed::newest([copy(12), copy(3), copy(7)])
+            .into_iter()
+            .map(|listed| listed.task.key)
+            .collect();
+        assert_eq!(
+            keys,
+            [3, 7, 12].map(|number| TaskKey::Number(TaskId(number)))
+        );
+    }
 }

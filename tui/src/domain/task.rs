@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,9 @@ pub struct Task {
     pub pr: Option<PullRequest>,
     /// Tasks whose code must land first, as their task files name them.
     pub blockers: Vec<String>,
+    /// When it was done: its pull request's merge, else the first sign of it.
+    #[serde(default)]
+    pub done_at: Option<SystemTime>,
 }
 
 impl Task {
@@ -72,6 +75,7 @@ impl Task {
             branch: None,
             pr: None,
             blockers: Vec::new(),
+            done_at: None,
         }
     }
 

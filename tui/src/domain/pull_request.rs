@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 
 /// Where a pull request stands.
@@ -22,4 +24,7 @@ pub struct PullRequest {
     pub state: PrState,
     /// Its page.
     pub url: String,
+    /// When it was merged, when `gh` says.
+    #[serde(default)]
+    pub merged_at: Option<SystemTime>,
 }
