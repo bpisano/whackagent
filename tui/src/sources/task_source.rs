@@ -1,15 +1,33 @@
-use std::{io, path::PathBuf, time::SystemTime};
+use std::{collections::HashMap, io, path::PathBuf, time::SystemTime};
+
+use serde::{Deserialize, Serialize};
 
 use super::{Checkouts, RunError};
-use crate::domain::Task;
+use crate::domain::{Task, TaskKey};
 
 /// A task as a source listed it, with when that source last changed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     /// The task.
     pub task: Task,
-    /// When the source last changed it: a task file's write, a board's fetch.
+    /// When the source last changed it: a task file's write, a commit, a board's fetch.
     pub changed_at: SystemTime,
+}
+
+impl Listed {
+    /// One copy per task, the newest; on a tie, the one met first.
+    pub fn newest(copies: impl IntoIterator<Item = Self>) -> Vec<Self> {
+        let mut newest: HashMap<TaskKey, Self> = HashMap::new();
+        for copy in copies {
+            match newest.get(&copy.task.key) {
+                Some(kept) if kept.changed_at >= copy.changed_at => {}
+                _ => {
+                    newest.insert(copy.task.key.clone(), copy);
+                }
+            }
+        }
+        newest.into_values().collect()
+    }
 }
 
 /// A source whose tasks could not be listed.

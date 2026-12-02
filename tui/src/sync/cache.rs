@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -6,6 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::Merge;
 use crate::domain::Project;
 
 const SNAPSHOT: &str = ".cache/whackagent/snapshot.json";
@@ -14,6 +16,7 @@ const SNAPSHOT: &str = ".cache/whackagent/snapshot.json";
 struct SnapshotRef<'a> {
     saved_at: SystemTime,
     projects: &'a [Project],
+    merges: &'a BTreeMap<&'a Path, &'a Merge>,
 }
 
 /// The projects last shown, and when.
@@ -23,6 +26,9 @@ pub struct Snapshot {
     pub saved_at: SystemTime,
     /// The projects, as shown then.
     pub projects: Vec<Project>,
+    /// Each project's board answer and the local states it didn't show yet, by main checkout.
+    #[serde(default)]
+    pub merges: BTreeMap<PathBuf, Merge>,
 }
 
 /// A snapshot that could not be read or written.
@@ -73,17 +79,23 @@ impl Cache {
         Ok(Some(serde_json::from_str(&text)?))
     }
 
-    /// Writes `projects` as the snapshot, whole or not at all: a reader never sees half a file.
+    /// Writes `projects` and their `merges` as the snapshot, whole or not at all: a reader never
+    /// sees half a file.
     ///
     /// # Errors
     /// [`CacheError`] when the file can't be written.
-    pub fn save(&self, projects: &[Project]) -> Result<(), CacheError> {
+    pub fn save(
+        &self,
+        projects: &[Project],
+        merges: &BTreeMap<&Path, &Merge>,
+    ) -> Result<(), CacheError> {
         if let Some(folder) = self.path.parent() {
             fs::create_dir_all(folder).map_err(|source| self.io_error(source))?;
         }
         let text = serde_json::to_string(&SnapshotRef {
             saved_at: SystemTime::now(),
             projects,
+            merges,
         })?;
         let draft = self.path.with_extension("json.tmp");
         fs::write(&draft, text).map_err(|source| self.io_error(source))?;
@@ -101,7 +113,10 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Session, Task, TaskId, TaskKey, TaskState};
+    use crate::{
+        domain::{Session, Task, TaskId, TaskKey, TaskState},
+        sync::Board,
+    };
     use std::time::{Duration, Instant};
 
     const SNAPSHOT_BUDGET: Duration = Duration::from_millis(100);
@@ -127,10 +142,34 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let cache = Cache::new(dir.path().join("whackagent/snapshot.json"));
         let projects = vec![busy_project(0)];
-        cache.save(&projects)?;
+        let merge = Merge::from(Board::new(
+            projects[0].tasks.clone(),
+            SystemTime::UNIX_EPOCH,
+        ));
+        let merges = BTreeMap::from([(projects[0].root(), &merge)]);
+        cache.save(&projects, &merges)?;
+        let snapshot = cache.load()?;
         assert_eq!(
-            cache.load()?.map(|snapshot| snapshot.projects),
-            Some(projects)
+            snapshot.map(|snapshot| (snapshot.projects, snapshot.merges)),
+            Some((
+                projects.clone(),
+                BTreeMap::from([(projects[0].root().to_path_buf(), merge)])
+            ))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_a_snapshot_saved_before_merges_were_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("snapshot.json");
+        fs::write(
+            &path,
+            r#"{"saved_at": {"secs_since_epoch": 0, "nanos_since_epoch": 0}, "projects": []}"#,
+        )?;
+        assert_eq!(
+            Cache::new(path).load()?.map(|snapshot| snapshot.merges),
+            Some(BTreeMap::new())
         );
         Ok(())
     }
@@ -158,7 +197,13 @@ mod tests {
     fn loads_a_large_snapshot_within_its_budget() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let cache = Cache::new(dir.path().join("snapshot.json"));
-        cache.save(&(0..20).map(busy_project).collect::<Vec<_>>())?;
+        let projects: Vec<Project> = (0..20).map(busy_project).collect();
+        let boards: Vec<Merge> = projects
+            .iter()
+            .map(|project| Merge::from(Board::new(project.tasks.clone(), SystemTime::now())))
+            .collect();
+        let merges = projects.iter().map(Project::root).zip(&boards).collect();
+        cache.save(&projects, &merges)?;
         let start = Instant::now();
         let snapshot = cache.load()?;
         assert!(

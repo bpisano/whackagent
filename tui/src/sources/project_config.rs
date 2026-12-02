@@ -7,6 +7,7 @@ use crate::domain::{Backend, UnknownBackend};
 
 const CONFIG: &str = ".whackagent/config.md";
 const DEFAULT_TASKS: &str = ".whackagent/tasks";
+const DEFAULT_BRANCH_PREFIX: &str = "wa/";
 
 /// What a project's `.whackagent/config.md` says about its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +16,8 @@ pub struct ProjectConfig {
     pub backend: Backend,
     /// Its task folder, relative to each checkout unless absolute.
     pub tasks: PathBuf,
+    /// What its task branches start with: `wa/` in `wa/10-add-collection`.
+    pub branch_prefix: String,
 }
 
 /// A config that can't be used.
@@ -57,7 +60,14 @@ impl ProjectConfig {
             .transpose()?
             .unwrap_or_default();
         let tasks = PathBuf::from(nested(text, "paths", "tasks").unwrap_or(DEFAULT_TASKS));
-        Ok(Self { backend, tasks })
+        let branch_prefix = nested(text, "branch", "prefix")
+            .unwrap_or(DEFAULT_BRANCH_PREFIX)
+            .to_owned();
+        Ok(Self {
+            backend,
+            tasks,
+            branch_prefix,
+        })
     }
 
     /// The task folder inside `checkout`.
@@ -90,7 +100,7 @@ fn nested<'a>(text: &'a str, block: &str, key: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
 
-    const CONFIG_TEXT: &str = "---\nprimary_language: rust\n\npaths:                 # where\n  backlog: .whackagent/BACKLOG.md\n  tasks: docs/tasks     # task files\n\ntasks:                 # where tasks live\n  backend: plane       # files | github | plane\n  project: https://plane.so/p/web\n";
+    const CONFIG_TEXT: &str = "---\nprimary_language: rust\n\npaths:                 # where\n  backlog: .whackagent/BACKLOG.md\n  tasks: docs/tasks     # task files\n\ntasks:                 # where tasks live\n  backend: plane       # files | github | plane\n  project: https://plane.so/p/web\n\nbranch:\n  per_task: true\n  prefix: \"task/\"       # branch name\n";
 
     #[test]
     fn reads_the_backend_and_task_folder() -> anyhow::Result<()> {
@@ -99,6 +109,7 @@ mod tests {
             ProjectConfig {
                 backend: Backend::Plane,
                 tasks: PathBuf::from("docs/tasks"),
+                branch_prefix: "task/".to_owned(),
             }
         );
         Ok(())
@@ -111,6 +122,7 @@ mod tests {
             ProjectConfig {
                 backend: Backend::Files,
                 tasks: PathBuf::from(DEFAULT_TASKS),
+                branch_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
             }
         );
         Ok(())

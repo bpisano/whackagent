@@ -1,11 +1,25 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, SystemTime},
 };
 
 use super::{RunError, Runner};
 
 const GIT: &str = "git";
+const REF_FORMAT: &str = "--format=%(objectname) %(committerdate:unix) %(refname)";
+const MISSING: &str = " missing";
+
+/// A branch tip, local or remote-tracking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ref {
+    /// Its full name: `refs/heads/wa/10-add-collection`.
+    pub name: String,
+    /// The commit it points to.
+    pub commit: String,
+    /// When that commit was made.
+    pub committed_at: SystemTime,
+}
 
 /// A checkout of a repo besides its main one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,9 +110,86 @@ impl Git {
         })
     }
 
+    /// The branch tips of the repo at `root` matching `patterns`, such as `refs/heads/wa/*`.
+    ///
+    /// # Errors
+    /// [`RunError`] when `root` is in no repo or `git` fails.
+    pub fn refs(&self, root: &Path, patterns: &[&str]) -> Result<Vec<Ref>, RunError> {
+        let args: Vec<&str> = ["for-each-ref", REF_FORMAT]
+            .into_iter()
+            .chain(patterns.iter().copied())
+            .collect();
+        let list = self.git(root, &args)?;
+        Ok(list
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ' ');
+                let commit = fields.next()?;
+                let seconds = fields.next()?.parse().ok()?;
+                Some(Ref {
+                    commit: commit.to_owned(),
+                    committed_at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+                    name: fields.next()?.to_owned(),
+                })
+            })
+            .collect())
+    }
+
+    /// The text of each file `<commit>:<path>` in `objects`, in order, none where it doesn't
+    /// exist. One `git` run for all of them.
+    ///
+    /// # Errors
+    /// [`RunError`] when `root` is in no repo or `git` fails.
+    pub fn files(&self, root: &Path, objects: &[String]) -> Result<Vec<Option<String>>, RunError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = objects.join("\n");
+        input.push('\n');
+        let output = self.runner.run_with_input(
+            Path::new(GIT),
+            &["cat-file", "--batch"],
+            root,
+            Some(&input),
+        )?;
+        let mut rest = output.as_str();
+        Ok(objects.iter().map(|_| next_file(&mut rest)).collect())
+    }
+
+    /// Updates the remote-tracking branches of the repo at `root` from `origin`.
+    ///
+    /// # Errors
+    /// [`RunError`] when `origin` can't be reached or `git` fails.
+    pub fn fetch(&self, root: &Path) -> Result<(), RunError> {
+        self.git(root, &["fetch", "--quiet", "--prune", "origin"])
+            .map(drop)
+    }
+
     fn git(&self, cwd: &Path, args: &[&str]) -> Result<String, RunError> {
         self.runner.run(Path::new(GIT), args, cwd)
     }
+}
+
+/// The next file of `git cat-file --batch`'s `rest`, none when missing, taken off `rest`.
+/// Output that can't be read leaves `rest` empty: every later file reads as missing.
+fn next_file(rest: &mut &str) -> Option<String> {
+    let (header, after) = rest.split_once('\n')?;
+    if header.ends_with(MISSING) {
+        *rest = after;
+        return None;
+    }
+    let Some((text, next)) = split_file(header, after) else {
+        *rest = "";
+        return None;
+    };
+    *rest = next;
+    Some(text.to_owned())
+}
+
+/// `<object> blob <size>` and what follows → the file's text and the output after it.
+fn split_file<'a>(header: &str, after: &'a str) -> Option<(&'a str, &'a str)> {
+    let size = header.rsplit(' ').next()?.parse().ok()?;
+    Some((after.get(..size)?, after.get(size..)?.strip_prefix('\n')?))
 }
 
 #[cfg(test)]
@@ -144,6 +235,46 @@ mod tests {
         assert_eq!(
             git.root_of(Path::new("/wt/10-add-collection"))?,
             PathBuf::from("/repo")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_each_file_and_tells_the_missing_ones() -> anyhow::Result<()> {
+        let output = "a1 blob 21\n---\nstatus: todo\n---\n\nb2:x.md missing\nc3 blob 3\nend\n";
+        let git = Git::new(Arc::new(FakeRunner::answering(output)));
+        let objects = ["a1:t.md", "b2:x.md", "c3:y.md"].map(str::to_owned);
+        assert_eq!(
+            git.files(Path::new("/repo"), &objects)?,
+            vec![
+                Some("---\nstatus: todo\n---\n".to_owned()),
+                None,
+                Some("end".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_output_reads_as_missing_files() -> anyhow::Result<()> {
+        let git = Git::new(Arc::new(FakeRunner::answering("a1 blob 999\nshort\n")));
+        let objects = ["a1:t.md", "b2:x.md"].map(str::to_owned);
+        assert_eq!(git.files(Path::new("/repo"), &objects)?, vec![None, None]);
+        Ok(())
+    }
+
+    #[test]
+    fn lists_branch_tips_with_their_commit_time() -> anyhow::Result<()> {
+        let git = Git::new(Arc::new(FakeRunner::answering(
+            "1a0d 1700000000 refs/remotes/origin/wa/10-add-collection\n",
+        )));
+        assert_eq!(
+            git.refs(Path::new("/repo"), &["refs/remotes/origin/wa/*"])?,
+            vec![Ref {
+                name: "refs/remotes/origin/wa/10-add-collection".to_owned(),
+                commit: "1a0d".to_owned(),
+                committed_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            }]
         );
         Ok(())
     }

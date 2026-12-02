@@ -41,6 +41,8 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 - Legacy snapshot fails to parse → empty start, replaced at next save.
 - UI strings French (proto) while `ui_strings_language: en` → to settle.
 - Proof: clippy clean, build ✅, `cargo test` 142 unit + 6 render. Hermetic tests per criterion: snapshot first (<100 ms on 20×60), offline board stale + kept, Plane like GitHub, board move within TTL, worktree `status: to-test` <1 s via watcher only.
+- Round 2 (feedback): task file read from task branch tips (`sources/branches.rs`: `for-each-ref` on `refs/heads/<prefix>*` + `refs/remotes/origin/<prefix>*`, one `cat-file --batch`, no network). Newest copy wins across worktree file, local branch, remote-tracking ref (`Listed::newest`). Merge state (board + pending) saved in the snapshot, restored at launch. Local copy wins when newer than the date the board first showed its current state (lagging board no longer beats a pushed state). Ref watcher covers `refs/**`, `logs/refs/**`, `packed-refs`, `FETCH_HEAD`; a push's event burst re-reads each project once. Background `git fetch --quiet --prune origin` every 60 s and on `r`. Claim `coding` still from the board only. First launch without cache: board wins.
+- Round 2 proof: 157 unit + 6 render. Real-git scenarios: pushed delivery shows < 1 s, survives worktree removal + restart while board says `coding`; delivery pushed while TUI closed shows from its branch; teammate push shows after next fetch.
 - Manual: real launch feel, no frame > 50 ms while holding ↓ (no scrolling before #11).
 
 ## Review
@@ -50,3 +52,5 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 manual validation — not run by agent (`verify.mode: off`). Criteria proved by hermetic tests, see Implementation.
 
 ## Feedback
+
+- Round 2 · "pendant un autopilot le board était pas à jour. Tu as livré la #10 mais c'était pas affiché. Je veux vraiment une synchro parfaite" → state read from pushed task branches + persisted merge (see Implementation).

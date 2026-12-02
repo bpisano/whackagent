@@ -1,9 +1,13 @@
 //! Fakes for the sources' collaborators.
 
 use std::{
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
     sync::{Mutex, PoisonError},
 };
+
+use tempfile::TempDir;
 
 use super::{Processes, RunError, Runner};
 
@@ -45,7 +49,13 @@ impl FakeRunner {
 }
 
 impl Runner for FakeRunner {
-    fn run(&self, program: &Path, args: &[&str], cwd: &Path) -> Result<String, RunError> {
+    fn run_with_input(
+        &self,
+        program: &Path,
+        args: &[&str],
+        cwd: &Path,
+        _input: Option<&str>,
+    ) -> Result<String, RunError> {
         let command = format!("{} {}", program.display(), args.join(" "));
         self.calls
             .lock()
@@ -62,4 +72,86 @@ impl Processes for AllAlive {
     fn is_alive(&self, _pid: u32) -> bool {
         true
     }
+}
+
+/// A throwaway git repo on `main`, with one empty commit.
+pub struct GitRepo {
+    path: PathBuf,
+    _dir: TempDir,
+}
+
+impl GitRepo {
+    /// A new repo in a temporary folder.
+    pub fn new() -> anyhow::Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().canonicalize()?;
+        git(&path, &["init", "-q", "-b", "main"])?;
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "init"])?;
+        Ok(Self { path, _dir: dir })
+    }
+
+    /// Its folder.
+    pub fn path(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    /// Runs `git args` in it.
+    pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+        git(&self.path, args)
+    }
+
+    /// Writes `text` to `file` and commits it.
+    pub fn commit(&self, file: &str, text: &str) -> anyhow::Result<()> {
+        commit(&self.path, file, text, None)
+    }
+
+    /// Writes `text` to `file` and commits it, dated `seconds` after the epoch.
+    pub fn commit_at(&self, file: &str, text: &str, seconds: u64) -> anyhow::Result<()> {
+        commit(&self.path, file, text, Some(seconds))
+    }
+}
+
+/// Runs `git args` in `cwd`, blind to the user's git config.
+pub fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
+    git_dated(cwd, args, None)
+}
+
+/// Writes `text` to `file` in the checkout `cwd` and commits it, dated `seconds` after the
+/// epoch when given.
+pub fn commit(cwd: &Path, file: &str, text: &str, seconds: Option<u64>) -> anyhow::Result<()> {
+    let path = cwd.join(file);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(&path, text)?;
+    git(cwd, &["add", file])?;
+    git_dated(cwd, &["commit", "-q", "-m", file], seconds)?;
+    Ok(())
+}
+
+fn git_dated(cwd: &Path, args: &[&str], seconds: Option<u64>) -> anyhow::Result<String> {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+    if let Some(seconds) = seconds {
+        let date = format!("@{seconds} +0000");
+        command
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date);
+    }
+    let output = command.output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
 }

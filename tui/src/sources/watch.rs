@@ -49,15 +49,16 @@ impl Watch {
     /// # Errors
     /// [`WatchError::Notify`] when the system watcher refuses the path.
     pub fn add(&mut self, path: &Path, project: &Path) -> Result<(), WatchError> {
-        let Ok(path) = path.canonicalize() else {
-            return Ok(());
-        };
-        if self.projects.contains_key(&path) {
-            return Ok(());
-        }
-        self.watcher.watch(&path, RecursiveMode::Recursive)?;
-        self.projects.insert(path, project.to_path_buf());
-        Ok(())
+        self.watch(path, project, RecursiveMode::Recursive)
+    }
+
+    /// Watches the folder `path` and its files, not its sub-folders, for the project at
+    /// `project`. A missing path or one already watched is left as is.
+    ///
+    /// # Errors
+    /// [`WatchError::Notify`] when the system watcher refuses the path.
+    pub fn add_shallow(&mut self, path: &Path, project: &Path) -> Result<(), WatchError> {
+        self.watch(path, project, RecursiveMode::NonRecursive)
     }
 
     /// The project a changed `path` belongs to.
@@ -67,6 +68,23 @@ impl Watch {
             .iter()
             .find(|(watched, _)| path.starts_with(watched))
             .map(|(_, project)| project.as_path())
+    }
+
+    fn watch(
+        &mut self,
+        path: &Path,
+        project: &Path,
+        mode: RecursiveMode,
+    ) -> Result<(), WatchError> {
+        let Ok(path) = path.canonicalize() else {
+            return Ok(());
+        };
+        if self.projects.contains_key(&path) {
+            return Ok(());
+        }
+        self.watcher.watch(&path, mode)?;
+        self.projects.insert(path, project.to_path_buf());
+        Ok(())
     }
 }
 

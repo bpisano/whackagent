@@ -4,11 +4,12 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use super::{Board, Merge};
+use super::Merge;
 use crate::{
     domain::{Backend, Project, PullRequest, Session, TaskKey},
     sources::{
-        Checkouts, ConfigError, FilesSource, Listed, ProjectConfig, SourceError, TaskSource,
+        Checkouts, ConfigError, FilesSource, Git, Listed, ProjectConfig, SourceError, TaskBranches,
+        TaskSource,
     },
 };
 
@@ -45,22 +46,24 @@ pub(super) struct ProjectSync {
     pub(super) remote: Option<Arc<dyn TaskSource>>,
     pub(super) board: Fetch,
     pub(super) pull_requests: Fetch,
+    pub(super) git_fetch: Fetch,
+    pub(super) merge: Merge,
+    branches: Option<TaskBranches>,
     config_failed: bool,
     local_failed: bool,
     listed: Option<Vec<Listed>>,
-    known_board: Option<Board>,
     prs: Vec<(TaskKey, PullRequest)>,
-    merge: Merge,
 }
 
 impl ProjectSync {
-    /// The project at `root` with `config`, its sources picked by `remote_for`, starting from
-    /// the `cached` project of the last snapshot saved at `saved_at`.
+    /// The project at `root` with `config`, its board picked by `remote_for`, its task branches
+    /// read through `git`, starting from the `cached` project and merge of the last snapshot.
     pub(super) fn new(
         root: &Path,
         config: Result<Option<ProjectConfig>, ConfigError>,
         remote_for: impl FnOnce(&ProjectConfig) -> Option<Arc<dyn TaskSource>>,
-        cached: Option<(Project, SystemTime)>,
+        git: &Git,
+        cached: Option<(Project, Merge)>,
     ) -> Self {
         let config_failed = config.is_err();
         let config = config.ok().flatten();
@@ -70,17 +73,17 @@ impl ProjectSync {
         }
         let remote = config.as_ref().and_then(remote_for);
         let unreachable = project.backend != Backend::Files && remote.is_none();
-        let known_board = remote
-            .as_ref()
-            .zip(cached.as_ref())
-            .map(|(_, (project, saved_at))| Board {
-                tasks: project.tasks.clone(),
-                fetched_at: *saved_at,
-            });
-        let project = cached.map_or(project, |(cached, _)| cached);
+        let (project, merge) = match cached {
+            Some((cached, merge)) if remote.is_some() => (cached, merge),
+            Some((cached, _)) => (cached, Merge::default()),
+            None => (project, Merge::default()),
+        };
         Self {
             project,
             checkouts: Checkouts::main_only(root.to_path_buf()),
+            branches: config
+                .as_ref()
+                .map(|config| TaskBranches::new(git.clone(), &config.branch_prefix, &config.tasks)),
             local: config.map(|config| FilesSource::new(config.tasks)),
             remote,
             board: Fetch {
@@ -88,22 +91,27 @@ impl ProjectSync {
                 ..Fetch::default()
             },
             pull_requests: Fetch::default(),
+            git_fetch: Fetch::default(),
+            merge,
             config_failed,
             local_failed: false,
             listed: None,
-            known_board,
             prs: Vec::new(),
-            merge: Merge::default(),
         }
     }
 
-    /// Re-reads the task files of every checkout.
+    /// Re-reads the task files of every checkout and of every task branch: the newest copy of
+    /// each task wins.
     pub(super) fn read_local(&mut self) {
-        let Some(local) = &self.local else {
+        let (Some(local), Some(branches)) = (&self.local, &self.branches) else {
             self.listed = Some(Vec::new());
             return;
         };
-        match local.list(&self.checkouts) {
+        let read = local.list(&self.checkouts).and_then(|files| {
+            let committed = branches.list(&self.checkouts)?;
+            Ok(Listed::newest(files.into_iter().chain(committed)))
+        });
+        match read {
             Ok(listed) => {
                 self.listed = Some(listed);
                 self.local_failed = false;
@@ -116,10 +124,10 @@ impl ProjectSync {
     pub(super) fn board_answered(&mut self, answer: Result<Vec<Listed>, SourceError>) {
         self.board.finish(answer.is_err());
         if let Ok(listed) = answer {
-            self.known_board = Some(Board {
-                tasks: listed.into_iter().map(|listed| listed.task).collect(),
-                fetched_at: SystemTime::now(),
-            });
+            self.merge.board_answered(
+                listed.into_iter().map(|listed| listed.task),
+                SystemTime::now(),
+            );
         }
     }
 
@@ -144,7 +152,7 @@ impl ProjectSync {
             .cloned()
             .collect();
         project.tasks = match &self.listed {
-            Some(listed) => self.merge.tasks(self.known_board.as_ref(), listed),
+            Some(listed) => self.merge.tasks(listed),
             None => self.project.tasks.clone(),
         };
         for task in &mut project.tasks {
@@ -170,6 +178,7 @@ mod tests {
     use crate::{
         domain::{Task, TaskId, TaskState},
         sources::{GithubSource, RunError, testing::FakeRunner},
+        sync::Board,
     };
     use std::{path::PathBuf, time::Duration};
 
@@ -180,6 +189,10 @@ mod tests {
                 Path::new("/plugin"),
             )) as Arc<dyn TaskSource>
         })
+    }
+
+    fn git() -> Git {
+        Git::new(Arc::new(FakeRunner::answering("")))
     }
 
     fn cached() -> Project {
@@ -205,13 +218,16 @@ mod tests {
         let config = ProjectConfig {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
+            branch_prefix: "wa/".to_owned(),
         };
         let saved_at = SystemTime::now() - Duration::from_secs(60);
+        let merge = Merge::from(Board::new(cached().tasks, saved_at));
         let mut sync = ProjectSync::new(
             Path::new("/repo"),
             Ok(Some(config)),
             github,
-            Some((cached(), saved_at)),
+            &git(),
+            Some((cached(), merge)),
         );
         sync.listed = Some(Vec::new());
         sync.board.start();
@@ -226,8 +242,9 @@ mod tests {
         let config = ProjectConfig {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
+            branch_prefix: "wa/".to_owned(),
         };
-        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, None);
+        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, &git(), None);
         sync.listed = Some(Vec::new());
         sync.board_answered(Err(offline()));
         sync.rebuild(&[]);
@@ -242,7 +259,8 @@ mod tests {
             Path::new("/repo"),
             Ok(None),
             github,
-            Some((cached(), SystemTime::now())),
+            &git(),
+            Some((cached(), Merge::default())),
         );
         let pr = PullRequest {
             number: 31,
@@ -256,7 +274,7 @@ mod tests {
 
     #[test]
     fn keeps_the_sessions_of_its_repo() {
-        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(None), github, None);
+        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(None), github, &git(), None);
         let elsewhere = Session {
             project: PathBuf::from("/other"),
             ..Session::sample()

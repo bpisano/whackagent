@@ -7,7 +7,7 @@ use std::{
 use super::{Checkouts, Listed, SourceError, TaskSource};
 use crate::domain::{Task, TaskId, TaskKey, TaskState};
 
-const TASK_EXTENSION: &str = "md";
+pub(super) const TASK_EXTENSION: &str = "md";
 
 /// Task files, read in the main checkout and every worktree: the newest copy of a task wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl FilesSource {
 
 impl TaskSource for FilesSource {
     fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
-        let mut newest: HashMap<TaskKey, Listed> = HashMap::new();
+        let mut copies = Vec::new();
         for (index, (folder, branch)) in self.folders(checkouts).enumerate() {
             let files = match task_files(&folder) {
                 Ok(files) => files,
@@ -57,15 +57,10 @@ impl TaskSource for FilesSource {
                     continue;
                 };
                 listed.task.branch = branch.map(str::to_owned);
-                match newest.get(&listed.task.key) {
-                    Some(kept) if kept.changed_at >= listed.changed_at => {}
-                    _ => {
-                        newest.insert(listed.task.key.clone(), listed);
-                    }
-                }
+                copies.push(listed);
             }
         }
-        Ok(newest.into_values().collect())
+        Ok(Listed::newest(copies))
     }
 }
 
@@ -96,7 +91,8 @@ fn read_task(path: &Path) -> Result<Option<Listed>, SourceError> {
     Ok(parse_task(&stem, &text).map(|task| Listed { task, changed_at }))
 }
 
-fn parse_task(stem: &str, text: &str) -> Option<Task> {
+/// The task a file named `stem` holds in `text`, none when its frontmatter names no known state.
+pub(super) fn parse_task(stem: &str, text: &str) -> Option<Task> {
     let fields = frontmatter(text);
     let field = |name: &str| fields.get(name).copied().filter(|value| !value.is_empty());
     let state = field("status")
