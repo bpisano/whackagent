@@ -21,6 +21,12 @@ private extension Badge {
 }
 ```
 
+## Extensions
+
+arch: extension_folder
+
+One file per extended type, `<Type>Extension.swift`, in an `Extensions/` folder: `Utils/Extensions/` in an app; elsewhere `Extensions/` local to the feature needing it, or a shared one only when truly cross-cutting.
+
 ## Explicit types
 
 lint: explicit_type_interface

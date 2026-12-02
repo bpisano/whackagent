@@ -21,7 +21,7 @@ Read: voice, components, tasks, modules, store
    3. **v1 scope** — YAGNI hard: not needed by core loop → `Later`. Recommend the cut.
    4. **Surface** — screens, what's on each, moves between them; CLI commands + output; endpoints / public API.
    5. **Data** — what, where, accounts, offline.
-   6. **Stack + skeleton** — platforms, min OS, frameworks, services. Read `{conventions}/` architecture module first; name top-level folders.
+   6. **Stack + skeleton** — platforms, min OS, frameworks, services. Read the trait modules first (`{conventions}/project/<trait>.md`, `language/<lang>/<trait>.md`); name top-level folders.
    7. **Out of scope** — written down.
    - Stop when each v1 feature fits one line on a screen / command / endpoint. Task detail → `/wa-task`.
    - User cuts short → your picks, under `## Open guesses`.
@@ -43,7 +43,7 @@ Read: voice, components, tasks, modules, store
 `{conventions}/wording.md` absent → before drawing:
 - Copy `${CLAUDE_PLUGIN_ROOT}/conventions/wording.md` + `${CLAUDE_PLUGIN_ROOT}/conventions/wording/` into `{conventions}/`.
 - Ask **wa-setup → Questions** 11 (tone, person, audience), samples from the pitch's screens. Fill **Project voice** + **Voice**.
-- Add `wording.md` to config `review.modules`, `ui` to `traits`.
+- Add `ui` to config `traits`: copy what **modules → Combination** adds for it, add those + `wording.md` to `review.modules`.
 - No `{conventions}/glossary.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md`, add to `review.modules`.
 - Say what was added, one line. No extra yes.
 

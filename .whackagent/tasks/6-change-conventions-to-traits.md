@@ -1,6 +1,6 @@
 ---
 issue: 6
-status: to-test
+status: to-close
 wiki: [[architecture]], [[skills]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -24,7 +24,7 @@ created: 2026-12-02
 
 ## Acceptance criteria
 
-- `/wa-setup` on a Rust TUI repo proposes `traits: [cli, ui]` and copies `principles.md`, `project/cli.md`, `project/ui.md`, `language/rust/*`.
+- `/wa-setup` on a Rust TUI repo proposes `traits: [cli, ui]` and copies `principles.md`, `project/cli.md`, `project/ui.md`, `language/generic/*` (Rust modules come with #7).
 - `/wa-setup` on a SwiftUI app proposes `[app, ui]` and copies `language/swift/app.md` and `language/swift/ui.md`.
 - `/wa-feedback` with "always use X" writes the rule to `{conventions}/rules/<topic>.md`; no copied module changes.
 - `/wa-update` on an old project (`project_kind: app`, edited `style.md`) ends with `traits: [app, ui]`, files in the new tree, the edit preserved in `rules/style.md`; running it twice changes nothing.
@@ -44,6 +44,14 @@ created: 2026-12-02
 - Open: Rust project falls back to `language/generic/` until #7. Version bump to 0.43.0 at release.
 
 ## Review
+
+### Round validation — 2026-12-02
+
+- Round 1: 8 findings (2 🟠, 6 🟡). `/wa-update` offered to delete the project glossary; Swift cli/server got package archtests pointing to a module never copied; wa-pitch added `ui` without its modules; migration lost lines the user deleted and mapped executable packages to `[library]`; "architecture module" stale in wa-task, wa-pitch, wa-code; CLAUDE.md one-file migration rule vs `0.43-traits/`; criterion on `language/rust/*` not met.
+- Autofix: all applied. Archtest: global/* always, app/* on `app`, package/* on `library`. Criterion reworded: Rust falls back to `language/generic/` until #7.
+- Round 2: 2 new 🟡 (migration matched a `package/` folder that doesn't exist; `extension_folder` cited modules a Swift cli never gets) → rules named by id; `extension_folder` moved to `language/swift/style.md`.
+- Round 3: clean. LENSES style ✓ elegance ✓ structure ✓ correctness ✓.
+- Pre-existing, out of scope: app/ and package/ both ship `FileTree/TypeBucketTests.swift`; library.md bans a top-level `Extensions/` its own example shows.
 
 ## Verification
 

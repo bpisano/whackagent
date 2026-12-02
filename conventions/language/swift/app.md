@@ -19,7 +19,7 @@ No Combine. Store→view-model propagation use `Observations` / `AsyncStream`.
 
 ## File tree
 
-arch: no_type_bucket, extension_folder
+arch: no_type_bucket
 
 Each feature own folder hold all it need (coordinator/view, its `ViewModels/` trio, `Components/`, own `Models/`). **Never** collect in global `Models/`, `Networking/`, or `Persistence/` bucket.
 
@@ -44,5 +44,4 @@ Each feature own folder hold all it need (coordinator/view, its `ViewModels/` tr
 > Agnostic checks (feature folders, layer boundaries) live in `project/app.md`. Below = Swift-specific only.
 
 - **Feature folders**: sub-folders `ViewModels/`, `Components/`, `Models/`. Shared domain models from the client's `DTO/` or a shared package — not a `Core/Domain/` folder.
-- **Extensions**: one file per extended type, `<Type>Extension.swift`, in `Utils/Extensions/`.
 - **Naming non-negotiable**: `FooCoordinator`, `FooViewModel` (protocol), `UIFooViewModel` (impl), `MockFooViewModel`, `FooStore`, `FooRoute`, `FooView<ViewModel: FooViewModel>`.

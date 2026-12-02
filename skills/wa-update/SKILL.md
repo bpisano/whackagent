@@ -32,7 +32,7 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 2. **Modules** — owner per **modules → Ownership**; `traits` + `primary_language` → **modules → Combination**:
    - Plugin module differs from `${CLAUDE_PLUGIN_ROOT}/conventions/<same path>` → replace, no question. Row names it.
    - Combination module not copied → copy, add to `review.modules`.
-   - In `review.modules`, gone from the plugin → name it, delete + drop on yes.
+   - Plugin-owned module in `review.modules`, gone from `${CLAUDE_PLUGIN_ROOT}/conventions/` → name it, delete + drop on yes. Never `glossary.md`, `wording.md`, `pr.md`, `rules/`.
    - `wording/` differs → replace whole.
    - `language/swift/apple/` present: re-export (**wa-setup → First setup** 1), `diff -rq --exclude=SKILL.md` on `swiftui-*`. Differs, folder added or gone → delete `swiftui-*` (read-only), copy whole. Only `SKILL.md` differs, or no Xcode 27 → no row.
    - No `{conventions}/glossary.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md`, add to `review.modules`.
@@ -40,9 +40,9 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
    - Glossary `## Rules` ≠ template's → replace that section only. Rows never touched.
    - Trait `ui`, no `wording.md` → ask **wa-setup → Questions** 11, copy per **wa-setup → Scaffold**.
    - `apple.md` / `wording.md` never without their folder.
-   - Project's files: only the steps above. Never `rules/`, glossary rows, `wording.md`, `pr.md`.
+   - Project-owned (**modules → Ownership**): only the glossary, pr and wording steps above. Never `rules/`, glossary rows, `wording.md`, `pr.md`.
 3. **Lint** (`lint.tool` ≠ `none`) — project linter config vs `${CLAUDE_PLUGIN_ROOT}/templates/lint/<tool>/`: rules in template, not project → one row, offer them, never remove the user's. Yes → their violations join the baseline (**lint → Rules**).
-4. **Archtest** (`archtest.tool` ≠ `none`) — project `Architecture/Tests/` vs `${CLAUDE_PLUGIN_ROOT}/templates/archtest/<lang>/`: rule id in template, not project → one row, offer it, never remove the user's. Yes → copy its file, its violations join the baseline (**archtest → Rules**).
+4. **Archtest** (`archtest.tool` ≠ `none`) — project `Architecture/Tests/` vs `${CLAUDE_PLUGIN_ROOT}/templates/archtest/<lang>/` folders the traits pick (**archtest → Setup**): rule id in template, not project → one row, offer it, never remove the user's. Yes → copy its file, its violations join the baseline (**archtest → Rules**).
 5. **Board** (`board` only) → **store → Upkeep**.
 
 ## Never

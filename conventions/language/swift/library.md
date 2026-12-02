@@ -4,14 +4,13 @@
 
 ## Rules (file tree / targets)
 
-arch: no_type_bucket, no_flat_target, tests_mirror_sources, extension_folder
+arch: no_type_bucket, no_flat_target, tests_mirror_sources
 
 - **No type buckets.** No top-level `Models/`, `Services/`, `Extensions/`, `Helpers/` under `Sources/<Target>/`.
 - **No flat target.** Pile of files directly under `Sources/<Target>/` = finding.
 - **Targets = independent responsibilities.** One SwiftPM target per independent concern; target dependencies point one direction.
 - **`public` intentional.** Only `public` what consumers need; rest stay `internal`.
 - **Tests mirror source tree.** `Tests/<Target>Tests/` follow same folder structure as `Sources/<Target>/`.
-- **Extensions**: one file per extended type, `<Type>Extension.swift`, in `Extensions/` folder local to feature needing it — or shared `Extensions/` only when truly cross-cutting.
 
 ## Example layout
 

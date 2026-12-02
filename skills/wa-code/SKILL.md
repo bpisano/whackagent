@@ -58,7 +58,7 @@ FILES: <path (N lines) — role>                     ← line count on every ent
        <path (2400 lines, READ RANGES ONLY: l.1958-2035) — role>
 REUSE: <what exists, must be reused>
 BOUNDARIES: <layers/modules, dependency direction>
-LAYOUT: <files/folders to create, per architecture module>
+LAYOUT: <files/folders to create, per trait modules (`project/<trait>.md`, `language/<lang>/<trait>.md`)>
 GAPS: <unresolved — the only thing subagents explore>
 ```
 
