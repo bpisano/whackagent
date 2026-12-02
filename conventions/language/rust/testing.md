@@ -15,7 +15,7 @@ pub fn reindex(&mut self)                  // ❌ made public to test it
 
 Public API only, in `tests/<feature>.rs`. Shared helpers in `tests/common/mod.rs`, never duplicated.
 
-```rust
+```text
 tests/board.rs           // ✅ one file per feature
 src/board_tests.rs       // ❌ integration test in src/
 ```
@@ -62,7 +62,7 @@ ratatui widgets: render into `TestBackend`, snapshot the buffer with `insta`. On
 
 ```rust
 let mut terminal = Terminal::new(TestBackend::new(40, 5))?;
-terminal.draw(|f| f.render_widget(CardView::new(&card), f.area()))?;
+terminal.draw(|f| f.render_widget(&CardView::new(&card), f.area()))?;
 insta::assert_snapshot!(terminal.backend());   // ✅
 ```
 
@@ -75,7 +75,18 @@ assert!(format!("{:?}", buf).contains("Done"))   // ❌ string probe, not a snap
 - Snapshot changes are reviewed: `cargo insta review`, never `INSTA_UPDATE=always` blindly.
 
 ```rust
+TestBackend::new(40, 5)                     // ✅ smallest that shows the widget
+TestBackend::new(200, 60)                   // ❌ mostly blank snapshot
+```
+
+```rust
 assert_eq!(buf[(0, 0)].fg, theme::ACCENT)   // ✅ style checked
+assert_snapshot!(text_only(&buf))           // ❌ selection style unchecked
+```
+
+```text
+cargo insta review                          // ✅ each change looked at
+INSTA_UPDATE=always cargo test              // ❌ accepted blind
 ```
 
 ## Async

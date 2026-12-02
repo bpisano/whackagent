@@ -2,10 +2,6 @@
 
 > whackagent convention module · reviewer: **conventions**. The "real Rust, not C or Java written in Rust" gate.
 
-## Code speaks for itself
-
-Names, types and structure carry meaning. Need a comment to explain *what* code does? Rename or restructure.
-
 ## Idiomatic Rust
 
 Reviewer see a fought borrow checker, boolean soup, index loop or panic on bad input: that finding.
@@ -68,7 +64,7 @@ fn task_from_raw(raw: RawTask) -> Task   // ❌
 
 ## Never panic on purpose
 
-No `unwrap`, `expect`, `panic!`, `unreachable!`, indexing that can go out of bounds, outside tests. Only exception: a proven invariant, written as `expect("<why it holds>")`.
+No `unwrap`, `expect`, `panic!`, `unreachable!`, indexing that can go out of bounds. Only exception: a proven invariant, written as `expect("<why it holds>")`. Tests: `testing.md`.
 
 ```rust
 let n = input.parse::<u16>()?;                                   // ✅

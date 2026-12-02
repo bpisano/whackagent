@@ -23,11 +23,11 @@ fn to_card(self) -> Card        // ❌ `to_` must not consume
 
 ## Modules by feature
 
-Group by feature, not by kind. One module per concept, file named after it. `mod.rs` never: `board.rs` + `board/` folder.
+File named after its module: `board.rs` + `board/` folder. `mod.rs` never, except `tests/common/mod.rs` (see `testing.md`).
 
-```rust
-src/board/card.rs              // ✅ feature folder
-src/models/card.rs             // ❌ bucket by kind
+```text
+src/board.rs + src/board/card.rs     // ✅
+src/board/mod.rs                     // ❌ mod.rs
 ```
 
 - Narrowest visibility: private default, `pub(crate)` before `pub`.
@@ -40,11 +40,12 @@ pub fn parse(line: &str)          // ❌ public by habit
 
 ## Imports
 
-One `use` per crate root, grouped: `std`, external crates, `crate::`. No glob import outside tests and preludes.
+One `use` per module path, nested braces. No glob import outside tests and preludes.
 
 ```rust
-use std::collections::HashMap;     // ✅
-use std::collections::*;           // ❌ glob
+use std::collections::{HashMap, HashSet};                            // ✅ one use per path
+use std::collections::HashMap; use std::collections::HashSet;       // ❌ same path split
+use std::collections::*;                                             // ❌ glob
 ```
 
 ## Errors
@@ -55,7 +56,7 @@ use std::collections::*;           // ❌ glob
 - `?` to propagate. Never swallow: no `let _ = fallible();`, no `.ok()` dropping a meaningful error.
 
 ```rust
-#[derive(Debug, thiserror::Error)] enum LoadError { #[error("missing {0}")] Missing(PathBuf) }  // ✅ lib
+#[derive(Debug, thiserror::Error)] enum LoadError { #[error("missing {}", .0.display())] Missing(PathBuf) }  // ✅ lib
 fn load() -> Result<Config, String>                                                             // ❌ stringly error
 ```
 
@@ -91,11 +92,12 @@ eprintln!("config missing");                // ❌
 
 ## Formatting and lints
 
-- `rustfmt` default config, always applied. No manual alignment fighting it.
+- `rustfmt` default config, always applied.
 - Clippy is the reference: `clippy::all` + `clippy::pedantic` as errors in `Cargo.toml` `[lints]`. A pedantic lint is allowed only by name, in `Cargo.toml`, project-wide: never `#[allow]` at the call site.
 
 ```toml
 [lints.clippy]
+all = { level = "deny", priority = -1 }        # ✅
 pedantic = { level = "deny", priority = -1 }   # ✅
 ```
 

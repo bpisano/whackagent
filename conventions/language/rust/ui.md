@@ -87,12 +87,3 @@ Init and restore in one place (`ratatui::init` / `ratatui::restore`), restore al
 let terminal = ratatui::init(); let result = run(terminal); ratatui::restore(); result   // ✅
 crossterm::terminal::enable_raw_mode()?;   // ❌ scattered in a widget
 ```
-
-## Snapshots
-
-Every widget has at least one `TestBackend` snapshot per state (see `testing.md`).
-
-```rust
-insta::assert_snapshot!(terminal.backend());   // ✅
-// widget with no test rendering it            // ❌
-```
