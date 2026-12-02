@@ -1,6 +1,6 @@
 ---
 issue: 9
-status: todo
+status: to-test
 wiki: [[tui]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -33,8 +33,24 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
+stacked on: wa/7-add-rust-language-conventions @ c843ea4 (+ wa/8-add-ui-trait-conventions merged)
+
+- New crate `tui/` (lib + bin `whackagent`), ratatui 0.29 + crossterm, edition 2024.
+- `theme/` (colors, glyphs, spacing, styles, tone): every color, glyph, style. Components take a `Tone`, never a color. Project color = hash of its name.
+- `components/`: tab, row, sprint_bracket, badge, link (OSC 8 string), text_field (+ edit, input), toolbar, progress, nav_bar, empty_state, dialog. Pure, props in.
+- `screens/`: board (empty state, nav bar, footer), help (legend overlay). `app.rs`: `App`, `Msg`, `update`. `main.rs`: terminal + loop only.
+- `domain/`: `Project`, `Task`, `Session` (minimal). No `sources/` / `actions/` yet (#10).
+- `--render WxH [project]` → screen as text on stdout.
+- Strict linter: `[lints]` in `tui/Cargo.toml`, clippy `all` + `pedantic` deny, `unwrap_used` deny, `unsafe_code` forbid. No `#[allow]`. Config: `lint.tool: clippy`, build runs clippy `-D warnings`.
+- No `mod.rs` (rust style), `theme.rs` + `theme/` instead.
+- Keys now: `?` help, `Esc` close, `q` / `^C` quit. Text field built + tested, not wired yet. OSC 8 reprint after frame: not yet (#11).
+- Glossary: Task's Code is `Item` (legacy). New code uses `Task` per Decisions → glossary row to update.
+- Proof: clippy clean, build ✅, `cargo test` 74 passed (snapshot per component and state, one test per text field shortcut in both forms, `tests/render.rs` board + help at 120x30).
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent (`verify.mode: off`). `--render 120x30` prints the empty board with nav bar and footer.
 
 ## Feedback

@@ -1,0 +1,6 @@
+---
+source: src/components/row.rs
+assertion_line: 137
+expression: backend
+---
+"  ○  #9 Add TUI skeleton     ⛔ #6" Hidden by multi-width symbols: [(30, " ")]

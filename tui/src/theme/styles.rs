@@ -1,0 +1,27 @@
+//! Styles beyond a text tone: fills, carets, project hues.
+
+use ratatui::style::{Color, Modifier, Style};
+
+use super::colors;
+
+/// Row under the cursor.
+pub const SELECTED_ROW: Style = Style::new().bg(colors::SELECTION);
+/// Block caret of a text field.
+pub const CARET: Style = Style::new().fg(colors::BACKGROUND).bg(colors::FOREGROUND);
+/// Name of a sprint in its bracket.
+pub const SPRINT_NAME: Style = Style::new().fg(colors::DIM).add_modifier(Modifier::ITALIC);
+
+/// Tab of the open project: filled with its hue.
+#[must_use]
+pub const fn open_tab(hue: Color) -> Style {
+    Style::new()
+        .fg(colors::BACKGROUND)
+        .bg(hue)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// Name of a project that has something going on.
+#[must_use]
+pub const fn busy_tab(hue: Color) -> Style {
+    Style::new().fg(hue)
+}

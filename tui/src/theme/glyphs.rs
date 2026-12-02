@@ -1,0 +1,53 @@
+//! Glyphs, one terminal column each unless noted.
+
+/// Logo at the left of the nav bar.
+pub const LOGO: &str = "(･ᴥ･)";
+/// Enter key.
+pub const ENTER: &str = "↵";
+/// Tab key.
+pub const TAB: &str = "⇥";
+/// Command key.
+pub const COMMAND: &str = "⌘";
+/// Between a text field label and its value.
+pub const PROMPT: &str = "›";
+/// End of a cut text.
+pub const ELLIPSIS: &str = "…";
+
+/// Task waiting for an answer.
+pub const QUESTION: &str = "?";
+/// Task blocked.
+pub const BLOCKED: &str = "✗";
+/// Pull request ready to merge (Nerd Font).
+pub const PULL_REQUEST: &str = "\u{f418}";
+/// Task to close (Nerd Font).
+pub const TO_CLOSE: &str = "\u{f407}";
+/// Task to test.
+pub const TO_TEST: &str = "✓";
+/// Task in progress, first frame of the spinner.
+pub const RUNNING: &str = "⠋";
+/// Task ready to code.
+pub const READY: &str = "○";
+/// Idea not yet a task.
+pub const IDEA: &str = "✎";
+/// Conversation closed, lock kept.
+pub const INTERRUPTED: &str = "‖";
+/// Held by someone else, or orphan lock.
+pub const HELD: &str = "⊗";
+/// Work not pushed.
+pub const UNPUSHED: &str = "↑";
+/// Blocked by another task. Two columns wide: shown in badges only, never as a state glyph.
+pub const BLOCKER: &str = "⛔";
+
+/// Top of a sprint bracket, before its name.
+pub const SPRINT_TOP: &str = "┌─";
+/// Left rail of a sprint bracket.
+pub const RAIL: &str = "│";
+/// Bottom of a sprint bracket.
+pub const SPRINT_END: &str = "└─";
+
+/// Filled progress cell.
+pub const PROGRESS_DONE: &str = "█";
+/// Empty progress cell.
+pub const PROGRESS_LEFT: &str = "░";
+/// Between a done count and its total.
+pub const FRACTION: &str = "/";

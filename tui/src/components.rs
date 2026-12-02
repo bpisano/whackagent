@@ -1,0 +1,61 @@
+//! Primitives: pure widgets drawn from props, styled with theme tokens only. They know no domain type.
+
+mod badge;
+mod dialog;
+mod empty_state;
+mod link;
+mod nav_bar;
+mod progress;
+mod row;
+mod sprint_bracket;
+mod tab;
+mod text_field;
+mod toolbar;
+
+pub use badge::Badge;
+pub use dialog::Dialog;
+pub use empty_state::EmptyState;
+pub use link::Link;
+pub use nav_bar::NavBar;
+pub use progress::Progress;
+pub use row::Row;
+pub use sprint_bracket::SprintBracket;
+pub use tab::{Tab, TabState};
+pub use text_field::{Edit, TextField, TextInput};
+pub use toolbar::{Shortcut, Toolbar};
+
+use ratatui::text::{Line, Span};
+
+/// Blank cells, sized by a spacing token.
+fn gap(cells: u16) -> Span<'static> {
+    Span::raw(" ".repeat(usize::from(cells)))
+}
+
+/// Width of a line in cells, saturated to what a terminal can hold.
+fn width_of(line: &Line) -> u16 {
+    u16::try_from(line.width()).unwrap_or(u16::MAX)
+}
+
+#[cfg(test)]
+mod snapshot {
+    use ratatui::{Terminal, backend::TestBackend, buffer::Cell, style::Style, widgets::Widget};
+
+    /// Draws one widget alone on a terminal of the given size.
+    pub(super) fn draw(
+        widget: impl Widget,
+        width: u16,
+        height: u16,
+    ) -> anyhow::Result<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+        terminal.draw(|frame| frame.render_widget(widget, frame.area()))?;
+        Ok(terminal.backend().clone())
+    }
+
+    /// Whether `cell` shows every color and modifier `style` sets.
+    pub(super) fn styled(cell: &Cell, style: impl Into<Style>) -> bool {
+        let style = style.into();
+        style.fg.is_none_or(|fg| fg == cell.fg)
+            && style.bg.is_none_or(|bg| bg == cell.bg)
+            && cell.modifier.contains(style.add_modifier)
+    }
+}

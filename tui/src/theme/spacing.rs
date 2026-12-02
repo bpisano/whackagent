@@ -1,0 +1,34 @@
+//! Spacing, in terminal cells.
+
+/// Blank line between the nav bar, the tabs and the board.
+pub const SECTION_GAP: u16 = 1;
+/// Widest the board grows.
+pub const BOARD_MAX_WIDTH: u16 = 100;
+/// Inside a tab, on each side of its name.
+pub const TAB_PADDING: u16 = 1;
+/// Between two tabs.
+pub const TAB_GAP: u16 = 2;
+/// Between the logo and the title.
+pub const LOGO_GAP: u16 = 2;
+/// Between a key and its label.
+pub const KEY_GAP: u16 = 1;
+/// Between two shortcuts of a toolbar.
+pub const SHORTCUT_GAP: u16 = 3;
+/// Before a row's state glyph.
+pub const ROW_INDENT: u16 = 2;
+/// After a row's state glyph.
+pub const ICON_GAP: u16 = 2;
+/// Between words of one row: reference, title, badges.
+pub const WORD_GAP: u16 = 1;
+/// Width of the rail column of a sprint bracket, rail included.
+pub const RAIL_WIDTH: u16 = 2;
+/// Cells of a progress bar.
+pub const PROGRESS_WIDTH: u16 = 10;
+/// Between a progress bar and its count.
+pub const COUNT_GAP: u16 = 2;
+/// Dialog distance from the top left corner.
+pub const DIALOG_OFFSET: u16 = 4;
+/// Widest a dialog grows.
+pub const DIALOG_MAX_WIDTH: u16 = 64;
+/// Inside a dialog border, left and right.
+pub const DIALOG_PADDING: u16 = 1;

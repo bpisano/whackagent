@@ -30,3 +30,7 @@ __pycache__/
 .build/
 .swiftpm/
 Package.resolved
+
+# TUI
+tui/target/
+tui-legacy/

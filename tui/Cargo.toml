@@ -1,0 +1,27 @@
+[package]
+name = "whackagent"
+version = "0.1.0"
+edition = "2024"
+description = "Terminal overview of running Claude sessions and whackagent tasks"
+publish = false
+
+[dependencies]
+anyhow = "1"
+ratatui = "0.29"
+thiserror = "2"
+
+[dev-dependencies]
+insta = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+
+[profile.release]
+lto = true
+strip = true

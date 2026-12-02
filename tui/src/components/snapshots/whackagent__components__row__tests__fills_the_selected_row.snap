@@ -1,0 +1,6 @@
+---
+source: src/components/row.rs
+assertion_line: 159
+expression: backend
+---
+"  ○  #9 Add TUI skeleton"
