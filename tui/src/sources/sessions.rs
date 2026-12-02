@@ -165,6 +165,7 @@ impl SessionsSource {
                         autopilot: None,
                         job: job.clone(),
                         parent: Some(file.session_id.clone()),
+                        last_active: None,
                     }
                 }));
             }
@@ -182,6 +183,7 @@ impl SessionsSource {
                 autopilot,
                 job,
                 parent: None,
+                last_active,
             });
         }
         Ok(sessions)
@@ -455,6 +457,7 @@ mod tests {
                 autopilot: None,
                 job: None,
                 parent: None,
+                last_active: modified(&home.path().join("sessions/42.json")),
             }]
         );
         Ok(())

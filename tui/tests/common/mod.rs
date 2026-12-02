@@ -47,6 +47,7 @@ fn session(name: &str, status: SessionStatus) -> Session {
         cwd: root(name),
         autopilot: None,
         parent: None,
+        last_active: None,
         job: None,
     }
 }

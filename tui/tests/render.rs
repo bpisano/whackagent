@@ -109,6 +109,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         cwd: project.into(),
         autopilot: None,
         parent: None,
+        last_active: None,
         job: None,
     }
 }

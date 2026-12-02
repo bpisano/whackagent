@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +71,9 @@ pub struct Session {
     /// The session running it, when it is an agent.
     #[serde(default)]
     pub parent: Option<SessionId>,
+    /// When its conversation last moved, none for an agent or when it can't be told.
+    #[serde(default)]
+    pub last_active: Option<SystemTime>,
 }
 
 impl Session {
@@ -100,6 +103,7 @@ impl Session {
             autopilot: None,
             job: None,
             parent: None,
+            last_active: None,
         }
     }
 }

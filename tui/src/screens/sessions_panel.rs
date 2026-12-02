@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
@@ -18,6 +20,8 @@ use crate::{
 };
 
 const TITLE: &str = "Agents";
+/// The group of idle sessions, newest first.
+const IDLE: u8 = 3;
 const EMPTY: EmptyState = EmptyState::new("Aucun agent en cours.");
 const LOADING: EmptyState = EmptyState::new("Chargement des agents…");
 
@@ -92,6 +96,7 @@ impl<'a> SessionsPanel<'a> {
         tops.sort_by_cached_key(|(rank, project, session, _)| {
             (
                 *rank,
+                Reverse((*rank == IDLE).then_some(session.last_active)),
                 project.name().to_lowercase(),
                 project.session_title(session).into_owned(),
             )
@@ -186,7 +191,7 @@ const fn group(status: SessionStatus) -> u8 {
         SessionStatus::Question => 0,
         SessionStatus::Blocked => 1,
         SessionStatus::Running => 2,
-        SessionStatus::Idle => 3,
+        SessionStatus::Idle => IDLE,
     }
 }
 
@@ -200,6 +205,7 @@ mod tests {
         theme::{colors, glyphs, spacing},
     };
     use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn session(id: &str, title: &str, status: SessionStatus) -> Session {
         Session {
@@ -309,6 +315,27 @@ mod tests {
             .map(|session| session.id.0.as_str())
             .collect();
         assert_eq!(ids, vec!["p", "a1"]);
+    }
+
+    #[test]
+    fn idle_sessions_show_the_latest_active_first() {
+        let idle = |id: &str, hours: u64| Session {
+            last_active: Some(UNIX_EPOCH + Duration::from_hours(hours)),
+            ..session(id, "Zeta", SessionStatus::Idle)
+        };
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.sessions = vec![
+            idle("older", 10),
+            idle("newest", 30),
+            session("busy", "Alpha", SessionStatus::Running),
+            idle("middle", 20),
+        ];
+        let app = App::new(vec![project]);
+        let ids: Vec<&str> = sessions(&SessionsPanel::new(&app).entries())
+            .iter()
+            .map(|session| session.id.0.as_str())
+            .collect();
+        assert_eq!(ids, vec!["busy", "newest", "middle", "older"]);
     }
 
     #[test]
