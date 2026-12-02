@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-app → Layers: protocol FooViewModel + @Observable UIFooViewModel + MockFooViewModel.
+/// language/swift/app → Layers: protocol FooViewModel + @Observable UIFooViewModel + MockFooViewModel.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct ViewModelTests {
@@ -12,7 +12,7 @@ struct ViewModelTests {
             description: "view_model_is_protocol — a concrete view model is `UI<Name>` or `Mock<Name>`, behind protocol `<Name>`.",
             rationale: "Views depend on the protocol: previews and tests swap in the mock.",
             fixHint: "Declare `protocol FooViewModel`, rename the type `UIFooViewModel`, add `MockFooViewModel`. "
-                + "See architecture-app → Layers.",
+                + "See language/swift/app → Layers.",
             badExample: "@Observable final class ProfileViewModel { }",
             goodExample: "protocol ProfileViewModel { }\n@Observable final class UIProfileViewModel: ProfileViewModel { }"
         )
@@ -24,7 +24,7 @@ struct ViewModelTests {
             description: "ui_view_model_conforms — `UIFooViewModel` conforms to `FooViewModel`.",
             rationale: "The UI implementation is one conformer of the protocol the view is generic over.",
             fixHint: "Add the protocol to the inheritance clause: `UIFooViewModel: FooViewModel`. "
-                + "See architecture-app → Layers.",
+                + "See language/swift/app → Layers.",
             badExample: "final class UIProfileViewModel { }",
             goodExample: "final class UIProfileViewModel: ProfileViewModel { }"
         )
@@ -35,7 +35,7 @@ struct ViewModelTests {
             id: "ui_view_model_observable",
             description: "ui_view_model_observable — `UIFooViewModel` is `@Observable`.",
             rationale: "Observation drives SwiftUI updates. No Combine, no ObservableObject.",
-            fixHint: "Mark the class `@Observable`. See architecture-app → Layers.",
+            fixHint: "Mark the class `@Observable`. See language/swift/app → Layers.",
             badExample: "final class UIProfileViewModel: ObservableObject { }",
             goodExample: "@Observable\nfinal class UIProfileViewModel: ProfileViewModel { }"
         )
@@ -46,7 +46,7 @@ struct ViewModelTests {
             id: "view_model_has_mock",
             description: "view_model_has_mock — every `FooViewModel` protocol has a `MockFooViewModel`.",
             rationale: "Previews and view tests run on the mock, never on live stores.",
-            fixHint: "Add `MockFooViewModel: FooViewModel` beside it in `ViewModels/`. See architecture-app → Layers.",
+            fixHint: "Add `MockFooViewModel: FooViewModel` beside it in `ViewModels/`. See language/swift/app → Layers.",
             badExample: "protocol ProfileViewModel { }  // no mock",
             goodExample: "struct MockProfileViewModel: ProfileViewModel { }"
         )

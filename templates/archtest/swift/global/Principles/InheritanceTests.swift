@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-global → Design principles: composition over inheritance.
+/// principles → Design principles: composition over inheritance.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct InheritanceTests {
@@ -12,7 +12,7 @@ struct InheritanceTests {
             description: "no_class_inheritance — a class never inherits from a class of this project.",
             rationale: "Composition over inheritance: shared behavior = injected dependency or protocol.",
             fixHint: "Data → struct, shared mutable state → actor, behavior → protocol + injected field. "
-                + "See architecture-global → Design principles.",
+                + "See principles → Design principles.",
             badExample: "final class ProfileStore: BaseStore { }",
             goodExample: "final class ProfileStore { private let client: any APIClient }"
         )

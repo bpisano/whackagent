@@ -1,6 +1,6 @@
 ---
 issue: 6
-status: todo
+status: to-test
 wiki: [[architecture]], [[skills]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -34,8 +34,19 @@ created: 2026-12-02
 
 ## Implementation
 
+- Tree: `conventions/principles.md` (agnostic, ex architecture-global), `conventions/project/<trait>.md` (app, library extracted; ui, cli, data, network, server, plugin stubs for #8 / #15), `conventions/language/<lang>/` (swift: style, elegance, testing, apple, app, ui, library; typescript/style, generic/style). Moves by `git mv`, `arch:` / `lint:` tags kept on their rule.
+- `reference/modules.md`: trait list + detection, Combination rule, Ownership (plugin-owned modules vs project `rules/`). Cited by wa-setup, wa-pitch, wa-review, wa-update.
+- Config `traits:` replaces `project_kind`. verify / screenshots questions on trait `app`.
+- Rules: `/wa-feedback` writes `{conventions}/rules/<topic>.md`; verifier + implementer read `rules/` last, rules win. `/wa-update` replaces plugin modules without asking; never touches rules/, glossary rows, wording.md, pr.md.
+- Migration `0.43-traits.md` + `0.43-traits/` (the 0.42 module copies it diffs against: install cache has no git history). Delete both together.
+- archtest fixHints, `reference/archtest.md`, `scripts/lint-skills`, README updated.
+- Proof: `scripts/lint-skills` ✅, `scripts/test-archtest` ✅ (needs Xcode swift first in PATH: swiftly 6.2.3 fails on the macOS 28 SDK), no `project_kind` outside the migration.
+- Open: Rust project falls back to `language/generic/` until #7. Version bump to 0.43.0 at release.
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent
 
 ## Feedback

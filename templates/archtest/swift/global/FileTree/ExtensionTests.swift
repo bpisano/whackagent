@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-app / architecture-package → Extensions.
+/// language/swift/app → File tree, language/swift/library → Rules.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct ExtensionTests {
@@ -12,7 +12,7 @@ struct ExtensionTests {
             description: "extension_folder — every `<Type>Extension.swift` lives in an `Extensions/` folder.",
             rationale: "Extensions of outside types are found in one place, never scattered among features.",
             fixHint: "Move the file to `Utils/Extensions/` (app) or the feature's `Extensions/` (package). "
-                + "See architecture-app / architecture-package → Extensions.",
+                + "See language/swift/app → File tree, language/swift/library → Rules.",
             badExample: "MyApp/Profile/DateExtension.swift",
             goodExample: "MyApp/Utils/Extensions/DateExtension.swift"
         )

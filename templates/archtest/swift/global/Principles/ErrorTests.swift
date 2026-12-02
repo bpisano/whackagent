@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-global → Design principles: errors as enums.
+/// principles → Design principles: errors as enums.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct ErrorTests {
@@ -12,7 +12,7 @@ struct ErrorTests {
             description: "error_is_enum — every Error type is an enum.",
             rationale: "Errors are sum types: callers switch over every case, no codes or sentinels.",
             fixHint: "Turn it into `enum FooError: Error`, one case per failure, data as associated values. "
-                + "See architecture-global → Design principles.",
+                + "See principles → Design principles.",
             badExample: "struct LoginError: Error { let code: Int }",
             goodExample: "enum LoginError: Error { case wrongPassword, locked(until: Date) }"
         )

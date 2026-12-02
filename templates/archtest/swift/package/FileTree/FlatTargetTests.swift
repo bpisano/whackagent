@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-package → Rules: no flat tree.
+/// language/swift/library → Rules: no flat tree.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct FlatTargetTests {
@@ -11,7 +11,7 @@ struct FlatTargetTests {
             id: "no_flat_target",
             description: "no_flat_target — at most 7 files directly under `Sources/<Target>/`.",
             rationale: "A pile of files at the target root hides the domains; folders show them.",
-            fixHint: "Group the root files into domain folders. See architecture-package → Rules.",
+            fixHint: "Group the root files into domain folders. See language/swift/library → Rules.",
             badExample: "Sources/Kit/{A,B,C,D,E,F,G,H}.swift",
             goodExample: "Sources/Kit/Billing/…, Sources/Kit/Sync/…"
         )

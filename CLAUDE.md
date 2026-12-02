@@ -10,6 +10,7 @@ Plugin of skills (`skills/`), agents (`agents/`), shared rules (`reference/`). E
   - `phrasing.md` — how PR sentences are built, each rule with ❌/✅
   - `components.md` — every shape shown to the user
   - `tasks.md` — config, paths, states, ids, sprints, blockers
+  - `modules.md` — traits, which convention modules a project gets, who owns them
   - `git.md` — commits, branches, test branch, stacking
   - `store-files.md` / `store-github.md` — task operations per backend
 - `reference/` is read at runtime: rules for running a skill only. Rules for writing one → here.

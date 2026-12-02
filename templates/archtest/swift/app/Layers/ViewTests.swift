@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-app → Layers: View = UI only, generic over its ViewModel, never touches a Store.
+/// language/swift/app → Layers: View = UI only, generic over its ViewModel, never touches a Store.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct ViewTests {
@@ -12,7 +12,7 @@ struct ViewTests {
             description: "view_generic_over_view_model — a View holds its view model through a generic parameter.",
             rationale: "`FooView<ViewModel: FooViewModel>` renders the mock in previews and the UI one in the app.",
             fixHint: "Declare `struct FooView<ViewModel: FooViewModel>: View` and type the property `ViewModel`. "
-                + "See architecture-app → Layers.",
+                + "See language/swift/app → Layers.",
             badExample: "struct ProfileView: View { let viewModel: UIProfileViewModel }",
             goodExample: "struct ProfileView<ViewModel: ProfileViewModel>: View { let viewModel: ViewModel }"
         )
@@ -24,7 +24,7 @@ struct ViewTests {
             description: "view_no_store_access — a View never holds a Store: only its coordinator does.",
             rationale: "Business logic lives in stores; views reach it through the view model.",
             fixHint: "Expose what the view needs on its view model; the coordinator injects the store there. "
-                + "See architecture-app → Layers.",
+                + "See language/swift/app → Layers.",
             badExample: "@Environment(ProfileStore.self) private var store: ProfileStore",
             goodExample: "let viewModel: ViewModel  // reads ProfileStore inside UIProfileViewModel"
         )

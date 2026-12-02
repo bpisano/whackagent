@@ -15,7 +15,7 @@ Reviews one coded change on all four lenses. Only reviewer: what you skip, nobod
 
 ## Inputs
 
-- **`modules`** (`review.modules`) — read every one before judging.
+- **`modules`** (`review.modules`) — read every one before judging, then `rules/*.md` last: a project rule wins.
   - Module pointing at a folder (`apple.md` → `apple/`, `wording.md` → `wording/`) → open only the pages the diff's topics need, never the folder.
 - **Changed files with diff hunks inline.** Judge from hunks. Open a file only for wider context.
   - No hunks → derive from `git diff` or the task's `## Implementation`.

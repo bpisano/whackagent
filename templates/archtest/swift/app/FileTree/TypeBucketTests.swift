@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-app → File tree: group by feature, never by type.
+/// language/swift/app → File tree: group by feature, never by type.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct TypeBucketTests {
@@ -12,7 +12,7 @@ struct TypeBucketTests {
             description: "no_type_bucket — no global type folder (`Models/`, `Services/`, `Networking/`…) at the app root.",
             rationale: "Each feature owns its models, components and view models; global buckets grow into junk drawers.",
             fixHint: "Move the file into its feature (`Coordinators/<Feature>/Models/`, `UI/Views/<Feature>/Models/`) "
-                + "or `Core/` for cross-cutting infra. See architecture-app → File tree.",
+                + "or `Core/` for cross-cutting infra. See language/swift/app → File tree.",
             badExample: "MyApp/Models/User.swift",
             goodExample: "MyApp/UI/Views/Profile/Models/User.swift"
         )

@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-app → Layers: Store = @MainActor @Observable, state + business logic.
+/// language/swift/app → Layers: Store = @MainActor @Observable, state + business logic.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct StoreTests {
@@ -11,7 +11,7 @@ struct StoreTests {
             id: "store_main_actor_observable",
             description: "store_main_actor_observable — every `FooStore` is a `@MainActor @Observable` class.",
             rationale: "Stores hold UI state: main actor for safety, Observation to feed view models.",
-            fixHint: "Declare `@MainActor @Observable final class FooStore`. See architecture-app → Layers.",
+            fixHint: "Declare `@MainActor @Observable final class FooStore`. See language/swift/app → Layers.",
             badExample: "actor ProfileStore { }",
             goodExample: "@MainActor\n@Observable\nfinal class ProfileStore { }"
         )

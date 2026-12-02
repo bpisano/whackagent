@@ -7,7 +7,7 @@ description: Starts a project from your pitch: grills it, previews the UI, split
 
 Pitch → grilled scope → UI preview → sprints of `draft` tasks. Owns pitch page, preview, first backlog. One idea → `/wa-task`.
 
-Read: voice, components, tasks, store
+Read: voice, components, tasks, modules, store
 
 ## Steps
 
@@ -43,13 +43,13 @@ Read: voice, components, tasks, store
 `{conventions}/wording.md` absent → before drawing:
 - Copy `${CLAUDE_PLUGIN_ROOT}/conventions/wording.md` + `${CLAUDE_PLUGIN_ROOT}/conventions/wording/` into `{conventions}/`.
 - Ask **wa-setup → Questions** 11 (tone, person, audience), samples from the pitch's screens. Fill **Project voice** + **Voice**.
-- Add `wording.md` to config `review.modules`.
+- Add `wording.md` to config `review.modules`, `ui` to `traits`.
 - No `{conventions}/glossary.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md`, add to `review.modules`.
 - Say what was added, one line. No extra yes.
 
 ## UI preview
 
-UI project = `project_kind: app`, or pitch has screens (web app, site, dashboard). After grill, before split.
+UI project = trait `ui` in config `traits`, or pitch has screens (web app, site, dashboard). After grill, before split.
 
 - **Wording module** first.
 - Built per **wa-proto → Musts**, saved `{wiki}/protos/pitch.html`, published per **wa-proto** step 5.
