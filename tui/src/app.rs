@@ -1095,7 +1095,10 @@ mod tests {
         update(&mut app, Msg::Open(task_14()));
         update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
         update(&mut app, Msg::AttachFailed(1));
-        assert_eq!((app.mode(), app.attach_failed()), (Mode::Conversation, Some(1)));
+        assert_eq!(
+            (app.mode(), app.attach_failed()),
+            (Mode::Conversation, Some(1))
+        );
         let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('o'));
         assert_eq!(update(&mut app, Msg::Input(key)), Flow::Continue);
         update(&mut app, Msg::Detach);
@@ -1131,12 +1134,11 @@ mod tests {
     }
 
     #[test]
-    fn open_without_a_session_here_starts_the_skill_of_the_state() {
+    fn open_without_a_session_here_starts_an_idle_one() {
         let mut app = with_task_14(Vec::new());
         assert_eq!(
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Start {
-                command: "/wa-code #14".to_owned(),
                 cwd: PathBuf::from("/repo"),
             })
         );

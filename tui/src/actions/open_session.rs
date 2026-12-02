@@ -70,10 +70,12 @@ fn background_job(
         }
         SessionTarget::Attach { job } => return Ok(Some(job.clone())),
         SessionTarget::Resume { session, cwd } => background::resume(runner, session, cwd),
-        SessionTarget::Start { command, cwd } => background::start(runner, command, cwd),
+        SessionTarget::Start { cwd } => background::start_idle(runner, cwd),
     }
     .map_err(OpenError::Background)?;
-    background::job_of(&printed).ok_or(OpenError::NoJob).map(Some)
+    background::job_of(&printed)
+        .ok_or(OpenError::NoJob)
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -83,7 +85,8 @@ mod tests {
     use std::path::PathBuf;
 
     /// What `claude --bg` prints for a job `46d122f0`.
-    const BACKGROUNDED: &str = "backgrounded · 46d122f0\n  claude attach 46d122f0    open in this terminal\n";
+    const BACKGROUNDED: &str =
+        "backgrounded · 46d122f0\n  claude attach 46d122f0    open in this terminal\n";
 
     #[test]
     fn a_background_session_is_attached_as_it_runs() -> anyhow::Result<()> {
@@ -118,25 +121,22 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_runs_the_skill_in_the_background_and_attaches_its_job() -> anyhow::Result<()>
-    {
+    fn a_new_session_starts_idle_in_the_background_and_attaches_its_job() -> anyhow::Result<()> {
         let runner = FakeRunner::answering(BACKGROUNDED);
         let target = SessionTarget::Start {
-            command: "/wa-code #14".to_owned(),
             cwd: PathBuf::from("/repo"),
         };
         assert_eq!(
             background_job(&target, &runner)?,
             Some("46d122f0".to_owned())
         );
-        assert_eq!(runner.calls(), ["claude --bg /wa-code #14 @ /repo"]);
+        assert_eq!(runner.calls(), ["claude --bg @ /repo"]);
         Ok(())
     }
 
     #[test]
     fn a_start_that_names_no_job_says_so() {
         let target = SessionTarget::Start {
-            command: "/wa-code #14".to_owned(),
             cwd: PathBuf::from("/repo"),
         };
         assert!(matches!(
@@ -152,7 +152,6 @@ mod tests {
             stderr: "not logged in".to_owned(),
         });
         let target = SessionTarget::Start {
-            command: "/wa-code #14".to_owned(),
             cwd: PathBuf::from("/repo"),
         };
         assert!(matches!(

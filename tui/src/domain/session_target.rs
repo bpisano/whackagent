@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Holder, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey, TaskState};
+use super::{Holder, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey};
 
 /// A lock someone else took longer ago than this is an orphan: the board's default
 /// `WA_STALE_AFTER_HOURS`.
@@ -32,11 +32,8 @@ pub enum SessionTarget {
         /// Where it ran.
         cwd: PathBuf,
     },
-    /// No session here: a new background one running the command of the task's state, then
-    /// attached.
+    /// No session here: a new background one, idle with no prompt, then attached.
     Start {
-        /// `/wa-code #14`.
-        command: String,
         /// The project's main checkout.
         cwd: PathBuf,
     },
@@ -205,27 +202,16 @@ fn target_of(link: &SessionLink) -> SessionTarget {
     )
 }
 
-/// A new session in the main checkout running the skill of the task's state, none once it is
-/// closed.
+/// A new idle session in the main checkout, none once the task is closed.
 fn start(task: &Task, checkouts: &[PathBuf]) -> Option<SessionTarget> {
-    let root = checkouts.first()?;
-    let skill = match task.state {
-        TaskState::Draft | TaskState::Grilling => "/wa-task",
-        TaskState::Todo | TaskState::Coding => "/wa-code",
-        TaskState::ToTest => "/wa-feedback",
-        TaskState::ToClose => "/wa-close",
-        TaskState::Done | TaskState::Canceled => return None,
-    };
-    Some(SessionTarget::Start {
-        command: format!("{skill} {}", task.key),
-        cwd: root.clone(),
-    })
+    let root = checkouts.first().filter(|_| task.state.is_live())?;
+    Some(SessionTarget::Start { cwd: root.clone() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{AgentId, LinkEvent, Lock, LockPhase, TaskId};
+    use crate::domain::{AgentId, LinkEvent, Lock, LockPhase, TaskId, TaskState};
 
     const ROOT: &str = "/repo";
     const HOUR: Duration = Duration::from_hours(1);
@@ -302,9 +288,8 @@ mod tests {
         }
     }
 
-    fn start_code(number: u32) -> SessionTarget {
+    fn start_here() -> SessionTarget {
         SessionTarget::Start {
-            command: format!("/wa-code #{number}"),
             cwd: PathBuf::from(ROOT),
         }
     }
@@ -449,7 +434,7 @@ mod tests {
             resolved(&locked(14, &holder.agent, holder.since), &[]),
             Resolution {
                 mark: Some(Mark::Held(holder)),
-                target: Some(start_code(14)),
+                target: Some(start_here()),
             }
         );
     }
@@ -460,7 +445,7 @@ mod tests {
         let taken = task(14, TaskState::Todo);
         assert_eq!(resolved(&taken, &links).target, Some(resume("mine-before")));
         let elsewhere = locked(14, "alice-mbp:/repo", at(60));
-        assert_eq!(resolved(&elsewhere, &links).target, Some(start_code(14)));
+        assert_eq!(resolved(&elsewhere, &links).target, Some(start_here()));
 
         links.push(running(link(14, "taken-over", LinkEvent::Claim, 95), 7));
         let mine_now = locked(14, "me-mbp:/repo", at(95));
@@ -494,15 +479,15 @@ mod tests {
     }
 
     #[test]
-    fn each_state_starts_its_own_skill() {
-        let command = |state| match resolved(&task(9, state), &[]).target {
-            Some(SessionTarget::Start { command, .. }) => command,
-            other => format!("{other:?}"),
-        };
-        assert_eq!(command(TaskState::Draft), "/wa-task #9");
-        assert_eq!(command(TaskState::Todo), "/wa-code #9");
-        assert_eq!(command(TaskState::ToTest), "/wa-feedback #9");
-        assert_eq!(command(TaskState::ToClose), "/wa-close #9");
+    fn every_live_state_starts_an_idle_session_in_the_main_checkout() {
+        for state in [
+            TaskState::Draft,
+            TaskState::Todo,
+            TaskState::ToTest,
+            TaskState::ToClose,
+        ] {
+            assert_eq!(resolved(&task(9, state), &[]).target, Some(start_here()));
+        }
     }
 
     #[test]
@@ -560,7 +545,7 @@ mod tests {
             resolved(&claimed, &[]),
             Resolution {
                 mark: None,
-                target: Some(start_code(14)),
+                target: Some(start_here()),
             }
         );
     }

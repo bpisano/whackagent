@@ -132,10 +132,7 @@ mod tests {
         parser.process(b"No session matching 'deadbeef'.");
         let mut terminal = Terminal::new(TestBackend::new(80, 4))?;
         terminal.draw(|frame| {
-            frame.render_widget(
-                Conversation::new(&app, Some(parser.screen())),
-                frame.area(),
-            );
+            frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())

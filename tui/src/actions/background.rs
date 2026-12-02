@@ -16,6 +16,12 @@ pub(super) fn start(runner: &dyn Runner, command: &str, cwd: &Path) -> Result<St
     run(runner, &[command], cwd)
 }
 
+/// Starts an idle background Claude session in `cwd`, waiting for a first prompt; what
+/// `claude --bg` printed.
+pub(super) fn start_idle(runner: &dyn Runner, cwd: &Path) -> Result<String, RunError> {
+    run(runner, &[], cwd)
+}
+
 /// Continues the ended `session` in the background in `cwd`; what `claude --bg` printed.
 pub(super) fn resume(
     runner: &dyn Runner,

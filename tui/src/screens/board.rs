@@ -456,7 +456,6 @@ mod tests {
     #[test]
     fn enter_opens_the_session_of_the_task_never_the_pr() {
         let start = SessionTarget::Start {
-            command: "/wa-close #194".to_owned(),
             cwd: "/Users/me/Dev/weathr".into(),
         };
         let mut weathr = fixture::weathr();
