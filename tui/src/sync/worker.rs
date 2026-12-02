@@ -1137,10 +1137,7 @@ mod tests {
             .collect();
         assert_eq!(
             tasks,
-            vec![
-                (Some(TaskId(10)), TaskState::ToTest, Some(BRANCH)),
-                (Some(TaskId(6)), TaskState::Done, None),
-            ]
+            vec![(Some(TaskId(10)), TaskState::ToTest, Some(BRANCH))]
         );
         Ok(())
     }
@@ -1196,7 +1193,7 @@ mod tests {
             tasks,
             vec![
                 (Some(TaskId(10)), TaskState::ToTest, Some(BRANCH)),
-                (Some(TaskId(6)), TaskState::Done, None),
+                (Some(TaskId(6)), TaskState::Done, Some("wa/6-add-traits")),
             ]
         );
         Ok(())

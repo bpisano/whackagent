@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::BTreeSet};
+use std::{cmp::Reverse, collections::BTreeSet, time::SystemTime};
 
 use crate::{
     app::BoardRow,
@@ -11,7 +11,17 @@ pub(super) struct Sprint<'a> {
     pub(super) steps: Vec<Vec<&'a Task>>,
 }
 
-/// Tasks by sprint, sprints by name, then the tasks in no sprint.
+impl Sprint<'_> {
+    fn last_done(&self) -> Option<SystemTime> {
+        self.steps
+            .iter()
+            .flatten()
+            .filter_map(|task| task.done_at)
+            .max()
+    }
+}
+
+/// Tasks by sprint, then the tasks in no sprint.
 pub(super) struct Group<'a> {
     pub(super) sprints: Vec<Sprint<'a>>,
     pub(super) loose: Vec<Vec<&'a Task>>,
@@ -60,13 +70,18 @@ pub(super) struct Sections<'a> {
 }
 
 impl<'a> Sections<'a> {
-    /// The tasks of `project`, whatever order they come in.
+    /// The tasks of `project`, whatever order they come in: live sprints by name, done sprints
+    /// by their last done task.
     pub(super) fn of(project: &'a Project) -> Self {
         let (live, done): (Vec<&Task>, Vec<&Task>) =
             project.tasks.iter().partition(|task| task.state.is_live());
+        let mut done_group = Group::new(&done, newest_first);
+        done_group
+            .sprints
+            .sort_by_key(|sprint| Reverse(sprint.last_done()));
         Self {
             live: Group::new(&live, by_step),
-            done: Group::new(&done, newest_first),
+            done: done_group,
             done_count: done.len(),
         }
     }
@@ -130,7 +145,7 @@ fn step(task: &Task) -> u8 {
 mod tests {
     use super::*;
     use crate::domain::{TaskId, TaskKey};
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     fn task(number: u32, state: TaskState) -> Task {
         Task::new(TaskKey::Number(TaskId(number)), "Task", state)
@@ -221,6 +236,24 @@ mod tests {
         assert_eq!(
             Sections::of(&project).rows(true),
             [BoardRow::DoneSection, row(3), row(2), row(1)]
+        );
+    }
+
+    #[test]
+    fn done_sprints_go_by_their_last_done_task() {
+        let in_sprint = |sprint: &str, task: Task| Task {
+            sprint: Some(sprint.to_owned()),
+            ..task
+        };
+        let project = project(vec![
+            in_sprint("Conventions", done_at(6, 10)),
+            in_sprint("TUI", done_at(9, 20)),
+            in_sprint("Conventions", done_at(8, 30)),
+            done_at(1, 40),
+        ]);
+        assert_eq!(
+            Sections::of(&project).rows(true),
+            [BoardRow::DoneSection, row(8), row(6), row(9), row(1)]
         );
     }
 }

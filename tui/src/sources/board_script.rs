@@ -9,7 +9,8 @@ use serde::Deserialize;
 use super::{Checkouts, Listed, RunError, Runner, SourceError};
 use crate::domain::{Backend, Holder, Lock, LockPhase, Task, TaskId, TaskKey, TaskState};
 
-const LIVE_STATES: &str = "draft,grilling,todo,coding,to-test,to-close";
+/// The live states, and done for the sprint of the tasks done since.
+const LISTED_STATES: &str = "draft,grilling,todo,coding,to-test,to-close,done";
 /// Board script of a GitHub Project.
 pub(super) const GITHUB: &str = "github-board";
 /// Board script of a Plane project.
@@ -121,11 +122,11 @@ impl BoardScript {
         Ok(())
     }
 
-    /// The board's live tasks, stamped with the time they were fetched.
+    /// The board's live and done tasks, stamped with the time they were fetched.
     pub(super) fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
         let output = self.runner.run(
             &self.path,
-            &["list", "--state", LIVE_STATES, "--owners"],
+            &["list", "--state", LISTED_STATES, "--owners"],
             &checkouts.root,
         )?;
         let tickets: Vec<Ticket> = serde_json::from_str(&output)?;
@@ -225,7 +226,7 @@ mod tests {
         assert_eq!(
             runner.calls(),
             vec![format!(
-                "/plugin/scripts/plane-board list --state {LIVE_STATES} --owners @ /repo"
+                "/plugin/scripts/plane-board list --state {LISTED_STATES} --owners @ /repo"
             )]
         );
         Ok(())
