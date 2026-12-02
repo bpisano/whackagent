@@ -26,7 +26,7 @@ pub use row::{Emphasis, Row};
 pub use scroll::Scroll;
 pub use sprint_bracket::SprintBracket;
 pub use tab::{Tab, TabState};
-pub use tab_bar::TabBar;
+pub use tab_bar::{TabBar, TabScroll};
 pub use text_field::{Edit, TextField, TextInput};
 pub use toolbar::{Shortcut, Toolbar};
 

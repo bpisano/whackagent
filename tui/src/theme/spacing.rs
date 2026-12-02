@@ -56,3 +56,5 @@ pub const DIALOG_MAX_WIDTH: u16 = 64;
 pub const DIALOG_PADDING: u16 = 1;
 /// Lines kept in view past the cursor, above and below, before a list scrolls.
 pub const SCROLL_PADDING: u16 = 2;
+/// Cells a tab bar chevron takes, its glyph and a space.
+pub const TAB_CHEVRON_WIDTH: u16 = 2;

@@ -24,6 +24,15 @@ pub const fn open_tab(hue: Color) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// Tab of the open project while the tabs have the keys: filled white.
+#[must_use]
+pub const fn focused_tab() -> Style {
+    Style::new()
+        .fg(colors::BACKGROUND)
+        .bg(colors::FOREGROUND)
+        .add_modifier(Modifier::BOLD)
+}
+
 /// Name of a project in its hue, beside something that runs in it.
 #[must_use]
 pub const fn project_name(hue: Color) -> Style {

@@ -58,10 +58,10 @@ pub const DIVIDER: &str = "┆";
 pub const TREE_BRANCH: &str = "├─";
 /// Before the last agent listed under its session.
 pub const TREE_LAST: &str = "└─";
-/// Left mark of the open project's tab while the tabs have the keys.
-pub const FOCUS_START: &str = "▸";
-/// Right mark of the open project's tab while the tabs have the keys.
-pub const FOCUS_END: &str = "◂";
+/// More project tabs hidden on the left.
+pub const CHEVRON_LEFT: &str = "‹";
+/// More project tabs hidden on the right.
+pub const CHEVRON_RIGHT: &str = "›";
 /// A folded section.
 pub const FOLDED: &str = "▸";
 /// An unfolded section.

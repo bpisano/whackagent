@@ -278,7 +278,7 @@ impl StatefulWidget for Board<'_> {
         .areas(column);
 
         self.nav_bar().render(nav, buf);
-        TabBar::new(&self.tabs()).render(tabs, buf);
+        TabBar::new(&self.tabs(), self.app.open()).render(tabs, buf, &mut state.tabs);
         match self.app.open_project() {
             _ if self.app.is_loading() => LOADING.render(body, buf),
             None => EMPTY.render(body, buf),
@@ -465,11 +465,14 @@ mod tests {
     }
 
     #[test]
-    fn the_focused_tabs_mark_the_open_tab_and_hide_the_cursor() -> anyhow::Result<()> {
+    fn the_focused_tabs_fill_the_open_tab_white_and_hide_the_cursor() -> anyhow::Result<()> {
         let mut app = weathr_then_quiet();
         crate::app::update(&mut app, Msg::Focus(Focus::Projects));
         let (buffer, _) = draw(&app, 80, 24)?;
-        assert_eq!(buffer[(0, 2)].symbol(), glyphs::FOCUS_START);
+        assert!(crate::components::snapshot::styled(
+            &buffer[(0, 2)],
+            crate::theme::styles::focused_tab()
+        ));
         assert_ne!(buffer[(4, 5)].bg, crate::theme::colors::SELECTION);
         Ok(())
     }

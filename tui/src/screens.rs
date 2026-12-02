@@ -20,7 +20,7 @@ use ratatui::{
 
 use crate::{
     app::{App, Focus, Mode, Msg},
-    components::{PlacedLink, Scroll},
+    components::{PlacedLink, Scroll, TabScroll},
     theme::spacing,
 };
 
@@ -30,6 +30,7 @@ use crate::{
 pub struct ScreenState {
     /// Links placed on the last frame: empty them before drawing the next.
     pub links: Vec<PlacedLink>,
+    tabs: TabScroll,
     tasks: Scroll,
     sessions: Scroll,
 }
