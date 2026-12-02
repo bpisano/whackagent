@@ -35,6 +35,8 @@ pub struct Worktree {
 pub struct Checkouts {
     /// The main checkout.
     pub root: PathBuf,
+    /// The branch checked out in the main checkout, none when detached or unknown.
+    pub branch: Option<String>,
     /// The other ones.
     pub worktrees: Vec<Worktree>,
 }
@@ -45,6 +47,7 @@ impl Checkouts {
     pub const fn main_only(root: PathBuf) -> Self {
         Self {
             root,
+            branch: None,
             worktrees: Vec::new(),
         }
     }
@@ -85,7 +88,7 @@ impl Git {
     /// [`RunError`] when `git` fails.
     pub fn checkouts(&self, root: &Path) -> Result<Checkouts, RunError> {
         let list = self.git(root, &["worktree", "list", "--porcelain"])?;
-        let worktrees = list
+        let (main, worktrees): (Vec<Worktree>, Vec<Worktree>) = list
             .split("\n\n")
             .filter_map(|entry| {
                 let mut path = None;
@@ -102,10 +105,10 @@ impl Git {
                     branch,
                 })
             })
-            .filter(|worktree| worktree.path != root)
-            .collect();
+            .partition(|worktree| worktree.path == root);
         Ok(Checkouts {
             root: root.to_path_buf(),
+            branch: main.into_iter().find_map(|main| main.branch),
             worktrees,
         })
     }
@@ -213,8 +216,10 @@ mod tests {
     #[test]
     fn lists_the_worktrees_beside_the_main_checkout() -> anyhow::Result<()> {
         let git = Git::new(Arc::new(FakeRunner::answering(PORCELAIN)));
+        let checkouts = git.checkouts(Path::new("/repo"))?;
+        assert_eq!(checkouts.branch.as_deref(), Some("main"));
         assert_eq!(
-            git.checkouts(Path::new("/repo"))?.worktrees,
+            checkouts.worktrees,
             vec![
                 Worktree {
                     path: PathBuf::from("/wt/10-add-collection"),

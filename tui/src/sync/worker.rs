@@ -1042,6 +1042,50 @@ mod tests {
     }
 
     #[test]
+    fn stale_copies_in_a_sprint_test_worktree_change_no_task() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        delivery.write_status("to-test")?;
+        testing::git(&delivery.worktree, &["commit", "-q", "-am", "deliver"])?;
+        let sprint = delivery.worktree.with_file_name("sprint-test");
+        delivery.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "sprint/x-test",
+            &sprint.to_string_lossy(),
+        ])?;
+        let board: BoardAnswer = Arc::new(Mutex::new(Ok(r#"[
+            {"number": 6, "title": "Add traits", "state": "done"},
+            {"number": 10, "title": "Add collection", "state": "to-test"}]"#
+            .to_owned())));
+        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        for (file, number) in [(TASK_FILE, 10), (".whackagent/tasks/6-add-traits.md", 6)] {
+            fs::write(
+                sprint.join(file),
+                format!("---\nissue: {number}\nstatus: to-close\n---\n"),
+            )?;
+        }
+        let shown = after_refresh(&worker, &inbox, shown)?;
+        let tasks: Vec<_> = shown
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .map(|task| (task.id(), task.state, task.branch.as_deref()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![
+                (Some(TaskId(10)), TaskState::ToTest, Some(BRANCH)),
+                (Some(TaskId(6)), TaskState::Done, None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_teammate_push_shows_after_the_next_fetch() -> anyhow::Result<()> {
         let delivery = Delivery::new()?;
         let teammate = tempfile::tempdir()?;

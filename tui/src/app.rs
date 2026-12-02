@@ -37,6 +37,15 @@ pub enum Msg {
     Progress(Option<SyncProgress>),
 }
 
+/// The sync's progress as shown: only the first sync after launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    /// Every project not yet answered once.
+    Syncing(Option<SyncProgress>),
+    /// Every project answered once: later refreshes are silent.
+    Synced,
+}
+
 /// What the event loop does after an update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
@@ -54,7 +63,7 @@ pub struct App {
     projects: Option<Vec<Project>>,
     open: Option<usize>,
     mode: Mode,
-    progress: Option<SyncProgress>,
+    launch: Launch,
 }
 
 impl App {
@@ -65,7 +74,7 @@ impl App {
             open: (!projects.is_empty()).then_some(0),
             projects: Some(projects),
             mode: Mode::Board,
-            progress: None,
+            launch: Launch::Syncing(None),
         }
     }
 
@@ -76,7 +85,7 @@ impl App {
             projects: None,
             open: None,
             mode: Mode::Board,
-            progress: None,
+            launch: Launch::Syncing(None),
         }
     }
 
@@ -110,10 +119,13 @@ impl App {
         self.mode
     }
 
-    /// Slow work in flight.
+    /// Slow work in flight during the first sync after launch, none after it.
     #[must_use]
     pub const fn progress(&self) -> Option<SyncProgress> {
-        self.progress
+        match self.launch {
+            Launch::Syncing(progress) => progress,
+            Launch::Synced => None,
+        }
     }
 
     fn set_projects(&mut self, projects: Vec<Project>) {
@@ -138,7 +150,12 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Refresh => return Flow::Refresh,
         Msg::Quit => return Flow::Quit,
         Msg::Projects(projects) => app.set_projects(projects),
-        Msg::Progress(progress) => app.progress = progress,
+        Msg::Progress(progress) => {
+            app.launch = match (app.launch, progress) {
+                (Launch::Syncing(_), Some(progress)) => Launch::Syncing(Some(progress)),
+                (Launch::Syncing(_), None) | (Launch::Synced, _) => Launch::Synced,
+            };
+        }
     }
     Flow::Continue
 }
@@ -216,6 +233,21 @@ mod tests {
         update(&mut app, Msg::Progress(Some(progress)));
         assert_eq!(app.progress(), Some(progress));
         update(&mut app, Msg::Progress(None));
+        assert_eq!(app.progress(), None);
+    }
+
+    #[test]
+    fn the_sync_progress_shows_at_launch_only() {
+        let mut app = App::loading();
+        update(
+            &mut app,
+            Msg::Progress(Some(SyncProgress { done: 0, total: 2 })),
+        );
+        update(&mut app, Msg::Progress(None));
+        update(
+            &mut app,
+            Msg::Progress(Some(SyncProgress { done: 0, total: 1 })),
+        );
         assert_eq!(app.progress(), None);
     }
 }

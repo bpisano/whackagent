@@ -9,18 +9,33 @@ use crate::domain::{Task, TaskId, TaskKey, TaskState};
 
 pub(super) const TASK_EXTENSION: &str = "md";
 
+/// Which checkouts' copies of a task count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copies {
+    /// Every checkout's: task files are where task states live.
+    Everywhere,
+    /// Only the one checked out on the task's own branch: a board holds the states, other
+    /// branches carry stale copies.
+    OwnBranch,
+}
+
 /// Task files, read in the main checkout and every worktree: the newest copy of a task wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesSource {
     tasks: PathBuf,
+    prefix: String,
+    copies: Copies,
 }
 
 impl FilesSource {
-    /// Reads the task folder `tasks`, relative to each checkout unless absolute.
+    /// Reads the task folder `tasks`, relative to each checkout unless absolute, keeping the
+    /// `copies` that count. A task's own branch is `prefix` followed by its key.
     #[must_use]
-    pub fn new(tasks: impl Into<PathBuf>) -> Self {
+    pub fn new(tasks: impl Into<PathBuf>, prefix: impl Into<String>, copies: Copies) -> Self {
         Self {
             tasks: tasks.into(),
+            prefix: prefix.into(),
+            copies,
         }
     }
 
@@ -29,12 +44,22 @@ impl FilesSource {
         &'a self,
         checkouts: &'a Checkouts,
     ) -> impl Iterator<Item = (PathBuf, Option<&'a str>)> + 'a {
-        std::iter::once((checkouts.root.join(&self.tasks), None)).chain(
+        std::iter::once((
+            checkouts.root.join(&self.tasks),
+            checkouts.branch.as_deref(),
+        ))
+        .chain(
             checkouts
                 .worktrees
                 .iter()
                 .map(|worktree| (worktree.path.join(&self.tasks), worktree.branch.as_deref())),
         )
+    }
+
+    fn is_own_branch(&self, branch: &str, key: &TaskKey) -> bool {
+        branch
+            .strip_prefix(&self.prefix)
+            .is_some_and(|rest| TaskKey::from_stem(rest) == *key)
     }
 }
 
@@ -56,7 +81,11 @@ impl TaskSource for FilesSource {
                 let Some(mut listed) = read_task(&path)? else {
                     continue;
                 };
-                listed.task.branch = branch.map(str::to_owned);
+                let own = branch.filter(|branch| self.is_own_branch(branch, &listed.task.key));
+                if own.is_none() && self.copies == Copies::OwnBranch {
+                    continue;
+                }
+                listed.task.branch = own.map(str::to_owned);
                 copies.push(listed);
             }
         }
@@ -221,12 +250,14 @@ mod tests {
         )?;
         let checkouts = Checkouts {
             root,
+            branch: None,
             worktrees: vec![Worktree {
                 path: worktree,
                 branch: Some("wa/10-add-task-collection".to_owned()),
             }],
         };
-        let listed = FilesSource::new(".whackagent/tasks").list(&checkouts)?;
+        let listed =
+            FilesSource::new(".whackagent/tasks", "wa/", Copies::Everywhere).list(&checkouts)?;
         let tasks: Vec<_> = listed
             .iter()
             .map(|listed| (listed.task.state, listed.task.branch.as_deref()))
@@ -238,11 +269,95 @@ mod tests {
         Ok(())
     }
 
+    fn sprint_checkouts(dir: &Path) -> anyhow::Result<Checkouts> {
+        let root = dir.join("repo");
+        let own = dir.join("wt-10");
+        let sprint = dir.join("wt-sprint");
+        write(
+            &root.join(".whackagent/tasks"),
+            "6-add-traits.md",
+            "---\nissue: 6\nstatus: to-close\n---\n",
+        )?;
+        write(
+            &own.join(".whackagent/tasks"),
+            "10-add-task-collection.md",
+            TASK,
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        for (name, number) in [("6-add-traits.md", 6), ("10-add-task-collection.md", 10)] {
+            write(
+                &sprint.join(".whackagent/tasks"),
+                name,
+                &format!("---\nissue: {number}\nstatus: to-close\n---\n"),
+            )?;
+        }
+        Ok(Checkouts {
+            root,
+            branch: Some("main".to_owned()),
+            worktrees: vec![
+                Worktree {
+                    path: own,
+                    branch: Some("wa/10-add-task-collection".to_owned()),
+                },
+                Worktree {
+                    path: sprint,
+                    branch: Some("sprint/tui-test".to_owned()),
+                },
+            ],
+        })
+    }
+
+    fn states(listed: &[Listed]) -> Vec<(TaskKey, TaskState, Option<&str>)> {
+        listed
+            .iter()
+            .map(|listed| {
+                (
+                    listed.task.key.clone(),
+                    listed.task.state,
+                    listed.task.branch.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_board_counts_only_the_copy_on_the_task_branch() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let checkouts = sprint_checkouts(dir.path())?;
+        let listed =
+            FilesSource::new(".whackagent/tasks", "wa/", Copies::OwnBranch).list(&checkouts)?;
+        assert_eq!(
+            states(&listed),
+            vec![(
+                TaskKey::Number(TaskId(10)),
+                TaskState::Coding,
+                Some("wa/10-add-task-collection")
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_off_its_task_branch_has_no_branch() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let checkouts = sprint_checkouts(dir.path())?;
+        let listed =
+            FilesSource::new(".whackagent/tasks", "wa/", Copies::Everywhere).list(&checkouts)?;
+        assert_eq!(
+            states(&listed),
+            vec![
+                (TaskKey::Number(TaskId(6)), TaskState::ToClose, None),
+                (TaskKey::Number(TaskId(10)), TaskState::ToClose, None),
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_missing_task_folder_is_an_error() {
         let checkouts = Checkouts::main_only(PathBuf::from("/nowhere"));
         assert!(matches!(
-            FilesSource::new(".whackagent/tasks").list(&checkouts),
+            FilesSource::new(".whackagent/tasks", "wa/", Copies::Everywhere).list(&checkouts),
             Err(SourceError::Read { .. })
         ));
     }

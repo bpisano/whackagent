@@ -20,7 +20,7 @@ mod transcript;
 mod watch;
 
 pub use branches::TaskBranches;
-pub use files::FilesSource;
+pub use files::{Copies, FilesSource};
 pub use git::{Checkouts, Git, Ref, Worktree};
 pub use github::GithubSource;
 pub use plane::PlaneSource;

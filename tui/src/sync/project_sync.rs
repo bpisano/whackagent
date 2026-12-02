@@ -8,8 +8,8 @@ use super::Merge;
 use crate::{
     domain::{Backend, Project, PullRequest, Session, TaskKey},
     sources::{
-        Checkouts, ConfigError, FilesSource, Git, Listed, ProjectConfig, SourceError, TaskBranches,
-        TaskSource,
+        Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig, SourceError,
+        TaskBranches, TaskSource,
     },
 };
 
@@ -84,7 +84,13 @@ impl ProjectSync {
             branches: config
                 .as_ref()
                 .map(|config| TaskBranches::new(git.clone(), &config.branch_prefix, &config.tasks)),
-            local: config.map(|config| FilesSource::new(config.tasks)),
+            local: config.map(|config| {
+                let copies = match config.backend {
+                    Backend::Files => Copies::Everywhere,
+                    Backend::Github | Backend::Plane => Copies::OwnBranch,
+                };
+                FilesSource::new(config.tasks, config.branch_prefix, copies)
+            }),
             remote,
             board: Fetch {
                 failed: unreachable,

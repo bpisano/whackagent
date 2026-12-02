@@ -6,12 +6,12 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{self, Event, KeyEventKind},
@@ -30,6 +30,10 @@ use whackagent::{
 const FRAME: Duration = Duration::from_millis(30);
 const PLUGIN_ROOT_VAR: &str = "WHACKAGENT_ROOT";
 const BOARD_SCRIPT: &str = "scripts/github-board";
+/// Longest wait for every project's first answer in `--render --live`.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Quiet time after the first answers: the projects they rebuilt still have to land.
+const SETTLE: Duration = Duration::from_millis(500);
 
 fn main() -> Result<()> {
     match cli::parse(env::args().skip(1)).context("reading arguments")? {
@@ -41,13 +45,51 @@ fn main() -> Result<()> {
             ratatui::restore();
             result
         }
-        Command::Render { size, project } => {
-            let app = App::new(project.map(Project::new).into_iter().collect());
+        Command::Render {
+            size,
+            project,
+            live,
+        } => {
+            let app = if live {
+                synced_app(project.as_deref())?
+            } else {
+                App::new(project.map(Project::new).into_iter().collect())
+            };
             let text = render::to_text(&app, size).context("rendering the screen")?;
             io::stdout()
                 .write_all(text.as_bytes())
                 .context("printing the screen")
         }
+    }
+}
+
+/// The app after the first sync: every project answered once or failed, or `LIVE_TIMEOUT`
+/// passed. Only `project` kept when given.
+fn synced_app(project: Option<&str>) -> Result<App> {
+    let (sender, inbox) = mpsc::channel();
+    let _worker = Worker::spawn(sync_config()?, sender).context("starting the sync")?;
+    let deadline = Instant::now() + LIVE_TIMEOUT;
+    let mut app = App::loading();
+    let mut settled = false;
+    loop {
+        let wait = if settled {
+            SETTLE
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        let msg = match inbox.recv_timeout(wait) {
+            Ok(Msg::Projects(projects)) => Msg::Projects(
+                projects
+                    .into_iter()
+                    .filter(|shown| project.is_none_or(|name| shown.name() == name))
+                    .collect(),
+            ),
+            Ok(msg) => msg,
+            Err(RecvTimeoutError::Timeout) => return Ok(app),
+            Err(RecvTimeoutError::Disconnected) => bail!("the sync stopped"),
+        };
+        settled |= msg == Msg::Progress(None);
+        update(&mut app, msg);
     }
 }
 

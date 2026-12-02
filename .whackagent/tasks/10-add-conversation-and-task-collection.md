@@ -19,6 +19,9 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Acceptance criteria
 
+- The sync progress shows at launch only, until the first answer of every project.
+- A task file on another branch than the task's own (sprint test branch, base) never changes the task.
+
 - A task whose PR is merged shows done within one PR TTL, even while the board still lags; it keeps its sprint.
 
 - Launch shows the cached snapshot in < 100 ms, then live data.
@@ -47,6 +50,7 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 - Round 2 proof: 157 unit + 6 render. Real-git scenarios: pushed delivery shows < 1 s, survives worktree removal + restart while board says `coding`; delivery pushed while TUI closed shows from its branch; teammate push shows after next fetch.
 - Round 3 (feedback): merged PR (own head branch) → local `done` until the board agrees or moves (PR number kept, applied once); done tasks kept 7 days with `done_at` (PR `mergedAt`, else file date, else first seen), saved in the snapshot; board fields (title, size, sprint) kept for tasks it stops listing (`Merge.unlisted`); done task files shown without a board entry; `Listed::newest` through a BTreeMap → stable order. `tasks()` = live then done. Dep `humantime` (mergedAt).
 - Round 3 proof: 165 unit + 6 render. Merged PR → done < 2× PR TTL, survives restart with gh offline, board stops listing → done with merge date, gone after 8 days; closed unmerged → board kept; Conventions sprint kept after unlisting.
+- Round 4 (feedback): board backends read a task file only from a checkout on the task's own branch (`Copies::OwnBranch`); copies on the sprint test branch, sprint, base or current branch are ignored; `task.branch` only from the own branch. Sync progress at launch only (`Launch` in App). `--render WxH [project] --live`: one real sync, then the screen as text (PM check on the real machine). 179 tests; live run on the real machine: #6–8 done, TUI tasks to-test, no ↑.
 - Manual: real launch feel, no frame > 50 ms while holding ↓ (no scrolling before #11).
 
 ## Review
@@ -56,6 +60,8 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 manual validation — not run by agent (`verify.mode: off`). Criteria proved by hermetic tests, see Implementation.
 
 ## Feedback
+
+- Round 4 · "ces taches sont done j'ai mergé, pourquoi je suis encore dans un état chelou ?" · "je devrai avoir le prêt à merger en icone non ?" · "cette progress bar de synchro qui apparait tout le temps en haut … juste au début" · "Fix tout ça c'est vraiment inutilisable" → defects: stale copies on the sprint test branch beat the board and gave every task its branch; adjustment: progress at launch only; added `--render --live`. Review deferred. Run: yours.
 
 - Round 3 · "\"Conventions\" est mergé donc je devrais plus le voir ici" · "On peut garder le groupement dans le sprint" · "L'ordre des taches change" → defects: merged PR → done, sprint kept for unlisted tasks, stable order. Review deferred (on_validation). Run: yours.
 
