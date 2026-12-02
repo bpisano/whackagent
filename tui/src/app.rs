@@ -1,6 +1,8 @@
 //! App state, the messages that change it, and the one `update` applying them.
 
-use crate::domain::Project;
+use std::{collections::BTreeMap, path::PathBuf};
+
+use crate::domain::{Project, Tabs, TaskKey};
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,15 @@ pub struct SyncProgress {
     pub total: usize,
 }
 
+/// A way along the tab bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// Toward the first tab.
+    Left,
+    /// Toward the last tab.
+    Right,
+}
+
 /// A change asked by the user or brought by the sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -35,6 +46,14 @@ pub enum Msg {
     Projects(Vec<Project>),
     /// Slow work in flight, none once it all landed.
     Progress(Option<SyncProgress>),
+    /// Open the next project on that side, wrapping around.
+    SwitchTab(Side),
+    /// Move the open project's tab one slot to that side.
+    MoveTab(Side),
+    /// Put the cursor of the open project on this task.
+    Select(TaskKey),
+    /// Open the conversation of this task.
+    Open(TaskKey),
 }
 
 /// The sync's progress as shown: only the first sync after launch.
@@ -47,12 +66,16 @@ enum Launch {
 }
 
 /// What the event loop does after an update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Flow {
     /// Draw the next frame.
     Continue,
     /// Ask the sync to fetch every source now, then draw.
     Refresh,
+    /// Save [`App::tabs`], then draw.
+    SaveTabs,
+    /// Open the conversation of this task, then draw.
+    Open(TaskKey),
     /// Restore the terminal and exit.
     Quit,
 }
@@ -61,7 +84,9 @@ pub enum Flow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
     projects: Option<Vec<Project>>,
-    open: Option<usize>,
+    open: Option<PathBuf>,
+    tab_order: Vec<PathBuf>,
+    cursors: BTreeMap<PathBuf, TaskKey>,
     mode: Mode,
     launch: Launch,
 }
@@ -70,12 +95,9 @@ impl App {
     /// The board of `projects`, the first one open.
     #[must_use]
     pub fn new(projects: Vec<Project>) -> Self {
-        Self {
-            open: (!projects.is_empty()).then_some(0),
-            projects: Some(projects),
-            mode: Mode::Board,
-            launch: Launch::Syncing(None),
-        }
+        let mut app = Self::loading();
+        app.set_projects(projects);
+        app
     }
 
     /// The board before the sync sent anything.
@@ -84,8 +106,21 @@ impl App {
         Self {
             projects: None,
             open: None,
+            tab_order: Vec::new(),
+            cursors: BTreeMap::new(),
             mode: Mode::Board,
             launch: Launch::Syncing(None),
+        }
+    }
+
+    /// The same app with the tabs as the user left them: their order, and the open one once
+    /// its project shows up.
+    #[must_use]
+    pub fn with_tabs(self, tabs: Tabs) -> Self {
+        Self {
+            tab_order: tabs.order,
+            open: tabs.open,
+            ..self
         }
     }
 
@@ -103,14 +138,32 @@ impl App {
 
     /// Index of the open project, none when there is no project.
     #[must_use]
-    pub const fn open(&self) -> Option<usize> {
-        self.open
+    pub fn open(&self) -> Option<usize> {
+        let open = self.open.as_deref()?;
+        self.projects()
+            .iter()
+            .position(|project| project.root() == open)
     }
 
     /// The open project.
     #[must_use]
     pub fn open_project(&self) -> Option<&Project> {
-        self.projects().get(self.open?)
+        self.projects().get(self.open()?)
+    }
+
+    /// The task under the cursor of the open project, none before the user moves it there.
+    #[must_use]
+    pub fn cursor(&self) -> Option<&TaskKey> {
+        self.cursors.get(self.open.as_ref()?)
+    }
+
+    /// The tabs to restore at the next launch.
+    #[must_use]
+    pub fn tabs(&self) -> Tabs {
+        Tabs {
+            order: self.tab_order.clone(),
+            open: self.open.clone(),
+        }
     }
 
     /// What fills the screen.
@@ -128,17 +181,64 @@ impl App {
         }
     }
 
-    fn set_projects(&mut self, projects: Vec<Project>) {
-        let open_root = self
-            .open_project()
-            .map(|project| project.root().to_path_buf());
-        let kept = open_root.and_then(|root| {
-            projects
+    fn set_projects(&mut self, mut projects: Vec<Project>) {
+        for project in &projects {
+            if !self.tab_order.iter().any(|root| root == project.root()) {
+                self.tab_order.push(project.root().to_path_buf());
+            }
+        }
+        projects.sort_by_key(|project| {
+            self.tab_order
                 .iter()
-                .position(|project| project.root() == root.as_path())
+                .position(|root| root == project.root())
         });
-        self.open = kept.or_else(|| (!projects.is_empty()).then_some(0));
         self.projects = Some(projects);
+        if self.open_project().is_none() {
+            self.open = self
+                .projects()
+                .first()
+                .map(|project| project.root().to_path_buf());
+        }
+    }
+
+    fn switch_tab(&mut self, side: Side) {
+        let Some(open) = self.open() else { return };
+        let count = self.projects().len();
+        let next = match side {
+            Side::Left => (open + count - 1) % count,
+            Side::Right => (open + 1) % count,
+        };
+        self.open = self
+            .projects()
+            .get(next)
+            .map(|project| project.root().to_path_buf());
+    }
+
+    fn move_tab(&mut self, side: Side) {
+        let Some(open) = self.open() else { return };
+        let target = match side {
+            Side::Left => open.checked_sub(1),
+            Side::Right => Some(open + 1),
+        };
+        let Some(projects) = self.projects.as_mut() else {
+            return;
+        };
+        let Some(target) = target.filter(|&target| target < projects.len()) else {
+            return;
+        };
+        projects.swap(open, target);
+        let shown: Vec<PathBuf> = projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .collect();
+        self.tab_order.retain(|root| !shown.contains(root));
+        self.tab_order.splice(0..0, shown);
+    }
+
+    fn select(&mut self, task: TaskKey) {
+        if let Some(open) = self.open.clone() {
+            self.cursors.insert(open, task);
+        }
     }
 }
 
@@ -156,6 +256,16 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 (Launch::Syncing(_), None) | (Launch::Synced, _) => Launch::Synced,
             };
         }
+        Msg::SwitchTab(side) => {
+            app.switch_tab(side);
+            return Flow::SaveTabs;
+        }
+        Msg::MoveTab(side) => {
+            app.move_tab(side);
+            return Flow::SaveTabs;
+        }
+        Msg::Select(task) => app.select(task),
+        Msg::Open(task) => return Flow::Open(task),
     }
     Flow::Continue
 }
@@ -163,6 +273,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::TaskId;
 
     #[test]
     fn opens_the_first_project() {
@@ -214,7 +325,7 @@ mod tests {
     #[test]
     fn new_projects_keep_the_open_tab() {
         let mut app = App::new(vec![Project::new("weathr"), Project::new("whackagent")]);
-        app.open = Some(1);
+        update(&mut app, Msg::SwitchTab(Side::Right));
         update(
             &mut app,
             Msg::Projects(vec![
@@ -249,5 +360,87 @@ mod tests {
             Msg::Progress(Some(SyncProgress { done: 0, total: 1 })),
         );
         assert_eq!(app.progress(), None);
+    }
+
+    fn three_projects() -> App {
+        App::new(vec![
+            Project::new("/repo/api"),
+            Project::new("/repo/weathr"),
+            Project::new("/repo/whackagent"),
+        ])
+    }
+
+    fn names(app: &App) -> Vec<&str> {
+        app.projects().iter().map(Project::name).collect()
+    }
+
+    #[test]
+    fn switching_right_from_the_last_tab_wraps_to_the_first() {
+        let mut app = three_projects();
+        update(&mut app, Msg::SwitchTab(Side::Left));
+        assert_eq!(app.open(), Some(2));
+        assert_eq!(
+            update(&mut app, Msg::SwitchTab(Side::Right)),
+            Flow::SaveTabs
+        );
+        assert_eq!(app.open(), Some(0));
+    }
+
+    #[test]
+    fn switching_tabs_keeps_the_cursor_of_each_project() {
+        let mut app = three_projects();
+        let login = TaskKey::Number(TaskId(12));
+        update(&mut app, Msg::Select(login.clone()));
+        update(&mut app, Msg::SwitchTab(Side::Right));
+        assert_eq!(app.cursor(), None);
+        update(&mut app, Msg::Select(TaskKey::Number(TaskId(40))));
+        update(&mut app, Msg::SwitchTab(Side::Left));
+        assert_eq!(app.cursor(), Some(&login));
+    }
+
+    #[test]
+    fn moving_a_tab_right_swaps_it_with_its_neighbor() {
+        let mut app = three_projects();
+        assert_eq!(update(&mut app, Msg::MoveTab(Side::Right)), Flow::SaveTabs);
+        assert_eq!(names(&app), ["weathr", "api", "whackagent"]);
+        assert_eq!(app.open_project().map(Project::name), Some("api"));
+    }
+
+    #[test]
+    fn the_first_tab_moves_no_further_left() {
+        let mut app = three_projects();
+        update(&mut app, Msg::MoveTab(Side::Left));
+        assert_eq!(names(&app), ["api", "weathr", "whackagent"]);
+    }
+
+    #[test]
+    fn saved_tabs_order_and_open_the_projects() {
+        let tabs = Tabs {
+            order: vec![
+                PathBuf::from("/repo/whackagent"),
+                PathBuf::from("/repo/api"),
+            ],
+            open: Some(PathBuf::from("/repo/api")),
+        };
+        let mut app = App::loading().with_tabs(tabs);
+        update(
+            &mut app,
+            Msg::Projects(vec![
+                Project::new("/repo/api"),
+                Project::new("/repo/weathr"),
+                Project::new("/repo/whackagent"),
+            ]),
+        );
+        assert_eq!(names(&app), ["whackagent", "api", "weathr"]);
+        assert_eq!(app.open_project().map(Project::name), Some("api"));
+    }
+
+    #[test]
+    fn open_asks_for_the_conversation_of_the_task() {
+        let task = TaskKey::Number(TaskId(194));
+        assert_eq!(
+            update(&mut three_projects(), Msg::Open(task.clone())),
+            Flow::Open(task)
+        );
     }
 }

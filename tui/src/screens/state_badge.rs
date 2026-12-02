@@ -1,8 +1,8 @@
-//! The glyph each task or session state shows, shared by the board and the legend.
+//! The glyph each task state shows, shared by the board and the legend.
 
 use crate::{
     components::Badge,
-    domain::{PrState, SessionStatus, Task, TaskState},
+    domain::{Task, TaskState},
     theme::{Tone, glyphs},
 };
 
@@ -14,40 +14,30 @@ pub(super) const TO_TEST: Badge = Badge::new(glyphs::TO_TEST, Tone::SuccessStron
 pub(super) const RUNNING: Badge = Badge::new(glyphs::RUNNING, Tone::Running);
 pub(super) const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
 pub(super) const IDEA: Badge = Badge::new(glyphs::IDEA, Tone::Dim);
+pub(super) const DONE: Badge = Badge::new(glyphs::DONE, Tone::Dim);
 pub(super) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warning);
 pub(super) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
 pub(super) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
 
 /// The glyph of `task`: an open pull request ready to merge first, else its state.
 pub(super) fn of_task(task: &Task) -> Badge<'static> {
-    if task.pr.as_ref().is_some_and(|pr| pr.state == PrState::Open)
-        && task.state == TaskState::ToClose
-    {
+    if task.has_pr_to_merge() {
         return PULL_REQUEST;
     }
     match task.state {
         TaskState::Draft => IDEA,
         TaskState::Grilling | TaskState::Coding => RUNNING,
-        TaskState::Todo | TaskState::Done | TaskState::Canceled => READY,
+        TaskState::Todo => READY,
+        TaskState::Done | TaskState::Canceled => DONE,
         TaskState::ToTest => TO_TEST,
         TaskState::ToClose => TO_CLOSE,
-    }
-}
-
-/// The glyph of a session in `status`, none for an idle one: it waits on nobody.
-pub(super) const fn of_session(status: SessionStatus) -> Option<Badge<'static>> {
-    match status {
-        SessionStatus::Question => Some(QUESTION),
-        SessionStatus::Blocked => Some(BLOCKED),
-        SessionStatus::Running => Some(RUNNING),
-        SessionStatus::Idle => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{PullRequest, TaskId, TaskKey};
+    use crate::domain::{PrState, PullRequest, TaskId, TaskKey};
 
     #[test]
     fn a_reviewed_task_with_an_open_pull_request_waits_for_merge() {
@@ -65,10 +55,5 @@ mod tests {
             )
         };
         assert_eq!(of_task(&task), PULL_REQUEST);
-    }
-
-    #[test]
-    fn an_idle_session_shows_no_glyph() {
-        assert_eq!(of_session(SessionStatus::Idle), None);
     }
 }

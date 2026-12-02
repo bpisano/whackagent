@@ -1,6 +1,6 @@
 ---
 issue: 11
-status: todo
+status: to-test
 wiki: [[tui]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -29,8 +29,23 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
+stacked on: wa/10-add-conversation-and-task-collection @ 96f9cbd
+
+- Board by sprint with bracket, rows sorted by step, blank line between steps, unsprinted last, done section (last 3 + `+ n finis`, display only).
+- Tabs (`components/tab_bar.rs`): open tab in project color, others in theirs, grey when no busy session and no PR to merge. `[ ]` `← →` `h l` switch (wrap), `{ }` move (saved in `~/.cache/whackagent/tabs.json` with the open root, restored at launch).
+- Cursor per project, kept across tab switches; scrolling keeps it in view. `↓↑ j k`.
+- PR number at the right, OSC 8 link reprinted after each frame (`hyperlinks.rs`, links collected by the stateful widgets). ↵ → `Msg::Open` → no-op until #14, never a URL.
+- Sessions left the board (proto): #12 shows them. `state_badge::of_session` removed.
+- Cache and tab preferences share `sync/json_file.rs`.
+- Not shown yet: held / unpushed glyphs (no claims or unpushed data in #10), interrupted (#14). Done section only in fixtures: #10 drops done tasks, no close date.
+- Board 100 columns at 120 (proto 78: agents panel = #12). Tab bar cut at board width; open tab may be off screen at 80.
+- Rebased on #10 round 2: conflict in `sync/cache.rs` resolved (JsonFile + merges).
+- Proof: clippy clean, build ✅, 197 tests (render 150x40 / 120x30 / 80x24 from the proto's 7 projects, ↵ never a URL, OSC 8 escape and positions, cursor per project, `}` survives relaunch, grey tab).
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent (`verify.mode: off`). cmd+click on a PR in iTerm: yours.
 
 ## Feedback

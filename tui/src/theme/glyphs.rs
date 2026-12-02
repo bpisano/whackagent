@@ -29,6 +29,8 @@ pub const RUNNING: &str = "⠋";
 pub const READY: &str = "○";
 /// Idea not yet a task.
 pub const IDEA: &str = "✎";
+/// Task done: no glyph, its dim title says it.
+pub const DONE: &str = " ";
 /// Conversation closed, lock kept.
 pub const INTERRUPTED: &str = "‖";
 /// Held by someone else, or orphan lock.
@@ -46,6 +48,8 @@ pub const SPRINT_TOP: &str = "┌─";
 pub const RAIL: &str = "│";
 /// Bottom of a sprint bracket.
 pub const SPRINT_END: &str = "└─";
+/// Before the count of done tasks left out of a list.
+pub const MORE: &str = "+";
 
 /// Filled progress cell.
 pub const PROGRESS_DONE: &str = "█";

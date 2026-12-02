@@ -1,0 +1,45 @@
+---
+source: tests/render.rs
+assertion_line: 79
+expression: "render::to_text(&common::proto_app(), Size::new(150, 40))?"
+---
+(･ᴥ･)  whackagent
+
+ Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    whackagent
+
+┌─ 1.9
+│     #194 Ajouter les badges de jours de visite                                            PR #195
+│
+│   ⠋  #221 Ajouter le mode sombre au widget
+│   ⠋  #220 Corriger le fond de la météo la nuit
+│   ⠋  #219 Afficher la pluie heure par heure
+│   ⠋  #222 Ajouter l'alerte canicule
+│
+│   ○  #218 Agrandir le feu d'artifice
+└─
+
+┌─ Le secret
+│   ✓  #120 Ajouter l'écran secret                                                           PR #121
+│
+│   ✎  #125 Cacher l'œuf de Pâques
+└─
+
+      #230 Mettre à jour les icônes                                                         PR #231
+
+    ○  #232 Ajouter la vue semaine
+
+    ✎  #233 Partager une ville
+    ✎  #234 Choisir l'unité de vent
+
+       #190 Corriger le crash au lancement
+       #188 Ajouter Paris par défaut
+       #185 Changer la police des degrés
++ 2 finis
+
+
+
+
+
+
+
+↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet   { } déplacer   ⇥ agents   ? aide

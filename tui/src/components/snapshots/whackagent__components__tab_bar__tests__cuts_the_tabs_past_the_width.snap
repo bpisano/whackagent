@@ -1,0 +1,6 @@
+---
+source: src/components/tab_bar.rs
+assertion_line: 65
+expression: "draw(TabBar::new(&TABS), 16, 1)?"
+---
+" Courriel    wea"

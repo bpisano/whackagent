@@ -1,0 +1,13 @@
+---
+source: src/screens/board/task_list.rs
+assertion_line: 247
+expression: backend
+---
+"      #230 Mettre à jour les icônes                     PR #231"
+"                                                                "
+"    ○  #232 Ajouter la vue semaine                              "
+"                                                                "
+"    ✎  #233 Partager une ville                                  "
+"                                                                "
+"       #190 Corriger le crash au lancement                      "
+"       #188 Ajouter Paris par défaut                            "

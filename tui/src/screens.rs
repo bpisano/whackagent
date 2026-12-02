@@ -11,12 +11,18 @@ use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::Rect,
-    widgets::Widget,
+    widgets::{StatefulWidget, Widget},
 };
 
-use crate::app::{App, Mode, Msg};
+use crate::{
+    app::{App, Mode, Msg},
+    components::PlacedLink,
+};
 
 /// The screen the app's mode asks for.
+///
+/// Drawn as a [`StatefulWidget`], it gives the links placed on the frame, for the terminal to
+/// print again as hyperlinks.
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveScreen<'a> {
     app: &'a App,
@@ -42,12 +48,17 @@ impl<'a> ActiveScreen<'a> {
     }
 }
 
-impl Widget for ActiveScreen<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        Board::new(self.app).render(area, buf);
+impl StatefulWidget for ActiveScreen<'_> {
+    type State = Vec<PlacedLink>;
+
+    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+        Board::new(self.app).render(area, buf, links);
         match self.app.mode() {
             Mode::Board => {}
-            Mode::Help => Help.render(area, buf),
+            Mode::Help => {
+                Help.render(area, buf);
+                links.clear();
+            }
         }
     }
 }
@@ -62,5 +73,21 @@ mod tests {
         crate::app::update(&mut app, Msg::ShowHelp);
         let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Quit));
+    }
+
+    #[test]
+    fn the_legend_hides_the_board_links() -> anyhow::Result<()> {
+        let mut app = App::new(Vec::new());
+        crate::app::update(&mut app, Msg::ShowHelp);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
+        let mut links = vec![
+            crate::components::Link::new("#195", "u195")
+                .placed_at(ratatui::layout::Position::new(0, 0)),
+        ];
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut links);
+        })?;
+        assert_eq!(links, Vec::new());
+        Ok(())
     }
 }

@@ -1,5 +1,11 @@
-use ratatui::{buffer::Buffer, layout::Rect, text::Span, widgets::Widget};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect},
+    text::{Line, Span},
+    widgets::Widget,
+};
 
+use super::width_of;
 use crate::theme::Tone;
 
 /// Clickable text, such as a PR number.
@@ -19,17 +25,47 @@ impl<'a> Link<'a> {
         Self { text, url }
     }
 
+    /// Cells the link takes.
+    #[must_use]
+    pub fn width(&self) -> u16 {
+        width_of(&Line::from(self.into_span()))
+    }
+
+    /// The link as text, to compose with other text.
+    #[must_use]
+    pub fn into_span(self) -> Span<'a> {
+        Span::styled(self.text, Tone::Link)
+    }
+
     /// The text wrapped in an OSC 8 hyperlink: ⌘ click opens the URL.
     #[must_use]
     pub fn hyperlink(&self) -> String {
         format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", self.url, self.text)
     }
+
+    /// The link drawn with its first cell at `position`.
+    #[must_use]
+    pub fn placed_at(&self, position: Position) -> PlacedLink {
+        PlacedLink {
+            position,
+            hyperlink: self.hyperlink(),
+        }
+    }
 }
 
 impl Widget for Link<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        Span::styled(self.text, Tone::Link).render(area, buf);
+        self.into_span().render(area, buf);
     }
+}
+
+/// A link drawn on a frame, for the terminal layer to print again as a hyperlink.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedLink {
+    /// Its first cell.
+    pub position: Position,
+    /// Its text wrapped in OSC 8, as [`Link::hyperlink`] gives it.
+    pub hyperlink: String,
 }
 
 #[cfg(test)]
@@ -45,6 +81,11 @@ mod tests {
         insta::assert_snapshot!(backend);
         assert!(styled(&backend.buffer()[(0, 0)], Tone::Link));
         Ok(())
+    }
+
+    #[test]
+    fn width_counts_its_text() {
+        assert_eq!(PR.width(), 4);
     }
 
     #[test]
