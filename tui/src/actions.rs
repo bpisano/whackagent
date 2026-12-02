@@ -163,23 +163,14 @@ mod tests {
         requests
     }
 
-    /// The commands `requests` run, as `program args @ cwd`, a new session's id as `<id>`.
+    /// The commands `requests` run, as `program args @ cwd`.
     fn commands(requests: &[Request]) -> anyhow::Result<Vec<String>> {
         let runner = Arc::new(FakeRunner::answering("{}"));
         let actions = Actions::new(runner.clone(), Some(PathBuf::from("/plugin")));
         for request in requests {
             actions.run(request)?;
         }
-        Ok(runner.calls().iter().map(|call| without_id(call)).collect())
-    }
-
-    fn without_id(call: &str) -> String {
-        let Some((before, after)) = call.split_once("--session-id ") else {
-            return call.to_owned();
-        };
-        let (id, rest) = after.split_once(' ').unwrap_or((after, ""));
-        assert!(uuid::Uuid::parse_str(id).is_ok(), "{call}");
-        format!("{before}--session-id <id> {rest}")
+        Ok(runner.calls())
     }
 
     const SPACE: KeyCode = KeyCode::Char(' ');
@@ -243,7 +234,7 @@ mod tests {
         let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Char('a')]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg --session-id <id> /wa-autopilot #12,#13 @ /repo/weathr"]
+            ["claude --bg /wa-autopilot #12,#13 @ /repo/weathr"]
         );
         Ok(())
     }
@@ -254,7 +245,7 @@ mod tests {
         let requests = press(&mut app, &[DOWN, KeyCode::Char('g')]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg --session-id <id> /wa-task #13 @ /repo/weathr"]
+            ["claude --bg /wa-task #13 @ /repo/weathr"]
         );
         Ok(())
     }
@@ -266,8 +257,8 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                "claude --bg --session-id <id> /wa-task #12 @ /repo/weathr",
-                "claude --bg --session-id <id> /wa-task #13 @ /repo/weathr",
+                "claude --bg /wa-task #12 @ /repo/weathr",
+                "claude --bg /wa-task #13 @ /repo/weathr",
             ]
         );
         Ok(())
@@ -282,7 +273,7 @@ mod tests {
         let requests = press(&mut app, &keys);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg --session-id <id> /wa-draft Partager une ville @ /repo/weathr"]
+            ["claude --bg /wa-draft Partager une ville @ /repo/weathr"]
         );
         Ok(())
     }
@@ -301,7 +292,7 @@ mod tests {
         let requests = press(&mut app, &[KeyCode::Char('c')]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg --session-id <id> /wa-close #12 @ /repo/weathr"]
+            ["claude --bg /wa-close #12 @ /repo/weathr"]
         );
         Ok(())
     }

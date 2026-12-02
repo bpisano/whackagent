@@ -202,9 +202,11 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
             last_tick = Instant::now();
         }
         match conversation.as_mut().map(PtySession::pump) {
-            None | Some(Output::Quiet) => {}
-            Some(Output::Changed) => stale_frame = true,
-            Some(Output::Ended) => msgs.push(Msg::Detach),
+            None | Some(Ok(Output::Quiet)) => {}
+            Some(Ok(Output::Changed)) => stale_frame = true,
+            Some(Ok(Output::Ended(0))) => msgs.push(Msg::Detach),
+            Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
+            Some(Err(error)) => fail(&mut app, &mut conversation, error),
         }
         if event::poll(FRAME).context("waiting for a key")? {
             match event::read().context("reading a key")? {

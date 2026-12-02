@@ -8,8 +8,8 @@ use tui_term::widget::PseudoTerminal;
 
 use crate::{
     app::{App, Msg, Subject},
-    components::{NavBar, Shortcut},
-    theme::{glyphs, spacing},
+    components::{Badge, NavBar, Shortcut},
+    theme::{Tone, glyphs, spacing},
 };
 
 const DETACH: Shortcut = Shortcut::new(glyphs::CONTROL_Z, "quitter");
@@ -70,6 +70,13 @@ impl Widget for Conversation<'_> {
         if let Some(subtitle) = &subtitle {
             nav_bar = nav_bar.with_subtitle(subtitle);
         }
+        let failure = self
+            .app
+            .attach_failed()
+            .map(|code| format!("claude attach s'est arrêté (code {code})"));
+        if let Some(failure) = &failure {
+            nav_bar = nav_bar.with_notice(Badge::new(failure, Tone::Danger));
+        }
         nav_bar.render(nav, buf);
         if let Some(terminal) = self.terminal {
             PseudoTerminal::new(terminal).render(body, buf);
@@ -112,6 +119,23 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(50, 5))?;
         terminal.draw(|frame| {
             frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
+        })?;
+        insta::assert_snapshot!(terminal.backend());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_attach_says_so_over_its_last_output() -> anyhow::Result<()> {
+        let mut app = in_conversation();
+        update(&mut app, Msg::AttachFailed(1));
+        let mut parser = vt100::Parser::new(2, 80, 0);
+        parser.process(b"No session matching 'deadbeef'.");
+        let mut terminal = Terminal::new(TestBackend::new(80, 4))?;
+        terminal.draw(|frame| {
+            frame.render_widget(
+                Conversation::new(&app, Some(parser.screen())),
+                frame.area(),
+            );
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())

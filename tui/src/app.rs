@@ -136,6 +136,9 @@ pub enum Msg {
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
     /// keeps running.
     Detach,
+    /// The conversation's `claude attach` failed with this exit code: its screen stays, to say
+    /// why, until `⌃Z`.
+    AttachFailed(u32),
     /// Add this task of the open project to its selection, or take it out.
     ToggleSelection(TaskKey),
     /// Empty the open project's selection.
@@ -207,6 +210,7 @@ pub struct App {
     history: Option<TaskKey>,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
+    attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, String>,
 }
 
@@ -239,6 +243,7 @@ impl App {
             history: None,
             notice: None,
             conversation: None,
+            attach_failed: None,
             jobs: BTreeMap::new(),
         }
     }
@@ -409,6 +414,12 @@ impl App {
         }
     }
 
+    /// The exit code of the conversation's `claude attach`, once it failed.
+    #[must_use]
+    pub const fn attach_failed(&self) -> Option<u32> {
+        self.attach_failed
+    }
+
     /// The project and subject of the conversation on screen.
     #[must_use]
     pub fn conversation(&self) -> Option<(&Project, Subject<'_>)> {
@@ -550,6 +561,7 @@ impl App {
         if target.takes_terminal() {
             self.mode = Mode::Conversation;
             self.conversation = Some(subject);
+            self.attach_failed = None;
         }
     }
 
@@ -558,6 +570,7 @@ impl App {
             self.mode = Mode::Board;
         }
         self.conversation = None;
+        self.attach_failed = None;
     }
 
     fn toggle_selection(&mut self, task: TaskKey) {
@@ -687,7 +700,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 app.jobs.insert(key, job);
             }
         }
-        Msg::Input(key) => return Flow::Input(key),
+        Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
+        Msg::Input(_) => {}
+        Msg::AttachFailed(code) => {
+            if let Some(SubjectKey::Task(key)) = &app.conversation {
+                app.jobs.remove(key);
+            }
+            app.attach_failed = Some(code);
+        }
         Msg::Detach => {
             app.leave_conversation();
             return Flow::Detach;
@@ -1067,6 +1087,23 @@ mod tests {
             Flow::Open(SessionTarget::Focus { pid: 42 })
         );
         assert_eq!(app.mode(), Mode::Board);
+    }
+
+    #[test]
+    fn a_failed_attach_keeps_the_conversation_and_forgets_its_job() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::Open(task_14()));
+        update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
+        update(&mut app, Msg::AttachFailed(1));
+        assert_eq!((app.mode(), app.attach_failed()), (Mode::Conversation, Some(1)));
+        let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('o'));
+        assert_eq!(update(&mut app, Msg::Input(key)), Flow::Continue);
+        update(&mut app, Msg::Detach);
+        assert_eq!(app.attach_failed(), None);
+        assert!(!matches!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Attach { .. })
+        ));
     }
 
     #[test]
