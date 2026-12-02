@@ -18,13 +18,15 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Acceptance criteria
 
+- A finished agent never shows in the panel.
+
 - Agents of all projects listed, sorted as above.
 - Autopilot with 3 workers = one line `2/3` when one is done.
 - Below 102 columns the panel is hidden, board full width.
 
 ## Implementation
 
-stacked on: wa/11-add-project-board-view @ 648d642
+stacked on: wa/11-add-project-board-view @ abd42d8
 
 - Agents panel (`screens/sessions_panel.rs` + `sessions_panel/session_row.rs`, `components/panel.rs`): 38 columns from 102, own background (`colors::PANEL`) from the `Agents` title on the tabs row down. Below 102 → hidden, board unchanged.
 - Rows reuse `Row` (+ `with_title_tone`, `with_project`): icon, title (white for question/blocked, secondary running), project in its color at right. Sorted questions → blocked → running, then project, title; blank line between groups, no labels. Idle sessions left out.
@@ -37,6 +39,8 @@ stacked on: wa/11-add-project-board-view @ 648d642
 
 - Round 2 (feedback): rebased onto #11 (was #10) so the test branch carries both. Conflicts resolved keeping #11 (cursor, Terminés, tick, margin, tab bar). Panel inside the screen margin: board `Max(100)` + 4 gap + 38 panel. `Msg::Resize(width)` from main: ⇥ inert and focus back to board when the panel is hidden. Running agents spin with `App::frame()`. 243 tests.
 
+- Round 3 (feedback): an agent whose meta says `finished: true` is never running, however recent; recency (10 min) only when the field is missing (a resumed agent's meta drops it while running). Same rule counts autopilot implementers. Autopilot only when the session's last user command is `/wa-autopilot` (`CommandScan`, incremental from the last offset); else every running agent gets its own line. 251 tests.
+
 ## Review
 
 ## Verification
@@ -44,5 +48,7 @@ stacked on: wa/11-add-project-board-view @ 648d642
 manual validation — not run by agent (`verify.mode: off`).
 
 ## Feedback
+
+- Round 3 · "Dans agent j'ai un truc in progress alors que j'ai aucune conversation en cours qui run" → defect: `finished` ignored for listing. · "Là un implementer travaille sur un truc mais je le vois pas" → defect: one-by-one implementers taken for an autopilot. Review deferred. Run: yours.
 
 - Round 2 · "je vois aucun agent en cours alors que c'est bien le cas dans cette conv" → #12 was not in the test branch (conflict with #11): restacked on #11. Live detection of this session not checked by agent. Review deferred. Run: yours.
