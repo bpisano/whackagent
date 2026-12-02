@@ -24,6 +24,8 @@ pub const DANGER: Color = Color::Rgb(239, 107, 107);
 pub const SUCCESS: Color = Color::Rgb(127, 209, 138);
 /// Something needs care soon.
 pub const WARNING: Color = Color::Rgb(240, 160, 75);
+/// Tasks the user picked.
+pub const MARK: Color = Color::Rgb(111, 168, 255);
 /// Something is in progress.
 pub const RUNNING: Color = Color::Rgb(111, 168, 255);
 

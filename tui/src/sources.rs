@@ -21,6 +21,7 @@ pub(crate) mod testing;
 mod transcript;
 mod watch;
 
+pub(crate) use board_script::BoardScript;
 pub use branches::TaskBranches;
 pub use files::{Copies, FilesSource};
 pub use git::{Checkouts, Git, Ref, Worktree};

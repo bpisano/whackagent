@@ -10,6 +10,18 @@ use ratatui::{
 use super::{Badge, Link, PlacedLink, gap, width_of};
 use crate::theme::{Tone, colors, glyphs, spacing, styles};
 
+/// How a row stands out while some rows are picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Emphasis {
+    /// Nothing picked: as it is.
+    #[default]
+    Plain,
+    /// Picked: its colors, a bold title.
+    Marked,
+    /// Not picked while others are: secondary.
+    Muted,
+}
+
 /// One line of a list: state glyph, optional reference, title cut to fit, badges, a link and a
 /// project name at the right end.
 ///
@@ -24,6 +36,7 @@ pub struct Row<'a> {
     link: Option<Link<'a>>,
     project: Option<&'a str>,
     selected: bool,
+    emphasis: Emphasis,
 }
 
 impl<'a> Row<'a> {
@@ -39,6 +52,7 @@ impl<'a> Row<'a> {
             link: None,
             project: None,
             selected: false,
+            emphasis: Emphasis::Plain,
         }
     }
 
@@ -90,6 +104,12 @@ impl<'a> Row<'a> {
         }
     }
 
+    /// Makes the row stand out, or step back, among picked rows.
+    #[must_use]
+    pub const fn with_emphasis(self, emphasis: Emphasis) -> Self {
+        Self { emphasis, ..self }
+    }
+
     fn lead(&self) -> Line<'a> {
         let mut lead = Line::from(gap(spacing::ROW_INDENT));
         lead.spans.extend(self.icon.into_line().spans);
@@ -135,8 +155,18 @@ impl StatefulWidget for Row<'_> {
         ])
         .areas(area);
         lead.render(lead_area, buf);
-        Span::styled(fit(self.title, title_area.width), self.title_tone).render(title_area, buf);
+        let title = Span::styled(fit(self.title, title_area.width), self.title_tone);
         trailing.render(trailing_area, buf);
+        match self.emphasis {
+            Emphasis::Plain => title.render(title_area, buf),
+            Emphasis::Marked => title
+                .patch_style(styles::MARKED_TITLE)
+                .render(title_area, buf),
+            Emphasis::Muted => {
+                title.render(title_area, buf);
+                buf.set_style(area, styles::MUTED_ROW);
+            }
+        }
         if self.selected {
             buf.set_style(area, styles::SELECTED_ROW);
         }
@@ -170,7 +200,7 @@ fn fit(text: &str, width: u16) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::snapshot::draw;
+    use crate::components::snapshot::{draw, styled};
 
     const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
     const BLOCKER: Badge = Badge::new("#6", Tone::Dim).with_symbol(glyphs::BLOCKER);
@@ -250,6 +280,28 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(5, 0)].fg, colors::DIM);
         assert_eq!(buffer[(23, 0)].fg, colors::project("weathr"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_marked_row_bolds_its_title_in_its_colors() -> anyhow::Result<()> {
+        let row = Row::new(READY, "Add login").with_emphasis(Emphasis::Marked);
+        let backend = draw(row, 16, 1)?;
+        let buffer = backend.buffer();
+        assert!(styled(&buffer[(5, 0)], Tone::Strong));
+        assert!(styled(&buffer[(2, 0)], Tone::Dim));
+        Ok(())
+    }
+
+    #[test]
+    fn a_muted_row_goes_secondary() -> anyhow::Result<()> {
+        let row = Row::new(Badge::new(glyphs::QUESTION, Tone::Question), "Add login")
+            .with_emphasis(Emphasis::Muted);
+        let backend = draw(row, 16, 1)?;
+        let buffer = backend.buffer();
+        assert!(styled(&buffer[(2, 0)], styles::MUTED_ROW));
+        assert!(!styled(&buffer[(2, 0)], styles::MARKED_TITLE));
+        assert!(styled(&buffer[(5, 0)], styles::MUTED_ROW));
         Ok(())
     }
 

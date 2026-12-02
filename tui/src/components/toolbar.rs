@@ -5,7 +5,7 @@ use ratatui::{
     widgets::Widget,
 };
 
-use super::{gap, width_of};
+use super::{Badge, gap, width_of};
 use crate::theme::{Tone, spacing};
 
 /// A key and what it does: `↵ conversation`.
@@ -37,9 +37,10 @@ impl<'a> Shortcut<'a> {
     }
 }
 
-/// Shortcuts in a line; the ones past the width are left out whole.
+/// Shortcuts in a line, after an optional status; the ones past the width are left out whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Toolbar<'a> {
+    status: Option<Badge<'a>>,
     shortcuts: &'a [Shortcut<'a>],
 }
 
@@ -47,15 +48,27 @@ impl<'a> Toolbar<'a> {
     /// A toolbar showing `shortcuts` in order.
     #[must_use]
     pub const fn new(shortcuts: &'a [Shortcut<'a>]) -> Self {
-        Self { shortcuts }
+        Self {
+            status: None,
+            shortcuts,
+        }
+    }
+
+    /// Shows `status` before the shortcuts, such as how many tasks are picked.
+    #[must_use]
+    pub const fn with_status(self, status: Badge<'a>) -> Self {
+        Self {
+            status: Some(status),
+            ..self
+        }
     }
 }
 
 impl Widget for Toolbar<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let mut line = Line::default();
-        for (index, shortcut) in self.shortcuts.iter().enumerate() {
-            let separator = (index > 0).then(|| gap(spacing::SHORTCUT_GAP));
+        let mut line = self.status.map_or_default(Badge::into_line);
+        for shortcut in self.shortcuts {
+            let separator = (!line.spans.is_empty()).then(|| gap(spacing::SHORTCUT_GAP));
             let next = Line::from_iter(separator.into_iter().chain(shortcut.spans()));
             if width_of(&line).saturating_add(width_of(&next)) > area.width {
                 break;
@@ -87,6 +100,15 @@ mod tests {
         let buffer = backend.buffer();
         assert!(styled(&buffer[(0, 0)], Tone::Strong));
         assert!(styled(&buffer[(2, 0)], Tone::Dim));
+        Ok(())
+    }
+
+    #[test]
+    fn puts_the_status_first() -> anyhow::Result<()> {
+        let status = Badge::new("2 sélectionnées", Tone::Mark);
+        let backend = draw(Toolbar::new(&SHORTCUTS).with_status(status), 34, 1)?;
+        insta::assert_snapshot!(backend);
+        assert!(styled(&backend.buffer()[(0, 0)], Tone::Mark));
         Ok(())
     }
 

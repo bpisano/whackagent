@@ -5,7 +5,8 @@
 //! [`app`] owns the state. [`sources`] does the I/O, [`sync`] runs it on worker threads and
 //! sends the result to [`app`] as messages. [`hyperlinks`] makes the PR links of a frame
 //! clickable once it is out. [`actions`] runs what the user asks: opening a session, its
-//! conversation attached in a [`terminal`] under the nav bar.
+//! conversation attached in a [`terminal`] under the nav bar, or an action on tasks through a
+//! skill or the board script.
 
 pub mod actions;
 pub mod app;

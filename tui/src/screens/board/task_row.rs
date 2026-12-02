@@ -2,7 +2,7 @@ use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 
 use super::super::state_badge;
 use crate::{
-    components::{Badge, Link, PlacedLink, Row},
+    components::{Badge, Emphasis, Link, PlacedLink, Row},
     domain::Task,
     theme::{Tone, glyphs},
 };
@@ -15,16 +15,18 @@ pub(super) struct TaskRow<'a> {
     reference: Option<String>,
     pr_number: Option<String>,
     selected: bool,
+    emphasis: Emphasis,
     frame: usize,
 }
 
 impl<'a> TaskRow<'a> {
-    pub(super) fn new(task: &'a Task, selected: bool, frame: usize) -> Self {
+    pub(super) fn new(task: &'a Task, selected: bool, emphasis: Emphasis, frame: usize) -> Self {
         Self {
             task,
             reference: task.id().map(|id| id.to_string()),
             pr_number: task.pr.as_ref().map(|pr| format!("#{}", pr.number)),
             selected,
+            emphasis,
             frame,
         }
     }
@@ -68,6 +70,7 @@ impl StatefulWidget for TaskRow<'_> {
         if self.selected {
             row = row.selected();
         }
+        row = row.with_emphasis(self.emphasis);
         StatefulWidget::render(row, area, buf, links);
     }
 }

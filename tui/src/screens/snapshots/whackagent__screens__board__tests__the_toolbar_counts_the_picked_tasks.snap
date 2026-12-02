@@ -1,0 +1,11 @@
+---
+source: src/screens/board.rs
+assertion_line: 499
+expression: backend
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"                                                                                "
+"2 sélectionnées   s sprint   a autopilot   g griller   x annuler   esc vider    "

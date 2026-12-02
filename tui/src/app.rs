@@ -7,10 +7,16 @@ use std::{
 
 use ratatui::crossterm::event::KeyEvent;
 
+mod field;
+
+pub use field::{Field, Purpose};
+
 use crate::{
+    actions::{Action, Request},
+    components::Edit,
     domain::{
-        Project, Session, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs, Task,
-        TaskKey, TaskState, history,
+        Project, Selection, Session, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs,
+        Task, TaskKey, TaskState, history,
     },
     theme::spacing,
 };
@@ -130,6 +136,24 @@ pub enum Msg {
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
     /// keeps running.
     Detach,
+    /// Add this task of the open project to its selection, or take it out.
+    ToggleSelection(TaskKey),
+    /// Empty the open project's selection.
+    ClearSelection,
+    /// Open a text field above the toolbar.
+    OpenField(Purpose),
+    /// Edit the open field's text.
+    EditField(Edit),
+    /// Fill the open field with the sprint its text starts.
+    CompleteField,
+    /// Close the open field, nothing done.
+    CloseField,
+    /// Run what the open field asks for, unless its text is blank.
+    SubmitField,
+    /// Run this action on the open project.
+    Act(Action),
+    /// An action failed: why, in the user's words.
+    ActionFailed(String),
 }
 
 /// The sync's progress as shown: only the first sync after launch.
@@ -160,6 +184,8 @@ pub enum Flow {
     Input(KeyEvent),
     /// Close the conversation's `claude attach`, never its job, then draw.
     Detach,
+    /// Run this action away from the UI thread, then draw.
+    Act(Request),
 }
 
 /// Everything the TUI shows, owned in one place.
@@ -170,6 +196,8 @@ pub struct App {
     tab_order: Vec<PathBuf>,
     cursors: BTreeMap<PathBuf, BoardRow>,
     unfolded_done: BTreeSet<PathBuf>,
+    selections: BTreeMap<PathBuf, Selection>,
+    field: Option<Field>,
     mode: Mode,
     launch: Launch,
     frame: usize,
@@ -200,6 +228,8 @@ impl App {
             tab_order: Vec::new(),
             cursors: BTreeMap::new(),
             unfolded_done: BTreeSet::new(),
+            selections: BTreeMap::new(),
+            field: None,
             mode: Mode::Board,
             launch: Launch::Syncing(None),
             frame: 0,
@@ -348,10 +378,35 @@ impl App {
         Some((task, history(&task.key, &project.links)))
     }
 
-    /// Why the last session failed to open, until the next one is asked for.
+    /// Why the last session failed to open or the last action failed, until the next one is
+    /// asked for.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// The tasks picked in the open project, none when nothing is.
+    #[must_use]
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selections.get(self.open.as_ref()?)
+    }
+
+    /// The text field open above the toolbar.
+    #[must_use]
+    pub const fn field(&self) -> Option<&Field> {
+        self.field.as_ref()
+    }
+
+    /// The sprint the open sprint field's text starts, to complete it.
+    #[must_use]
+    pub fn completion(&self) -> Option<&str> {
+        let field = self.field.as_ref()?;
+        match field.purpose() {
+            Purpose::Sprint(_) => self
+                .open_project()?
+                .sprint_completing(&field.input().value()),
+            Purpose::Cancel(_) | Purpose::Idea => None,
+        }
     }
 
     /// The project and subject of the conversation on screen.
@@ -410,6 +465,18 @@ impl App {
             self.tab_order
                 .iter()
                 .position(|root| root == project.root())
+        });
+        self.selections.retain(|root, selection| {
+            let Some(project) = projects.iter().find(|project| project.root() == root) else {
+                return false;
+            };
+            selection.retain(|key| {
+                project
+                    .tasks
+                    .iter()
+                    .any(|task| &task.key == key && task.state.is_live())
+            });
+            !selection.is_empty()
         });
         self.projects = Some(projects);
         if self.open_project().is_none() {
@@ -490,6 +557,64 @@ impl App {
         }
         self.conversation = None;
     }
+
+    fn toggle_selection(&mut self, task: TaskKey) {
+        if !self.task(&task).is_some_and(|task| task.state.is_live()) {
+            return;
+        }
+        let Some(open) = self.open.clone() else {
+            return;
+        };
+        let selection = self.selections.entry(open).or_default();
+        selection.toggle(task);
+        if selection.is_empty() {
+            self.clear_selection();
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        if let Some(open) = &self.open {
+            self.selections.remove(open);
+        }
+    }
+
+    fn edit_field(&mut self, edit: Edit) {
+        if let Some(field) = &mut self.field {
+            field.edit(edit);
+        }
+    }
+
+    fn complete_field(&mut self) {
+        let Some(completion) = self.completion().map(str::to_owned) else {
+            return;
+        };
+        if let Some(field) = &mut self.field {
+            field.fill(&completion);
+        }
+    }
+
+    fn submit_field(&mut self) -> Flow {
+        let Some(action) = self.field.as_ref().and_then(Field::action) else {
+            return Flow::Continue;
+        };
+        self.field = None;
+        self.act(action)
+    }
+
+    /// Hands `action` to the event loop for the open project, and empties its selection.
+    fn act(&mut self, action: Action) -> Flow {
+        let Some(project) = self.open_project() else {
+            return Flow::Continue;
+        };
+        let request = Request {
+            root: project.root().to_path_buf(),
+            backend: project.backend,
+            action,
+        };
+        self.clear_selection();
+        self.notice = None;
+        Flow::Act(request)
+    }
 }
 
 /// Applies `msg` to `app`.
@@ -564,6 +689,15 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.leave_conversation();
             return Flow::Detach;
         }
+        Msg::ToggleSelection(task) => app.toggle_selection(task),
+        Msg::ClearSelection => app.clear_selection(),
+        Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
+        Msg::EditField(edit) => app.edit_field(edit),
+        Msg::CompleteField => app.complete_field(),
+        Msg::CloseField => app.field = None,
+        Msg::SubmitField => return app.submit_field(),
+        Msg::Act(action) => return app.act(action),
+        Msg::ActionFailed(why) => app.notice = Some(why),
     }
     Flow::Continue
 }
@@ -573,6 +707,19 @@ mod tests {
     use super::*;
     use crate::domain::{LinkEvent, Local, Running, TaskId, resolve};
     use std::time::SystemTime;
+
+    #[test]
+    fn a_done_task_is_never_picked() {
+        let mut project = Project::new("/repo/weathr");
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(12)),
+            "Ajouter la connexion",
+            TaskState::Done,
+        )];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::ToggleSelection(TaskKey::Number(TaskId(12))));
+        assert_eq!(app.selection(), None);
+    }
 
     /// Task `#14` of `/repo`, its target resolved from `links` as the sync does.
     fn with_task_14(links: Vec<SessionLink>) -> App {

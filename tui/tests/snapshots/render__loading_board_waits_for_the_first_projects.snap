@@ -31,4 +31,4 @@ expression: "render::to_text(&App::loading(), TERMINAL)?"
 
 
 
- ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection
+ ↵ conversation   o historique   n idée   g griller   a autopilot   c close   espace sélection   [ ] projet

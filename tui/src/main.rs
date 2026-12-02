@@ -1,5 +1,5 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, saved tabs, `--render` dispatch.
+//! wiring, action threads, saved tabs, `--render` dispatch.
 
 use std::{
     env,
@@ -8,8 +8,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Receiver, RecvTimeoutError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -20,7 +21,7 @@ use ratatui::{
     layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, Opened},
+    actions::{self, Actions, Opened, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
     domain::{Machine, Project, SessionTarget, Tabs},
@@ -51,9 +52,19 @@ fn main() -> Result<()> {
             let preferences = Preferences::in_home(&home);
             let app = App::loading().with_tabs(saved_tabs(&preferences)?);
             let (sender, inbox) = mpsc::channel();
-            let worker = Worker::spawn(sync_config(&home), sender).context("starting the sync")?;
+            let plugin_root = plugin_root();
+            let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
+            let worker = Worker::spawn(sync_config(&home, plugin_root), sender.clone())
+                .context("starting the sync")?;
             let mut terminal = ratatui::init();
-            let result = run(&mut terminal, app, &worker, &inbox, &preferences);
+            let loop_io = LoopIo {
+                worker: &worker,
+                inbox: &inbox,
+                preferences: &preferences,
+                actions: &actions,
+                outbox: &sender,
+            };
+            let result = run(&mut terminal, app, &loop_io);
             ratatui::restore();
             result
         }
@@ -80,7 +91,8 @@ fn main() -> Result<()> {
 fn synced_app(project: Option<&str>) -> Result<App> {
     let home = home()?;
     let (sender, inbox) = mpsc::channel();
-    let _worker = Worker::spawn(sync_config(&home), sender).context("starting the sync")?;
+    let _worker =
+        Worker::spawn(sync_config(&home, plugin_root()), sender).context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
     let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
     let mut settled = false;
@@ -110,11 +122,11 @@ fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
 }
 
-fn sync_config(home: &Path) -> SyncConfig {
+fn sync_config(home: &Path, plugin_root: Option<PathBuf>) -> SyncConfig {
     SyncConfig {
         claude_home: home.join(".claude"),
         cache: Cache::in_home(home),
-        plugin_root: plugin_root(),
+        plugin_root,
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new),
@@ -144,13 +156,24 @@ fn plugin_root() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn run(
-    terminal: &mut DefaultTerminal,
-    mut app: App,
-    worker: &Worker,
-    inbox: &Receiver<Msg>,
-    preferences: &Preferences,
-) -> Result<()> {
+/// What the event loop talks to besides the terminal.
+struct LoopIo<'a> {
+    worker: &'a Worker,
+    inbox: &'a Receiver<Msg>,
+    preferences: &'a Preferences,
+    actions: &'a Actions,
+    /// Back into the inbox: what the action threads report.
+    outbox: &'a Sender<Msg>,
+}
+
+fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> {
+    let LoopIo {
+        worker,
+        inbox,
+        preferences,
+        actions,
+        outbox,
+    } = io;
     let width = terminal.size().context("reading the terminal size")?.width;
     update(&mut app, Msg::Resize(width));
     let mut conversation: Option<PtySession> = None;
@@ -221,6 +244,7 @@ fn run(
                         fail(&mut app, &mut conversation, error);
                     }
                 }
+                Flow::Act(request) => act(actions, request, (*outbox).clone()),
                 Flow::Detach => {
                     if let Some(Err(error)) = conversation.take().map(PtySession::close) {
                         update(&mut app, Msg::OpenFailed(error.to_string()));
@@ -245,6 +269,23 @@ fn open(app: &mut App, target: &SessionTarget, size: Size) -> Option<PtySession>
             None
         }
     }
+}
+
+/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
+/// a board change asks for a fresh fetch.
+fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
+    let actions = actions.clone();
+    thread::spawn(move || {
+        let report = match actions.run(&request) {
+            Ok(()) if request.action.changes_board() => Some(Msg::Refresh),
+            Ok(()) => None,
+            Err(error) => Some(Msg::ActionFailed(error.to_string())),
+        };
+        if let Some(msg) = report {
+            // The inbox only closes once the user quits: nobody is left to tell.
+            outbox.send(msg).ok();
+        }
+    });
 }
 
 /// Shows why the conversation failed and hangs it up; its job keeps running.

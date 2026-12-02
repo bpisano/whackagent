@@ -5,20 +5,23 @@ use ratatui::{
     widgets::{StatefulWidget, Widget},
 };
 
+mod footer;
 mod sections;
 mod task_list;
 mod task_row;
 
+use footer::Footer;
 use sections::Sections;
 use task_list::TaskList;
 
 use super::SessionsPanel;
 use crate::{
-    app::{App, BoardRow, Focus, Msg, Side},
+    actions::Action,
+    app::{App, BoardRow, Focus, Msg, Purpose, Side},
     components::{
-        Badge, EmptyState, NavBar, PlacedLink, Progress, Shortcut, Tab, TabBar, TabState, Toolbar,
+        Badge, EmptyState, NavBar, PlacedLink, Progress, Shortcut, Tab, TabBar, TabState,
     },
-    domain::Project,
+    domain::{Project, Task, TaskId, TaskKey, TaskState},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -33,22 +36,6 @@ const UNREACHABLE: EmptyState =
         .with_next(Shortcut::new("r", "pour réessayer"));
 const STALE: Badge =
     Badge::new("données en cache · r réessayer", Tone::Warning).with_symbol(glyphs::STALE);
-
-const SHORTCUTS: [Shortcut; 13] = [
-    Shortcut::new(glyphs::ENTER, "conversation"),
-    Shortcut::new("o", "historique"),
-    Shortcut::new("n", "idée"),
-    Shortcut::new("g", "griller"),
-    Shortcut::new("a", "autopilot"),
-    Shortcut::new("s", "sprint"),
-    Shortcut::new("c", "close"),
-    Shortcut::new("x", "annuler"),
-    Shortcut::new("espace", "sélection"),
-    Shortcut::new("[ ]", "projet"),
-    Shortcut::new("{ }", "déplacer"),
-    Shortcut::new(glyphs::TAB, "agents"),
-    Shortcut::new("?", "aide"),
-];
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
 ///
@@ -65,9 +52,13 @@ impl<'a> Board<'a> {
         Self { app }
     }
 
-    /// The message `key` asks for on the board.
+    /// The message `key` asks for on the board. Actions take the picked tasks, else the
+    /// cursor's.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
+        if self.app.field().is_some() {
+            return Footer::on_field_key(key);
+        }
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
@@ -87,8 +78,72 @@ impl<'a> Board<'a> {
                 BoardRow::Task(task) => Some(Msg::ShowHistory(task)),
                 BoardRow::DoneSection => None,
             },
+            KeyCode::Char(' ') => self
+                .cursor_task()
+                .filter(|task| task.state.is_live())
+                .map(|task| Msg::ToggleSelection(task.key.clone())),
+            KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
+            KeyCode::Char('n') => self
+                .app
+                .open_project()
+                .map(|_| Msg::OpenField(Purpose::Idea)),
+            KeyCode::Char('s') => self
+                .board_targets()
+                .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
+            KeyCode::Char('x') => self
+                .board_targets()
+                .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
+            KeyCode::Char('a') => self
+                .targets()
+                .map(|tasks| Msg::Act(Action::Autopilot(tasks))),
+            KeyCode::Char('g') => self.targets().map(|tasks| Msg::Act(Action::Grill(tasks))),
+            KeyCode::Char('c') => self
+                .cursor_task()
+                .filter(|task| task.state == TaskState::ToClose)
+                .map(|task| Msg::Act(Action::Close(task.key.clone()))),
             _ => None,
         }
+    }
+
+    /// The task under the cursor, none on the done section.
+    fn cursor_task(self) -> Option<&'a Task> {
+        let BoardRow::Task(key) = self.row_near(0)? else {
+            return None;
+        };
+        self.app
+            .open_project()?
+            .tasks
+            .iter()
+            .find(|task| task.key == key)
+    }
+
+    /// The picked tasks, else the cursor's live task.
+    fn targets(self) -> Option<Vec<TaskKey>> {
+        match self.app.selection() {
+            Some(selection) => Some(selection.tasks().cloned().collect()),
+            None => self
+                .cursor_task()
+                .filter(|task| task.state.is_live())
+                .map(|task| vec![task.key.clone()]),
+        }
+    }
+
+    /// The numbers of [`Self::targets`], none without a board script to change them.
+    fn board_targets(self) -> Option<Vec<TaskId>> {
+        let has_board = self
+            .app
+            .open_project()
+            .is_some_and(|project| project.backend.has_board());
+        let tasks: Vec<TaskId> = self
+            .targets()
+            .filter(|_| has_board)?
+            .iter()
+            .filter_map(|task| match task {
+                TaskKey::Number(id) => Some(*id),
+                TaskKey::Slug(_) => None,
+            })
+            .collect();
+        (!tasks.is_empty()).then_some(tasks)
     }
 
     /// The row `offset` rows from the cursor's.
@@ -178,12 +233,13 @@ impl StatefulWidget for Board<'_> {
     type State = Vec<PlacedLink>;
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
-        let [nav, _, content, _, toolbar] = Layout::vertical([
+        let footer = Footer::new(self.app);
+        let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
             Constraint::Fill(1),
             Constraint::Length(spacing::SECTION_GAP),
-            Constraint::Length(1),
+            Constraint::Length(footer.height()),
         ])
         .areas(area);
         let (column, panel) = self.columns(content);
@@ -211,13 +267,14 @@ impl StatefulWidget for Board<'_> {
                     self.app.is_done_unfolded(),
                     self.app.frame(),
                 )
+                .with_selection(self.app.selection())
                 .render(body, buf, links);
             }
         }
         if let Some(panel) = panel {
             SessionsPanel::new(self.app).render(panel, buf);
         }
-        Toolbar::new(&SHORTCUTS).render(toolbar, buf);
+        footer.render(footer_area, buf);
     }
 }
 
@@ -328,7 +385,7 @@ mod fixture {
 mod tests {
     use super::*;
     use crate::domain::{SessionTarget, TaskId, TaskKey};
-    use ratatui::crossterm::event::KeyModifiers;
+    use ratatui::{backend::TestBackend, crossterm::event::KeyModifiers};
 
     fn press(app: &App, code: KeyCode) -> Option<Msg> {
         Board::new(app).on_key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -495,5 +552,94 @@ mod tests {
             Some(&pr.placed_at(ratatui::layout::Position::new(76, 5)))
         );
         Ok(())
+    }
+
+    /// Updates `app` with what each key asks for.
+    fn press_all(app: &mut App, codes: &[KeyCode]) {
+        for &code in codes {
+            if let Some(msg) = press(app, code) {
+                crate::app::update(app, msg);
+            }
+        }
+    }
+
+    fn weathr_on_github() -> App {
+        let mut project = fixture::weathr();
+        project.backend = crate::domain::Backend::Github;
+        App::new(vec![project])
+    }
+
+    #[test]
+    fn space_picks_the_row_without_moving_the_cursor() {
+        let mut app = weathr_then_quiet();
+        press_all(&mut app, &[KeyCode::Char(' ')]);
+        assert_eq!(press(&app, KeyCode::Enter), Some(Msg::Open(PR_194)));
+        assert!(
+            app.selection()
+                .is_some_and(|selection| selection.contains(&PR_194))
+        );
+    }
+
+    #[test]
+    fn space_on_the_done_section_picks_nothing() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
+        assert_eq!(press(&app, KeyCode::Char(' ')), None);
+    }
+
+    #[test]
+    fn picked_rows_keep_their_colors_until_escape() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+            ],
+        );
+        let (buffer, _) = draw(&app, 80, 24)?;
+        assert_eq!(buffer[(4, 5)].fg, crate::theme::colors::DIM);
+        assert_eq!(buffer[(4, 7)].fg, crate::theme::colors::RUNNING);
+        press_all(&mut app, &[KeyCode::Esc]);
+        let (buffer, _) = draw(&app, 80, 24)?;
+        assert_eq!(buffer[(4, 5)].fg, crate::theme::colors::SUCCESS);
+        assert_eq!(app.selection(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_toolbar_counts_the_picked_tasks() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        press_all(
+            &mut app,
+            &[KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' ')],
+        );
+        let backend = snapshot(&app, 80, 6)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn the_sprint_field_sits_above_its_keys() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        press_all(&mut app, &[KeyCode::Char('s'), KeyCode::Char('l')]);
+        insta::assert_snapshot!(snapshot(&app, 80, 7)?);
+        Ok(())
+    }
+
+    #[test]
+    fn task_files_leave_out_sprint_and_cancel() -> anyhow::Result<()> {
+        insta::assert_snapshot!(snapshot(&weathr_then_quiet(), 80, 6)?);
+        Ok(())
+    }
+
+    fn snapshot(app: &App, width: u16, height: u16) -> anyhow::Result<TestBackend> {
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(Board::new(app), frame.area(), &mut Vec::new());
+        })?;
+        Ok(terminal.backend().clone())
     }
 }

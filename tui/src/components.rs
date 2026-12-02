@@ -21,7 +21,7 @@ pub use link::{Link, PlacedLink};
 pub use nav_bar::NavBar;
 pub use panel::Panel;
 pub use progress::Progress;
-pub use row::Row;
+pub use row::{Emphasis, Row};
 pub use sprint_bracket::SprintBracket;
 pub use tab::{Tab, TabState};
 pub use tab_bar::TabBar;

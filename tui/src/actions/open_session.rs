@@ -1,18 +1,17 @@
-use std::{iter, path::Path};
-
 use ratatui::layout::Size;
-use uuid::Uuid;
 
-use super::{FocusError, iterm};
+use super::{
+    FocusError,
+    background::{self, CLAUDE},
+    iterm,
+};
 use crate::{
-    domain::{SessionId, SessionTarget},
+    domain::SessionTarget,
     sources::{RunError, Runner},
     terminal::{PtyError, PtySession},
 };
 
-const CLAUDE: &str = "claude";
 const ATTACH: &str = "attach";
-const BACKGROUND: &str = "--bg";
 
 /// A session that could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -62,41 +61,29 @@ fn background_job(
     target: &SessionTarget,
     runner: &dyn Runner,
 ) -> Result<Option<String>, OpenError> {
-    let (session, args, cwd) = match target {
+    let session = match target {
         SessionTarget::Focus { pid } => {
             iterm::focus(runner, *pid)?;
             return Ok(None);
         }
         SessionTarget::Attach { job } => return Ok(Some(job.clone())),
-        SessionTarget::Resume { session, cwd } => (
-            session.clone(),
-            vec!["--resume".to_owned(), session.0.clone()],
-            cwd,
-        ),
+        SessionTarget::Resume { session, cwd } => {
+            background::resume(runner, session, cwd).map_err(OpenError::Background)?;
+            session.clone()
+        }
         SessionTarget::Start { command, cwd } => {
-            let session = SessionId(Uuid::new_v4().to_string());
-            let args = vec![
-                "--session-id".to_owned(),
-                session.0.clone(),
-                command.clone(),
-            ];
-            (session, args, cwd)
+            background::start(runner, command, cwd).map_err(OpenError::Background)?
         }
     };
-    let args: Vec<&str> = iter::once(BACKGROUND)
-        .chain(args.iter().map(String::as_str))
-        .collect();
-    runner
-        .run(Path::new(CLAUDE), &args, cwd)
-        .map_err(OpenError::Background)?;
     Ok(Some(session.job().to_owned()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::testing::FakeRunner;
+    use crate::{domain::SessionId, sources::testing::FakeRunner};
     use std::path::PathBuf;
+    use uuid::Uuid;
 
     #[test]
     fn a_background_session_is_attached_as_it_runs() -> anyhow::Result<()> {

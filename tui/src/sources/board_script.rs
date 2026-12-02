@@ -6,10 +6,14 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{Checkouts, Listed, Runner, SourceError};
-use crate::domain::{Holder, Lock, LockPhase, Task, TaskId, TaskKey, TaskState};
+use super::{Checkouts, Listed, RunError, Runner, SourceError};
+use crate::domain::{Backend, Holder, Lock, LockPhase, Task, TaskId, TaskKey, TaskState};
 
 const LIVE_STATES: &str = "draft,grilling,todo,coding,to-test,to-close";
+/// Board script of a GitHub Project.
+pub(super) const GITHUB: &str = "github-board";
+/// Board script of a Plane project.
+pub(super) const PLANE: &str = "plane-board";
 const SECONDS_PER_DAY: u64 = 86_400;
 /// Days from 0000-03-01 to 1970-01-01, in the proleptic Gregorian calendar.
 const EPOCH_DAYS: u64 = 719_468;
@@ -62,7 +66,7 @@ impl Ticket {
 
 /// A plugin board script (`scripts/github-board`, `scripts/plane-board`): both print the same list.
 #[derive(Clone)]
-pub(super) struct BoardScript {
+pub(crate) struct BoardScript {
     runner: Arc<dyn Runner>,
     path: PathBuf,
 }
@@ -74,6 +78,47 @@ impl BoardScript {
             runner,
             path: plugin_root.join("scripts").join(name),
         }
+    }
+
+    /// The script `backend` keeps its tasks with, none for task files.
+    pub(crate) fn of(
+        runner: Arc<dyn Runner>,
+        plugin_root: &Path,
+        backend: Backend,
+    ) -> Option<Self> {
+        let name = match backend {
+            Backend::Files => return None,
+            Backend::Github => GITHUB,
+            Backend::Plane => PLANE,
+        };
+        Some(Self::new(runner, plugin_root, name))
+    }
+
+    /// Puts `task` in `sprint`, run from the project at `root`.
+    ///
+    /// # Errors
+    /// [`RunError`] when the script fails.
+    pub(crate) fn set_sprint(
+        &self,
+        task: TaskId,
+        sprint: &str,
+        root: &Path,
+    ) -> Result<(), RunError> {
+        let number = task.0.to_string();
+        self.runner
+            .run(&self.path, &["set-field", &number, "sprint", sprint], root)?;
+        Ok(())
+    }
+
+    /// Cancels `task` for `reason`, run from the project at `root`.
+    ///
+    /// # Errors
+    /// [`RunError`] when the script fails.
+    pub(crate) fn cancel(&self, task: TaskId, reason: &str, root: &Path) -> Result<(), RunError> {
+        let number = task.0.to_string();
+        self.runner
+            .run(&self.path, &["cancel", &number, "--reason", reason], root)?;
+        Ok(())
     }
 
     /// The board's live tasks, stamped with the time they were fetched.
@@ -197,6 +242,40 @@ mod tests {
             Some(SystemTime::UNIX_EPOCH + Duration::from_hours(264_408))
         );
         assert_eq!(utc("yesterday"), None);
+    }
+
+    #[test]
+    fn task_files_have_no_script() {
+        let runner = Arc::new(FakeRunner::answering("{}"));
+        assert!(BoardScript::of(runner, Path::new("/plugin"), Backend::Files).is_none());
+    }
+
+    #[test]
+    fn sets_a_sprint_in_the_project() -> anyhow::Result<()> {
+        let runner = Arc::new(FakeRunner::answering("{}"));
+        let script = BoardScript::of(runner.clone(), Path::new("/plugin"), Backend::Plane)
+            .ok_or_else(|| anyhow::anyhow!("a Plane project has a script"))?;
+        script.set_sprint(TaskId(12), "Login", Path::new("/repo"))?;
+        assert_eq!(
+            runner.calls(),
+            ["/plugin/scripts/plane-board set-field 12 sprint Login @ /repo"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cancels_with_its_reason() -> anyhow::Result<()> {
+        let runner = Arc::new(FakeRunner::answering("{}"));
+        BoardScript::new(runner.clone(), Path::new("/plugin"), GITHUB).cancel(
+            TaskId(12),
+            "plus utile",
+            Path::new("/repo"),
+        )?;
+        assert_eq!(
+            runner.calls(),
+            ["/plugin/scripts/github-board cancel 12 --reason plus utile @ /repo"]
+        );
+        Ok(())
     }
 
     #[test]

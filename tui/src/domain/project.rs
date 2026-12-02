@@ -66,6 +66,22 @@ impl Project {
                 .iter()
                 .any(|task| matches!(task.state, TaskState::ToTest | TaskState::ToClose))
     }
+
+    /// The first sprint of its live tasks whose name starts with `prefix`, case aside. None
+    /// for an empty prefix, or once the name is typed exactly.
+    #[must_use]
+    pub fn sprint_completing(&self, prefix: &str) -> Option<&str> {
+        if prefix.is_empty() {
+            return None;
+        }
+        let lowered = prefix.to_lowercase();
+        self.tasks
+            .iter()
+            .filter(|task| task.state.is_live())
+            .filter_map(|task| task.sprint.as_deref())
+            .find(|sprint| sprint.to_lowercase().starts_with(&lowered))
+            .filter(|&sprint| sprint != prefix)
+    }
 }
 
 #[cfg(test)]
@@ -93,6 +109,26 @@ mod tests {
         let mut project = Project::new("/repo");
         project.sessions = vec![Session::sample()];
         assert!(project.is_active());
+    }
+
+    fn in_sprint(number: u32, sprint: &str, state: TaskState) -> Task {
+        Task {
+            sprint: Some(sprint.to_owned()),
+            ..Task::new(TaskKey::Number(TaskId(number)), "Add login", state)
+        }
+    }
+
+    #[test]
+    fn completes_a_live_sprint_case_aside() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            in_sprint(10, "Legacy", TaskState::Done),
+            in_sprint(12, "Login", TaskState::Todo),
+        ];
+        assert_eq!(project.sprint_completing("l"), Some("Login"));
+        assert_eq!(project.sprint_completing("login"), Some("Login"));
+        assert_eq!(project.sprint_completing("Login"), None);
+        assert_eq!(project.sprint_completing(""), None);
     }
 
     #[test]

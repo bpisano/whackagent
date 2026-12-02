@@ -10,8 +10,8 @@ use super::{
 };
 use crate::{
     app::BoardRow,
-    components::{Badge, PlacedLink, Row, SprintBracket},
-    domain::{Project, Task},
+    components::{Badge, Emphasis, PlacedLink, Row, SprintBracket},
+    domain::{Project, Selection, Task},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -35,12 +35,13 @@ impl Block<'_> {
 }
 
 /// A project's tasks by sprint and step, the done ones folded under a section at the bottom,
-/// the cursor's row kept on screen.
+/// the cursor's row kept on screen. While some tasks are picked, the other rows go secondary.
 ///
 /// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 pub struct TaskList<'a> {
     sections: Sections<'a>,
     cursor: Option<&'a BoardRow>,
+    selection: Option<&'a Selection>,
     unfolded: bool,
     frame: usize,
 }
@@ -58,9 +59,16 @@ impl<'a> TaskList<'a> {
         Self {
             sections: Sections::of(project),
             cursor,
+            selection: None,
             unfolded,
             frame,
         }
+    }
+
+    /// The same list with `selection` picked.
+    #[must_use]
+    pub fn with_selection(self, selection: Option<&'a Selection>) -> Self {
+        Self { selection, ..self }
     }
 
     fn blocks(&self) -> Vec<Block<'_>> {
@@ -99,6 +107,7 @@ impl StatefulWidget for TaskList<'_> {
         let mut page = Page::new(
             Rect::new(area.x, 0, area.width, height),
             self.cursor,
+            self.selection,
             self.frame,
         );
         let slots = Layout::vertical(
@@ -121,18 +130,33 @@ struct Page<'a> {
     buffer: Buffer,
     links: Vec<PlacedLink>,
     cursor: Option<&'a BoardRow>,
+    selection: Option<&'a Selection>,
     cursor_line: Option<u16>,
     frame: usize,
 }
 
 impl<'a> Page<'a> {
-    fn new(area: Rect, cursor: Option<&'a BoardRow>, frame: usize) -> Self {
+    fn new(
+        area: Rect,
+        cursor: Option<&'a BoardRow>,
+        selection: Option<&'a Selection>,
+        frame: usize,
+    ) -> Self {
         Self {
             buffer: Buffer::empty(area),
             links: Vec::new(),
             cursor,
+            selection,
             cursor_line: None,
             frame,
+        }
+    }
+
+    fn emphasis(&self, task: &Task) -> Emphasis {
+        match self.selection {
+            None => Emphasis::Plain,
+            Some(selection) if selection.contains(&task.key) => Emphasis::Marked,
+            Some(_) => Emphasis::Muted,
         }
     }
 
@@ -186,7 +210,7 @@ impl<'a> Page<'a> {
         let rows = Layout::vertical(tasks.iter().map(|_| Constraint::Length(1))).split(area);
         for (task, row) in tasks.iter().zip(rows.iter()) {
             let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), row.y);
-            TaskRow::new(task, selected, self.frame).render(
+            TaskRow::new(task, selected, self.emphasis(task), self.frame).render(
                 *row,
                 &mut self.buffer,
                 &mut self.links,
@@ -256,11 +280,21 @@ mod tests {
         width: u16,
         height: u16,
     ) -> anyhow::Result<(TestBackend, Vec<PlacedLink>)> {
+        draw_picked(project, cursor, None, unfolded, (width, height))
+    }
+
+    fn draw_picked(
+        project: &Project,
+        cursor: Option<&BoardRow>,
+        selection: Option<&Selection>,
+        unfolded: bool,
+        (width, height): (u16, u16),
+    ) -> anyhow::Result<(TestBackend, Vec<PlacedLink>)> {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         let mut links = Vec::new();
         terminal.draw(|frame| {
             frame.render_stateful_widget(
-                TaskList::new(project, cursor, unfolded, 0),
+                TaskList::new(project, cursor, unfolded, 0).with_selection(selection),
                 frame.area(),
                 &mut links,
             );
@@ -287,6 +321,27 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(2, 17)].bg, crate::theme::colors::SELECTION);
         assert_eq!(buffer[(63, 17)].bg, crate::theme::colors::SELECTION);
+        Ok(())
+    }
+
+    #[test]
+    fn picked_rows_keep_their_colors_the_others_go_secondary() -> anyhow::Result<()> {
+        let project = fixture::weathr();
+        let mut selection = Selection::default();
+        selection.toggle(TaskKey::Number(TaskId(220)));
+        selection.toggle(TaskKey::Number(TaskId(219)));
+        let (backend, _) = draw_picked(&project, None, Some(&selection), false, (64, 22))?;
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(4, 1)].fg, crate::theme::colors::DIM);
+        assert_eq!(buffer[(4, 3)].fg, crate::theme::colors::RUNNING);
+        let title = &buffer[(12, 3)];
+        assert_eq!(title.fg, crate::theme::colors::FOREGROUND);
+        assert!(
+            title
+                .modifier
+                .contains(crate::theme::styles::MARKED_TITLE.add_modifier)
+        );
+        assert_eq!(buffer[(0, 1)].fg, crate::theme::colors::FAINT);
         Ok(())
     }
 
