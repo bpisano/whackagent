@@ -8,6 +8,8 @@ created: 2026-12-02
 
 ## Context / Decisions
 
+proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (validated v7)
+
 - Same sources as the legacy prototype: `~/.claude/sessions/*.json`, transcripts, subagent meta, task files, GitHub board (`scripts/github-board list`), PRs (`gh pr list`). Plus Plane (`scripts/plane-board list`).
 - One `TaskSource` trait, one impl per backend (files, github, plane), picked from each project's config.
 - Sync must be flawless: fast, local cache like today (`~/.cache/whackagent/snapshot.json` shown at launch), TTLs kept (board 60 s, PR 20 s, git 10 s).
