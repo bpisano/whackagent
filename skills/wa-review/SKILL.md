@@ -7,7 +7,7 @@ description: Reviews any code, outside a task. --fix applies the fixes.
 
 Standalone review of any code. Report only, unless `--fix`.
 
-Read: voice, components, tasks, store
+Read: voice, components, tasks, modules, store
 
 ## Steps
 
@@ -17,10 +17,8 @@ Read: voice, components, tasks, store
    - `<branch>` → its diff vs base
    - `--all` → whole project source
 2. **Load conventions.**
-   - Config exists → `review.modules` + `{conventions}/` (**tasks → Config and paths**). Project copies and toggles win.
-   - No config → run anyway, on plugin defaults: overrides **tasks → Config and paths** "missing → stop". Detect language + kind, use `${CLAUDE_PLUGIN_ROOT}/conventions/`:
-     - Swift → `swift/` style, elegance, matching `architecture-*`, `swiftui` if SwiftUI, testing.
-     - Else → single `<lang>.md`.
+   - Config exists → `review.modules` + `{conventions}/` (**tasks → Config and paths**), `{conventions}/rules/` last. Project rules and toggles win.
+   - No config → run anyway, on plugin defaults: overrides **tasks → Config and paths** "missing → stop". Detect language + traits (**modules → Traits**), modules per **modules → Combination** read from `${CLAUDE_PLUGIN_ROOT}/conventions/`.
      - Say it ran on defaults, suggest `/wa-setup`.
 3. **Verify** — only dispatch, payload and resume of **wa-code → Verify** apply. No BRIEF, no task ref. Never autofix from `review.autofix`.
    - One **wa-verifier**, note `agentId`.

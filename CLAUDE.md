@@ -10,6 +10,7 @@ Plugin of skills (`skills/`), agents (`agents/`), shared rules (`reference/`). E
   - `phrasing.md` — how PR sentences are built, each rule with ❌/✅
   - `components.md` — every shape shown to the user
   - `tasks.md` — config, paths, states, ids, sprints, blockers
+  - `modules.md` — traits, which convention modules a project gets, who owns them
   - `git.md` — commits, branches, test branch, stacking
   - `store-files.md` / `store-github.md` — task operations per backend
 - `reference/` is read at runtime: rules for running a skill only. Rules for writing one → here.
@@ -87,6 +88,7 @@ A change to what's stored in a user project → a migration, same commit.
 - Stored = config keys, task file (states, fields, headings), backlog, GitHub board, hook, files copied from `conventions/` or `templates/`.
 - Config key added or removed, module or hook changed → nothing to write: **wa-update → Sync** catches it. Value renamed or reshaped → migration first (sync drops unknown keys).
 - One file: `skills/wa-update/migrations/<version>-<name>.md`, version = the release that changes the format.
+- Data the migration diffs against (old plugin text) → sibling folder `<version>-<name>/`, deleted with it.
 
 ```md
 # 0.12 · Lifecycle

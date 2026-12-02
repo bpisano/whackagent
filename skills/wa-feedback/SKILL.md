@@ -7,7 +7,7 @@ description: Applies your notes on a coded task, then re-checks it. Use after /w
 
 Applies the user's notes on a coded task, without losing rules. Ends at `to-test`.
 
-Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
+Read: voice, pr, phrasing, how-it-works, components, tasks, modules, git, store
 
 ## Steps
 
@@ -29,11 +29,11 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - **new scope** — never covered → don't code. Say it's a new task, propose `/wa-task <desc>`.
    - **rule** — durable preference ("always X", "never Y") → step 5, then adjustment.
    - Unclear → ask. Never widen scope.
-5. **Capture the rule** into `{conventions}/<module>.md`, module by what it governs (style, elegance, architecture-\*, testing, wording).
+5. **Capture the rule** into `{conventions}/rules/<topic>.md` (**modules → Ownership**), topic = module it refines (`style`, `ui`, `testing`) or new. Never a copied module.
    - Word choice, rewritten string, tone fix → **voice → Learning**.
    - Draft the line in the module's voice, show it, write only on yes.
-   - Never touch unrelated parts. Fits nowhere → free-form notes in `.whackagent/config.md`.
-   - Resumed agents hold the old module → tell them which module and the new rule, or respawn fresh.
+   - Never touch unrelated parts.
+   - Resumed agents hold the old rules → tell them the file and the new rule, or respawn fresh.
 6. **Fix** — route each item (**Micro-fix**), say `inline` or `implementer` per item.
    - Mixed batch → inline ones yourself, dispatch the rest. One item never split across both.
    - **Inline** → **Micro-fix** steps.
@@ -75,7 +75,7 @@ Inline only when **all** hold:
 Else, in doubt, or `review.inline_micro_fixes: false` → implementer.
 
 Inline steps:
-1. Read the governing module first: `style.md`, + `swiftui.md` for views, `elegance.md` for logic. Once per session.
+1. Read the governing module first: `style.md`, + `ui.md` for views, `elegance.md` for logic, then `rules/`. Once per session.
 2. Minimal diff, no explanatory comments.
 3. Re-run build + tests (`build.command` / `build.test_command`, else language default). Red → fix or escalate.
 4. `verify.mode: always` + a surface (UI) touched → drive the app. Can't from here → escalate.

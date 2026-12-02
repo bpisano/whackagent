@@ -33,7 +33,7 @@ Read: voice, components, tasks, store, git
 5. **Grill** — invoke **grill-me**, one **Question** at a time, down the design tree.
    - YAGNI on scope: push back on speculative.
    - Answer in the code → read it (targeted Grep/Glob).
-   - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit (by feature, nested, never flat), layer boundaries touched.
+   - Read the trait modules in `{conventions}/` first (`project/<trait>.md`, `language/<lang>/<trait>.md`). Settle where it lives: feature/folder, new files/folders, fit (by feature, nested, never flat), layer boundaries touched.
    - Builds on an unlanded task → ask or confirm from code, record (**tasks → Blockers**).
    - Quick win too: 1–2 questions.
    - Concept, screen, part or flow named → collect rows, one **Glossary rows** at grill end (**voice → Learning**).

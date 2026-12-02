@@ -12,8 +12,9 @@ pr_screenshots:                # screenshots of changed screens in PR, at /wa-va
   width: 250                   # px in PR body, height auto (250 = iPhone)
   replay: on                   # iOS: on — one XCUITest per task in <App>Screenshots, replayed before/after
                                # (needs the target, wa-setup) · off — agent drives the app tap by tap
-primary_language: swift        # swift | typescript | generic | ...
-project_kind: app              # app | package | cli | server  (pick architecture module)
+primary_language: swift        # swift | typescript | generic | ... → conventions/language/<lang>/
+traits: [app, ui]              # cli | ui | app | library | server | data | network | plugin, cumulative.
+                               # Pick the convention modules copied. Detected by /wa-setup.
 
 paths:                         # WHERE whackagent keep each kind of file. Skills refer as
                                # {backlog} {tasks} {wiki} {reports} {conventions} — never literal path.
@@ -64,17 +65,18 @@ review:
                                # false → every change go through implementer, whatever size.
   autofix: true                # wa-code verify phase re-dispatch implementer until clean
   public_doc: true             # require doc on public API — flip false per company
-  modules: [style.md, elegance.md, swiftui.md, testing.md, architecture-global.md, architecture-app.md]
-                               # what single wa-verifier load before judging. Setup drop
-                               # swiftui.md if no SwiftUI, and swap architecture-app.md for
-                               # architecture-package.md. Paths relative to {conventions}.
-                               # Setup add apple.md when it exported Xcode's own SwiftUI
-                               # guidance into {conventions}/apple/ (Xcode 27+) — index only,
-                               # agents open one reference per topic they touch.
-                               # Setup add glossary.md (every project: one word per product
-                               # concept, used in UI, tasks, reports and what Claude say) and,
-                               # for UI project, wording.md + {conventions}/wording/ (UI copy
-                               # rules, project voice set at setup).
+  modules: [principles.md, project/app.md, project/ui.md, language/swift/style.md,
+            language/swift/elegance.md, language/swift/testing.md, language/swift/app.md,
+            language/swift/ui.md, glossary.md, wording.md]
+                               # what single wa-verifier load before judging, then
+                               # {conventions}/rules/ last (project rules win). Written by setup:
+                               # principles + project/<trait> + language/<lang>/ base files +
+                               # language/<lang>/<trait>.md when it exists, glossary, wording (ui).
+                               # Paths relative to {conventions}. Copied modules = plugin's,
+                               # replaced by /wa-update; your rules go in {conventions}/rules/.
+                               # Setup add language/swift/apple.md when it exported Xcode's own
+                               # SwiftUI guidance beside it (Xcode 27+) — index only, agents open
+                               # one reference per topic they touch.
                                # ONE verifier, not one per lens: isolated agent cost ~50k tokens
                                # context before reading a line, and every lens judge same diff
                                # against same rulebook — splitting pay twice, leave duplicate

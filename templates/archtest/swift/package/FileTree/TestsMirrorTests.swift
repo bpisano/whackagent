@@ -3,7 +3,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-package → Rules: tests mirror the source tree.
+/// language/swift/library → Rules: tests mirror the source tree.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct TestsMirrorTests {
@@ -12,7 +12,7 @@ struct TestsMirrorTests {
             id: "tests_mirror_sources",
             description: "tests_mirror_sources — `Tests/<Target>Tests/<path>/` matches a `Sources/<Target>/<path>/` folder.",
             rationale: "A test sits where its code sits: finding one finds the other.",
-            fixHint: "Move the test file to the folder mirroring its source. See architecture-package → Rules.",
+            fixHint: "Move the test file to the folder mirroring its source. See language/swift/library → Rules.",
             badExample: "Tests/KitTests/InvoiceTests.swift  // source in Sources/Kit/Billing/",
             goodExample: "Tests/KitTests/Billing/InvoiceTests.swift"
         )

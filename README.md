@@ -170,7 +170,7 @@ In `.whackagent/config.md`:
 ```
 .whackagent/
   config.md          # settings
-  conventions/       # your code rules, editable
+  conventions/       # code rules: modules from the plugin, your own in rules/
   BACKLOG.md         # task order (files backend)
   tasks/<slug>.md    # one file per task
   wiki/              # project knowledge, [[wikilinks]] — pitch.md + its UI preview live here
@@ -179,7 +179,13 @@ In `.whackagent/config.md`:
 
 ## Conventions
 
-One file per rule set, copied into your project and yours to edit. `/wa-setup` copies only what fits: Swift (style, elegance, architecture, SwiftUI, testing), TypeScript, or generic. The reviewer reads exactly those.
+Your project gets rules picked from its **traits**: what it is, cumulative. `app`, `ui`, `cli`, `library`, `server`, `data`, `network`, `plugin`. An iOS app is `[app, ui]`, a Rust terminal UI `[cli, ui]`. `/wa-setup` detects them and asks you to confirm. Then it copies:
+
+- `principles.md`, for every project: YAGNI, SOLID, DRY, composition, self-documenting code.
+- `project/<trait>.md` for each trait, in any language: an app has layers and feature folders, a library a small public surface.
+- `language/<lang>/`: how to write it. Swift has style, elegance, testing, plus `app.md` (coordinators, view models, stores) and `ui.md` (SwiftUI) when the traits ask for them.
+
+These modules belong to the plugin: `/wa-update` replaces them when the plugin changes. Your own rules go in `conventions/rules/<topic>.md`. When you tell `/wa-feedback` "always do X", the rule lands there. The agent and the reviewer read `rules/` last, and your rules win.
 
 **Voice**: three readers, three styles. In the terminal, whackagent talks to you: very short, only what changes your next step, `tu` in French. What teammates read later (PRs, commits, tasks) is short, plain sentences, bullets, `→` only for action → result, no recap. A list of AI tics is banned (a thing with intent like "the field refuses", explaining the format, saying the obvious, text translated word for word from English, "désormais", "robust"…). PR sentences follow `reference/phrasing.md`, each rule with a ❌ and a ✅ from real PRs: real names only (code, Room, a glossary screen, never a coined one), `Lorsque l'utilisateur …` when the user acts, no overview title for a single scenario, code as the subject of a step and never a chain of calls, cases as `Si …, …`, glossary terms defined in Vocabulary since the glossary isn't in the repo. Titles keep their verb, even behind a repo prefix like `[iOS]`: the text is reread once before publishing, and `pr-check` refuses banned words in a PR body or commit. What the agent reads (skills, wiki, reports) stays telegraphic to save tokens. Your corrections become new examples.
 
@@ -191,7 +197,7 @@ One file per rule set, copied into your project and yours to edit. `/wa-setup` c
 
 **Architecture tests** (Swift): what a linter can't see, unit tests can. `/wa-setup` adds an `Architecture/` package of [Harmonize](https://github.com/perrystreetsoftware/Harmonize) tests, one file per subject, one test per rule: view models behind a protocol with a UI and a mock implementation, views generic over their view model and never holding a store, stores `@MainActor @Observable`, coordinators as views, no class inheritance, errors as enums, no global `Models/` folder, extensions in `Extensions/` (packages: no flat target, tests mirror sources). Each failure says why and how to fix, citing its convention. The reviewer runs them every review round, and agents never edit them; old code is frozen in a baseline that only shrinks, with a task to clear it. Runs on macOS in seconds: `swift test --package-path Architecture`. Add it to your CI.
 
-With Xcode 27+, `/wa-setup` can also export Apple's own SwiftUI guidance from your Xcode into `conventions/apple/`. Agents open only the page for the API they touch. Run `/wa-update` after an Xcode update to refresh it.
+With Xcode 27+, `/wa-setup` can also export Apple's own SwiftUI guidance from your Xcode into `conventions/language/swift/apple/`. Agents open only the page for the API they touch. Run `/wa-update` after an Xcode update to refresh it.
 
 ## Requires
 

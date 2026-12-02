@@ -58,7 +58,7 @@ FILES: <path (N lines) — role>                     ← line count on every ent
        <path (2400 lines, READ RANGES ONLY: l.1958-2035) — role>
 REUSE: <what exists, must be reused>
 BOUNDARIES: <layers/modules, dependency direction>
-LAYOUT: <files/folders to create, per architecture module>
+LAYOUT: <files/folders to create, per trait modules (`project/<trait>.md`, `language/<lang>/<trait>.md`)>
 GAPS: <unresolved — the only thing subagents explore>
 ```
 
@@ -71,7 +71,7 @@ GAPS: <unresolved — the only thing subagents explore>
 
 All bricks green → one `wa-verifier`, note `agentId`.
 
-1. **Hand it the change, not the repo**: `review.modules` paths, changed files with diff hunks inline, BRIEF, task ref, toggles, `archtest.command` (`archtest.tool` ≠ `none`).
+1. **Hand it the change, not the repo**: `review.modules` paths + `{conventions}/rules/`, changed files with diff hunks inline, BRIEF, task ref, toggles, `archtest.command` (`archtest.tool` ≠ `none`).
 2. **Check `LENSES:`** — `style`, `elegance`, `structure`, `correctness` all ✓. One missing → send it back for that lens alone, before using findings.
 3. **Order** by severity, keep lens tags.
 4. **Autofix** (`review.autofix: true`) → `SendMessage` the implementer the findings alone, re-verify.

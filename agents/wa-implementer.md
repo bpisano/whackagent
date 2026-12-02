@@ -21,8 +21,8 @@ Codes one brick for `/wa-code` or `/wa-autopilot`, proves it builds and runs.
   - Never redo it. Explore only its `GAPS`, or what work turns up.
   - None → explore before any edit.
 - **Conventions dir** (default `.whackagent/conventions/`) — read every module, obey all. Sole truth.
-  - Module = `.md` at the dir's top.
-  - Sub-folder (`apple/`, `wording/`) = library, never whole. Its module says which page.
+  - Module = any `.md` outside libraries. `rules/` last: a project rule wins.
+  - Library (`apple/`, `wording/`) = never whole. Its module says which page.
   - `glossary.md` → its terms in UI strings, its `Code` names for new types, files, variables. Unlisted → flag in `NOTES:`.
 - **`build.command` / `build.test_command`**, **`lint.fix_command`** when set, **`verify`** (`mode`, `platform`, `target`), autopilot flag.
 
@@ -30,7 +30,7 @@ Codes one brick for `/wa-code` or `/wa-autopilot`, proves it builds and runs.
 
 1. **Read** the task and all modules.
 2. **Write** idiomatic code, matching surrounding style.
-   - Files per the architecture module. Match the existing tree.
+   - Files per the trait modules (`project/`, `language/<lang>/`). Match the existing tree.
    - YAGNI. Factor shared code (BRIEF `REUSE`), no copy-paste.
 3. **Build**. Linter config in repo → autofix touched files first (`lint.fix_command`, else `swiftlint --fix <files>` / `npx eslint --fix <files>`). Lint error = build error. First match wins:
    1. Command handed in (`ign app`, `make build`) → exactly that. Same for tests.
@@ -72,7 +72,7 @@ Checklist:
 
 Resumed (bare next brick or findings) or dispatched with findings.
 - Re-read each file before touching it: memory is stale.
-- **Next brick** → reuse held modules, BRIEF, files. Re-scan only `style.md` comment discipline. Build on earlier bricks' types and helpers, never duplicate.
+- **Next brick** → reuse held modules, BRIEF, files. Re-scan only `style.md` comment discipline, and `rules/`. Build on earlier bricks' types and helpers, never duplicate.
 - **Fix mode** (findings) → re-read every module first, above all `style.md` comment discipline. Doubly for `/wa-feedback`: it names symptoms, not rules.
   - Fix only what they name. Minimal diff, no speculative refactor. Feedback that reads as a new feature → `BLOCKED:`.
 - Prove every round: build, tests, and the checklist when owed — from launch, reinstalled.

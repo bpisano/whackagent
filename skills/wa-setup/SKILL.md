@@ -7,7 +7,7 @@ description: Configures whackagent in a project, or re-asks its questions to cha
 
 Sets up whackagent. Re-run = same questions, current answers as defaults. Plugin updates → `/wa-update`.
 
-Read: voice, components, tasks, git, lint, archtest, shots, store-files, store-github, store-plane
+Read: voice, components, tasks, modules, git, lint, archtest, shots, store-files, store-github, store-plane
 
 ## Steps
 
@@ -18,12 +18,12 @@ Read: voice, components, tasks, git, lint, archtest, shots, store-files, store-g
 ## First setup
 
 1. **Detect**, no questions yet:
-   - Language: `Package.swift` / `*.xcodeproj` → swift · `tsconfig.json` / `package.json` → typescript · else generic.
-   - Swift kind: app target or `@main App` / UIKit lifecycle → `app` · `Package.swift` lib/exe → `package` · else `cli` / `server`.
+   - Language: `Package.swift` / `*.xcodeproj` → swift · `tsconfig.json` / `package.json` → typescript · `Cargo.toml` → rust · else generic.
+   - Traits: every signal of **modules → Traits**.
    - SwiftUI: any `import SwiftUI`.
    - GitHub: `origin` on github.com + `gh` installed. Team = org owner, or several authors in `git shortlog -sn | head`.
    - Apple refs (Swift + SwiftUI): `xcrun agent skills export --output-dir <temp>` yields `swiftui-*` folders (Xcode 27+).
-   - UI project: kind `app`, or SwiftUI/UIKit, React/Vue/Svelte, Compose. Then scan silently:
+   - UI project = trait `ui`. Then scan silently:
      - catalogs (`.xcstrings`, `*.lproj`, `locales/`, `values-*/strings.xml`); source = dev region
      - 20–40 UI strings → person (tu/vous), tone; poor copy (verbose, literal) → not the reference, say so
      - context: README, `fastlane/metadata`, landing copy
@@ -42,7 +42,7 @@ Read: voice, components, tasks, git, lint, archtest, shots, store-files, store-g
 One **Question** each, detected value as default. 8–15 total, rest = template default. Ask 8 before 7.
 
 1. **Languages** — discussion: detected from the user. `pr_language` (`board` or `close.strategy: pr`): language of the last 10 merged PRs (`gh pr list --state merged`), else discussion.
-2. **Language + kind** — confirm (`app` / `package` / `cli` / `server`); kind picks the architecture module.
+2. **Language + traits** — confirm `primary_language` and `traits`, all detected pre-checked; traits pick the modules.
 3. **Review timing** → `review.when`, recommend `on_validation`.
    - `each_round`: drift caught early, verifier round per note.
    - `on_validation`: whole diff once.
@@ -65,17 +65,17 @@ One **Question** each, detected value as default. 8–15 total, rest = template 
 9. **Paths** → `paths.*`, recommend `.whackagent/`. One question, per path only on "some of them". `board` → no backlog.
    - Shared wiki/backlog → committed folder (`docs/`). `paths.reports` stays local.
    - Absolute OK. `.whackagent/config.md` never moves.
-10. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text lands in your repo (public: your call); `/wa-update` refreshes.
-11. **Wording** — UI only → **Project voice** in `{conventions}/wording.md`. Up to 3, `AskUserQuestion`, user's language:
+10. **Apple references** — detected only. Copy into `{conventions}/language/swift/apple/`? Recommend yes. Say: Apple text lands in your repo (public: your call); `/wa-update` refreshes.
+11. **Wording** — trait `ui` only → **Project voice** in `{conventions}/wording.md`. Up to 3, `AskUserQuestion`, user's language:
     - **Base tone** — 4 likeliest of `neutral`, `sober`, `complice`, `premium`, `energetic` (`${CLAUDE_PLUGIN_ROOT}/conventions/wording/tones.md`). Other → `base: custom`, text in **Voice**.
     - **Person** — languages with it only (tu/vous/impersonal, du/Sie, tú/usted).
     - **Audience** — `general`, `tech`, `young`, `pro`.
     - Detected first, recommended. Clear from scan → skip, confirm in summary.
     - Each option previews one button, empty state, error, destructive confirm; real strings if any.
-12. **Verify** — kind `app` only → `verify.mode` + `verify.platform` / `verify.target`. Autopilot always drives. Attended: agent drives, or you test? Recommend you test (`autopilot`).
+12. **Verify** — trait `app` only → `verify.mode` + `verify.platform` / `verify.target`. Autopilot always drives. Attended: agent drives, or you test? Recommend you test (`autopilot`).
     - `always` = agent drives too. Name `off` only on pushback.
     - iOS → XcodeBuildMCP. Android / device → needs `mobile-next/mobile-mcp`, say so.
-13. **PR screenshots** — kind `app` + a PR in the flow (`board` or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
+13. **PR screenshots** — trait `app` + a PR in the flow (`board` or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
     - Say: shot once at validation; new screen → shots, changed screen → before/after (base built aside). **pr → Screenshots**.
     - `gh` < 2.102 (no `--attach`) → say to upgrade.
     - `auto` + iOS → screenshot UI test target? → `replay`, recommend yes. Say: one test per task, replayed before/after, never committed.
@@ -88,14 +88,12 @@ One **Question** each, detected value as default. 8–15 total, rest = template 
 
 - Never overwrite a file without asking. Paths = `paths.*` values, parents created; only `.whackagent/config.md` fixed.
 - **Config**: `${CLAUDE_PLUGIN_ROOT}/templates/config.md`, answers + `paths:` filled.
-- **Modules** `${CLAUDE_PLUGIN_ROOT}/conventions/` → `{conventions}/`, relevant only:
-  - Swift: `style`, `elegance`, `testing`, `architecture-global`; `architecture-app` (`app`) else `architecture-package`; `swiftui` if used.
-  - TypeScript / generic: `<lang>.md` alone.
-  - Apple (Q10 yes): export's `swiftui-*` folders only → `{conventions}/apple/`, `apple.md` beside modules. Delete the export. Never export into `{conventions}/`. Commit `apple/`: worktrees see committed files only.
-  - Wording (UI): `wording.md` + whole `wording/`. Fill **Project voice** (`languages` source first = `ui_strings_language`, `person`, `base`, `audience`). **Voice**: 2–3 sentences from scan, keep `<!-- to review -->`. **Validated examples** empty.
+- **Modules** → **modules → Combination**, nothing else:
+  - Apple (Q10 yes): export's `swiftui-*` folders only → `{conventions}/language/swift/apple/`, `apple.md` beside them. Delete the export. Never export into `{conventions}/`. Commit `apple/`: worktrees see committed files only.
+  - Wording (`ui`): `wording.md` + whole `wording/`. Fill **Project voice** (`languages` source first = `ui_strings_language`, `person`, `base`, `audience`). **Voice**: 2–3 sentences from scan, keep `<!-- to review -->`. **Validated examples** empty.
   - Glossary (all): `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md` → `{conventions}/glossary.md`. **Concepts**: one column per UI language, source first; no UI → `en`. No UI → drop **Screens**, **Parts**, **Flows**. Scan rows as one **Glossary rows** (recommend keep). Nothing found → tables empty.
   - PR: `${CLAUDE_PLUGIN_ROOT}/templates/pr.md` → `{conventions}/pr.md`, unless `.github/pull_request_template.md` exists. Not in `review.modules`.
-  - `review.modules` = exactly what was copied, `wording.md` + `glossary.md` included.
+  - `review.modules` = exactly what was copied (**modules → Combination**).
 - **Lint** (`tool` ≠ `none`) → **lint → Setup**, after modules: `public_doc` is set.
 - **Archtest** (`tool` ≠ `none`) → **archtest → Setup**, after modules.
 - **Shots** (`replay: on`) → **shots → Setup**.
@@ -142,7 +140,7 @@ Team-visible. One **Plan** (token, project, states, estimate, labels, variables,
    - Config key by key, never re-copy the template. Rest byte-for-byte.
    - Path changed → move files: list, `git mv` (or move); dirty tree → say so first. Target not empty → stop: merge, other path, abort. Fix links (backlog → tasks relative to its folder, `[[page]]`, `wiki:`). Wiki left `.whackagent/` → recommend `compress_wiki: false`.
    - `files` → `github` → **GitHub scaffold** + **Import to GitHub**. → `plane` → **Plane scaffold** (4).
-   - Module newly picked (Apple, wording, architecture swap) → copy per **Scaffold**. Lint / archtest / replay turned on → its **Setup**. Never overwrite one present.
+   - Module newly picked (Apple, wording, trait added) → copy per **Scaffold**. Trait dropped → its modules out of `review.modules`, files deleted on yes. Lint / archtest / replay turned on → its **Setup**. Never overwrite one present.
    - Folder deleted (key unchanged) → recreate empty, mention.
    - No wiki seeding, no compression.
 4. **Report**: keys before → after, files moved, modules added. Nothing changed → say so.

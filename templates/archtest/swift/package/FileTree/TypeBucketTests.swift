@@ -2,7 +2,7 @@ import Harmonize
 import HarmonizeSemantics
 import Testing
 
-/// architecture-package → Rules: group by feature/domain, never by type.
+/// language/swift/library → Rules: no type buckets.
 @Suite
 @MainActor  // Harmonize 1.3 deadlocks on the cooperative pool: run on main, like XCTest
 struct TypeBucketTests {
@@ -12,7 +12,7 @@ struct TypeBucketTests {
             description: "no_type_bucket — no type folder (`Models/`, `Services/`, `Helpers/`…) at a target's root.",
             rationale: "Each domain folder owns its types; root buckets mix every domain together.",
             fixHint: "Move the file into its domain folder (`Sources/<Target>/<Domain>/Models/`). "
-                + "See architecture-package → Rules.",
+                + "See language/swift/library → Rules.",
             badExample: "Sources/Kit/Models/Invoice.swift",
             goodExample: "Sources/Kit/Billing/Models/Invoice.swift"
         )
