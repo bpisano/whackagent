@@ -1,0 +1,41 @@
+---
+issue: 6
+status: todo
+wiki: [[architecture]], [[skills]]
+note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
+created: 2026-12-02
+---
+
+## Context / Decisions
+
+> Raw idea: language style rules (swift, ts, rust) are mixed with project rules (an app always has a design system, components, composition, no inheritance, self-documenting code). Every project is different but shares parts: an iOS app and a TUI both have a UI. Custom rules whackagent adds per project land inside the copied modules; they need their own place.
+
+- `project_kind` (one value) → `traits:` list, cumulative: `cli`, `ui`, `app`, `library`, `server`, `data`, `network`, `plugin`. Detected at `/wa-setup`, confirmed by the user.
+- New tree in the plugin:
+  - `conventions/principles.md`: always copied. Ex `swift/architecture-global.md`, made language-agnostic (YAGNI SOLID DRY, composition, self-documenting code).
+  - `conventions/project/<trait>.md`: agnostic rules per trait. This task moves existing content: `app.md`, `library.md` (from architecture-package). Empty-but-valid stubs for the others; content in #8 (ui) and #15 (the rest).
+  - `conventions/language/<lang>/…`: how to write it. `swift/` keeps style, elegance, testing, apple; `swift/app.md` ← architecture-app, `swift/ui.md` ← swiftui, `swift/library.md` ← architecture-package specifics. `typescript.md`, `generic.md` move under `language/`.
+- Combination rule: `principles` + `project/<trait>` per trait + `language/<lang>/` base files + `language/<lang>/<trait>.md` when it exists.
+- Project rules: `{conventions}/rules/<topic>.md`, owned by the project. `/wa-feedback` writes captured rules there, never in a copied module. Verifier reads them last; they win over modules.
+- Copied modules become plugin-owned: `/wa-update` replaces them without asking. `glossary.md`, `wording.md` stay project-owned.
+- verify and PR screenshots: trigger on trait `app` (iOS/Android), same as today's kind `app`.
+- Migration (stored format changes): `project_kind` → `traits` (app + SwiftUI → [app, ui], package → [library], cli → [cli], server → [server]); copied files renamed into the new tree; diff of each copied module vs plugin → the difference moves to `rules/`; `review.modules` rewritten.
+- Touches: `conventions/`, `templates/config.md`, `skills/wa-setup`, `wa-update`, `wa-feedback`, `wa-pitch` (UI detection), `agents/wa-verifier`, archtest/lint templates that cite module names, `reference/` where modules are named, README, CLAUDE.md budgets if needed.
+
+## Acceptance criteria
+
+- `/wa-setup` on a Rust TUI repo proposes `traits: [cli, ui]` and copies `principles.md`, `project/cli.md`, `project/ui.md`, `language/rust/*`.
+- `/wa-setup` on a SwiftUI app proposes `[app, ui]` and copies `language/swift/app.md` and `language/swift/ui.md`.
+- `/wa-feedback` with "always use X" writes the rule to `{conventions}/rules/<topic>.md`; no copied module changes.
+- `/wa-update` on an old project (`project_kind: app`, edited `style.md`) ends with `traits: [app, ui]`, files in the new tree, the edit preserved in `rules/style.md`; running it twice changes nothing.
+- `/wa-update` replaces a changed plugin module without asking, never touches `rules/`, `glossary.md`, `wording.md`.
+- No skill, agent or reference still reads `project_kind`.
+- `scripts/lint-skills`, `scripts/test-archtest` green.
+
+## Implementation
+
+## Review
+
+## Verification
+
+## Feedback
