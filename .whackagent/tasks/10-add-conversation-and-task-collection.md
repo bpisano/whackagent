@@ -15,6 +15,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 - Sync must be flawless: fast, local cache like today (`~/.cache/whackagent/snapshot.json` shown at launch), TTLs kept (board 60 s, PR 20 s, git 10 s).
 - Collection on worker threads; the UI thread never waits on IO or a subprocess. Anything slow shows a progress indicator (nav bar).
 - Failure of one source (gh offline, Plane token missing) → that source marked stale with its last data, others keep updating.
+- Local-first task state: watch task files and git refs (main checkout, `../.wa-worktrees/*`, `git fetch` results) with a file watcher (`notify`), so a task an implementer moves to `to-test` shows at once, before the board catches up. The remote board then confirms; a local change newer than the board wins until the board agrees.
 
 ## Acceptance criteria
 
@@ -23,6 +24,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 - `gh` offline: tasks from the last snapshot stay, a stale marker shows, nothing freezes.
 - A Plane project lists its tasks like a GitHub one.
 - A task moved on the board appears in its new state within one TTL.
+- An autopilot worker sets `status: to-test` in its worktree: the row changes in < 1 s, without waiting for the board TTL.
 
 ## Implementation
 
