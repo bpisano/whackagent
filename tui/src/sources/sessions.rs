@@ -11,11 +11,12 @@ use super::{
     Processes,
     transcript::{self, Transcript},
 };
-use crate::domain::{Session, SessionId, SessionStatus};
+use crate::domain::{AutopilotProgress, Session, SessionId, SessionStatus};
 
 const IDLE_KEPT: Duration = Duration::from_hours(24);
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
 const AGENT_META: &str = ".meta.json";
+const IMPLEMENTER: &str = "wa-implementer";
 
 /// A session file of `~/.claude/sessions`.
 #[derive(Debug, Deserialize)]
@@ -34,9 +35,28 @@ struct SessionFile {
 
 /// The meta file of an agent a session runs.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AgentMeta {
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    agent_type: String,
+    #[serde(default)]
+    finished: bool,
+}
+
+/// An implementer a session ran: when its meta file was last written, and whether it finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Implementer {
+    written: SystemTime,
+    finished: bool,
+}
+
+/// What a session's agents folder holds: agents active now, every implementer it ran.
+#[derive(Debug, Default)]
+struct Agents {
+    active: Vec<(String, String, SessionStatus)>,
+    implementers: Vec<Implementer>,
 }
 
 /// Session files that could not be read.
@@ -94,24 +114,33 @@ impl SessionsSource {
             if status == SessionStatus::Idle && long_idle {
                 continue;
             }
-            let agents = folder.join(&file.session_id).join("subagents");
-            sessions.extend(
-                active_agents(&agents, now)?
-                    .into_iter()
-                    .map(|(id, title, status)| Session {
-                        id: SessionId(id),
-                        title,
-                        status,
-                        pid: file.pid,
-                        project: project.clone(),
-                    }),
-            );
+            let agents = agents(&folder.join(&file.session_id).join("subagents"), now)?;
+            let autopilot = autopilot(&agents.implementers);
+            if autopilot.is_none() {
+                sessions.extend(
+                    agents
+                        .active
+                        .into_iter()
+                        .map(|(id, title, status)| Session {
+                            id: SessionId(id),
+                            title,
+                            status,
+                            pid: file.pid,
+                            project: project.clone(),
+                            autopilot: None,
+                        }),
+                );
+            }
             sessions.push(Session {
                 id: SessionId(file.session_id),
                 title: file.name,
-                status,
+                status: match (status, autopilot) {
+                    (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
+                    _ => status,
+                },
                 pid: file.pid,
                 project,
+                autopilot,
             });
         }
         Ok(sessions)
@@ -143,15 +172,13 @@ fn status_of(claude_status: &str, transcript: &Transcript) -> SessionStatus {
     }
 }
 
-/// Agents whose transcript moved in the last minutes: `(id, description, status)`.
-fn active_agents(
-    folder: &Path,
-    now: SystemTime,
-) -> Result<Vec<(String, String, SessionStatus)>, SessionError> {
+/// Agents whose transcript moved in the last minutes, `(id, description, status)`, and every
+/// implementer the session ran.
+fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
     let Some(metas) = json_files(folder, AGENT_META)? else {
-        return Ok(Vec::new());
+        return Ok(Agents::default());
     };
-    let mut agents = Vec::new();
+    let mut agents = Agents::default();
     for meta in metas {
         let Some(id) = meta
             .file_name()
@@ -164,12 +191,21 @@ fn active_agents(
         let active = fs::metadata(&log)
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < AGENT_ACTIVE));
+        let written = fs::metadata(&meta).and_then(|metadata| metadata.modified());
         let Some(meta) = fs::read_to_string(&meta)
             .ok()
             .and_then(|text| serde_json::from_str::<AgentMeta>(&text).ok())
         else {
             continue;
         };
+        if let Ok(written) = written
+            && meta.agent_type.ends_with(IMPLEMENTER)
+        {
+            agents.implementers.push(Implementer {
+                written,
+                finished: meta.finished,
+            });
+        }
         if !active {
             continue;
         }
@@ -178,9 +214,31 @@ fn active_agents(
         } else {
             SessionStatus::Running
         };
-        agents.push((id, meta.description, status));
+        agents.active.push((id, meta.description, status));
     }
     Ok(agents)
+}
+
+/// The batch of a session coding several tasks at once, none when fewer than two implementers
+/// run together. The batch starts with its oldest implementer still running: implementers that
+/// finished before it belong to an earlier run.
+fn autopilot(implementers: &[Implementer]) -> Option<AutopilotProgress> {
+    let start = implementers
+        .iter()
+        .filter(|implementer| !implementer.finished)
+        .map(|implementer| implementer.written)
+        .min()?;
+    let batch: Vec<&Implementer> = implementers
+        .iter()
+        .filter(|implementer| implementer.written >= start)
+        .collect();
+    (batch.len() > 1).then(|| AutopilotProgress {
+        done: batch
+            .iter()
+            .filter(|implementer| implementer.finished)
+            .count(),
+        total: batch.len(),
+    })
 }
 
 /// Files of `folder` ending in `suffix`, none when the folder doesn't exist.
@@ -249,6 +307,7 @@ mod tests {
                 status: SessionStatus::Running,
                 pid: 42,
                 project: PathBuf::from("/repo"),
+                autopilot: None,
             }]
         );
         Ok(())
@@ -282,6 +341,68 @@ mod tests {
             vec!["Code #10".to_owned(), "wa-code #10".to_owned()]
         );
         Ok(())
+    }
+
+    #[test]
+    fn an_autopilot_shows_once_with_its_progress() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "idle", now_ms()?)?;
+        let agents = transcript::folder(home.path(), Path::new("/wt/10-x")).join("abc/subagents");
+        fs::create_dir_all(&agents)?;
+        for (id, finished) in [("a1", false), ("a2", false), ("a3", true)] {
+            fs::write(
+                agents.join(format!("{id}.meta.json")),
+                format!(
+                    r#"{{"agentType": "whackagent:wa-implementer", "description": "Code {id}", "finished": {finished}}}"#
+                ),
+            )?;
+            fs::write(agents.join(format!("{id}.jsonl")), "")?;
+        }
+        let sessions = list(home.path())?;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions
+                .first()
+                .map(|session| (session.status, session.autopilot)),
+            Some((
+                SessionStatus::Running,
+                Some(AutopilotProgress { done: 1, total: 3 })
+            ))
+        );
+        Ok(())
+    }
+
+    fn implementer(minutes: u64, finished: bool) -> Implementer {
+        Implementer {
+            written: UNIX_EPOCH + Duration::from_mins(minutes),
+            finished,
+        }
+    }
+
+    #[test]
+    fn one_implementer_is_no_autopilot() {
+        assert_eq!(autopilot(&[implementer(1, false)]), None);
+    }
+
+    #[test]
+    fn implementers_all_finished_are_no_autopilot() {
+        assert_eq!(
+            autopilot(&[implementer(1, true), implementer(2, true)]),
+            None
+        );
+    }
+
+    #[test]
+    fn implementers_finished_before_the_batch_are_left_out() {
+        assert_eq!(
+            autopilot(&[
+                implementer(1, true),
+                implementer(5, false),
+                implementer(5, false),
+                implementer(9, true),
+            ]),
+            Some(AutopilotProgress { done: 1, total: 3 })
+        );
     }
 
     #[test]

@@ -1,14 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 52
+assertion_line: 56
 expression: "render::to_text(&App::loading(), TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
+                                                                                  Agents
 
-
- Chargement des projets…
+ Chargement des projets…                                                          Chargement des agents…
 
 
 

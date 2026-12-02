@@ -19,6 +19,11 @@ pub(super) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warn
 pub(super) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
 pub(super) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
 
+/// The spinner of work in progress at animation `frame`.
+pub(super) const fn running(frame: usize) -> Badge<'static> {
+    Badge::new(glyphs::spinner(frame), Tone::Running)
+}
+
 /// The glyph of `task` at animation `frame`: done ones neutral, an open pull request ready to
 /// merge first, else its state.
 pub(super) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
@@ -30,9 +35,7 @@ pub(super) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     }
     match task.state {
         TaskState::Draft => IDEA,
-        TaskState::Grilling | TaskState::Coding => {
-            Badge::new(glyphs::spinner(frame), Tone::Running)
-        }
+        TaskState::Grilling | TaskState::Coding => running(frame),
         TaskState::Todo => READY,
         TaskState::Done | TaskState::Canceled => DONE,
         TaskState::ToTest => TO_TEST,

@@ -1,14 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 29
+assertion_line: 33
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
+                                                                                  Agents
 
-
- Rien┌──────────────────────────────────────────────────────────────┐
+ Rien┌──────────────────────────────────────────────────────────────┐             Aucun agent en cours.
      │ Légende                                                      │
  n po│   ?  question                                                │
      │   ✗  bloquée                                                 │

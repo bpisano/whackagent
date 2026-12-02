@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::AutopilotProgress;
+
 /// Id of a Claude session, as Claude names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub String);
@@ -32,6 +34,9 @@ pub struct Session {
     pub pid: u32,
     /// Main checkout of the repo it runs in.
     pub project: PathBuf,
+    /// Its batch, when it runs an autopilot: its implementers show through it, never alone.
+    #[serde(default)]
+    pub autopilot: Option<AutopilotProgress>,
 }
 
 #[cfg(test)]
@@ -45,6 +50,7 @@ impl Session {
             status: SessionStatus::Running,
             pid: 1,
             project: PathBuf::from("/repo"),
+            autopilot: None,
         }
     }
 }

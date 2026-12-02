@@ -2,10 +2,12 @@
 
 mod board;
 mod help;
+mod sessions_panel;
 mod state_badge;
 
 pub use board::Board;
 pub use help::Help;
+pub use sessions_panel::SessionsPanel;
 
 use ratatui::{
     buffer::Buffer,
@@ -15,7 +17,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Mode, Msg},
+    app::{App, Focus, Mode, Msg},
     components::PlacedLink,
     theme::spacing,
 };
@@ -43,7 +45,10 @@ impl<'a> ActiveScreen<'a> {
             return Some(Msg::Quit);
         }
         match self.app.mode() {
-            Mode::Board => Board::new(self.app).on_key(key),
+            Mode::Board => match self.app.focus() {
+                Focus::Board => Board::new(self.app).on_key(key),
+                Focus::Sessions => SessionsPanel::new(self.app).on_key(key),
+            },
             Mode::Help => Help.on_key(key),
         }
     }

@@ -8,10 +8,10 @@ use ratatui::{
 };
 
 use super::{Badge, Link, PlacedLink, gap, width_of};
-use crate::theme::{Tone, glyphs, spacing, styles};
+use crate::theme::{Tone, colors, glyphs, spacing, styles};
 
-/// One line of a list: state glyph, optional reference, title cut to fit, badges then a link at
-/// the right end.
+/// One line of a list: state glyph, optional reference, title cut to fit, badges, a link and a
+/// project name at the right end.
 ///
 /// Drawn as a [`StatefulWidget`], it adds its link to the links placed on the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub struct Row<'a> {
     title_tone: Tone,
     badges: &'a [Badge<'a>],
     link: Option<Link<'a>>,
+    project: Option<&'a str>,
     selected: bool,
 }
 
@@ -36,6 +37,7 @@ impl<'a> Row<'a> {
             title_tone: Tone::Normal,
             badges: &[],
             link: None,
+            project: None,
             selected: false,
         }
     }
@@ -70,6 +72,15 @@ impl<'a> Row<'a> {
         Self { title_tone, ..self }
     }
 
+    /// Shows the project `name` in its hue at the right end, after the link.
+    #[must_use]
+    pub const fn with_project(self, name: &'a str) -> Self {
+        Self {
+            project: Some(name),
+            ..self
+        }
+    }
+
     /// Marks the row as the one under the cursor.
     #[must_use]
     pub const fn selected(self) -> Self {
@@ -99,6 +110,13 @@ impl<'a> Row<'a> {
         if let Some(link) = self.link {
             trailing.spans.push(gap(spacing::WORD_GAP));
             trailing.spans.push(link.into_span());
+        }
+        if let Some(project) = self.project {
+            trailing.spans.push(gap(spacing::WORD_GAP));
+            trailing.spans.push(Span::styled(
+                project,
+                styles::project_name(colors::project(project)),
+            ));
         }
         trailing.right_aligned()
     }
@@ -152,7 +170,7 @@ fn fit(text: &str, width: u16) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{components::snapshot::draw, theme::colors};
+    use crate::components::snapshot::draw;
 
     const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
     const BLOCKER: Badge = Badge::new("#6", Tone::Dim).with_symbol(glyphs::BLOCKER);
@@ -217,6 +235,21 @@ mod tests {
         let row = Row::new(READY, "Add widget").with_title_tone(Tone::Dim);
         let backend = draw(row, 16, 1)?;
         assert_eq!(backend.buffer()[(5, 0)].fg, colors::DIM);
+        Ok(())
+    }
+
+    #[test]
+    fn ends_on_the_project_in_its_hue() -> anyhow::Result<()> {
+        let badges = [Badge::new("2/3", Tone::Dim)];
+        let row = Row::new(READY, "autopilot")
+            .with_title_tone(Tone::Dim)
+            .with_badges(&badges)
+            .with_project("weathr");
+        let backend = draw(row, 24, 1)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(5, 0)].fg, colors::DIM);
+        assert_eq!(buffer[(23, 0)].fg, colors::project("weathr"));
         Ok(())
     }
 
