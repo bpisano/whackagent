@@ -25,3 +25,5 @@
 - Config read from env / config file, validated at startup.
 - No secret in source, tests, committed config or logs.
 - Route access declared; nothing open by default.
+- Retried write takes an idempotency key or is safe to repeat.
+- Stop signal lets in-flight requests finish and closes resources.

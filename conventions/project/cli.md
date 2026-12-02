@@ -13,7 +13,7 @@
 - **No color when not a tty.** Honor `NO_COLOR`; plain text when stdout is piped.
 - **`--help` on every command.** Lists args, flags, defaults. `-h` same. Help exits `0`.
 - **Errors say what to do.** One line: what failed + next action. No stack trace unless `--verbose` / debug.
-- **Commands testable without a process.** Logic callable from tests with injected args, stdout, stderr.
+- **I/O injected.** Commands take args, stdout, stderr as parameters; logic never writes to the global streams.
 
 ## Review checklist (architecture category)
 
@@ -24,3 +24,4 @@
 - No color when piped or `NO_COLOR` set.
 - New command or flag listed in `--help`.
 - Error messages name the next action; no raw trace by default.
+- Logic writes only to injected streams.
