@@ -1,6 +1,6 @@
 ---
 issue: 8
-status: todo
+status: to-test
 wiki: [[architecture]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -24,8 +24,17 @@ created: 2026-12-02
 
 ## Implementation
 
+stacked on: wa/6-change-conventions-to-traits @ a3eb995
+
+- `conventions/project/ui.md` (548 words): definitions (token, primitive, domain component, screen) + Design system, Components, Composition, Self-documenting code, States; each bullet a pass/fail check with its review category.
+- Choices past the spec: zero and platform semantic values count as tokens; callbacks named after the user action; empty / error content rules; each state reachable without the backend (preview, story, test); framework base view (UIView, React class) exempt from no-inheritance.
+- `conventions/language/swift/ui.md` aligned: tokens as static members, icons in one enum, data in / events out (`let`, `onX`, `@Binding` only for parent-owned values), previews for content, empty, loading, error. Lint tags unchanged.
+- Proof: `scripts/lint-skills` ✅.
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent
 
 ## Feedback
