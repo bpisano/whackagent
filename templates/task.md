@@ -14,7 +14,7 @@ status: draft           # draft | grilling | todo | coding | to-test | to-close 
                         #   grilling = grill running (lock)
                         #   todo     = grilled, ready → /wa-code
                         #   coding   = agent coding it (lock)
-                        #   to-test  = coded, YOU test it → /wa-feedback or /wa-validate
+                        #   to-test  = coded, YOU test it → /wa-feedback or /wa-close
                         #   to-close = spec OK + verifier passed, you retest → /wa-close
                         #   done     = closed by /wa-close (github: PR merged)
                         # github backend: pushed status moves the board card (hook).
@@ -38,7 +38,7 @@ created:                # YYYY-MM-DD
 
 ## Review
 
-<!-- Fill by /wa-validate (and /wa-code when review.when: each_round). Findings tagged by
+<!-- Fill by /wa-close review (and /wa-code when review.when: each_round). Findings tagged by
      lens (style / elegance / structure / correctness) + what autofix changed, one block per
      round. -->
 

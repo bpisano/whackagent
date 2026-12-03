@@ -14,7 +14,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
 1. **Resolve the task** per **tasks → Ids**.
    - No id → the `coding` task, else the most recent `to-test`. Ambiguous → ask.
    - Read config + task per **store**: criteria, `## Implementation`, `## Review`, `## Verification`.
-   - `to-close` → review is stale. Apply notes, round ends `to-test`: needs a fresh `/wa-validate`.
+   - `to-close` → review is stale. Apply notes, round ends `to-test`: needs a fresh review at `/wa-close`.
 2. **Get on the right branch** (**git → Task branch**).
    - Code on `<branch.prefix><key>`, you're elsewhere → say which, switch only on yes.
    - On the sprint test branch, clean tree → switch, no ask (**git → Sprint test branch → Leaving it**). Values tweaked there → carry over, they're feedback.
@@ -45,7 +45,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
      - Criteria moved → tell it, so the runtime check uses the new ones.
    - `RESULT: blocked` → ask its `BLOCKED:` question.
 7. **Review** per `review.when`:
-   - `on_validation` (default) → skip, echo `review: → /wa-validate`. Note round hunks in `## Implementation`: `/wa-validate` needs the cumulative diff.
+   - `on_validation` (default) → skip, echo `review: → /wa-close`. Note round hunks in `## Implementation`: its review needs the cumulative diff.
    - `each_round` → one `wa-verifier` per **wa-code → Verify**, scoped to touched files, hunks inline.
      - Flag `inline` hunks: main thread, no convention pass, judge harder.
      - Resumed → send hunks + its earlier findings to mark fixed / open.
@@ -101,4 +101,4 @@ Mid-fix needs a third file, a new type, or a layer call → stop, hand the whole
 ## Next
 
 - More notes → `/wa-feedback <id> <notes>`.
-- Matches spec → `→ next: retest, then /wa-validate 42 or /wa-close 42` (`/wa-close` runs the verifier itself).
+- Matches spec → `→ next: retest, then /wa-close 42`.

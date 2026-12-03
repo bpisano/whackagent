@@ -24,14 +24,14 @@ Each state says what's left to do.
 | `grilling` | locked, being grilled | wait, or `/wa-task` resumes your lock |
 | `todo` | ready to code | `/wa-code` |
 | `coding` | code being written | `/wa-code` resumes |
-| `to-test` | coded, user tests | `/wa-feedback` or `/wa-validate` |
+| `to-test` | coded, user tests | `/wa-feedback` or `/wa-close` |
 | `to-close` | reviewed, user retests | `/wa-close` |
 | `done` | closed | — |
 | `canceled` | dropped, reason noted | — |
 
 - `/wa-task` always grills: lock `grilling`, ends `todo`.
 - `coding` = code being written, nothing else. Set by `/wa-code`, `/wa-feedback`.
-- Review rounds (`/wa-validate`, `/wa-close`) lock without moving the state.
+- Review rounds (`/wa-close`) lock without moving the state.
 - "Review" = the verifier's pass, never a state.
 - Locks: `board` → atomic claim (**store → Locks**). `files` → plain status.
 

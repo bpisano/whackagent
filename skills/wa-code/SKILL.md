@@ -32,7 +32,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - `autopilot` (default) / `off` → none. Status line `run: yours`. `## Verification`: `manual validation — not run by agent`.
    - App launched because it needed to (repro, layout) → `NOTES:`, never proof.
 7. **Verify** — only `review.when: each_round` → **Verify**.
-   - `on_validation` (default) → skip, echo `review: → /wa-validate`.
+   - `on_validation` (default) → skip, echo `review: → /wa-close`.
 8. **Deliver** — state `to-test`.
    - `board` → round end per **store → Rounds**: file `status: to-test` + sections, commit (**git → Commits**), push, draft PR + `link-pr` on first delivery, mergeable check.
    - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`), say why.
@@ -105,4 +105,4 @@ Resume, rounds 2+ — `SendMessage`, never respawn:
 
 ## Next
 
-- `→ next: test it, then /wa-feedback 42 or /wa-validate 42`.
+- `→ next: test it, then /wa-feedback 42 or /wa-close 42`.

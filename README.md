@@ -60,8 +60,7 @@ Each command ends with the next one to run.
 | `/wa-task` | Reorders the backlog. |
 | `/wa-code <task>` | Plans, codes, tests and reports on a task. |
 | `/wa-feedback [task] <notes>` | Applies your notes on what was built. |
-| `/wa-validate [task]` | Runs the code review, once you're happy with the feature. |
-| `/wa-close [task]` | Reviews if needed, updates the wiki, commits, lands the branch. |
+| `/wa-close [tasks\|sprint]` | Reviews if needed, updates the wiki, commits, lands each branch, blocker first. |
 | `/wa-autopilot [tasks\|sprint]` | Codes several tasks unattended, in parallel when possible. |
 | `/wa-review [scope] [--fix]` | Reviews any code, outside a task. |
 | `/wa-proto [idea\|task]` | Prototypes a UI idea as a Claude artifact: free design, light/dark, controls to vary it. No argument: what you're talking about. |
@@ -81,7 +80,7 @@ A task is its backlog number (`/wa-code 3`) or its issue number with GitHub (`/w
 | `to-close` — reviewed, retest | `/wa-close` |
 | `done` / `canceled` | — |
 
-`/wa-close` on a `to-test` task runs the review first. `/wa-validate` is there when you want the review without closing.
+`/wa-close` on a `to-test` task runs the review first. Review findings left open → the task goes back to `to-test`, the tasks stacked on it wait. Stacked tasks never wait for a merge: each is rebased on the one below, every PR is ready, you merge them bottom-up. You're asked to retest only when an autofix changed something the app user sees.
 
 ## Where tasks live
 
@@ -159,7 +158,7 @@ In `.whackagent/config.md`:
 - **`branch.per_task`** — one branch per task (always on with GitHub).
 - **`commit.steps`** — `on` (default): `/wa-close` rewrites the task history as build steps (force push on the task branch only). `off` keeps round commits.
 - **`close.strategy`** (`files` only) — what `/wa-close` does with the branch: `nothing` (default), `pr`, `merge`.
-- **`pr_screenshots`** (apps with a PR) — `/wa-validate` or `/wa-close` puts screenshots of the touched screens in the PR: a new screen as is, a changed screen as before/after (the base is built aside). `mode: auto` (default) or `off`, `width: 250` (iPhone). Taken once, on the same simulator, uploaded with `gh pr edit --attach` (gh ≥ 2.102). A failed shot never blocks the PR. On iOS, `replay: on` (default): `/wa-setup` adds a `<App>Screenshots` UI test target with its own scheme, run by nothing else; per task the agent writes one XCUITest (kept in reports, copied into the git-ignored `Generated/` only during the run) and `xcodebuild` replays it on the base and the branch: fewer tokens, identical before/after paths. No target, or Android → the agent drives the app tap by tap.
+- **`pr_screenshots`** (apps with a PR) — `/wa-close` puts screenshots in the PR: touched screens under Screenshots (a new screen as is, a changed one as before/after, the base built aside), and inside the Changes fold a cropped shot of a changed component or 2–3 shots of a changed behavior. The PR writer asks for them, a Sonnet agent takes them. `mode: auto` (default) or `off`, `width: 250` (iPhone). Taken once, on the same simulator, uploaded with `gh pr edit --attach` (gh ≥ 2.102). A failed shot never blocks the PR. On iOS, `replay: on` (default): `/wa-setup` adds a `<App>Screenshots` UI test target with its own scheme, run by nothing else; per task the agent writes one XCUITest (kept in reports, copied into the git-ignored `Generated/` only during the run) and `xcodebuild` replays it on the base and the branch: fewer tokens, identical before/after paths. No target, or Android → the agent drives the app tap by tap.
 - **`review.when`** — review once at the end (default), or after every round.
 - **`lint.tool`** — strict linter on the build (`none` to turn off). `lint.fix_command` overrides the autofix.
 - **`archtest.tool`** — architecture rules as unit tests (`none` to turn off). `archtest.command` overrides the run.

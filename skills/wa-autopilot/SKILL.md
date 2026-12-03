@@ -46,7 +46,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - Plus: _work only under `<worktree>`, absolute paths, never the main checkout or another worktree._
    - Stacked → say the blocker's code is there to reuse.
 6. **Check.**
-   - `review.when: on_validation` → no verifier. `/wa-validate` runs it later.
+   - `review.when: on_validation` → no verifier. `/wa-close` runs it later.
    - `review.when: each_round` → one verifier per task (**wa-code → Verify**), hunks from that worktree only. In parallel.
    - Keep `agentId` per role **per task**. Resume, never respawn.
    - Runtime check: `verify.mode: autopilot` (default) or `always` → implementer drives the app. `off` → skipped.
@@ -111,4 +111,4 @@ Mandatory. User launches once, every feature coded this run is there. After the 
 
 - Test everything on the test branch.
 - Notes on one → `/wa-feedback <id> <notes>`.
-- Matches spec → `/wa-validate <id>`, retest, `/wa-close <id>`. `/wa-close` alone runs validate too.
+- Matches spec → `/wa-close <id>`, or the sprint name: blocker first, one PR each.
