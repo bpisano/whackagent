@@ -99,10 +99,7 @@ impl<'a> Board<'a> {
                 .targets()
                 .map(|tasks| Msg::Act(Action::Autopilot(tasks))),
             KeyCode::Char('g') => self.targets().map(|tasks| Msg::Act(Action::Grill(tasks))),
-            KeyCode::Char('c') => self
-                .cursor_task()
-                .filter(|task| task.state == TaskState::ToClose)
-                .map(|task| Msg::Act(Action::Close(task.key.clone()))),
+            KeyCode::Char('c') => self.closable().map(|tasks| Msg::Act(Action::Close(tasks))),
             _ => None,
         }
     }
@@ -148,6 +145,21 @@ impl<'a> Board<'a> {
                 .filter(|task| task.state.is_live())
                 .map(|task| vec![task.key.clone()]),
         }
+    }
+
+    /// The coded tasks among [`Self::targets`], the ones `/wa-close` lands.
+    fn closable(self) -> Option<Vec<TaskKey>> {
+        let project = self.app.open_project()?;
+        let tasks: Vec<TaskKey> = self
+            .targets()?
+            .into_iter()
+            .filter(|key| {
+                project.tasks.iter().any(|task| {
+                    task.key == *key && matches!(task.state, TaskState::ToTest | TaskState::ToClose)
+                })
+            })
+            .collect();
+        (!tasks.is_empty()).then_some(tasks)
     }
 
     /// The numbers of [`Self::targets`], none without a board script to change them.
@@ -736,6 +748,33 @@ mod tests {
             app.selection()
                 .is_some_and(|selection| selection.contains(&PR_194))
         );
+    }
+
+    fn pick(app: &mut App, numbers: &[u32]) {
+        for &number in numbers {
+            crate::app::update(app, Msg::ToggleSelection(TaskKey::Number(TaskId(number))));
+        }
+    }
+
+    #[test]
+    fn c_closes_every_picked_task_ready_to_land() {
+        let mut app = weathr_then_quiet();
+        pick(&mut app, &[194, 220, 120]);
+        let Some(Msg::Act(Action::Close(mut tasks))) = press(&app, KeyCode::Char('c')) else {
+            panic!("c should close the picked tasks");
+        };
+        tasks.sort_by_key(ToString::to_string);
+        assert_eq!(
+            tasks,
+            vec![TaskKey::Number(TaskId(120)), TaskKey::Number(TaskId(194))]
+        );
+    }
+
+    #[test]
+    fn c_does_nothing_when_no_picked_task_is_coded() {
+        let mut app = weathr_then_quiet();
+        pick(&mut app, &[220, 218]);
+        assert_eq!(press(&app, KeyCode::Char('c')), None);
     }
 
     #[test]

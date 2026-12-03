@@ -92,7 +92,7 @@ impl Actions {
                 .iter()
                 .try_for_each(|task| self.launch(&format!("/wa-task {task}"), root))?,
             Action::Draft(idea) => self.launch(&format!("/wa-draft {idea}"), root)?,
-            Action::Close(task) => self.launch(&format!("/wa-close {task}"), root)?,
+            Action::Close(tasks) => self.launch(&format!("/wa-close {}", joined(tasks)), root)?,
         }
         Ok(())
     }
@@ -339,7 +339,7 @@ mod tests {
         let request = Request {
             root: PathBuf::from("/repo/weathr"),
             backend: Backend::Github,
-            action: Action::Close(TaskKey::Number(TaskId(12))),
+            action: Action::Close(vec![TaskKey::Number(TaskId(12))]),
         };
         let error = Actions::new(runner, None).run(&request);
         assert!(matches!(error, Err(ActionError::Run(_))));

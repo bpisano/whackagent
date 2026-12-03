@@ -23,8 +23,8 @@ pub enum Action {
     Grill(Vec<TaskKey>),
     /// Note this idea as a draft task.
     Draft(String),
-    /// Close this task.
-    Close(TaskKey),
+    /// One background close over these tasks, one after the other.
+    Close(Vec<TaskKey>),
 }
 
 impl Action {
