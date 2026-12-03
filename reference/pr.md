@@ -40,17 +40,17 @@ One change a line, glossary terms. `commit.steps: on` → one line a step, build
 
 `pr_screenshots.mode: auto` + `verify.platform` set + a PR in the flow (`board`, or `close.strategy: pr`). Else none, section dropped.
 
-- **Capture** — task review clean → one `wa-screenshot`. Inputs: task file, diff, `merge-base`, `verify.platform`, `pr_screenshots.replay`, glossary **Screens** / **Parts**, out dir `{reports}/<key>/shots/`.
-  - Cached with its sha, `ShotsTests.swift` too. Later delta touches a shot screen → re-shoot that screen only.
-  - No screen touched → none.
-- **Section** `## Screenshots`, after `## Changes`, even if the template lacks it. Caption = glossary screen name.
+- **Request** — `wa-pr-writer` marks each image's place `<!-- shot:<id> -->`, returns `SHOTS:`. `/wa-close` hands it to one `wa-screenshot`, out dir `{reports}/<key>/shots/`.
+  - Cached with its sha, `ShotsTests.swift` too. Later delta touches a shot → re-shoot that one only.
+  - Nothing visible touched → none.
+- **Screens** → `## Screenshots`, after `## Changes`, even if the template lacks it. Caption = glossary screen name.
   - New screen → images in a row.
   - Changed screen → `| Before | After |` table, one row a state. State absent before → `—`.
+- **Component, behavior** → inside its `Changes` fold, **how-it-works → UI bullet**.
 - **Upload** → **shots → Upload**.
-- **Components** — `COMPONENTS` shots: same upload, placed per **how-it-works → UI bullet**.
 - **Sprint PR** → reuse task PR URLs: per screen, first task's before, last task's after. No capture, no upload.
-- **Failure** never blocks (build, sim, `gh` < 2.102, `--attach` non-zero). Keep what uploaded, never half a pair. **Warning** + **components → Shots**.
-- No confirm before upload. Never a shot from the sprint test branch.
+- **Failure** never blocks (build, sim, `gh` < 2.102, `--attach` non-zero). Keep what uploaded, never half a pair or sequence. **components → Landing** `⚠️`.
+- Still images only. No confirm before upload. Never a shot from the sprint test branch.
 
 ## To test
 

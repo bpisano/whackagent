@@ -6,7 +6,7 @@ ui_strings_language: en        # user-facing strings
 pr_language: ""                # PR titles + bodies. Empty → discussion_language
 pr_title_prefix: false         # true → PR title starts with the commit prefix (`fix: …`): squash
                                # merges then keep conventional commits on main. Not asked at setup.
-pr_screenshots:                # screenshots of changed screens in PR, at /wa-validate or /wa-close.
+pr_screenshots:                # screenshots of changed screens, components, behaviors in PR, at /wa-close.
                                # Ignore verify.mode: taken even under autopilot / off.
   mode: auto                   # auto — UI changed → new screen shots, changed screen before/after · off
   width: 250                   # px in PR body, height auto (250 = iPhone)
@@ -48,12 +48,12 @@ tasks:                         # WHERE tasks live. See wa-board → Task store.
 
 review:
   when: on_validation          # WHEN wa-verifier run.
-                               #   on_validation — once, at /wa-validate: your green light say feature
+                               #   on_validation — once, at /wa-close: your green light say feature
                                #     match spec, and THAT fire review over whole diff (code + every
                                #     feedback round). Coding and feedback round stay fast; nothing
                                #     reviewed while still moving.
                                #   each_round — also after /wa-code and after every /wa-feedback fix.
-                               #     Catch drift earlier, cost verifier round each time. /wa-validate
+                               #     Catch drift earlier, cost verifier round each time. /wa-close
                                #     still run final pass.
                                # Either way no task close unreviewed — /wa-close refuse task the
                                # verifier never saw.

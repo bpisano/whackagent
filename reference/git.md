@@ -44,7 +44,7 @@ Only when `branch.per_task: true` (`board`: always).
 `<sprint branch>-test`. Local, throwaway: every delivered task of the sprint, so the user launches once.
 
 - Never pushed, PR'd, forked from or committed on. Rebuilt from scratch each time.
-- **Built** at the end of every round delivering a sprint task (`/wa-code`, `/wa-feedback`, `/wa-validate`), main checkout:
+- **Built** at the end of every round delivering a sprint task (`/wa-code`, `/wa-feedback`, a `/wa-close` review left open), main checkout:
   ```
   git checkout -B <sprint branch>-test <base>    # board: origin/<sprint branch>
   git merge --no-ff --no-edit <task branch>      # each to-test / to-close task, board order
@@ -72,4 +72,6 @@ Blocker delivered but not landed → the dependent starts **from the blocker's b
 - Record first line of `## Implementation`: `stacked on: <blocker branch> @ <sha>`.
 - Review diff = from stack point, never from base.
 - Blocker moves → next round rebases own commits onto its new tip, updates the record.
-- **Land blocker first.** Then rebase onto the real base, `board`: `gh pr edit --base`, drop the record.
+- **Close cascade** (`/wa-close`): blocker closed first. Each dependent → rebase own commits onto its blocker's tip after the blocker's close commit, update the record. PR base stays the blocker branch, every PR ready. Never wait for a merge: the user merges bottom-up.
+- Blocker stopped (findings, conflict) → dependents not closed, untouched.
+- Blocker merged → next round rebases onto the real base, `board`: `gh pr edit --base`, drop the record.

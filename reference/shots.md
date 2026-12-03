@@ -4,11 +4,13 @@ PR screenshots: upload, and replay by XCUITest on iOS (`wa-screenshot` writes th
 
 ## Upload
 
-Two passes:
+From `wa-pr-writer`'s body and `wa-screenshot`'s return, matched by shot id:
 
-1. Body with `![<Screen> <state>](./<file>.png)` in place → `gh pr edit <pr> --body-file … --attach <file>…` (`gh pr create` at `/wa-close`). Paths rewritten to `user-attachments` URLs.
-2. Each `![alt](url)` → `<img src="url" width="<pr_screenshots.width>" alt="alt">` → `gh pr edit --body-file`.
+1. **Swap** — each `<!-- shot:<id> -->` → its images as `![<what> <state>](./<file>.png)`, laid out per **pr → Screenshots** (screen) or **how-it-works → UI bullet** (component, behavior). Shot failed or skipped → marker line deleted. Pair or sequence missing an image → whole shot dropped.
+2. **Attach** — `gh pr edit <pr> --body-file … --attach <file>…` (`gh pr create` at `/wa-close`). Paths rewritten to `user-attachments` URLs.
+3. **Size** — each `![alt](url)` → `<img src="url" width="<pr_screenshots.width>" alt="alt">` → `gh pr edit --body-file`.
 
+- No marker left in a published body.
 - Body rewrite → keep uploaded URLs, attach new shots only.
 
 ## Target
