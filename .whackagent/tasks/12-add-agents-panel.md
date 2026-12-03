@@ -1,6 +1,6 @@
 ---
 issue: 12
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -26,7 +26,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
-stacked on: wa/11-add-project-board-view @ abd42d8
+stacked on: wa/11-add-project-board-view @ 17c5049
 
 - Agents panel (`screens/sessions_panel.rs` + `sessions_panel/session_row.rs`, `components/panel.rs`): 38 columns from 102, own background (`colors::PANEL`) from the `Agents` title on the tabs row down. Below 102 → hidden, board unchanged.
 - Rows reuse `Row` (+ `with_title_tone`, `with_project`): icon, title (white for question/blocked, secondary running), project in its color at right. Sorted questions → blocked → running, then project, title; blank line between groups, no labels. Idle sessions left out.
@@ -43,6 +43,11 @@ stacked on: wa/11-add-project-board-view @ abd42d8
 
 ## Review
 
+### validation · 2026-12-03
+
+Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓.
+11 findings, 1 major. Already fixed later: panel scrolls with the cursor (major), group gaps rewrite. Fixed at top of stack (#13 branch): transcript scans pruned each list, exhaustive status match, `agent_type: Option`, transcript offset via `?`, panel no longer imports Board (keys routed in `ActiveScreen`), imports merged. Kept as decided: no error state on the panel (#10 keeps last sessions); label "Agents" (glossary lists "agent" under Session → Also) kept by user choice, glossary row to add.
+
 ## Verification
 
 manual validation — not run by agent (`verify.mode: off`).
@@ -52,3 +57,7 @@ manual validation — not run by agent (`verify.mode: off`).
 - Round 3 · "Dans agent j'ai un truc in progress alors que j'ai aucune conversation en cours qui run" → defect: `finished` ignored for listing. · "Là un implementer travaille sur un truc mais je le vois pas" → defect: one-by-one implementers taken for an autopilot. Review deferred. Run: yours.
 
 - Round 2 · "je vois aucun agent en cours alors que c'est bien le cas dans cette conv" → #12 was not in the test branch (conflict with #11): restacked on #11. Live detection of this session not checked by agent. Review deferred. Run: yours.
+
+### sprint test · 2026-12-03
+
+The sprint was tested on one branch (`sprint/tui-test`). Every feedback fix from that testing, and every review fix, sits at the top of the stack on `wa/13-add-multi-select-actions` (PR #26): they build on #13 code, so they couldn't go back to their own branch (user call).
