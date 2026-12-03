@@ -38,25 +38,19 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - Mixed batch → inline ones yourself, dispatch the rest. One item never split across both.
    - **Inline** → **Micro-fix** steps.
    - **Implementer** → `wa-implementer` fix mode, one dispatch per coherent batch, sequential (builds collide).
-     - Resume by `agentId` when you have one (**wa-code → Verify** resume rules): notes verbatim + triage, nothing else.
+     - Resume by `agentId` when you have one (**wa-validate → Autofix** resume rules): notes verbatim + triage, nothing else.
      - Else fresh, note the id: task ref, conventions dir, notes + triage, changed files from `## Implementation`, `build.command` / `build.test_command` / `lint.fix_command` if set, `autopilot: false`.
      - No id is normal (new session, `/wa-autopilot` run).
      - Tell it: fix only what's named, minimal diff, no explanatory comments, re-run build + tests.
      - Criteria moved → tell it, so the runtime check uses the new ones.
    - `RESULT: blocked` → ask its `BLOCKED:` question.
-7. **Review** per `review.when`:
-   - `on_validation` (default) → skip, echo `review: → /wa-close`. Note round hunks in `## Implementation`: its review needs the cumulative diff.
-   - `each_round` → one `wa-verifier` per **wa-code → Verify**, scoped to touched files, hunks inline.
-     - Flag `inline` hunks: main thread, no convention pass, judge harder.
-     - Resumed → send hunks + its earlier findings to mark fixed / open.
-     - Check `LENSES:` covers all four. Autofix per `review.autofix`, cap 3 rounds.
-     - Append to `## Review` under a dated feedback round, never overwrite.
+7. **Note round hunks** in `## Implementation`: `/wa-close` reviews the cumulative diff.
 8. **Runtime check** per `verify.mode`:
    - `always` → re-driven in step 6 (you inline, implementer else), against updated criteria. Prior proof is void.
      - Fails → back to step 6. Can't run → ask.
      - Append to `## Verification`, keep earlier rounds.
    - `autopilot` / `off` → append `round <n>: manual validation — not run by agent`, `run: yours`.
-9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, review verdict (`deferred` if `on_validation`), verify verdict, rule captured, `inline` hunk tags.
+9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, verify verdict, rule captured, `inline` hunk tags.
    - Refresh `{reports}/<key>.md`.
    - `board` → `status: to-test`, commit (**git → Commits**), push, mergeable check (**store → Rounds**).
    - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`).

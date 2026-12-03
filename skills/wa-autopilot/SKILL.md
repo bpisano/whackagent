@@ -46,9 +46,8 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - Plus: _work only under `<worktree>`, absolute paths, never the main checkout or another worktree._
    - Stacked → say the blocker's code is there to reuse.
 6. **Check.**
-   - `review.when: on_validation` → no verifier. `/wa-close` runs it later.
-   - `review.when: each_round` → one verifier per task (**wa-code → Verify**), hunks from that worktree only. In parallel.
-   - Keep `agentId` per role **per task**. Resume, never respawn.
+   - No verifier: `/wa-close` reviews.
+   - Keep each implementer's `agentId` **per task**. Resume, never respawn.
    - Runtime check: `verify.mode: autopilot` (default) or `always` → implementer drives the app. `off` → skipped.
    - One device: builds run in parallel, runtime checks one at a time. Tell implementers to hold theirs until you say go.
    - Non-runnable project → build + tests are the proof. Say so.
@@ -104,7 +103,6 @@ Mandatory. User launches once, every feature coded this run is there. After the 
 - Never stash or discard. Never resolve a conflict on a test branch.
 - Never sync wiki or graph.
 - Never save a report inside a worktree.
-- Never `review: clean` for a task the verifier never saw.
 - Test branch: never reviewed, never landed. One branch per task stays the unit.
 
 ## Next

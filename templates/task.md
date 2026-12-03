@@ -38,13 +38,13 @@ created:                # YYYY-MM-DD
 
 ## Review
 
-<!-- Fill by /wa-close review (and /wa-code when review.when: each_round). Findings tagged by
+<!-- Fill by /wa-close review. Findings tagged by
      lens (style / elegance / structure / correctness) + what autofix changed, one block per
      round. -->
 
 ## Verification
 
-<!-- Fill by /wa-code (verify phase). wa-verifier checks (✅/❌) + screenshot paths per criterion. -->
+<!-- Fill by /wa-code runtime proof (implementer CHECKS ✅/❌) + /wa-feedback rounds. -->
 
 ## Feedback
 
