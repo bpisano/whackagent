@@ -4,6 +4,7 @@
 mod autopilot_progress;
 mod backend;
 mod lock;
+mod plugin_versions;
 mod project;
 mod pull_request;
 mod selection;
@@ -17,6 +18,7 @@ mod task_state;
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
 pub use lock::{Holder, Lock, LockPhase, Machine};
+pub use plugin_versions::{PluginVersions, UpdateOffer};
 pub use project::Project;
 pub use pull_request::{PrState, PullRequest};
 pub use selection::Selection;

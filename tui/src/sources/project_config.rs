@@ -8,6 +8,7 @@ use crate::domain::{Backend, UnknownBackend};
 const CONFIG: &str = ".whackagent/config.md";
 const DEFAULT_TASKS: &str = ".whackagent/tasks";
 const DEFAULT_BRANCH_PREFIX: &str = "wa/";
+const VERSION_KEY: &str = "whackagent_version";
 
 /// What a project's `.whackagent/config.md` says about its tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub struct ProjectConfig {
     pub tasks: PathBuf,
     /// What its task branches start with: `wa/` in `wa/10-add-collection`.
     pub branch_prefix: String,
+    /// The whackagent version it was last set up or updated with, none when not stamped.
+    pub version: Option<String>,
 }
 
 /// A config that can't be used.
@@ -63,10 +66,12 @@ impl ProjectConfig {
         let branch_prefix = nested(text, "branch", "prefix")
             .unwrap_or(DEFAULT_BRANCH_PREFIX)
             .to_owned();
+        let version = top_level(text, VERSION_KEY).map(str::to_owned);
         Ok(Self {
             backend,
             tasks,
             branch_prefix,
+            version,
         })
     }
 
@@ -85,22 +90,32 @@ fn nested<'a>(text: &'a str, block: &str, key: &str) -> Option<&'a str> {
         .skip(1)
         .take_while(|line| line.starts_with(' ') || line.trim().is_empty())
         .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix(':'))
-        .map(|value| {
-            value
-                .split(" #")
-                .next()
-                .unwrap_or(value)
-                .trim()
-                .trim_matches('"')
-        })
-        .filter(|value| !value.is_empty())
+        .and_then(bare)
+}
+
+/// The value of the top-level `key`, comment and quotes left out.
+fn top_level<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+        .and_then(bare)
+}
+
+/// `value` without its comment and quotes, none when nothing is left.
+fn bare(value: &str) -> Option<&str> {
+    let value = value
+        .split(" #")
+        .next()
+        .unwrap_or(value)
+        .trim()
+        .trim_matches('"');
+    (!value.is_empty()).then_some(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const CONFIG_TEXT: &str = "---\nprimary_language: rust\n\npaths:                 # where\n  backlog: .whackagent/BACKLOG.md\n  tasks: docs/tasks     # task files\n\ntasks:                 # where tasks live\n  backend: plane       # files | github | plane\n  project: https://plane.so/p/web\n\nbranch:\n  per_task: true\n  prefix: \"task/\"       # branch name\n";
+    const CONFIG_TEXT: &str = "---\nwhackagent_version: 0.41.0   # plugin version\nprimary_language: rust\n\npaths:                 # where\n  backlog: .whackagent/BACKLOG.md\n  tasks: docs/tasks     # task files\n\ntasks:                 # where tasks live\n  backend: plane       # files | github | plane\n  project: https://plane.so/p/web\n\nbranch:\n  per_task: true\n  prefix: \"task/\"       # branch name\n";
 
     #[test]
     fn reads_the_backend_and_task_folder() -> anyhow::Result<()> {
@@ -110,6 +125,7 @@ mod tests {
                 backend: Backend::Plane,
                 tasks: PathBuf::from("docs/tasks"),
                 branch_prefix: "task/".to_owned(),
+                version: Some("0.41.0".to_owned()),
             }
         );
         Ok(())
@@ -123,8 +139,16 @@ mod tests {
                 backend: Backend::Files,
                 tasks: PathBuf::from(DEFAULT_TASKS),
                 branch_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
+                version: None,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_stamp_is_none() -> anyhow::Result<()> {
+        let config = ProjectConfig::parse("whackagent_version: \"\"   # plugin version\n")?;
+        assert_eq!(config.version, None);
         Ok(())
     }
 

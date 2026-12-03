@@ -5,7 +5,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Backend, Session, SessionLink, SessionStatus, Task, TaskState, TitleSource};
+use super::{
+    Backend, PluginVersions, Session, SessionLink, SessionStatus, Task, TaskState, TitleSource,
+    UpdateOffer,
+};
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +26,9 @@ pub struct Project {
     pub links: Vec<SessionLink>,
     /// A source failed on its last run: the tasks shown are the last ones it gave.
     pub stale: bool,
+    /// The whackagent version it is on and the one installed, none without a whackagent config.
+    #[serde(default)]
+    pub versions: Option<PluginVersions>,
 }
 
 impl Project {
@@ -42,6 +48,7 @@ impl Project {
             sessions: Vec::new(),
             links: Vec::new(),
             stale: false,
+            versions: None,
         }
     }
 
@@ -87,6 +94,12 @@ impl Project {
             })
     }
 
+    /// The whackagent update to offer, none when it is up to date or its update task exists.
+    #[must_use]
+    pub fn update_offer(&self) -> Option<UpdateOffer<'_>> {
+        self.versions.as_ref()?.offer(&self.tasks)
+    }
+
     /// The first sprint of its live tasks whose name starts with `prefix`, case aside, other
     /// than the one typed exactly. None for an empty prefix.
     #[must_use]
@@ -126,6 +139,13 @@ mod tests {
         )];
         project.links = vec![SessionLink::sample()];
         project
+    }
+
+    #[test]
+    fn a_project_without_config_offers_no_update() {
+        let mut project = Project::new("/repo");
+        project.versions = None;
+        assert_eq!(project.update_offer(), None);
     }
 
     #[test]
