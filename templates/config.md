@@ -46,23 +46,14 @@ tasks:                         # WHERE tasks live. See wa-board → Task store.
   project: ""                  # github: <owner>/<number> of the board · plane: project URL. Set by /wa-setup.
                                #   One board per repo, owned by whackagent.
 
-review:
-  when: on_validation          # WHEN wa-verifier run.
-                               #   on_validation — once, at /wa-close: your green light say feature
-                               #     match spec, and THAT fire review over whole diff (code + every
-                               #     feedback round). Coding and feedback round stay fast; nothing
-                               #     reviewed while still moving.
-                               #   each_round — also after /wa-code and after every /wa-feedback fix.
-                               #     Catch drift earlier, cost verifier round each time. /wa-close
-                               #     still run final pass.
-                               # Either way no task close unreviewed — /wa-close refuse task the
-                               # verifier never saw.
+review:                        # one wa-verifier pass, at /wa-close, over whole diff. /wa-close
+                               # refuse task the verifier never saw.
   inline_micro_fixes: true     # /wa-feedback may apply MICRO-fix itself instead of spawn
                                # implementer (~50k tokens context for one-liner). Bounded: ≤2 files,
                                # ≤~20 lines, no new file/type/folder, no layer or public-API change.
                                # Bigger, or any doubt → wa-implementer.
                                # false → every change go through implementer, whatever size.
-  autofix: true                # wa-code verify phase re-dispatch implementer until clean
+  autofix: true                # /wa-close review re-dispatch implementer until clean
   public_doc: true             # require doc on public API — flip false per company
   modules: [style.md, elegance.md, swiftui.md, testing.md, architecture-global.md, architecture-app.md]
                                # what single wa-verifier load before judging. Setup drop
