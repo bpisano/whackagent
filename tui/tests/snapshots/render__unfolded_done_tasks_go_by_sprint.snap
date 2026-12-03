@@ -1,0 +1,28 @@
+---
+source: tests/render.rs
+assertion_line: 189
+expression: "render::to_text(&app, Size::new(80, 24))?"
+---
+
+ (･ᴥ･)  whackagent
+
+  whackagent
+
+ ┌─ TUI
+ │   ✓  #13 Add multi-select actions
+ └─
+
+     ▾  Terminés 4
+
+ ┌─ Conventions
+ │       #8 Add ui trait conventions
+ │       #7 Add rust language conventions
+ │       #6 Change conventions to traits
+ └─
+
+         #4 Fix the hook path
+
+
+
+
+ ↵ conversation   n idée   g griller   a autopilot   c close   ? aide

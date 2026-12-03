@@ -8,11 +8,12 @@ use tui_term::widget::PseudoTerminal;
 
 use crate::{
     app::{App, Msg, Subject},
-    components::{NavBar, Shortcut},
-    theme::{glyphs, spacing},
+    components::{Badge, NavBar, Shortcut},
+    theme::{Tone, glyphs, spacing},
 };
 
 const DETACH: Shortcut = Shortcut::new(glyphs::CONTROL_Z, "quitter");
+const STARTING: &str = "démarrage de la session…";
 
 /// A task's conversation: the nav bar, then its `claude attach` screen.
 #[derive(Clone, Copy)]
@@ -70,6 +71,15 @@ impl Widget for Conversation<'_> {
         if let Some(subtitle) = &subtitle {
             nav_bar = nav_bar.with_subtitle(subtitle);
         }
+        let failure = self
+            .app
+            .attach_failed()
+            .map(|code| format!("claude attach s'est arrêté (code {code})"));
+        if let Some(failure) = &failure {
+            nav_bar = nav_bar.with_notice(Badge::new(failure, Tone::Danger));
+        } else if self.app.is_starting() {
+            nav_bar = nav_bar.with_notice(Badge::new(STARTING, Tone::Dim));
+        }
         nav_bar.render(nav, buf);
         if let Some(terminal) = self.terminal {
             PseudoTerminal::new(terminal).render(body, buf);
@@ -81,8 +91,8 @@ impl Widget for Conversation<'_> {
 mod tests {
     use super::*;
     use crate::{
-        app::{Mode, update},
-        domain::{Project, SessionTarget, Task, TaskId, TaskKey, TaskState},
+        app::{Flow, Mode, update},
+        domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -90,7 +100,7 @@ mod tests {
         let mut project = Project::new("/Users/me/Dev/whackagent");
         project.tasks = vec![Task {
             target: Some(SessionTarget::Attach {
-                job: "110c2922".to_owned(),
+                job: SessionId("110c2922".to_owned()).job(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(16)),
@@ -99,8 +109,28 @@ mod tests {
             )
         }];
         let mut app = App::new(vec![project]);
-        update(&mut app, Msg::Open(TaskKey::Number(TaskId(16))));
+        if let Flow::Open(target) = update(&mut app, Msg::Open(TaskKey::Number(TaskId(16)))) {
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: SessionId("110c2922".to_owned()).job(),
+                },
+            );
+        }
         app
+    }
+
+    #[test]
+    fn a_conversation_says_it_starts_until_its_job_runs() -> anyhow::Result<()> {
+        let mut app = App::new(in_conversation().projects().to_vec());
+        update(&mut app, Msg::Open(TaskKey::Number(TaskId(16))));
+        let mut terminal = Terminal::new(TestBackend::new(90, 3))?;
+        terminal.draw(|frame| {
+            frame.render_widget(Conversation::new(&app, None), frame.area());
+        })?;
+        insta::assert_snapshot!(terminal.backend());
+        Ok(())
     }
 
     #[test]
@@ -110,6 +140,20 @@ mod tests {
         let mut parser = vt100::Parser::new(3, 50, 0);
         parser.process(b"> Bonjour\r\n  Que veux-tu faire ?");
         let mut terminal = Terminal::new(TestBackend::new(50, 5))?;
+        terminal.draw(|frame| {
+            frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
+        })?;
+        insta::assert_snapshot!(terminal.backend());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_attach_says_so_over_its_last_output() -> anyhow::Result<()> {
+        let mut app = in_conversation();
+        update(&mut app, Msg::AttachFailed(1));
+        let mut parser = vt100::Parser::new(2, 80, 0);
+        parser.process(b"No session matching 'deadbeef'.");
+        let mut terminal = Terminal::new(TestBackend::new(80, 4))?;
         terminal.draw(|frame| {
             frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
         })?;

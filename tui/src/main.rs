@@ -1,5 +1,5 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, saved tabs, `--render` dispatch.
+//! wiring, action threads, saved tabs, `--render` dispatch.
 
 use std::{
     env,
@@ -8,8 +8,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Receiver, RecvTimeoutError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -17,17 +18,19 @@ use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{self, Event, KeyEventKind},
-    layout::{Position, Rect, Size},
+    layout::Size,
 };
 use whackagent::{
-    actions::{self, Opened},
+    actions::{self, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{Machine, Project, SessionTarget, Tabs},
-    hyperlinks, render,
-    screens::ActiveScreen,
-    sources::{LinksSource, SystemProcesses, SystemRunner},
-    sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
+    domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    hyperlinks,
+    preferences::{Preferences, PreferencesError},
+    render,
+    screens::{ActiveScreen, ScreenState},
+    sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
+    sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{Output, PtySession},
 };
 
@@ -43,6 +46,7 @@ const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(500);
 /// Where `scripts/board-hook` writes the links, in tests.
 const LINKS_VAR: &str = "WA_LINKS_FILE";
+const CLAUDE_HOME: &str = ".claude";
 
 fn main() -> Result<()> {
     match cli::parse(env::args().skip(1)).context("reading arguments")? {
@@ -51,9 +55,24 @@ fn main() -> Result<()> {
             let preferences = Preferences::in_home(&home);
             let app = App::loading().with_tabs(saved_tabs(&preferences)?);
             let (sender, inbox) = mpsc::channel();
-            let worker = Worker::spawn(sync_config(&home), sender).context("starting the sync")?;
+            let plugin_root = plugin_root();
+            let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
+            let worker = Worker::spawn(sync_config(&home, plugin_root), sender.clone())
+                .context("starting the sync")?;
+            let linker = JobLinker::new(
+                SessionsSource::new(home.join(CLAUDE_HOME), Arc::new(SystemProcesses)),
+                links_source(&home),
+            );
             let mut terminal = ratatui::init();
-            let result = run(&mut terminal, app, &worker, &inbox, &preferences);
+            let loop_io = LoopIo {
+                worker: &worker,
+                inbox: &inbox,
+                preferences: &preferences,
+                actions: &actions,
+                linker: &linker,
+                outbox: &sender,
+            };
+            let result = run(&mut terminal, app, &loop_io);
             ratatui::restore();
             result
         }
@@ -80,7 +99,8 @@ fn main() -> Result<()> {
 fn synced_app(project: Option<&str>) -> Result<App> {
     let home = home()?;
     let (sender, inbox) = mpsc::channel();
-    let _worker = Worker::spawn(sync_config(&home), sender).context("starting the sync")?;
+    let _worker =
+        Worker::spawn(sync_config(&home, plugin_root()), sender).context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
     let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
     let mut settled = false;
@@ -110,24 +130,28 @@ fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
 }
 
-fn sync_config(home: &Path) -> SyncConfig {
+fn sync_config(home: &Path, plugin_root: Option<PathBuf>) -> SyncConfig {
     SyncConfig {
-        claude_home: home.join(".claude"),
+        claude_home: home.join(CLAUDE_HOME),
         cache: Cache::in_home(home),
-        plugin_root: plugin_root(),
+        plugin_root,
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
-        links: env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new),
+        links: links_source(home),
         machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }
+}
+
+fn links_source(home: &Path) -> LinksSource {
+    env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new)
 }
 
 /// The tabs as the user left them; none from a file an older build wrote.
 fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     match preferences.load() {
         Ok(tabs) => Ok(tabs.unwrap_or_default()),
-        Err(CacheError::Format(_)) => Ok(Tabs::default()),
+        Err(PreferencesError::Format(_)) => Ok(Tabs::default()),
         Err(error) => Err(error).context("reading the saved tabs"),
     }
 }
@@ -144,21 +168,35 @@ fn plugin_root() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn run(
-    terminal: &mut DefaultTerminal,
-    mut app: App,
-    worker: &Worker,
-    inbox: &Receiver<Msg>,
-    preferences: &Preferences,
-) -> Result<()> {
+/// What the event loop talks to besides the terminal.
+struct LoopIo<'a> {
+    worker: &'a Worker,
+    inbox: &'a Receiver<Msg>,
+    preferences: &'a Preferences,
+    actions: &'a Actions,
+    linker: &'a JobLinker,
+    /// Back into the inbox: what the action threads report.
+    outbox: &'a Sender<Msg>,
+}
+
+fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> {
+    let LoopIo {
+        worker,
+        inbox,
+        preferences,
+        actions,
+        linker,
+        outbox,
+    } = io;
     let width = terminal.size().context("reading the terminal size")?.width;
     update(&mut app, Msg::Resize(width));
     let mut conversation: Option<PtySession> = None;
     let mut stale_frame = true;
     let mut last_tick = Instant::now();
+    let mut screen_state = ScreenState::default();
     loop {
         if stale_frame {
-            let mut links = Vec::new();
+            screen_state.links.clear();
             let frame = terminal
                 .draw(|frame| {
                     let screen = ActiveScreen::new(&app);
@@ -166,10 +204,10 @@ fn run(
                         Some(session) => screen.with_terminal(session.screen()),
                         None => screen,
                     };
-                    frame.render_stateful_widget(screen, frame.area(), &mut links);
+                    frame.render_stateful_widget(screen, frame.area(), &mut screen_state);
                 })
                 .context("drawing the frame")?;
-            hyperlinks::print(&mut io::stdout(), &links, frame.buffer)
+            hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
                 .context("printing the links")?;
             stale_frame = false;
         }
@@ -179,9 +217,11 @@ fn run(
             last_tick = Instant::now();
         }
         match conversation.as_mut().map(PtySession::pump) {
-            None | Some(Output::Quiet) => {}
-            Some(Output::Changed) => stale_frame = true,
-            Some(Output::Ended) => msgs.push(Msg::Detach),
+            None | Some(Ok(Output::Quiet)) => {}
+            Some(Ok(Output::Changed)) => stale_frame = true,
+            Some(Ok(Output::Ended(0))) => msgs.push(Msg::Detach),
+            Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
+            Some(Err(error)) => fail(&mut app, &mut conversation, error),
         }
         if event::poll(FRAME).context("waiting for a key")? {
             match event::read().context("reading a key")? {
@@ -200,11 +240,15 @@ fn run(
             match update(&mut app, msg) {
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
-                Flow::SaveTabs => preferences.save(&app.tabs()).context("saving the tabs")?,
+                Flow::SaveTabs => save_tabs(&mut app, preferences),
                 Flow::Quit => return Ok(()),
-                Flow::Open(target) => {
+                Flow::Open(target) => start(&app, target, linker, outbox),
+                Flow::Attach(job) => {
                     let size = conversation_size(terminal)?;
-                    conversation = open(&mut app, &target, size);
+                    match actions::attach(&job, size) {
+                        Ok(session) => conversation = Some(session),
+                        Err(error) => fail(&mut app, &mut conversation, error),
+                    }
                 }
                 Flow::Resize => {
                     let size = conversation_size(terminal)?;
@@ -221,6 +265,7 @@ fn run(
                         fail(&mut app, &mut conversation, error);
                     }
                 }
+                Flow::Act(request) => act(actions, request, (*outbox).clone()),
                 Flow::Detach => {
                     if let Some(Err(error)) = conversation.take().map(PtySession::close) {
                         update(&mut app, Msg::OpenFailed(error.to_string()));
@@ -231,19 +276,81 @@ fn run(
     }
 }
 
-/// Takes the user to `target`: the conversation attached in a terminal of `size`, none for a
-/// tab brought to the front or a failure, which `app` shows.
-fn open(app: &mut App, target: &SessionTarget, size: Size) -> Option<PtySession> {
-    match actions::open(target, &SystemRunner, size) {
-        Ok(Opened::Focused) => None,
-        Ok(Opened::Embedded { job, terminal }) => {
-            update(app, Msg::Attached(job));
-            Some(terminal)
+/// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
+/// for its session to start. The job comes back as [`Msg::Attached`], a failure as
+/// [`Msg::OpenFailed`]. A job just started for a task is then linked to it: Claude writes its
+/// session file a moment after `claude --bg` returns.
+fn start(app: &App, target: SessionTarget, linker: &JobLinker, outbox: &Sender<Msg>) {
+    let job_link = job_link(app, &target);
+    let (linker, outbox) = (linker.clone(), outbox.clone());
+    thread::spawn(move || {
+        // The inbox only closes once the user quits: nobody is left to tell.
+        let job = match actions::background_job(&target, &SystemRunner) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(error) => {
+                outbox.send(Msg::OpenFailed(error.to_string())).ok();
+                return;
+            }
+        };
+        outbox
+            .send(Msg::Attached {
+                target,
+                job: job.clone(),
+            })
+            .ok();
+        if let Some(Err(error)) = job_link.map(|job_link| linker.link(&job_link(job))) {
+            outbox.send(Msg::ActionFailed(error.to_string())).ok();
         }
-        Err(error) => {
-            update(app, Msg::OpenFailed(error.to_string()));
-            None
+    });
+}
+
+/// How to link the job `target` starts for a task of the open project: none when it runs a
+/// session that was already running.
+fn job_link(
+    app: &App,
+    target: &SessionTarget,
+) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
+    let cwd = match target {
+        SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
+        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
+    };
+    let TaskKey::Number(task) = app.conversation_task()? else {
+        return None;
+    };
+    let (project, task) = (app.open_project()?.root().to_path_buf(), *task);
+    Some(move |job| JobLink {
+        project,
+        task,
+        job,
+        cwd,
+    })
+}
+
+/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
+/// a board change asks for a fresh fetch.
+fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
+    let actions = actions.clone();
+    thread::spawn(move || {
+        let report = match actions.run(&request) {
+            Ok(()) if request.action.changes_board() => Some(Msg::Refresh),
+            Ok(()) => None,
+            Err(error) => Some(Msg::ActionFailed(error.to_string())),
+        };
+        if let Some(msg) = report {
+            // The inbox only closes once the user quits: nobody is left to tell.
+            outbox.send(msg).ok();
         }
+    });
+}
+
+/// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
+fn save_tabs(app: &mut App, preferences: &Preferences) {
+    if let Err(error) = preferences.save(&app.tabs()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("onglets non enregistrés : {error}")),
+        );
     }
 }
 
@@ -256,5 +363,5 @@ fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Displa
 /// The conversation's terminal size in the window as it is now.
 fn conversation_size(terminal: &DefaultTerminal) -> Result<Size> {
     let window = terminal.size().context("reading the window size")?;
-    Ok(ActiveScreen::conversation_area(Rect::from((Position::ORIGIN, window))).as_size())
+    Ok(ActiveScreen::conversation_size(window))
 }

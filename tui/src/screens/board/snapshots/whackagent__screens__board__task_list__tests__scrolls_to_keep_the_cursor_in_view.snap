@@ -1,9 +1,8 @@
 ---
 source: src/screens/board/task_list.rs
-assertion_line: 298
+assertion_line: 364
 expression: backend
 ---
-"    ▾  Terminés 4                                               "
 "                                                                "
 "┌─ 1.9                                                          "
 "│      #185 Changer la police des degrés                        "
@@ -11,3 +10,4 @@ expression: backend
 "                                                                "
 "       #190 Corriger le crash au lancement                      "
 "       #188 Ajouter Paris par défaut                            "
+"       #180 Ajouter le widget                                   "

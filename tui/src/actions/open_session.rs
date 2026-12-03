@@ -1,112 +1,87 @@
-use std::{iter, path::Path};
-
 use ratatui::layout::Size;
-use uuid::Uuid;
 
-use super::{FocusError, iterm};
+use super::{
+    FocusError,
+    background::{self, CLAUDE},
+    terminal_tab,
+};
 use crate::{
-    domain::{SessionId, SessionTarget},
+    domain::{JobId, SessionTarget},
     sources::{RunError, Runner},
     terminal::{PtyError, PtySession},
 };
 
-const CLAUDE: &str = "claude";
 const ATTACH: &str = "attach";
-const BACKGROUND: &str = "--bg";
 
 /// A session that could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     /// Its tab could not be brought to the front.
-    #[error("onglet introuvable : {0}")]
+    #[error("{0}")]
     Focus(#[from] FocusError),
     /// `claude --bg` could not start it in the background.
     #[error("claude --bg a échoué : {0}")]
     Background(#[source] RunError),
+    /// `claude --bg` started it but named no job to attach.
+    #[error("claude --bg n'a donné aucune session à ouvrir")]
+    NoJob,
     /// `claude attach` could not run inside the TUI.
-    #[error("{0}")]
+    #[error(transparent)]
     Terminal(#[from] PtyError),
 }
 
-/// Where the user went.
-pub enum Opened {
-    /// The session's tab, in front.
-    Focused,
-    /// The session's background job, attached inside the TUI.
-    Embedded {
-        /// The job `claude attach` took.
-        job: String,
-        /// `claude attach <job>`, running.
-        terminal: PtySession,
-    },
-}
-
-/// Takes the user to `target`: focuses its tab through `runner`, else attaches its background
-/// job in a pseudo-terminal of `size`, started first with `claude --bg` when none runs.
+/// `claude attach <job>` in a pseudo-terminal of `size`, inside the TUI.
 ///
 /// # Errors
-/// [`OpenError`] when the tab can't be focused, `claude --bg` fails or `claude attach` can't
-/// start.
-pub fn open(target: &SessionTarget, runner: &dyn Runner, size: Size) -> Result<Opened, OpenError> {
-    let Some(job) = background_job(target, runner)? else {
-        return Ok(Opened::Focused);
-    };
-    let terminal = PtySession::spawn(CLAUDE, &[ATTACH, &job], size)?;
-    Ok(Opened::Embedded { job, terminal })
+/// [`OpenError::Terminal`] when `claude attach` can't start.
+pub fn attach(job: &JobId, size: Size) -> Result<PtySession, OpenError> {
+    Ok(PtySession::spawn(CLAUDE, &[ATTACH, job.as_str()], size)?)
 }
 
-/// The background job running `target`; none for a tab, focused through `runner`. An ended
-/// session continues in the background under its id, a new one starts under an id picked here:
-/// either way its job is known without reading what `claude --bg` prints.
-fn background_job(
+/// The background job running `target`, as `claude --bg` names it for an ended or new
+/// session; none for a tab, focused through `runner`. Slow: `claude --bg` waits for its session
+/// to start.
+///
+/// # Errors
+/// [`OpenError`] when the tab can't be focused or `claude --bg` fails.
+pub fn background_job(
     target: &SessionTarget,
     runner: &dyn Runner,
-) -> Result<Option<String>, OpenError> {
-    let (session, args, cwd) = match target {
+) -> Result<Option<JobId>, OpenError> {
+    let printed = match target {
         SessionTarget::Focus { pid } => {
-            iterm::focus(runner, *pid)?;
+            terminal_tab::focus(runner, *pid)?;
             return Ok(None);
         }
         SessionTarget::Attach { job } => return Ok(Some(job.clone())),
-        SessionTarget::Resume { session, cwd } => (
-            session.clone(),
-            vec!["--resume".to_owned(), session.0.clone()],
-            cwd,
-        ),
-        SessionTarget::Start { command, cwd } => {
-            let session = SessionId(Uuid::new_v4().to_string());
-            let args = vec![
-                "--session-id".to_owned(),
-                session.0.clone(),
-                command.clone(),
-            ];
-            (session, args, cwd)
-        }
-    };
-    let args: Vec<&str> = iter::once(BACKGROUND)
-        .chain(args.iter().map(String::as_str))
-        .collect();
-    runner
-        .run(Path::new(CLAUDE), &args, cwd)
-        .map_err(OpenError::Background)?;
-    Ok(Some(session.job().to_owned()))
+        SessionTarget::Resume { session, cwd } => background::resume(runner, session, cwd),
+        SessionTarget::Start { cwd } => background::start_idle(runner, cwd),
+    }
+    .map_err(OpenError::Background)?;
+    background::job_of(&printed)
+        .ok_or(OpenError::NoJob)
+        .map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::testing::FakeRunner;
+    use crate::{domain::SessionId, sources::testing::FakeRunner};
     use std::path::PathBuf;
+
+    /// What `claude --bg` prints for a job `46d122f0`.
+    const BACKGROUNDED: &str =
+        "backgrounded · 46d122f0\n  claude attach 46d122f0    open in this terminal\n";
 
     #[test]
     fn a_background_session_is_attached_as_it_runs() -> anyhow::Result<()> {
         let runner = FakeRunner::answering("");
         let target = SessionTarget::Attach {
-            job: "110c2922".to_owned(),
+            job: SessionId("110c2922".to_owned()).job(),
         };
         assert_eq!(
             background_job(&target, &runner)?,
-            Some("110c2922".to_owned())
+            Some(SessionId("110c2922".to_owned()).job())
         );
         assert_eq!(runner.calls(), Vec::<String>::new());
         Ok(())
@@ -114,14 +89,14 @@ mod tests {
 
     #[test]
     fn an_ended_session_is_resumed_in_the_background_where_it_ran() -> anyhow::Result<()> {
-        let runner = FakeRunner::answering("110c2922\n");
+        let runner = FakeRunner::answering(BACKGROUNDED);
         let target = SessionTarget::Resume {
             session: SessionId("110c2922-255f-49cb-9c75-8b2407466e53".to_owned()),
             cwd: PathBuf::from("/wt/14"),
         };
         assert_eq!(
             background_job(&target, &runner)?,
-            Some("110c2922".to_owned())
+            Some(SessionId("46d122f0".to_owned()).job())
         );
         assert_eq!(
             runner.calls(),
@@ -131,22 +106,28 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_runs_the_skill_in_the_background_under_a_known_id() -> anyhow::Result<()> {
-        let runner = FakeRunner::answering("started\n");
+    fn a_new_session_starts_idle_in_the_background_and_attaches_its_job() -> anyhow::Result<()> {
+        let runner = FakeRunner::answering(BACKGROUNDED);
         let target = SessionTarget::Start {
-            command: "/wa-code #14".to_owned(),
             cwd: PathBuf::from("/repo"),
         };
-        let job = background_job(&target, &runner)?;
-        let calls = runner.calls();
-        let session = calls
-            .first()
-            .and_then(|call| call.strip_prefix("claude --bg --session-id "))
-            .and_then(|rest| rest.strip_suffix(" /wa-code #14 @ /repo"))
-            .unwrap_or_default();
-        assert!(Uuid::parse_str(session).is_ok(), "{calls:?}");
-        assert_eq!(job.as_deref(), session.get(..8));
+        assert_eq!(
+            background_job(&target, &runner)?,
+            Some(SessionId("46d122f0".to_owned()).job())
+        );
+        assert_eq!(runner.calls(), ["claude --bg @ /repo"]);
         Ok(())
+    }
+
+    #[test]
+    fn a_start_that_names_no_job_says_so() {
+        let target = SessionTarget::Start {
+            cwd: PathBuf::from("/repo"),
+        };
+        assert!(matches!(
+            background_job(&target, &FakeRunner::answering("{}")),
+            Err(OpenError::NoJob)
+        ));
     }
 
     #[test]
@@ -156,7 +137,6 @@ mod tests {
             stderr: "not logged in".to_owned(),
         });
         let target = SessionTarget::Start {
-            command: "/wa-code #14".to_owned(),
             cwd: PathBuf::from("/repo"),
         };
         assert!(matches!(

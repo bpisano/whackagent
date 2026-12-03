@@ -3,33 +3,40 @@
 mod board;
 mod conversation;
 mod help;
-mod history;
 mod sessions_panel;
-mod state_badge;
 
 pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
-pub use history::History;
-pub use sessions_panel::SessionsPanel;
+pub use sessions_panel::{PanelKey, SessionsPanel};
 
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Margin, Rect},
+    layout::{Margin, Position, Rect, Size},
     widgets::{StatefulWidget, Widget},
 };
 
 use crate::{
     app::{App, Focus, Mode, Msg},
-    components::PlacedLink,
+    components::{PlacedLink, Scroll, TabScroll},
     theme::spacing,
 };
 
+/// What the screens keep from one frame to the next: where each list is scrolled, and the links
+/// of the last frame for the terminal to print again as hyperlinks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScreenState {
+    /// Links placed on the last frame: empty them before drawing the next.
+    pub links: Vec<PlacedLink>,
+    tabs: TabScroll,
+    tasks: Scroll,
+    sessions: Scroll,
+}
+
 /// The screen the app's mode asks for.
 ///
-/// Drawn as a [`StatefulWidget`], it gives the links placed on the frame, for the terminal to
-/// print again as hyperlinks.
+/// Drawn as a [`StatefulWidget`] over a [`ScreenState`] kept between frames.
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveScreen<'a> {
     app: &'a App,
@@ -61,6 +68,14 @@ impl<'a> ActiveScreen<'a> {
         Conversation::terminal_area(screen_area(window))
     }
 
+    /// The conversation's terminal size in a window of `window`: never under one cell, which
+    /// a terminal can't have.
+    #[must_use]
+    pub fn conversation_size(window: Size) -> Size {
+        let area = Self::conversation_area(Rect::from((Position::ORIGIN, window)));
+        Size::new(area.width.max(1), area.height.max(1))
+    }
+
     /// The message `key` asks for on this screen. `^C` quits from anywhere but a
     /// conversation, which gets it.
     #[must_use]
@@ -69,37 +84,37 @@ impl<'a> ActiveScreen<'a> {
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         match self.app.mode() {
             Mode::Conversation => Conversation::new(self.app, self.terminal).on_key(key),
-            Mode::Board | Mode::Help | Mode::History if control_c => Some(Msg::Quit),
+            Mode::Board | Mode::Help if control_c => Some(Msg::Quit),
+            Mode::Board if self.app.field().is_some() => Board::on_field_key(key),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
-                Focus::Sessions => SessionsPanel::new(self.app).on_key(key),
+                Focus::Sessions => match SessionsPanel::new(self.app).on_key(key) {
+                    PanelKey::Taken(msg) => msg,
+                    PanelKey::Passed => Board::new(self.app).on_key(key),
+                },
+                Focus::Projects => Board::new(self.app).on_tabs_key(key),
             },
             Mode::Help => Help.on_key(key),
-            Mode::History => History::new(self.app).on_key(key),
         }
     }
 }
 
 impl StatefulWidget for ActiveScreen<'_> {
-    type State = Vec<PlacedLink>;
+    type State = ScreenState;
 
-    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let area = screen_area(area);
         if self.app.mode() == Mode::Conversation {
             Conversation::new(self.app, self.terminal).render(area, buf);
-            links.clear();
+            state.links.clear();
             return;
         }
-        Board::new(self.app).render(area, buf, links);
+        Board::new(self.app).render(area, buf, state);
         match self.app.mode() {
             Mode::Board | Mode::Conversation => {}
             Mode::Help => {
                 Help.render(area, buf);
-                links.clear();
-            }
-            Mode::History => {
-                History::new(self.app).render(area, buf);
-                links.clear();
+                state.links.clear();
             }
         }
     }
@@ -113,11 +128,17 @@ fn screen_area(window: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        app::{Side, update},
+        components::Link,
+        domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
+    };
+    use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
     fn control_c_quits_from_the_legend() {
         let mut app = App::new(Vec::new());
-        crate::app::update(&mut app, Msg::ShowHelp);
+        update(&mut app, Msg::ShowHelp);
         let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Quit));
     }
@@ -125,16 +146,16 @@ mod tests {
     #[test]
     fn the_legend_hides_the_board_links() -> anyhow::Result<()> {
         let mut app = App::new(Vec::new());
-        crate::app::update(&mut app, Msg::ShowHelp);
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
-        let mut links = vec![
-            crate::components::Link::new("#195", "u195")
-                .placed_at(ratatui::layout::Position::new(0, 0)),
-        ];
+        update(&mut app, Msg::ShowHelp);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let mut state = ScreenState {
+            links: vec![Link::new("#195", "u195").placed_at(Position::new(0, 0))],
+            ..ScreenState::default()
+        };
         terminal.draw(|frame| {
-            frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut links);
+            frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut state);
         })?;
-        assert_eq!(links, Vec::new());
+        assert_eq!(state.links, Vec::new());
         Ok(())
     }
 
@@ -147,22 +168,63 @@ mod tests {
     }
 
     #[test]
+    fn the_field_opened_from_the_panel_gets_every_key() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        let press = |app: &mut App, code: KeyCode| {
+            let msg = ActiveScreen::new(app).on_key(KeyEvent::from(code));
+            if let Some(msg) = msg.clone() {
+                update(app, msg);
+            }
+            msg
+        };
+        press(&mut app, KeyCode::Char('n'));
+        "hello".chars().for_each(|letter| {
+            press(&mut app, KeyCode::Char(letter));
+        });
+        assert_eq!(
+            app.field().map(|field| field.input().value().to_owned()),
+            Some("hello".to_owned())
+        );
+        assert_eq!(
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Enter)),
+            Some(Msg::SubmitField)
+        );
+    }
+
+    #[test]
+    fn a_window_too_short_still_gives_the_conversation_a_row() {
+        assert_eq!(
+            ActiveScreen::conversation_size(Size::new(120, 0)),
+            Size::new(1, 1)
+        );
+    }
+
+    #[test]
     fn control_c_reaches_the_conversation() {
-        let mut project = crate::domain::Project::new("/repo");
-        let task_key = crate::domain::TaskKey::Number(crate::domain::TaskId(16));
-        project.tasks = vec![crate::domain::Task {
-            target: Some(crate::domain::SessionTarget::Attach {
-                job: "110c2922".to_owned(),
+        let mut project = Project::new("/repo");
+        let task_key = TaskKey::Number(TaskId(16));
+        project.tasks = vec![Task {
+            target: Some(SessionTarget::Attach {
+                job: SessionId("110c2922".to_owned()).job(),
             }),
-            ..crate::domain::Task::new(
-                task_key.clone(),
-                "Embed conversations",
-                crate::domain::TaskState::Coding,
-            )
+            ..Task::new(task_key.clone(), "Embed conversations", TaskState::Coding)
         }];
         let mut app = App::new(vec![project]);
-        crate::app::update(&mut app, Msg::Open(task_key));
+        update(&mut app, Msg::Open(task_key));
         let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Input(key)));
+    }
+
+    #[test]
+    fn the_keys_the_panel_leaves_go_to_the_board() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        assert_eq!(
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char(']'))),
+            Some(Msg::MoveTab(Side::Right))
+        );
     }
 }

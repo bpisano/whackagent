@@ -3,6 +3,7 @@
 //! I/O only, run on worker threads, never on the UI thread.
 
 mod board_script;
+mod board_stamp;
 mod branches;
 mod files;
 mod git;
@@ -21,6 +22,8 @@ pub(crate) mod testing;
 mod transcript;
 mod watch;
 
+pub(crate) use board_script::BoardScript;
+pub use board_stamp::github_stamp;
 pub use branches::TaskBranches;
 pub use files::{Copies, FilesSource};
 pub use git::{Checkouts, Git, Ref, Worktree};

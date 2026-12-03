@@ -3,7 +3,7 @@ mod common;
 use whackagent::{
     app::{App, Flow, Msg, Side, update},
     domain::Project,
-    sync::Preferences,
+    preferences::Preferences,
 };
 
 #[test]

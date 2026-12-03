@@ -37,10 +37,15 @@ impl<'a> Link<'a> {
         Span::styled(self.text, Tone::Link)
     }
 
-    /// The text wrapped in an OSC 8 hyperlink: ⌘ click opens the URL.
+    /// The text wrapped in an OSC 8 hyperlink: ⌘ click opens the URL. Control chars are left
+    /// out of both, so neither can end the sequence early.
     #[must_use]
     pub fn hyperlink(&self) -> String {
-        format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", self.url, self.text)
+        format!(
+            "\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\",
+            printable(self.url),
+            printable(self.text)
+        )
     }
 
     /// The link drawn with its first cell at `position`.
@@ -68,6 +73,11 @@ pub struct PlacedLink {
     pub hyperlink: String,
 }
 
+/// `text` without its control chars.
+fn printable(text: &str) -> String {
+    text.chars().filter(|letter| !letter.is_control()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +103,18 @@ mod tests {
         assert_eq!(
             PR.hyperlink(),
             "\x1b]8;;https://github.com/acme/weathr/pull/195\x1b\\#195\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
+    fn hyperlink_leaves_out_control_chars() {
+        let link = Link::new(
+            "#19\x075",
+            "https://github.com/acme\x1b]8;;evil\x1b\\/pull/195",
+        );
+        assert_eq!(
+            link.hyperlink(),
+            "\x1b]8;;https://github.com/acme]8;;evil\\/pull/195\x1b\\#195\x1b]8;;\x1b\\"
         );
     }
 }

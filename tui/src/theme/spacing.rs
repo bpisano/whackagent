@@ -8,12 +8,18 @@ pub const SECTION_GAP: u16 = 1;
 pub const BOARD_MAX_WIDTH: u16 = 100;
 /// Narrowest screen that shows the agents panel next to the board.
 pub const PANEL_MIN_SCREEN_WIDTH: u16 = 102;
-/// Width of the agents panel.
-pub const PANEL_WIDTH: u16 = 38;
-/// Between the board and the agents panel.
-pub const PANEL_GAP: u16 = 4;
-/// Inside a panel, left and right.
-pub const PANEL_PADDING: u16 = 1;
+/// Share of the screen width the agents panel takes, in percent, within its bounds below.
+pub const PANEL_WIDTH_PERCENT: u16 = 33;
+/// Narrowest the agents panel gets, divider and padding included.
+pub const PANEL_MIN_WIDTH: u16 = 34;
+/// Widest the agents panel grows, divider and padding included.
+pub const PANEL_MAX_WIDTH: u16 = 64;
+/// Between the board and the panel's divider.
+pub const PANEL_GAP: u16 = 3;
+/// Width of a panel's divider.
+pub const DIVIDER_WIDTH: u16 = 1;
+/// Inside a panel, after its divider and before its right end.
+pub const PANEL_PADDING: u16 = 2;
 /// Inside a tab, on each side of its name.
 pub const TAB_PADDING: u16 = 1;
 /// Between two tabs.
@@ -48,3 +54,7 @@ pub const DIALOG_OFFSET: u16 = 4;
 pub const DIALOG_MAX_WIDTH: u16 = 64;
 /// Inside a dialog border, left and right.
 pub const DIALOG_PADDING: u16 = 1;
+/// Lines kept in view past the cursor, above and below, before a list scrolls.
+pub const SCROLL_PADDING: u16 = 2;
+/// Cells a tab bar chevron takes, its glyph and a space.
+pub const TAB_CHEVRON_WIDTH: u16 = 2;

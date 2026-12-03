@@ -32,8 +32,8 @@ pub enum Output {
     Quiet,
     /// Something: the screen changed.
     Changed,
-    /// It ended: nothing more will come.
-    Ended,
+    /// It ended with this exit code: nothing more will come. Told once.
+    Ended(u32),
 }
 
 /// A program running in a pseudo-terminal, its screen as it draws it.
@@ -44,6 +44,7 @@ pub struct PtySession {
     /// Boxed: a screen of cells is large, the session moves around.
     parser: Box<vt100::Parser>,
     output: Receiver<Vec<u8>>,
+    ended: bool,
 }
 
 impl PtySession {
@@ -69,6 +70,7 @@ impl PtySession {
             master: pair.master,
             parser: Box::new(vt100::Parser::new(size.height, size.width, SCROLLBACK)),
             output: read_in_background(reader),
+            ended: false,
         })
     }
 
@@ -78,8 +80,12 @@ impl PtySession {
         self.parser.screen()
     }
 
-    /// Draws what the program printed since the last call.
-    pub fn pump(&mut self) -> Output {
+    /// Draws what the program printed since the last call; once it ended, waits for its exit
+    /// code.
+    ///
+    /// # Errors
+    /// [`PtyError::Io`] when its end can't be waited for.
+    pub fn pump(&mut self) -> Result<Output, PtyError> {
         let mut output = Output::Quiet;
         loop {
             match self.output.try_recv() {
@@ -87,8 +93,12 @@ impl PtySession {
                     self.parser.process(&bytes);
                     output = Output::Changed;
                 }
-                Err(TryRecvError::Empty) => return output,
-                Err(TryRecvError::Disconnected) => return Output::Ended,
+                Err(TryRecvError::Empty) => return Ok(output),
+                Err(TryRecvError::Disconnected) if self.ended => return Ok(output),
+                Err(TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    return Ok(Output::Ended(self.child.wait()?.exit_code()));
+                }
             }
         }
     }
@@ -191,7 +201,9 @@ mod tests {
     fn wait_for(session: &mut PtySession, text: &str) -> bool {
         let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline {
-            session.pump();
+            if session.pump().is_err() {
+                return false;
+            }
             if session.screen().contents().contains(text) {
                 return true;
             }
@@ -232,15 +244,32 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn an_ended_program_says_so() -> anyhow::Result<()> {
-        let mut session = sh("echo fin")?;
+    /// Pumps until the program ends: its exit code.
+    fn wait_for_end(session: &mut PtySession) -> Result<Option<u32>, PtyError> {
         let deadline = Instant::now() + PATIENCE;
-        while session.pump() != Output::Ended && Instant::now() < deadline {
+        while Instant::now() < deadline {
+            if let Output::Ended(code) = session.pump()? {
+                return Ok(Some(code));
+            }
             thread::sleep(TICK);
         }
-        assert_eq!(session.pump(), Output::Ended);
+        Ok(None)
+    }
+
+    #[test]
+    fn an_ended_program_says_so_once() -> anyhow::Result<()> {
+        let mut session = sh("echo fin")?;
+        assert_eq!(wait_for_end(&mut session)?, Some(0));
+        assert_eq!(session.pump()?, Output::Quiet);
         assert!(session.screen().contents().contains("fin"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_program_gives_its_exit_code_and_keeps_its_screen() -> anyhow::Result<()> {
+        let mut session = sh("echo \"No session matching 'deadbeef'.\"; exit 1")?;
+        assert_eq!(wait_for_end(&mut session)?, Some(1));
+        assert!(session.screen().contents().contains("No session matching"));
         Ok(())
     }
 

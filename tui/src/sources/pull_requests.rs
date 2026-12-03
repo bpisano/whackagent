@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -15,7 +16,7 @@ const LIMIT: &str = "100";
 /// One pull request of `gh pr list --json`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Listed {
+struct GhPullRequest {
     number: u32,
     state: String,
     is_draft: bool,
@@ -24,23 +25,26 @@ struct Listed {
     merged_at: Option<String>,
 }
 
-impl Listed {
-    fn into_pair(self) -> (TaskKey, PullRequest) {
+impl GhPullRequest {
+    /// The task its branch names, with its pull request: none for a branch not starting with
+    /// `prefix`.
+    fn into_pair(self, prefix: &str) -> Option<(TaskKey, PullRequest)> {
+        let key = TaskKey::from_stem(self.head_ref_name.strip_prefix(prefix)?);
         let state = match (self.state.as_str(), self.is_draft) {
             ("MERGED", _) => PrState::Merged,
             ("CLOSED", _) => PrState::Closed,
             (_, true) => PrState::Draft,
             _ => PrState::Open,
         };
-        (
-            TaskKey::from_stem(&self.head_ref_name),
+        Some((
+            key,
             PullRequest {
                 number: self.number,
                 state,
                 url: self.url,
                 merged_at: self.merged_at.as_deref().and_then(merge_date),
             },
-        )
+        ))
     }
 }
 
@@ -63,11 +67,16 @@ impl PullRequests {
         Self { runner }
     }
 
-    /// The newest pull request of each task branch in the repo at `root`.
+    /// The newest pull request of each task branch in the repo at `root`, task branches
+    /// starting with `prefix`.
     ///
     /// # Errors
     /// [`SourceError`] when `gh` fails (offline, not logged in) or prints something else.
-    pub fn list(&self, root: &Path) -> Result<Vec<(TaskKey, PullRequest)>, SourceError> {
+    pub fn list(
+        &self,
+        root: &Path,
+        prefix: &str,
+    ) -> Result<Vec<(TaskKey, PullRequest)>, SourceError> {
         let output = self.runner.run(
             &PathBuf::from(GH),
             &[
@@ -82,14 +91,13 @@ impl PullRequests {
             ],
             root,
         )?;
-        let listed: Vec<Listed> = serde_json::from_str(&output)?;
-        let mut pairs: Vec<(TaskKey, PullRequest)> = Vec::new();
-        for (key, pr) in listed.into_iter().map(Listed::into_pair) {
-            if pairs.iter().all(|(kept, _)| *kept != key) {
-                pairs.push((key, pr));
-            }
-        }
-        Ok(pairs)
+        let listed: Vec<GhPullRequest> = serde_json::from_str(&output)?;
+        let mut seen = HashSet::new();
+        Ok(listed
+            .into_iter()
+            .filter_map(|listed| listed.into_pair(prefix))
+            .filter(|(key, _)| seen.insert(key.clone()))
+            .collect())
     }
 }
 
@@ -107,7 +115,7 @@ mod tests {
         ]"#;
         let prs = PullRequests::new(Arc::new(FakeRunner::answering(output)));
         assert_eq!(
-            prs.list(Path::new("/repo"))?,
+            prs.list(Path::new("/repo"), "wa/")?,
             vec![
                 (
                     TaskKey::Number(TaskId(10)),
@@ -133,11 +141,21 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_off_the_task_prefix_marks_no_task() -> anyhow::Result<()> {
+        let output = r#"[{"number": 32, "state": "MERGED", "isDraft": false,
+            "headRefName": "fix/12-crash", "url": "u32", "mergedAt": "2026-12-02T10:30:00Z"}]"#;
+        let prs = PullRequests::new(Arc::new(FakeRunner::answering(output)))
+            .list(Path::new("/repo"), "wa/")?;
+        assert_eq!(prs, Vec::new());
+        Ok(())
+    }
+
+    #[test]
     fn a_merged_pull_request_carries_its_merge_date() -> anyhow::Result<()> {
         let output = r#"[{"number": 30, "state": "MERGED", "isDraft": false,
             "headRefName": "wa/10-add-collection", "url": "u30", "mergedAt": "2026-12-02T10:30:00Z"}]"#;
-        let prs =
-            PullRequests::new(Arc::new(FakeRunner::answering(output))).list(Path::new("/repo"))?;
+        let prs = PullRequests::new(Arc::new(FakeRunner::answering(output)))
+            .list(Path::new("/repo"), "wa/")?;
         let merged_at = prs.first().and_then(|(_, pr)| pr.merged_at);
         assert_eq!(
             merged_at,

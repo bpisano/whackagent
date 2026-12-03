@@ -17,16 +17,23 @@ pub struct Listed {
 impl Listed {
     /// One copy per task, the newest, in task order; on a tie, the one met first.
     pub fn newest(copies: impl IntoIterator<Item = Self>) -> Vec<Self> {
-        let mut newest: BTreeMap<TaskKey, Self> = BTreeMap::new();
-        for copy in copies {
-            match newest.get(&copy.task.key) {
-                Some(kept) if kept.changed_at >= copy.changed_at => {}
+        Self::best(copies.into_iter().map(|copy| ((), copy)))
+    }
+
+    /// One copy per task, the highest ranked then the newest, in task order; on a tie, the one
+    /// met first.
+    pub fn best<R: Ord>(copies: impl IntoIterator<Item = (R, Self)>) -> Vec<Self> {
+        let mut best: BTreeMap<TaskKey, (R, Self)> = BTreeMap::new();
+        for (rank, copy) in copies {
+            match best.get(&copy.task.key) {
+                Some((kept_rank, kept))
+                    if (kept_rank, kept.changed_at) >= (&rank, copy.changed_at) => {}
                 _ => {
-                    newest.insert(copy.task.key.clone(), copy);
+                    best.insert(copy.task.key.clone(), (rank, copy));
                 }
             }
         }
-        newest.into_values().collect()
+        best.into_values().map(|(_, copy)| copy).collect()
     }
 }
 

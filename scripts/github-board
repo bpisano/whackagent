@@ -72,6 +72,9 @@ CLAIM_FROM = {"grilling": {"draft"}, "coding": {"todo", "to-test", "to-close"}}
 # A review round locks a coded ticket without moving its card: Coding means code is being written.
 REVIEW_FROM = {"to-test", "to-close"}
 CLAIM_NAMESPACE = "wa-claims"
+# Ops that write the board: each success touches the board's stamp, watched by the TUI.
+WRITES = {"create", "claim", "release", "set-state", "cancel", "move", "set-field", "comment",
+          "depend", "link-pr", "develop", "edit", "reconcile", "provision"}
 IGNORE_LABEL = "wa-ignore"
 
 EXIT_ERROR, EXIT_USAGE, EXIT_TAKEN, EXIT_WRONG_STATE = 1, 2, 3, 4
@@ -1249,6 +1252,21 @@ def parser():
     return p
 
 
+def stamp_board(op):
+    """Touches ~/.cache/whackagent/board/<owner>-<project number>.stamp, atomically. Best effort:
+    the board write already succeeded, a stamp that can't be written only delays the TUI."""
+    try:
+        config = json.loads(cache_path().read_text())
+        folder = Path.home() / ".cache" / "whackagent" / "board"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{config['owner']}-{config['project_number']}.stamp"
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(f"{op} {dt.datetime.now(dt.timezone.utc).isoformat()}\n")
+        os.replace(tmp, path)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+        pass
+
+
 def main():
     args = parser().parse_args()
     try:
@@ -1257,6 +1275,8 @@ def main():
         except StaleCache:
             load(refresh=True)  # Project changed under the cache: rebuild once, rerun
             args.func(args)
+        if args.op in WRITES:
+            stamp_board(args.op)
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)
