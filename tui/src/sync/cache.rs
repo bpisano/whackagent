@@ -7,7 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Merge, json_file::JsonFile};
+use super::{
+    Merge,
+    json_file::{JsonFile, JsonFileError},
+};
 use crate::domain::Project;
 
 const SNAPSHOT: &str = ".cache/whackagent/snapshot.json";
@@ -48,6 +51,15 @@ pub enum CacheError {
     Format(#[from] serde_json::Error),
 }
 
+impl From<JsonFileError> for CacheError {
+    fn from(error: JsonFileError) -> Self {
+        match error {
+            JsonFileError::Io { path, source } => Self::Io { path, source },
+            JsonFileError::Format(error) => Self::Format(error),
+        }
+    }
+}
+
 /// The last projects shown, on disk: drawn at launch before any source answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cache {
@@ -80,7 +92,7 @@ impl Cache {
     /// # Errors
     /// [`CacheError`] when the file can't be read or isn't a snapshot.
     pub fn load(&self) -> Result<Option<Snapshot>, CacheError> {
-        self.file.load()
+        Ok(self.file.load()?)
     }
 
     /// Writes `projects` and their `merges` as the snapshot, whole or not at all: a reader never
@@ -93,11 +105,11 @@ impl Cache {
         projects: &[Project],
         merges: &BTreeMap<&Path, &Merge>,
     ) -> Result<(), CacheError> {
-        self.file.save(&SnapshotRef {
+        Ok(self.file.save(&SnapshotRef {
             saved_at: SystemTime::now(),
             projects,
             merges,
-        })
+        })?)
     }
 }
 
@@ -135,19 +147,17 @@ mod tests {
     fn gives_back_what_it_saved() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let cache = Cache::new(dir.path().join("whackagent/snapshot.json"));
-        let projects = vec![busy_project(0)];
-        let merge = Merge::from(Board::new(
-            projects[0].tasks.clone(),
-            SystemTime::UNIX_EPOCH,
-        ));
-        let merges = BTreeMap::from([(projects[0].root(), &merge)]);
+        let project = busy_project(0);
+        let merge = Merge::from(Board::new(project.tasks.clone(), SystemTime::UNIX_EPOCH));
+        let merges = BTreeMap::from([(project.root(), &merge)]);
+        let projects = vec![project.clone()];
         cache.save(&projects, &merges)?;
         let snapshot = cache.load()?;
         assert_eq!(
             snapshot.map(|snapshot| (snapshot.projects, snapshot.merges)),
             Some((
                 projects.clone(),
-                BTreeMap::from([(projects[0].root().to_path_buf(), merge)])
+                BTreeMap::from([(project.root().to_path_buf(), merge)])
             ))
         );
         Ok(())

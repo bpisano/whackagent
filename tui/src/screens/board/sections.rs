@@ -6,6 +6,7 @@ use crate::{
 };
 
 /// A sprint's tasks, by step.
+#[derive(Debug)]
 pub(super) struct Sprint<'a> {
     pub(super) name: &'a str,
     pub(super) steps: Vec<Vec<&'a Task>>,
@@ -22,6 +23,7 @@ impl Sprint<'_> {
 }
 
 /// Tasks by sprint, then the tasks in no sprint.
+#[derive(Debug)]
 pub(super) struct Group<'a> {
     pub(super) sprints: Vec<Sprint<'a>>,
     pub(super) loose: Vec<Vec<&'a Task>>,
@@ -63,6 +65,7 @@ impl<'a> Group<'a> {
 }
 
 /// A project's tasks in board order: the live ones by sprint and step, then the done ones.
+#[derive(Debug)]
 pub(super) struct Sections<'a> {
     pub(super) live: Group<'a>,
     pub(super) done: Group<'a>,

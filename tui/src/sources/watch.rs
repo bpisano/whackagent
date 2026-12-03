@@ -101,7 +101,7 @@ mod tests {
         fs::create_dir_all(&tasks)?;
         let (sender, changes) = mpsc::channel();
         let mut watch = Watch::new(move |change| {
-            let _ = sender.send(change);
+            sender.send(change).ok();
         })?;
         watch.add(&tasks, Path::new("/repo"))?;
         fs::write(tasks.join("10-x.md"), "---\nstatus: to-test\n---\n")?;

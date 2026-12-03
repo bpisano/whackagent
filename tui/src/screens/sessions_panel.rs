@@ -11,7 +11,6 @@ mod session_row;
 
 use session_row::SessionRow;
 
-use super::Board;
 use crate::{
     app::{App, Focus, Msg},
     components::{EmptyState, Panel, Scroll},
@@ -33,6 +32,15 @@ enum Entry<'a> {
     Session(&'a Project, &'a Session, Option<&'static str>),
 }
 
+/// What the panel does with a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelKey {
+    /// The panel takes the key, asking for this message if any.
+    Taken(Option<Msg>),
+    /// The panel leaves the key to the board.
+    Passed,
+}
+
 /// Every project's agents that wait on something or work: questions, then blocked, then running.
 ///
 /// Drawn as a [`StatefulWidget`], it scrolls from where it was, only to keep the cursor clear of
@@ -49,10 +57,9 @@ impl<'a> SessionsPanel<'a> {
         Self { app }
     }
 
-    /// The message `key` asks for while the panel has the focus: the board's for the keys the
-    /// panel leaves alone.
+    /// What the panel does with `key` while it has the focus.
     #[must_use]
-    pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
+    pub fn on_key(&self, key: KeyEvent) -> PanelKey {
         let sessions = sessions(&self.entries());
         let ids: Vec<&SessionId> = sessions.iter().map(|session| &session.id).collect();
         let cursor = self.cursor(&sessions);
@@ -61,7 +68,7 @@ impl<'a> SessionsPanel<'a> {
             let next = ids.get(step(at?)?)?;
             Some(Msg::SelectSession((*next).clone()))
         };
-        match key.code {
+        let msg = match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
                 Some(moved(|index| index.checked_sub(1)).unwrap_or(Msg::Focus(Focus::Projects)))
             }
@@ -69,8 +76,9 @@ impl<'a> SessionsPanel<'a> {
             KeyCode::Right | KeyCode::Char('l') => None,
             KeyCode::Down | KeyCode::Char('j') => moved(|index| index.checked_add(1)),
             KeyCode::Enter => cursor.cloned().map(Msg::OpenSession),
-            _ => Board::new(self.app).on_key(key),
-        }
+            _ => return PanelKey::Passed,
+        };
+        PanelKey::Taken(msg)
     }
 
     /// Sessions by group then project then title, each followed by its agents, a blank line
@@ -220,7 +228,6 @@ const fn group(status: SessionStatus) -> u8 {
 mod tests {
     use super::*;
     use crate::{
-        app::Side,
         app::update,
         domain::AutopilotProgress,
         theme::{colors, glyphs, spacing},
@@ -267,7 +274,7 @@ mod tests {
         Ok(terminal.backend().clone())
     }
 
-    fn press(app: &App, code: KeyCode) -> Option<Msg> {
+    fn press(app: &App, code: KeyCode) -> PanelKey {
         SessionsPanel::new(app).on_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
@@ -396,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             press(&app, KeyCode::Down),
-            Some(Msg::SelectSession(SessionId("a1".to_owned())))
+            PanelKey::Taken(Some(Msg::SelectSession(SessionId("a1".to_owned()))))
         );
     }
 
@@ -460,16 +467,13 @@ mod tests {
     fn down_moves_to_the_next_agent() {
         assert_eq!(
             press(&app(), KeyCode::Down),
-            Some(Msg::SelectSession(SessionId("v1".to_owned())))
+            PanelKey::Taken(Some(Msg::SelectSession(SessionId("v1".to_owned()))))
         );
     }
 
     #[test]
     fn the_keys_it_leaves_go_to_the_board() {
-        assert_eq!(
-            press(&app(), KeyCode::Char(']')),
-            Some(Msg::MoveTab(Side::Right))
-        );
+        assert_eq!(press(&app(), KeyCode::Char(']')), PanelKey::Passed);
     }
 
     #[test]
@@ -478,7 +482,7 @@ mod tests {
         update(&mut app, Msg::SelectSession(SessionId("v2".to_owned())));
         assert_eq!(
             press(&app, KeyCode::Enter),
-            Some(Msg::OpenSession(SessionId("v2".to_owned())))
+            PanelKey::Taken(Some(Msg::OpenSession(SessionId("v2".to_owned()))))
         );
     }
 
@@ -488,20 +492,23 @@ mod tests {
         update(&mut app, Msg::SelectSession(SessionId("gone".to_owned())));
         assert_eq!(
             press(&app, KeyCode::Enter),
-            Some(Msg::OpenSession(SessionId("w2".to_owned())))
+            PanelKey::Taken(Some(Msg::OpenSession(SessionId("w2".to_owned()))))
         );
     }
 
     #[test]
     fn left_gives_the_keys_back_to_the_tasks() {
-        assert_eq!(press(&app(), KeyCode::Left), Some(Msg::Focus(Focus::Board)));
+        assert_eq!(
+            press(&app(), KeyCode::Left),
+            PanelKey::Taken(Some(Msg::Focus(Focus::Board)))
+        );
     }
 
     #[test]
     fn up_on_the_first_agent_focuses_the_project_tabs() {
         assert_eq!(
             press(&app(), KeyCode::Up),
-            Some(Msg::Focus(Focus::Projects))
+            PanelKey::Taken(Some(Msg::Focus(Focus::Projects)))
         );
     }
 

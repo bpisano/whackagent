@@ -5,10 +5,10 @@ use ratatui::{
     widgets::Widget,
 };
 
-use super::state_badge;
 use crate::{
     app::Msg,
     components::{Badge, Dialog, Row, Shortcut, Toolbar},
+    domain_components::state_badge,
     theme::{glyphs, spacing},
 };
 

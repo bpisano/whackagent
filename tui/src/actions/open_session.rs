@@ -6,7 +6,7 @@ use super::{
     terminal_tab,
 };
 use crate::{
-    domain::SessionTarget,
+    domain::{JobId, SessionTarget},
     sources::{RunError, Runner},
     terminal::{PtyError, PtySession},
 };
@@ -26,7 +26,7 @@ pub enum OpenError {
     #[error("claude --bg n'a donné aucune session à ouvrir")]
     NoJob,
     /// `claude attach` could not run inside the TUI.
-    #[error("{0}")]
+    #[error(transparent)]
     Terminal(#[from] PtyError),
 }
 
@@ -34,8 +34,8 @@ pub enum OpenError {
 ///
 /// # Errors
 /// [`OpenError::Terminal`] when `claude attach` can't start.
-pub fn attach(job: &str, size: Size) -> Result<PtySession, OpenError> {
-    Ok(PtySession::spawn(CLAUDE, &[ATTACH, job], size)?)
+pub fn attach(job: &JobId, size: Size) -> Result<PtySession, OpenError> {
+    Ok(PtySession::spawn(CLAUDE, &[ATTACH, job.as_str()], size)?)
 }
 
 /// The background job running `target`, as `claude --bg` names it for an ended or new
@@ -47,7 +47,7 @@ pub fn attach(job: &str, size: Size) -> Result<PtySession, OpenError> {
 pub fn background_job(
     target: &SessionTarget,
     runner: &dyn Runner,
-) -> Result<Option<String>, OpenError> {
+) -> Result<Option<JobId>, OpenError> {
     let printed = match target {
         SessionTarget::Focus { pid } => {
             terminal_tab::focus(runner, *pid)?;
@@ -77,11 +77,11 @@ mod tests {
     fn a_background_session_is_attached_as_it_runs() -> anyhow::Result<()> {
         let runner = FakeRunner::answering("");
         let target = SessionTarget::Attach {
-            job: "110c2922".to_owned(),
+            job: SessionId("110c2922".to_owned()).job(),
         };
         assert_eq!(
             background_job(&target, &runner)?,
-            Some("110c2922".to_owned())
+            Some(SessionId("110c2922".to_owned()).job())
         );
         assert_eq!(runner.calls(), Vec::<String>::new());
         Ok(())
@@ -96,7 +96,7 @@ mod tests {
         };
         assert_eq!(
             background_job(&target, &runner)?,
-            Some("46d122f0".to_owned())
+            Some(SessionId("46d122f0".to_owned()).job())
         );
         assert_eq!(
             runner.calls(),
@@ -113,7 +113,7 @@ mod tests {
         };
         assert_eq!(
             background_job(&target, &runner)?,
-            Some("46d122f0".to_owned())
+            Some(SessionId("46d122f0".to_owned()).job())
         );
         assert_eq!(runner.calls(), ["claude --bg @ /repo"]);
         Ok(())

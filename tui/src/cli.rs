@@ -32,13 +32,16 @@ pub enum CliError {
     /// An argument no command takes.
     #[error("unknown argument {0:?}")]
     Unknown(String),
+    /// A flag given more than once.
+    #[error("{0} given more than once")]
+    Repeated(String),
 }
 
 /// Reads the command from `args`, the program name left out.
 ///
 /// # Errors
 /// [`CliError::MissingSize`] or [`CliError::BadSize`] when `--render` has no valid size,
-/// [`CliError::Unknown`] for any other argument.
+/// [`CliError::Unknown`] for any other argument, [`CliError::Repeated`] for a flag given twice.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, CliError> {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
@@ -50,11 +53,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, CliError
     let size = parse_size(&args.next().ok_or(CliError::MissingSize)?)?;
     let (flags, mut words): (Vec<String>, Vec<String>) =
         args.partition(|arg| arg.starts_with("--"));
-    let live = match flags.as_slice() {
-        [] => false,
-        [flag] if flag == LIVE => true,
-        [flag, ..] => return Err(CliError::Unknown(flag.clone())),
-    };
+    if let Some(unknown) = flags.iter().find(|flag| *flag != LIVE) {
+        return Err(CliError::Unknown(unknown.clone()));
+    }
+    if flags.len() > 1 {
+        return Err(CliError::Repeated(LIVE.to_owned()));
+    }
+    let live = !flags.is_empty();
     if words.len() > 1 {
         return Err(CliError::Unknown(words.swap_remove(1)));
     }
@@ -139,6 +144,14 @@ mod tests {
         assert_eq!(
             parse_words(&["--render", "80x24", "--dump"]),
             Err(CliError::Unknown("--dump".to_owned()))
+        );
+    }
+
+    #[test]
+    fn render_refuses_a_repeated_flag() {
+        assert_eq!(
+            parse_words(&["--render", "80x24", "--live", "--live"]),
+            Err(CliError::Repeated("--live".to_owned()))
         );
     }
 

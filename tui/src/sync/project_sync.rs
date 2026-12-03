@@ -2,7 +2,7 @@ use std::{
     iter,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::Merge;
@@ -16,28 +16,61 @@ use crate::{
     },
 };
 
-/// When a slow fetch last ran, and whether one runs now.
+/// Whether a slow fetch runs now, and how the last one ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum FetchState {
+    /// None runs; the last one answered, or none ran yet.
+    #[default]
+    Idle,
+    /// None runs; the last one failed.
+    Failed,
+    /// One runs; the last one answered, or none ran yet.
+    Running,
+    /// One runs; the last one failed.
+    Retrying,
+}
+
+/// When a slow fetch last ran, and where it stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Fetch {
     pub(super) last: Option<Instant>,
-    pub(super) running: bool,
-    pub(super) failed: bool,
+    state: FetchState,
 }
 
 impl Fetch {
+    /// A fetch that can't answer, its project stale until one does.
+    fn failed() -> Self {
+        Self {
+            state: FetchState::Failed,
+            ..Self::default()
+        }
+    }
+
     /// Whether a new fetch should start: none running, and none since `ttl`.
-    pub(super) fn is_due(&self, ttl: std::time::Duration) -> bool {
-        !self.running && self.last.is_none_or(|last| last.elapsed() >= ttl)
+    pub(super) fn is_due(&self, ttl: Duration) -> bool {
+        matches!(self.state, FetchState::Idle | FetchState::Failed)
+            && self.last.is_none_or(|last| last.elapsed() >= ttl)
+    }
+
+    /// Whether the last fetch failed.
+    const fn has_failed(&self) -> bool {
+        matches!(self.state, FetchState::Failed | FetchState::Retrying)
     }
 
     pub(super) fn start(&mut self) {
-        self.running = true;
+        self.state = match self.state {
+            FetchState::Idle | FetchState::Running => FetchState::Running,
+            FetchState::Failed | FetchState::Retrying => FetchState::Retrying,
+        };
         self.last = Some(Instant::now());
     }
 
     pub(super) fn finish(&mut self, failed: bool) {
-        self.running = false;
-        self.failed = failed;
+        self.state = if failed {
+            FetchState::Failed
+        } else {
+            FetchState::Idle
+        };
     }
 }
 
@@ -59,7 +92,7 @@ pub(super) struct ProjectSync {
     pub(super) machine: Option<Machine>,
     branches: Option<TaskBranches>,
     config_failed: bool,
-    local_failed: bool,
+    local_error: Option<SourceError>,
     listed: Option<Vec<Listed>>,
     prs: Vec<(TaskKey, PullRequest)>,
 }
@@ -106,9 +139,10 @@ impl ProjectSync {
                 FilesSource::new(config.tasks, config.branch_prefix, copies)
             }),
             remote,
-            board: Fetch {
-                failed: unreachable,
-                ..Fetch::default()
+            board: if unreachable {
+                Fetch::failed()
+            } else {
+                Fetch::default()
             },
             pull_requests: Fetch::default(),
             git_fetch: Fetch::default(),
@@ -117,7 +151,7 @@ impl ProjectSync {
             unpushed: Vec::new(),
             machine: None,
             config_failed,
-            local_failed: false,
+            local_error: None,
             listed: None,
             prs,
         }
@@ -140,9 +174,9 @@ impl ProjectSync {
         match read {
             Ok(listed) => {
                 self.listed = Some(listed);
-                self.local_failed = false;
+                self.local_error = None;
             }
-            Err(_) => self.local_failed = true,
+            Err(error) => self.local_error = Some(error),
         }
     }
 
@@ -212,9 +246,9 @@ impl ProjectSync {
             task.target = resolution.target;
         }
         project.stale = self.config_failed
-            || self.local_failed
-            || self.board.failed
-            || self.pull_requests.failed;
+            || self.local_error.is_some()
+            || self.board.has_failed()
+            || self.pull_requests.has_failed();
         let changed = project != self.project;
         self.project = project;
         changed

@@ -15,8 +15,8 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
-        TaskState,
+        JobId, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task,
+        TaskKey, TaskState,
     },
     theme::spacing,
 };
@@ -91,20 +91,20 @@ enum SubjectKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartedJob {
     /// Not yet among the sync's sessions.
-    Starting(String),
+    Starting(JobId),
     /// Seen among the sync's sessions.
-    Live(String),
+    Live(JobId),
 }
 
 impl StartedJob {
-    fn id(&self) -> &str {
+    fn id(&self) -> &JobId {
         match self {
             Self::Starting(id) | Self::Live(id) => id,
         }
     }
 
     /// The job after a sync running the `live` jobs: none once it was seen and is gone.
-    fn after_sync(self, live: &BTreeSet<&str>) -> Option<Self> {
+    fn after_sync(self, live: &BTreeSet<&JobId>) -> Option<Self> {
         let is_live = live.contains(self.id());
         match self {
             Self::Starting(id) if is_live => Some(Self::Live(id)),
@@ -160,7 +160,7 @@ pub enum Msg {
         /// What was opened.
         target: SessionTarget,
         /// The job `claude --bg` named, or the one already running.
-        job: String,
+        job: JobId,
     },
     /// A key for the conversation.
     Input(KeyEvent),
@@ -213,7 +213,7 @@ pub enum Flow {
     /// Take the user to a session away from the UI thread, then draw.
     Open(SessionTarget),
     /// Run `claude attach <job>` in the conversation, then draw.
-    Attach(String),
+    Attach(JobId),
     /// Fit the conversation's terminal to the window, then draw.
     Resize,
     /// Send a key to the conversation.
@@ -514,7 +514,7 @@ impl App {
                 Some(live)
             }
             (_, Some(job)) => Some(SessionTarget::Attach {
-                job: job.id().to_owned(),
+                job: job.id().clone(),
             }),
             (resolved, None) => resolved,
         }
@@ -562,10 +562,10 @@ impl App {
             });
             !selection.is_empty()
         });
-        let live: BTreeSet<&str> = projects
+        let live: BTreeSet<&JobId> = projects
             .iter()
             .flat_map(|project| &project.sessions)
-            .filter_map(|session| session.job.as_deref())
+            .filter_map(|session| session.job.as_ref())
             .collect();
         self.jobs = std::mem::take(&mut self.jobs)
             .into_iter()
@@ -649,7 +649,7 @@ impl App {
 
     /// Remembers `job` for the task `target` was opened on, and attaches it while its
     /// conversation is still on screen.
-    fn attached(&mut self, target: &SessionTarget, job: String) -> Flow {
+    fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
         let shown = self.is_starting();
         let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
             return Flow::Continue;
@@ -870,7 +870,7 @@ mod tests {
             app,
             Msg::Attached {
                 target,
-                job: "5f0c1d2e".to_owned(),
+                job: SessionId("5f0c1d2e".to_owned()).job(),
             },
         )
     }
@@ -882,7 +882,7 @@ mod tests {
             panic!("a free task opens a conversation");
         };
         assert!(app.is_starting());
-        let job = "5f0c1d2e".to_owned();
+        let job = SessionId("5f0c1d2e".to_owned()).job();
         assert_eq!(
             update(
                 &mut app,
@@ -903,7 +903,7 @@ mod tests {
             panic!("a free task opens a conversation");
         };
         update(&mut app, Msg::Detach);
-        let job = "5f0c1d2e".to_owned();
+        let job = SessionId("5f0c1d2e".to_owned()).job();
         assert_eq!(
             update(
                 &mut app,
@@ -1216,7 +1216,7 @@ mod tests {
     #[test]
     fn open_session_on_a_background_session_shows_its_conversation() {
         let background = Session {
-            job: Some("110c2922".to_owned()),
+            job: Some(SessionId("110c2922".to_owned()).job()),
             ..Session::sample()
         };
         let mut project = Project::new("/repo");
@@ -1225,7 +1225,7 @@ mod tests {
         assert_eq!(
             update(&mut app, Msg::OpenSession(background.id.clone())),
             Flow::Open(SessionTarget::Attach {
-                job: "110c2922".to_owned()
+                job: SessionId("110c2922".to_owned()).job()
             })
         );
         assert_eq!(app.mode(), Mode::Conversation);
@@ -1360,7 +1360,7 @@ mod tests {
         SessionLink {
             session: SessionId("110c2922-255f".to_owned()),
             running: Some(Running::Background {
-                job: "110c2922".to_owned(),
+                job: SessionId("110c2922".to_owned()).job(),
             }),
             ..SessionLink::sample()
         }
@@ -1372,7 +1372,7 @@ mod tests {
         assert_eq!(
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Attach {
-                job: "110c2922".to_owned()
+                job: SessionId("110c2922".to_owned()).job()
             })
         );
         assert_eq!(app.mode(), Mode::Conversation);
@@ -1422,7 +1422,7 @@ mod tests {
         assert_eq!(
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Attach {
-                job: "5f0c1d2e".to_owned()
+                job: SessionId("5f0c1d2e".to_owned()).job()
             })
         );
     }
@@ -1435,7 +1435,7 @@ mod tests {
         let mut running = with_task_14(Vec::new()).projects().to_vec();
         for project in &mut running {
             project.sessions = vec![Session {
-                job: Some("5f0c1d2e".to_owned()),
+                job: Some(SessionId("5f0c1d2e".to_owned()).job()),
                 ..Session::sample()
             }];
         }

@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{LockPhase, SessionId, TaskKey};
+use super::{JobId, LockPhase, SessionId, TaskKey};
 
 /// Id of an agent a session runs, as Claude names it: an autopilot worker.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -53,7 +53,7 @@ pub enum Running {
     /// In the background, started by `claude --bg`.
     Background {
         /// The id `claude --bg` printed, that `claude attach` takes.
-        job: String,
+        job: JobId,
     },
 }
 

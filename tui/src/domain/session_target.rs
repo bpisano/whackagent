@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Holder, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey};
+use super::{Holder, JobId, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey};
 
 /// A lock someone else took longer ago than this is an orphan: the board's default
 /// `WA_STALE_AFTER_HOURS`.
@@ -22,7 +22,7 @@ pub enum SessionTarget {
     /// Its session runs in the background here: `claude attach <job>` inside the TUI.
     Attach {
         /// The id `claude --bg` printed.
-        job: String,
+        job: JobId,
     },
     /// Its session ended here: `claude --bg --resume <session>` in `cwd`, then attached.
     Resume {
@@ -285,7 +285,7 @@ mod tests {
     fn a_job_opened_here_for_a_free_task_is_attached_again() {
         let opened = SessionLink {
             running: Some(Running::Background {
-                job: "bf7a0cc4".to_owned(),
+                job: SessionId("bf7a0cc4".to_owned()).job(),
             }),
             ..link(14, "bf7a0cc4-1d2e", LinkEvent::Open, 95)
         };
@@ -294,7 +294,7 @@ mod tests {
             Resolution {
                 mark: None,
                 target: Some(SessionTarget::Attach {
-                    job: "bf7a0cc4".to_owned()
+                    job: SessionId("bf7a0cc4".to_owned()).job()
                 }),
             }
         );
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_with_the_lock_held_is_interrupted_and_resumes() {
+    fn a_gone_process_holding_the_lock_is_interrupted_however_it_ended() {
         assert_eq!(
             ended_while_holding(),
             Resolution {
@@ -321,18 +321,6 @@ mod tests {
                 target: Some(resume("s1")),
             }
         );
-    }
-
-    #[test]
-    fn a_closed_terminal_is_interrupted_and_resumes() {
-        assert_eq!(ended_while_holding().mark, Some(Mark::Interrupted));
-        assert_eq!(ended_while_holding().target, Some(resume("s1")));
-    }
-
-    #[test]
-    fn a_quit_iterm_is_interrupted_and_resumes() {
-        assert_eq!(ended_while_holding().mark, Some(Mark::Interrupted));
-        assert_eq!(ended_while_holding().target, Some(resume("s1")));
     }
 
     #[test]
@@ -382,14 +370,14 @@ mod tests {
     fn a_background_session_is_attached_by_its_job_id() {
         let links = [SessionLink {
             running: Some(Running::Background {
-                job: "110c2922".to_owned(),
+                job: SessionId("110c2922".to_owned()).job(),
             }),
             ..link(14, "110c2922-255f-49cb", LinkEvent::Claim, 90)
         }];
         assert_eq!(
             resolved(&mine(14), &links).target,
             Some(SessionTarget::Attach {
-                job: "110c2922".to_owned()
+                job: SessionId("110c2922".to_owned()).job()
             })
         );
     }

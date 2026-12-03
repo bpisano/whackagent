@@ -5,16 +5,23 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::CacheError;
+/// A JSON file that could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum JsonFileError {
+    #[error("accessing {}", .path.display())]
+    Io { path: PathBuf, source: io::Error },
+    #[error("reading a JSON file")]
+    Format(#[from] serde_json::Error),
+}
 
 /// One JSON file of the cache folder, written whole or not at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct JsonFile {
+pub(crate) struct JsonFile {
     path: PathBuf,
 }
 
 impl JsonFile {
-    pub(super) fn new(path: impl Into<PathBuf>) -> Self {
+    pub(crate) fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
@@ -23,7 +30,7 @@ impl JsonFile {
     }
 
     /// What the file holds, none before the first save.
-    pub(super) fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, CacheError> {
+    pub(crate) fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, JsonFileError> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -33,7 +40,7 @@ impl JsonFile {
     }
 
     /// Writes `value` through a draft renamed over the file: a reader never sees half a file.
-    pub(super) fn save(&self, value: &impl Serialize) -> Result<(), CacheError> {
+    pub(crate) fn save(&self, value: &impl Serialize) -> Result<(), JsonFileError> {
         if let Some(folder) = self.path.parent() {
             fs::create_dir_all(folder).map_err(|source| self.io_error(source))?;
         }
@@ -43,8 +50,8 @@ impl JsonFile {
         fs::rename(&draft, &self.path).map_err(|source| self.io_error(source))
     }
 
-    fn io_error(&self, source: io::Error) -> CacheError {
-        CacheError::Io {
+    fn io_error(&self, source: io::Error) -> JsonFileError {
+        JsonFileError::Io {
             path: self.path.clone(),
             source,
         }

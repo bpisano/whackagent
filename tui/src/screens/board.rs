@@ -8,7 +8,6 @@ use ratatui::{
 mod footer;
 mod sections;
 mod task_list;
-mod task_row;
 
 use footer::Footer;
 use sections::Sections;
@@ -39,16 +38,20 @@ const STALE: Badge =
 ///
 /// Drawn as a [`StatefulWidget`], it scrolls its lists from where they were and adds the PR
 /// links it shows to the frame's.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Board<'a> {
     app: &'a App,
+    sections: Option<Sections<'a>>,
 }
 
 impl<'a> Board<'a> {
     /// The board of `app`.
     #[must_use]
-    pub const fn new(app: &'a App) -> Self {
-        Self { app }
+    pub fn new(app: &'a App) -> Self {
+        Self {
+            app,
+            sections: app.open_project().map(Sections::of),
+        }
     }
 
     /// The message `key` asks for on the board. Actions take the picked tasks, else the
@@ -128,7 +131,7 @@ impl<'a> Board<'a> {
     }
 
     /// The task under the cursor, none on the done section.
-    fn cursor_task(self) -> Option<&'a Task> {
+    fn cursor_task(&self) -> Option<&'a Task> {
         let BoardRow::Task(key) = self.row_near(0)? else {
             return None;
         };
@@ -140,7 +143,7 @@ impl<'a> Board<'a> {
     }
 
     /// The picked tasks, else the cursor's live task.
-    fn targets(self) -> Option<Vec<TaskKey>> {
+    fn targets(&self) -> Option<Vec<TaskKey>> {
         match self.app.selection() {
             Some(selection) => Some(selection.tasks().cloned().collect()),
             None => self
@@ -151,7 +154,7 @@ impl<'a> Board<'a> {
     }
 
     /// The coded tasks among [`Self::targets`], the ones `/wa-close` lands.
-    fn closable(self) -> Option<Vec<TaskKey>> {
+    fn closable(&self) -> Option<Vec<TaskKey>> {
         let project = self.app.open_project()?;
         let tasks: Vec<TaskKey> = self
             .targets()?
@@ -166,7 +169,7 @@ impl<'a> Board<'a> {
     }
 
     /// The numbers of [`Self::targets`], none without a board script to change them.
-    fn board_targets(self) -> Option<Vec<TaskId>> {
+    fn board_targets(&self) -> Option<Vec<TaskId>> {
         let has_board = self
             .app
             .open_project()
@@ -184,7 +187,7 @@ impl<'a> Board<'a> {
     }
 
     /// The row `offset` rows from the cursor's.
-    fn row_near(self, offset: isize) -> Option<BoardRow> {
+    fn row_near(&self, offset: isize) -> Option<BoardRow> {
         let rows = self.rows();
         let row = self.cursor_row(&rows)?.checked_add_signed(offset)?;
         rows.get(row).cloned()
@@ -192,9 +195,8 @@ impl<'a> Board<'a> {
 
     /// First row of the next section on the right, or of the section before on the left: of
     /// the cursor's own section when it sits past that first row.
-    fn section_near(self, side: Side) -> Option<BoardRow> {
-        let project = self.app.open_project()?;
-        let sections = Sections::of(project);
+    fn section_near(&self, side: Side) -> Option<BoardRow> {
+        let sections = self.sections.as_ref()?;
         let unfolded = self.app.is_done_unfolded();
         let rows = sections.rows(unfolded);
         let cursor = self.cursor_row(&rows)?;
@@ -206,14 +208,14 @@ impl<'a> Board<'a> {
         rows.get(start).cloned()
     }
 
-    fn rows(self) -> Vec<BoardRow> {
-        self.app.open_project().map_or_else(Vec::new, |project| {
-            Sections::of(project).rows(self.app.is_done_unfolded())
+    fn rows(&self) -> Vec<BoardRow> {
+        self.sections.as_ref().map_or_else(Vec::new, |sections| {
+            sections.rows(self.app.is_done_unfolded())
         })
     }
 
     /// Row of the cursor: on the first row until the user moves it, or once its row is gone.
-    fn cursor_row(self, rows: &[BoardRow]) -> Option<usize> {
+    fn cursor_row(&self, rows: &[BoardRow]) -> Option<usize> {
         if rows.is_empty() {
             return None;
         }
@@ -225,7 +227,7 @@ impl<'a> Board<'a> {
         )
     }
 
-    fn nav_bar(self) -> NavBar<'a> {
+    fn nav_bar(&self) -> NavBar<'a> {
         let mut nav_bar = NavBar::new(TITLE);
         if self
             .app
@@ -248,7 +250,7 @@ impl<'a> Board<'a> {
 
     /// The board column, capped at its widest; with the agents panel, the board fills what the
     /// panel leaves and the panel sits at the right end.
-    fn columns(self, area: Rect) -> (Rect, Option<Rect>) {
+    fn columns(&self, area: Rect) -> (Rect, Option<Rect>) {
         if !self.app.shows_sessions_panel() {
             let [column] = Layout::horizontal([Constraint::Max(spacing::BOARD_MAX_WIDTH)])
                 .flex(Flex::Start)
@@ -264,7 +266,7 @@ impl<'a> Board<'a> {
         (column, Some(panel))
     }
 
-    fn tabs(self) -> Vec<Tab<'a>> {
+    fn tabs(&self) -> Vec<Tab<'a>> {
         self.app
             .projects()
             .iter()
@@ -312,17 +314,20 @@ impl StatefulWidget for Board<'_> {
 
         self.nav_bar().render(nav, buf);
         TabBar::new(&self.tabs(), self.app.open()).render(tabs, buf, &mut state.tabs);
-        match self.app.open_project() {
+        match self.app.open_project().zip(self.sections.as_ref()) {
             _ if self.app.is_loading() => LOADING.render(body, buf),
             None => EMPTY.render(body, buf),
-            Some(project) if is_empty(project) && project.stale => UNREACHABLE.render(body, buf),
-            Some(project) if is_empty(project) => EMPTY.render(body, buf),
-            Some(project) => {
+            Some((project, _)) if is_empty(project) && project.stale => {
+                UNREACHABLE.render(body, buf);
+            }
+            Some((project, _)) if is_empty(project) => EMPTY.render(body, buf),
+            Some((project, sections)) => {
                 let cursor = (self.app.focus() == Focus::Board)
                     .then(|| self.row_near(0))
                     .flatten();
                 TaskList::new(
                     project,
+                    sections,
                     cursor.as_ref(),
                     self.app.is_done_unfolded(),
                     self.app.frame(),
@@ -764,13 +769,12 @@ mod tests {
     fn c_closes_every_picked_task_ready_to_land() {
         let mut app = weathr_then_quiet();
         pick(&mut app, &[194, 220, 120]);
-        let Some(Msg::Act(Action::Close(mut tasks))) = press(&app, KeyCode::Char('c')) else {
-            panic!("c should close the picked tasks");
-        };
-        tasks.sort_by_key(ToString::to_string);
         assert_eq!(
-            tasks,
-            vec![TaskKey::Number(TaskId(120)), TaskKey::Number(TaskId(194))]
+            press(&app, KeyCode::Char('c')),
+            Some(Msg::Act(Action::Close(vec![
+                TaskKey::Number(TaskId(120)),
+                TaskKey::Number(TaskId(194)),
+            ])))
         );
     }
 

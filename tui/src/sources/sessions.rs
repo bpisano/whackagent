@@ -12,7 +12,9 @@ use super::{
     Processes,
     transcript::{self, Transcript, TranscriptScan},
 };
-use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus, TitleSource};
+use crate::domain::{
+    AutopilotProgress, JobId, Running, Session, SessionId, SessionStatus, TitleSource,
+};
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
 const IDLE_KEPT: Duration = Duration::from_hours(48);
@@ -45,8 +47,8 @@ impl SessionFile {
     }
 
     /// The id `claude attach` takes, none for a session in a terminal tab.
-    fn job(&self) -> Option<String> {
-        (self.kind == BACKGROUND).then(|| self.session_id.job().to_owned())
+    fn job(&self) -> Option<JobId> {
+        (self.kind == BACKGROUND).then(|| self.session_id.job())
     }
 }
 
@@ -57,7 +59,7 @@ struct AgentMeta {
     #[serde(default)]
     description: String,
     #[serde(default)]
-    agent_type: String,
+    agent_type: Option<String>,
     #[serde(default)]
     finished: Option<bool>,
 }
@@ -177,7 +179,11 @@ impl SessionsSource {
                 title_source,
                 status: match (status, autopilot) {
                     (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
-                    _ => status,
+                    (SessionStatus::Idle, None)
+                    | (
+                        SessionStatus::Question | SessionStatus::Blocked | SessionStatus::Running,
+                        _,
+                    ) => status,
                 },
                 pid: file.pid,
                 project,
@@ -212,11 +218,11 @@ impl SessionsSource {
     ///
     /// # Errors
     /// [`SessionError::Read`] when the sessions folder can't be read.
-    pub fn of_job(&self, job: &str) -> Result<Option<SessionId>, SessionError> {
+    pub fn of_job(&self, job: &JobId) -> Result<Option<SessionId>, SessionError> {
         Ok(self
             .session_files()?
             .into_iter()
-            .find(|file| file.job().as_deref() == Some(job))
+            .find(|file| file.job().as_ref() == Some(job))
             .map(|file| file.session_id))
     }
 
@@ -308,7 +314,10 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
             continue;
         };
         if let Some(written) = written
-            && meta.agent_type.ends_with(IMPLEMENTER)
+            && meta
+                .agent_type
+                .as_deref()
+                .is_some_and(|agent_type| agent_type.ends_with(IMPLEMENTER))
         {
             agents.implementers.push(Implementer {
                 written,
@@ -418,10 +427,13 @@ mod tests {
         )?;
         let source = SessionsSource::new(home.path(), Arc::new(AllAlive));
         assert_eq!(
-            source.of_job("bf7a0cc4")?,
+            source.of_job(&SessionId("bf7a0cc4".to_owned()).job())?,
             Some(SessionId("bf7a0cc4-1d2e-4f5a".to_owned()))
         );
-        assert_eq!(source.of_job("c0fb7be2")?, None);
+        assert_eq!(
+            source.of_job(&SessionId("c0fb7be2".to_owned()).job())?,
+            None
+        );
         Ok(())
     }
 
@@ -755,7 +767,7 @@ mod tests {
         assert_eq!(
             running.get(&SessionId("bg".to_owned())),
             Some(&Running::Background {
-                job: "bg".to_owned()
+                job: SessionId("bg".to_owned()).job()
             })
         );
         Ok(())

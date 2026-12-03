@@ -1,18 +1,18 @@
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Flex, Layout, Position, Rect},
+    layout::{Constraint, Flex, Layout, Rect},
     widgets::{StatefulWidget, Widget},
 };
 
 use super::{
     super::ScreenState,
     sections::{Group, Sections, Sprint},
-    task_row::{Columns, TaskRow},
 };
 use crate::{
     app::BoardRow,
-    components::{Badge, Emphasis, PlacedLink, Row, SprintBracket},
+    components::{Badge, Emphasis, PlacedLink, Row, SprintBracket, Viewport},
     domain::{Project, Selection, Task},
+    domain_components::{Columns, TaskRow},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -40,7 +40,7 @@ impl Block<'_> {
 ///
 /// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 pub struct TaskList<'a> {
-    sections: Sections<'a>,
+    sections: &'a Sections<'a>,
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
     unfolded: bool,
@@ -49,17 +49,18 @@ pub struct TaskList<'a> {
 }
 
 impl<'a> TaskList<'a> {
-    /// The list of `project`, `cursor` on the selected row, its done tasks shown when `unfolded`,
-    /// its spinners at animation `frame`.
+    /// The list of `project` laid out in `sections`, `cursor` on the selected row, its done
+    /// tasks shown when `unfolded`, its spinners at animation `frame`.
     #[must_use]
     pub fn new(
         project: &'a Project,
+        sections: &'a Sections<'a>,
         cursor: Option<&'a BoardRow>,
         unfolded: bool,
         frame: usize,
     ) -> Self {
         Self {
-            sections: Sections::of(project),
+            sections,
             cursor,
             selection: None,
             unfolded,
@@ -108,7 +109,7 @@ impl StatefulWidget for TaskList<'_> {
             .map(Block::height)
             .fold(gaps, u16::saturating_add);
         let mut page = Page::new(
-            Rect::new(area.x, 0, area.width, height),
+            Viewport::page(area, height),
             self.cursor,
             self.selection,
             self.frame,
@@ -142,14 +143,14 @@ struct Page<'a> {
 
 impl<'a> Page<'a> {
     fn new(
-        area: Rect,
+        buffer: Buffer,
         cursor: Option<&'a BoardRow>,
         selection: Option<&'a Selection>,
         frame: usize,
         columns: Columns,
     ) -> Self {
         Self {
-            buffer: Buffer::empty(area),
+            buffer,
             links: Vec::new(),
             cursor,
             selection,
@@ -228,33 +229,15 @@ impl<'a> Page<'a> {
         }
     }
 
-    /// Copies the lines that fit in `area`, from where the list was scrolled, moved only to keep
+    /// Shows the lines that fit in `area`, from where the list was scrolled, moved only to keep
     /// the cursor's row clear of the edges.
     fn show(self, area: Rect, buf: &mut Buffer, state: &mut ScreenState) {
-        let top = state
-            .tasks
-            .follow(self.cursor_line, area.height, self.buffer.area.height);
-        let shown = top..top.saturating_add(area.height);
-        for (screen_y, page_y) in (area.top()..area.bottom()).zip(shown.clone()) {
-            for x in area.left()..area.right() {
-                let (Some(cell), Some(target)) = (
-                    self.buffer.cell(Position::new(x, page_y)),
-                    buf.cell_mut(Position::new(x, screen_y)),
-                ) else {
-                    continue;
-                };
-                *target = cell.clone();
-            }
-        }
-        state.links.extend(
-            self.links
-                .into_iter()
-                .filter(|link| shown.contains(&link.position.y))
-                .map(|link| PlacedLink {
-                    position: Position::new(link.position.x, link.position.y - top + area.y),
-                    ..link
-                }),
+        let links = Viewport::new(self.buffer, self.links, self.cursor_line).show(
+            area,
+            buf,
+            &mut state.tasks,
         );
+        state.links.extend(links);
     }
 }
 
@@ -282,7 +265,7 @@ fn count(lines: usize) -> u16 {
 mod tests {
     use super::{super::fixture, *};
     use crate::domain::{TaskId, TaskKey};
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::{Terminal, backend::TestBackend, layout::Position};
 
     fn draw(
         project: &Project,
@@ -305,7 +288,8 @@ mod tests {
         let mut state = ScreenState::default();
         terminal.draw(|frame| {
             frame.render_stateful_widget(
-                TaskList::new(project, cursor, unfolded, 0).with_selection(selection),
+                TaskList::new(project, &Sections::of(project), cursor, unfolded, 0)
+                    .with_selection(selection),
                 frame.area(),
                 &mut state,
             );
@@ -424,7 +408,7 @@ mod tests {
         let cursor = BoardRow::Task(TaskKey::Number(TaskId(cursor)));
         terminal.draw(|frame| {
             frame.render_stateful_widget(
-                TaskList::new(project, Some(&cursor), true, 0),
+                TaskList::new(project, &Sections::of(project), Some(&cursor), true, 0),
                 frame.area(),
                 state,
             );

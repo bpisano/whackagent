@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    domain::{LinkEvent, LockPhase, Running, SessionLink, TaskId, TaskKey},
+    domain::{JobId, LinkEvent, LockPhase, Running, SessionLink, TaskId, TaskKey},
     sources::{LinksError, LinksSource, SessionError, SessionsSource},
 };
 
@@ -21,7 +21,7 @@ pub struct JobLink {
     /// The task it was started for.
     pub task: TaskId,
     /// The job `claude --bg` named.
-    pub job: String,
+    pub job: JobId,
     /// Where it runs.
     pub cwd: PathBuf,
 }
@@ -37,7 +37,7 @@ pub enum LinkError {
     Links(#[from] LinksError),
     /// Claude wrote no session file for the job in time.
     #[error("aucune session Claude pour le job {0}")]
-    NoSession(String),
+    NoSession(JobId),
 }
 
 /// Links jobs to their tasks where the board hook links sessions: ↵ on the task finds the job
@@ -100,7 +100,7 @@ mod tests {
         JobLink {
             project: PathBuf::from("/repo"),
             task: TaskId(14),
-            job: "bf7a0cc4".to_owned(),
+            job: SessionId("bf7a0cc4".to_owned()).job(),
             cwd: PathBuf::from("/repo"),
         }
     }

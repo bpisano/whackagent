@@ -141,7 +141,7 @@ impl TranscriptScan {
             if read == 0 || !line.ends_with('\n') {
                 return Ok(());
             }
-            self.offset += u64::try_from(read).unwrap_or(u64::MAX);
+            self.offset += u64::try_from(read).map_err(io::Error::other)?;
             self.read_line(&line);
         }
     }

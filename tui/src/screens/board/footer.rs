@@ -18,25 +18,30 @@ enum Needs {
     Board,
 }
 
+const GRILL: (Shortcut, Needs) = (Shortcut::new("g", "griller"), Needs::Nothing);
+const AUTOPILOT: (Shortcut, Needs) = (Shortcut::new("a", "autopilot"), Needs::Nothing);
+const SPRINT: (Shortcut, Needs) = (Shortcut::new("s", "sprint"), Needs::Board);
+const CLOSE: (Shortcut, Needs) = (Shortcut::new("c", "close"), Needs::Nothing);
+const CANCEL: (Shortcut, Needs) = (Shortcut::new("x", "annuler"), Needs::Board);
 const SHORTCUTS: [(Shortcut, Needs); 10] = [
     (Shortcut::new(glyphs::ENTER, "conversation"), Needs::Nothing),
     (Shortcut::new("n", "idée"), Needs::Nothing),
-    (Shortcut::new("g", "griller"), Needs::Nothing),
-    (Shortcut::new("a", "autopilot"), Needs::Nothing),
-    (Shortcut::new("s", "sprint"), Needs::Board),
-    (Shortcut::new("c", "close"), Needs::Nothing),
-    (Shortcut::new("x", "annuler"), Needs::Board),
+    GRILL,
+    AUTOPILOT,
+    SPRINT,
+    CLOSE,
+    CANCEL,
     (Shortcut::new("espace", "sélection"), Needs::Nothing),
     (Shortcut::new("{ }", "section"), Needs::Nothing),
     (Shortcut::new("1-9 [ ]", "projets"), Needs::Nothing),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [(Shortcut, Needs); 6] = [
-    (Shortcut::new("s", "sprint"), Needs::Board),
-    (Shortcut::new("a", "autopilot"), Needs::Nothing),
-    (Shortcut::new("g", "griller"), Needs::Nothing),
-    (Shortcut::new("c", "close"), Needs::Nothing),
-    (Shortcut::new("x", "annuler"), Needs::Board),
+    SPRINT,
+    AUTOPILOT,
+    GRILL,
+    CLOSE,
+    CANCEL,
     (Shortcut::new("esc", "vider"), Needs::Nothing),
 ];
 const FIELD_SHORTCUTS: [Shortcut; 2] = [

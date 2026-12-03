@@ -436,7 +436,10 @@ mod tests {
     fn a_merge_without_date_is_done_from_when_it_is_seen() {
         let mut merge = board(TaskState::ToClose, 100);
         let shown = merge.tasks(&[], &pr(PrState::Merged, None), at(200));
-        assert_eq!(shown[0].done_at, Some(at(200)));
+        assert_eq!(
+            shown.iter().map(|task| task.done_at).collect::<Vec<_>>(),
+            vec![Some(at(200))]
+        );
     }
 
     #[test]
@@ -658,11 +661,16 @@ mod tests {
     #[test]
     fn the_branch_comes_from_the_worktree_file() {
         let mut file = local(TaskState::Coding, 50);
-        file[0].task.branch = Some("wa/10-add-task-collection".to_owned());
+        for copy in &mut file {
+            copy.task.branch = Some("wa/10-add-task-collection".to_owned());
+        }
         let shown = board(TaskState::Coding, 100).tasks(&file, &[], at(1_000));
         assert_eq!(
-            shown[0].branch.as_deref(),
-            Some("wa/10-add-task-collection")
+            shown
+                .iter()
+                .map(|task| task.branch.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("wa/10-add-task-collection")]
         );
     }
 

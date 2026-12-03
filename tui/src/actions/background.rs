@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::{
-    domain::SessionId,
+    domain::{JobId, SessionId},
     sources::{RunError, Runner},
 };
 
@@ -33,12 +33,12 @@ pub(super) fn resume(
 
 /// The job `claude attach` takes, read from what `claude --bg` printed. Claude picks it: it
 /// ignores `--session-id` with `--bg`, and a resumed session already running gets a copy.
-pub(super) fn job_of(printed: &str) -> Option<String> {
+pub(super) fn job_of(printed: &str) -> Option<JobId> {
     printed
         .lines()
         .find_map(|line| line.trim_start().strip_prefix(ATTACH_HINT))
         .and_then(|rest| rest.split_whitespace().next())
-        .map(str::to_owned)
+        .map(JobId::printed)
 }
 
 fn run(runner: &dyn Runner, args: &[&str], cwd: &Path) -> Result<String, RunError> {
@@ -63,7 +63,10 @@ mod tests {
 
     #[test]
     fn the_job_is_the_one_claude_says_to_attach() {
-        assert_eq!(job_of(STARTED), Some("c0fb7be2".to_owned()));
+        assert_eq!(
+            job_of(STARTED),
+            Some(SessionId("c0fb7be2".to_owned()).job())
+        );
     }
 
     #[test]

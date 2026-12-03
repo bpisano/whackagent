@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -15,7 +16,7 @@ const LIMIT: &str = "100";
 /// One pull request of `gh pr list --json`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Listed {
+struct GhPullRequest {
     number: u32,
     state: String,
     is_draft: bool,
@@ -24,7 +25,7 @@ struct Listed {
     merged_at: Option<String>,
 }
 
-impl Listed {
+impl GhPullRequest {
     /// The task its branch names, with its pull request: none for a branch not starting with
     /// `prefix`.
     fn into_pair(self, prefix: &str) -> Option<(TaskKey, PullRequest)> {
@@ -90,17 +91,13 @@ impl PullRequests {
             ],
             root,
         )?;
-        let listed: Vec<Listed> = serde_json::from_str(&output)?;
-        let mut pairs: Vec<(TaskKey, PullRequest)> = Vec::new();
-        for (key, pr) in listed
+        let listed: Vec<GhPullRequest> = serde_json::from_str(&output)?;
+        let mut seen = HashSet::new();
+        Ok(listed
             .into_iter()
             .filter_map(|listed| listed.into_pair(prefix))
-        {
-            if pairs.iter().all(|(kept, _)| *kept != key) {
-                pairs.push((key, pr));
-            }
-        }
-        Ok(pairs)
+            .filter(|(key, _)| seen.insert(key.clone()))
+            .collect())
     }
 }
 

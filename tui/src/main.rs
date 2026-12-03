@@ -24,11 +24,13 @@ use whackagent::{
     actions::{self, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{Machine, Project, SessionTarget, Tabs, TaskKey},
-    hyperlinks, render,
+    domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    hyperlinks,
+    preferences::{Preferences, PreferencesError},
+    render,
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
-    sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
+    sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{Output, PtySession},
 };
 
@@ -149,7 +151,7 @@ fn links_source(home: &Path) -> LinksSource {
 fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     match preferences.load() {
         Ok(tabs) => Ok(tabs.unwrap_or_default()),
-        Err(CacheError::Format(_)) => Ok(Tabs::default()),
+        Err(PreferencesError::Format(_)) => Ok(Tabs::default()),
         Err(error) => Err(error).context("reading the saved tabs"),
     }
 }
@@ -308,7 +310,7 @@ fn start(app: &App, target: SessionTarget, linker: &JobLinker, outbox: &Sender<M
 fn job_link(
     app: &App,
     target: &SessionTarget,
-) -> Option<impl FnOnce(String) -> JobLink + Send + 'static> {
+) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
     let cwd = match target {
         SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
         SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
@@ -345,7 +347,10 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
 /// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
 fn save_tabs(app: &mut App, preferences: &Preferences) {
     if let Err(error) = preferences.save(&app.tabs()) {
-        update(app, Msg::ActionFailed(format!("onglets non enregistrés : {error}")));
+        update(
+            app,
+            Msg::ActionFailed(format!("onglets non enregistrés : {error}")),
+        );
     }
 }
 

@@ -2,10 +2,10 @@ use std::borrow::Cow;
 
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
-use super::super::state_badge;
 use crate::{
     components::{Badge, Row},
     domain::{Project, Session, SessionStatus},
+    domain_components::state_badge,
     theme::{Tone, glyphs},
 };
 

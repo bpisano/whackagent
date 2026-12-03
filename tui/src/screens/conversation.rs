@@ -92,7 +92,7 @@ mod tests {
     use super::*;
     use crate::{
         app::{Flow, Mode, update},
-        domain::{Project, SessionTarget, Task, TaskId, TaskKey, TaskState},
+        domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -100,7 +100,7 @@ mod tests {
         let mut project = Project::new("/Users/me/Dev/whackagent");
         project.tasks = vec![Task {
             target: Some(SessionTarget::Attach {
-                job: "110c2922".to_owned(),
+                job: SessionId("110c2922".to_owned()).job(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(16)),
@@ -114,7 +114,7 @@ mod tests {
                 &mut app,
                 Msg::Attached {
                     target,
-                    job: "110c2922".to_owned(),
+                    job: SessionId("110c2922".to_owned()).job(),
                 },
             );
         }
