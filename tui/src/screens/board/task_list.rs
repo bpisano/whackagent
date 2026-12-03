@@ -9,10 +9,10 @@ use super::{
     sections::{Group, Sections, Sprint},
 };
 use crate::{
-    app::BoardRow,
+    app::{BoardRow, UpdateProgress},
     components::{Badge, Emphasis, PlacedLink, Row, SprintBracket, Viewport},
-    domain::{Project, Selection, Task},
-    domain_components::{Columns, TaskRow},
+    domain::{Project, Selection, Task, UpdateOffer},
+    domain_components::{Columns, TaskRow, state_badge},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -20,6 +20,7 @@ const DONE_TITLE: &str = "Terminés";
 
 /// One block of the list, a blank line between two.
 enum Block<'a> {
+    Update(UpdateOffer<'a>, Option<UpdateProgress<'a>>),
     Sprint(&'a Sprint<'a>),
     Loose(&'a [Vec<&'a Task>]),
     DoneHeader { count: usize, unfolded: bool },
@@ -30,7 +31,7 @@ impl Block<'_> {
         match self {
             Self::Sprint(sprint) => steps_height(&sprint.steps).saturating_add(2),
             Self::Loose(steps) => steps_height(steps),
-            Self::DoneHeader { .. } => 1,
+            Self::Update(..) | Self::DoneHeader { .. } => 1,
         }
     }
 }
@@ -44,6 +45,7 @@ pub struct TaskList<'a> {
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
     unfolded: bool,
+    update_progress: Option<UpdateProgress<'a>>,
     frame: usize,
     columns: Columns,
 }
@@ -64,6 +66,7 @@ impl<'a> TaskList<'a> {
             cursor,
             selection: None,
             unfolded,
+            update_progress: None,
             frame,
             columns: Columns::of(project.tasks.iter()),
         }
@@ -75,8 +78,23 @@ impl<'a> TaskList<'a> {
         Self { selection, ..self }
     }
 
+    /// The same list, its update row showing where that update stands.
+    #[must_use]
+    pub const fn with_update_progress(self, update_progress: Option<UpdateProgress<'a>>) -> Self {
+        Self {
+            update_progress,
+            ..self
+        }
+    }
+
     fn blocks(&self) -> Vec<Block<'_>> {
-        let mut blocks = group_blocks(&self.sections.live);
+        let mut blocks: Vec<Block> = self
+            .sections
+            .update
+            .map(|offer| Block::Update(offer, self.update_progress))
+            .into_iter()
+            .collect();
+        blocks.extend(group_blocks(&self.sections.live));
         if self.sections.done_count > 0 {
             blocks.push(Block::DoneHeader {
                 count: self.sections.done_count,
@@ -178,6 +196,19 @@ impl<'a> Page<'a> {
 
     fn draw_block(&mut self, block: &Block, area: Rect) {
         match block {
+            Block::Update(offer, progress) => {
+                let label = update_label(offer);
+                let badge = match progress {
+                    None => Badge::new(glyphs::UPDATE, Tone::Warning),
+                    Some(UpdateProgress::Running) => state_badge::running(self.frame),
+                    Some(UpdateProgress::Asking(_)) => state_badge::QUESTION,
+                };
+                let mut row = Row::new(badge, &label);
+                if self.is_cursor(&BoardRow::Update, area.y) {
+                    row = row.selected();
+                }
+                StatefulWidget::render(row, inset(area), &mut self.buffer, &mut self.links);
+            }
             Block::Sprint(sprint) => {
                 SprintBracket::new(sprint.name).render(area, &mut self.buffer);
                 self.draw_steps(&sprint.steps, SprintBracket::inner(area));
@@ -238,6 +269,14 @@ impl<'a> Page<'a> {
             &mut state.tasks,
         );
         state.links.extend(links);
+    }
+}
+
+/// `Mettre à jour whackagent 0.41.0 → 0.42.1`, or `→ 0.42.1` without a stamp.
+fn update_label(offer: &UpdateOffer) -> String {
+    match offer.from {
+        Some(from) => format!("Mettre à jour whackagent {from} → {}", offer.to),
+        None => format!("Mettre à jour whackagent → {}", offer.to),
     }
 }
 
@@ -415,6 +454,21 @@ mod tests {
         ];
         let (backend, _) = draw(&project, None, false, 34, 4)?;
         insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn offers_the_update_above_the_sprints() -> anyhow::Result<()> {
+        let mut project = fixture::weathr();
+        project.versions = Some(crate::domain::PluginVersions {
+            stamp: Some("0.41.0".to_owned()),
+            installed: Some("0.42.1".to_owned()),
+        });
+        let (backend, _) = draw(&project, Some(&BoardRow::Update), false, 64, 8)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(4, 0)].fg, crate::theme::colors::WARNING);
+        assert_eq!(buffer[(2, 0)].bg, crate::theme::colors::SELECTION);
         Ok(())
     }
 

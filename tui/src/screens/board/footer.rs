@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Msg, Purpose},
+    app::{App, Msg, Purpose, UpdateProgress},
     components::{Badge, Edit, Shortcut, TextField, Toolbar},
     theme::{Tone, glyphs},
 };
@@ -27,8 +27,11 @@ const SPRINT: (Shortcut, Needs) = (Shortcut::new("s", "sprint"), Needs::Board);
 const CLOSE: (Shortcut, Needs) = (Shortcut::new("c", "close"), Needs::Nothing);
 const CANCEL: (Shortcut, Needs) = (Shortcut::new("x", "annuler"), Needs::Board);
 const RELEASE: Shortcut = Shortcut::new("R", "libérer");
+const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
+const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
+const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
 const SHORTCUTS: [(Shortcut, Needs); 10] = [
-    (Shortcut::new(glyphs::ENTER, "conversation"), Needs::Nothing),
+    (OPEN, Needs::Nothing),
     (Shortcut::new("n", "idée"), Needs::Nothing),
     GRILL,
     AUTOPILOT,
@@ -59,12 +62,23 @@ const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
+    on_update: bool,
 }
 
 impl<'a> Footer<'a> {
     /// The footer of `app`, offering `R` when the cursor's lock is `releasable`.
     pub(super) const fn new(app: &'a App, releasable: bool) -> Self {
-        Self { app, releasable }
+        Self {
+            app,
+            releasable,
+            on_update: false,
+        }
+    }
+
+    /// The same footer, ↵ updating whackagent when `on_update`: the cursor is on its row. No ↵
+    /// while that update runs, ↵ replying while it asks.
+    pub(super) const fn on_update(self, on_update: bool) -> Self {
+        Self { on_update, ..self }
     }
 
     /// The message `key` asks for while a text field is open: every key goes to it.
@@ -95,7 +109,17 @@ impl<'a> Footer<'a> {
         let mut offered: Vec<Shortcut<'static>> = shortcuts
             .iter()
             .filter(|(_, needs)| has_board || *needs == Needs::Nothing)
-            .map(|&(shortcut, _)| shortcut)
+            .filter_map(|&(shortcut, _)| {
+                if self.on_update && shortcut == OPEN {
+                    match self.app.update_progress() {
+                        None => Some(UPDATE),
+                        Some(UpdateProgress::Running) => None,
+                        Some(UpdateProgress::Asking(_)) => Some(REPLY),
+                    }
+                } else {
+                    Some(shortcut)
+                }
+            })
             .collect();
         if self.releasable {
             let after_cancel = offered
