@@ -4,19 +4,24 @@ use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::Widget,
+    widgets::{StatefulWidget, Widget},
 };
 
-use super::{Badge, gap, width_of};
+use super::{Badge, Link, PlacedLink, gap, width_of};
 use crate::theme::{Tone, glyphs, spacing, styles};
 
-/// One line of a list: state glyph, optional reference, title cut to fit, badges at the right end.
+/// One line of a list: state glyph, optional reference, title cut to fit, badges then a link at
+/// the right end.
+///
+/// Drawn as a [`StatefulWidget`], it adds its link to the links placed on the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row<'a> {
     icon: Badge<'a>,
     reference: Option<&'a str>,
     title: &'a str,
+    title_tone: Tone,
     badges: &'a [Badge<'a>],
+    link: Option<Link<'a>>,
     selected: bool,
 }
 
@@ -28,7 +33,9 @@ impl<'a> Row<'a> {
             icon,
             reference: None,
             title,
+            title_tone: Tone::Normal,
             badges: &[],
+            link: None,
             selected: false,
         }
     }
@@ -46,6 +53,21 @@ impl<'a> Row<'a> {
     #[must_use]
     pub const fn with_badges(self, badges: &'a [Badge<'a>]) -> Self {
         Self { badges, ..self }
+    }
+
+    /// Shows `link` at the right end, after the badges.
+    #[must_use]
+    pub const fn with_link(self, link: Link<'a>) -> Self {
+        Self {
+            link: Some(link),
+            ..self
+        }
+    }
+
+    /// Writes the title in `tone`, such as dim for a finished task.
+    #[must_use]
+    pub const fn with_title_tone(self, title_tone: Tone) -> Self {
+        Self { title_tone, ..self }
     }
 
     /// Marks the row as the one under the cursor.
@@ -74,12 +96,18 @@ impl<'a> Row<'a> {
             trailing.spans.push(gap(spacing::WORD_GAP));
             trailing.spans.extend(badge.into_line().spans);
         }
+        if let Some(link) = self.link {
+            trailing.spans.push(gap(spacing::WORD_GAP));
+            trailing.spans.push(link.into_span());
+        }
         trailing.right_aligned()
     }
 }
 
-impl Widget for Row<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+impl StatefulWidget for Row<'_> {
+    type State = Vec<PlacedLink>;
+
+    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
         let lead = self.lead();
         let trailing = self.trailing();
         let [lead_area, title_area, trailing_area] = Layout::horizontal([
@@ -89,11 +117,25 @@ impl Widget for Row<'_> {
         ])
         .areas(area);
         lead.render(lead_area, buf);
-        Span::styled(fit(self.title, title_area.width), Tone::Normal).render(title_area, buf);
+        Span::styled(fit(self.title, title_area.width), self.title_tone).render(title_area, buf);
         trailing.render(trailing_area, buf);
         if self.selected {
             buf.set_style(area, styles::SELECTED_ROW);
         }
+        if let Some(link) = self.link {
+            let [_, link_area] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Length(link.width())])
+                    .areas(trailing_area);
+            if link_area.width == link.width() {
+                links.push(link.placed_at(link_area.as_position()));
+            }
+        }
+    }
+}
+
+impl Widget for Row<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        StatefulWidget::render(self, area, buf, &mut Vec::new());
     }
 }
 
@@ -147,6 +189,34 @@ mod tests {
             .with_badges(&badges);
         let backend = draw(row, 30, 1)?;
         insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn places_its_link_at_the_right_end() -> anyhow::Result<()> {
+        let badges = [Badge::new("PR", Tone::Dim)];
+        let link = Link::new("#195", "https://github.com/acme/weathr/pull/195");
+        let row = Row::new(READY, "Add visit badges")
+            .with_reference("#194")
+            .with_badges(&badges)
+            .with_link(link);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(36, 1))?;
+        let mut links = Vec::new();
+        terminal.draw(|frame| frame.render_stateful_widget(row, frame.area(), &mut links))?;
+        insta::assert_snapshot!(terminal.backend());
+        assert_eq!(
+            links,
+            vec![link.placed_at(ratatui::layout::Position::new(32, 0))]
+        );
+        assert_eq!(terminal.backend().buffer()[(32, 0)].fg, colors::LINK);
+        Ok(())
+    }
+
+    #[test]
+    fn dims_the_title_on_demand() -> anyhow::Result<()> {
+        let row = Row::new(READY, "Add widget").with_title_tone(Tone::Dim);
+        let backend = draw(row, 16, 1)?;
+        assert_eq!(backend.buffer()[(5, 0)].fg, colors::DIM);
         Ok(())
     }
 

@@ -1,4 +1,5 @@
-//! Entry point: terminal setup and teardown, event loop, sync wiring, `--render` dispatch.
+//! Entry point: terminal setup and teardown, event loop, sync wiring, saved tabs, `--render`
+//! dispatch.
 
 use std::{
     env,
@@ -19,15 +20,17 @@ use ratatui::{
 use whackagent::{
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::Project,
-    render,
+    domain::{Project, Tabs},
+    hyperlinks, render,
     screens::ActiveScreen,
     sources::{SystemProcesses, SystemRunner},
-    sync::{Cache, SyncConfig, Ttls, Worker},
+    sync::{Cache, CacheError, Preferences, SyncConfig, Ttls, Worker},
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
 const FRAME: Duration = Duration::from_millis(30);
+/// Time between two frames of the animations.
+const TICK: Duration = Duration::from_millis(100);
 const PLUGIN_ROOT_VAR: &str = "WHACKAGENT_ROOT";
 const BOARD_SCRIPT: &str = "scripts/github-board";
 /// Longest wait for every project's first answer in `--render --live`.
@@ -38,10 +41,13 @@ const SETTLE: Duration = Duration::from_millis(500);
 fn main() -> Result<()> {
     match cli::parse(env::args().skip(1)).context("reading arguments")? {
         Command::Run => {
+            let home = home()?;
+            let preferences = Preferences::in_home(&home);
+            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
             let (sender, inbox) = mpsc::channel();
-            let worker = Worker::spawn(sync_config()?, sender).context("starting the sync")?;
+            let worker = Worker::spawn(sync_config(&home), sender).context("starting the sync")?;
             let mut terminal = ratatui::init();
-            let result = run(&mut terminal, App::loading(), &worker, &inbox);
+            let result = run(&mut terminal, app, &worker, &inbox, &preferences);
             ratatui::restore();
             result
         }
@@ -64,12 +70,13 @@ fn main() -> Result<()> {
 }
 
 /// The app after the first sync: every project answered once or failed, or `LIVE_TIMEOUT`
-/// passed. Only `project` kept when given.
+/// passed. Tabs as the user left them, only `project` kept when given.
 fn synced_app(project: Option<&str>) -> Result<App> {
+    let home = home()?;
     let (sender, inbox) = mpsc::channel();
-    let _worker = Worker::spawn(sync_config()?, sender).context("starting the sync")?;
+    let _worker = Worker::spawn(sync_config(&home), sender).context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
-    let mut app = App::loading();
+    let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
     let mut settled = false;
     loop {
         let wait = if settled {
@@ -93,16 +100,28 @@ fn synced_app(project: Option<&str>) -> Result<App> {
     }
 }
 
-fn sync_config() -> Result<SyncConfig> {
-    let home = PathBuf::from(env::var_os("HOME").context("reading HOME")?);
-    Ok(SyncConfig {
+fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
+}
+
+fn sync_config(home: &Path) -> SyncConfig {
+    SyncConfig {
         claude_home: home.join(".claude"),
-        cache: Cache::in_home(&home),
+        cache: Cache::in_home(home),
         plugin_root: plugin_root(),
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         ttls: Ttls::default(),
-    })
+    }
+}
+
+/// The tabs as the user left them; none from a file an older build wrote.
+fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
+    match preferences.load() {
+        Ok(tabs) => Ok(tabs.unwrap_or_default()),
+        Err(CacheError::Format(_)) => Ok(Tabs::default()),
+        Err(error) => Err(error).context("reading the saved tabs"),
+    }
 }
 
 /// The plugin folder: `$WHACKAGENT_ROOT`, else the first parent of this binary holding the
@@ -122,16 +141,27 @@ fn run(
     mut app: App,
     worker: &Worker,
     inbox: &Receiver<Msg>,
+    preferences: &Preferences,
 ) -> Result<()> {
     let mut stale_frame = true;
+    let mut last_tick = Instant::now();
     loop {
         if stale_frame {
-            terminal
-                .draw(|frame| frame.render_widget(ActiveScreen::new(&app), frame.area()))
+            let mut links = Vec::new();
+            let frame = terminal
+                .draw(|frame| {
+                    frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut links);
+                })
                 .context("drawing the frame")?;
+            hyperlinks::print(&mut io::stdout(), &links, frame.buffer)
+                .context("printing the links")?;
             stale_frame = false;
         }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
+        if app.is_animating() && last_tick.elapsed() >= TICK {
+            msgs.push(Msg::Tick);
+            last_tick = Instant::now();
+        }
         if event::poll(FRAME).context("waiting for a key")? {
             if let Event::Key(key) = event::read().context("reading a key")? {
                 if key.kind == KeyEventKind::Press {
@@ -144,8 +174,10 @@ fn run(
         for msg in msgs {
             stale_frame = true;
             match update(&mut app, msg) {
-                Flow::Continue => {}
+                // Which conversation opens, and how, comes with #14: never the PR.
+                Flow::Continue | Flow::Open(_) => {}
                 Flow::Refresh => worker.refresh(),
+                Flow::SaveTabs => preferences.save(&app.tabs()).context("saving the tabs")?,
                 Flow::Quit => return Ok(()),
             }
         }

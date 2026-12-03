@@ -8,9 +8,10 @@ use ratatui::{
 use super::{gap, width_of};
 use crate::theme::{Tone, glyphs, spacing};
 
-/// A labelled bar with its count: `board ███░░░  3/5`.
+/// A labelled bar with its count: `board ███░░░  3/5`, an optional spinner frame first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress<'a> {
+    spinner: Option<&'a str>,
     label: &'a str,
     done: usize,
     total: usize,
@@ -20,7 +21,21 @@ impl<'a> Progress<'a> {
     /// `done` steps out of `total`, named `label`.
     #[must_use]
     pub const fn new(label: &'a str, done: usize, total: usize) -> Self {
-        Self { label, done, total }
+        Self {
+            spinner: None,
+            label,
+            done,
+            total,
+        }
+    }
+
+    /// Shows `frame`, a spinner glyph, before the label.
+    #[must_use]
+    pub const fn with_spinner(self, frame: &'a str) -> Self {
+        Self {
+            spinner: Some(frame),
+            ..self
+        }
     }
 
     /// Cells the progress takes.
@@ -36,7 +51,12 @@ impl<'a> Progress<'a> {
         let filled = (self.done.min(self.total) * cells)
             .checked_div(self.total)
             .unwrap_or_default();
-        Line::from(vec![
+        let mut line = Line::default();
+        if let Some(frame) = self.spinner {
+            line.spans.push(Span::styled(frame, Tone::Running));
+            line.spans.push(gap(spacing::WORD_GAP));
+        }
+        line.spans.extend([
             Span::styled(self.label, Tone::Dim),
             gap(spacing::WORD_GAP),
             Span::styled(glyphs::PROGRESS_DONE.repeat(filled), Tone::Success),
@@ -46,7 +66,8 @@ impl<'a> Progress<'a> {
                 format!("{}{}{}", self.done, glyphs::FRACTION, self.total),
                 Tone::Dim,
             ),
-        ])
+        ]);
+        line
     }
 }
 
@@ -68,6 +89,15 @@ mod tests {
         insta::assert_snapshot!(backend);
         assert!(styled(&backend.buffer()[(6, 0)], Tone::Success));
         assert!(styled(&backend.buffer()[(15, 0)], Tone::Faint));
+        Ok(())
+    }
+
+    #[test]
+    fn shows_its_spinner_frame_first() -> anyhow::Result<()> {
+        let progress = Progress::new("board", 1, 2).with_spinner(glyphs::spinner(3));
+        let backend = draw(progress, progress.width(), 1)?;
+        insta::assert_snapshot!(backend);
+        assert!(styled(&backend.buffer()[(0, 0)], Tone::Running));
         Ok(())
     }
 

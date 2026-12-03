@@ -1,18 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 50
+assertion_line: 52
 expression: "render::to_text(&App::loading(), TERMINAL)?"
 ---
-(･ᴥ･)  whackagent
+
+ (･ᴥ･)  whackagent
 
 
 
-Chargement des projets…
-
-
-
-
-
+ Chargement des projets…
 
 
 
@@ -32,4 +28,7 @@ Chargement des projets…
 
 
 
-↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet
+
+
+
+ ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet
