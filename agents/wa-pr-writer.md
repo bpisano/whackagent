@@ -18,7 +18,7 @@ Writes one task PR for `/wa-close`: title, body with shot markers, shot request.
 - **Base branch** (sprint branch, blocker branch when stacked, else `branch.base`), **PR number** when one exists.
 - **Current body** — images already uploaded.
 - **Template** path, **glossary** path, `pr_language`, `pr_title_prefix`, `commit.steps`.
-- **Shots on** — `pr_screenshots.mode: auto` + `verify.platform` set, yes or no.
+- **Shots on** — `pr_screenshots.mode: auto` + at least one surface, yes or no. **Surfaces** — `surfaces:` names, kinds, roots.
 - **Reference dir** — `${CLAUDE_PLUGIN_ROOT}/reference/`.
 - **Out file** — `{reports}/<key>/pr-body.md`, handed in. Never search.
 - Resumed with `pr-check` ❌ lines → fix only those, step 6.
@@ -40,6 +40,7 @@ Writes one task PR for `/wa-close`: title, body with shot markers, shot request.
 - **Behavior** — a `Changes` line about what the app user does or sees, no new screen or component. 2–3 steps: start, action, result. `after` only. Crop = the region it shows. Marker inside its fold.
 - **States** ≤ 6 for the task: default of each screen, then one per visible criterion. Over → criteria first.
 - Steps from the code's real path (tab, push, sheet), glossary words.
+- **Surface** — each shot's, from the file it shows (**shots → Surfaces**). No owner → no shot. Its `SHOTS:` line starts with the surface name.
 - Current body already shows a shot the diff since didn't touch → keep its URL, no marker.
 - Nothing visible changed → `SHOTS: none`.
 - Id: kebab-case, unique in the body.
@@ -60,9 +61,9 @@ RESULT: done | blocked
 TITLE: <title>
 BODY: <out file>
 SHOTS:
-  login · screen · Login screen · default, error · before/after
-  rows · component · Editable rows · distance · before/after · crop: EditableRow
-  sort · behavior · Done tasks · 1 list unsorted, 2 tap Sort, 3 newest on top · after · crop: DoneList
+  app · login · screen · Login screen · default, error · before/after
+  app · rows · component · Editable rows · distance · before/after · crop: EditableRow
+  tui · sort · behavior · Done tasks · 1 list unsorted, 2 press s, 3 newest on top · after · crop: DoneList
 CHECK: ✅ pr-check
 BLOCKED: <question, only if RESULT=blocked>
 ```

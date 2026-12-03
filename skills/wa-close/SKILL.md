@@ -52,7 +52,7 @@ Per **pr**. Subagents, `agentId` kept per task:
 
 1. **Write** — one `wa-pr-writer`, its inputs handed in, out file `{reports}/<key>/pr-body.md`. Returns title, body with `<!-- shot:<id> -->` markers, `SHOTS:`.
 2. **Shoot** — `SHOTS:` not empty + **pr → Screenshots** applies → one `wa-screenshot` with that request.
-3. **Swap** → **shots → Upload**. Failed shot → marker dropped, **Landing** `⚠️`. Never blocks.
+3. **Swap** → **shots → Upload**. Never blocks.
 4. **Check** — `pr-guard` reruns **how-it-works → Check** at every `gh pr` write. ❌ → resume the writer with the lines.
 
 ## Board landing
