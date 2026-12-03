@@ -3,6 +3,6 @@ source: src/screens/conversation.rs
 assertion_line: 132
 expression: terminal.backend()
 ---
-"(･ᴥ･)  whackagent  #16 Embed conversations           démarrage de la session…   ⌃Z quitter"
+"(･ᴥ･)  whackagent  #16 Embed conversations       démarrage de la session…   ctrl+z quitter"
 "                                                                                          "
 "                                                                                          "

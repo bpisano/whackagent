@@ -8,8 +8,8 @@ pub const ENTER: &str = "↵";
 pub const TAB: &str = "⇥";
 /// Command key.
 pub const COMMAND: &str = "⌘";
-/// Control-Z, leaving a conversation. Two columns.
-pub const CONTROL_Z: &str = "⌃Z";
+/// Control-Z, leaving a conversation. Six columns.
+pub const CONTROL_Z: &str = "ctrl+z";
 /// Between a text field label and its value.
 pub const PROMPT: &str = "›";
 /// End of a cut text.
@@ -43,7 +43,8 @@ pub const HELD: &str = "⊗";
 pub const UNPUSHED: &str = "↑";
 /// Data kept from a source that failed.
 pub const STALE: &str = "!";
-/// Blocked by another task. Two columns wide: shown in badges only, never as a state glyph.
+/// Blocked by another task, or an autopilot's task blocked. Two columns wide: a row closes the
+/// gap after it.
 pub const BLOCKER: &str = "⛔";
 
 /// Top of a sprint bracket, before its name.
@@ -58,6 +59,14 @@ pub const DIVIDER: &str = "┆";
 pub const TREE_BRANCH: &str = "├─";
 /// Before the last agent listed under its session.
 pub const TREE_LAST: &str = "└─";
+/// A row two levels deep, more rows below it and below its parent.
+pub const TREE_RAIL_BRANCH: &str = "│  ├─";
+/// The last row two levels deep, more rows below its parent.
+pub const TREE_RAIL_LAST: &str = "│  └─";
+/// A row two levels deep, more rows below it, its parent the last of its level.
+pub const TREE_SPACE_BRANCH: &str = "   ├─";
+/// The last row two levels deep, its parent the last of its level.
+pub const TREE_SPACE_LAST: &str = "   └─";
 /// More project tabs hidden on the left.
 pub const CHEVRON_LEFT: &str = "‹";
 /// More project tabs hidden on the right.

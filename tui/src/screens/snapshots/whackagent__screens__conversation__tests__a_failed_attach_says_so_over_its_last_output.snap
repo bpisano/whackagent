@@ -1,9 +1,9 @@
 ---
 source: src/screens/conversation.rs
-assertion_line: 140
+assertion_line: 160
 expression: terminal.backend()
 ---
-"(･ᴥ･)  whackagent  #16 Embed conclaude attach s'est arrêté (code 1)   ⌃Z quitter"
+"(･ᴥ･)  whackagent  #16 Embedclaude attach s'est arrêté (code 1)   ctrl+z quitter"
 "                                                                                "
 "No session matching 'deadbeef'.█                                                "
 "                                                                                "

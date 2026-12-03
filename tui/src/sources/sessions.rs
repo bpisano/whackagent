@@ -156,9 +156,11 @@ impl SessionsSource {
                 .command()
                 .is_some_and(|command| command.ends_with(AUTOPILOT));
             let autopilot = autopilot(&agents.implementers).filter(|_| runs_autopilot);
-            if autopilot.is_none() {
-                sessions.extend(agents.active.into_iter().map(|(_, (id, title, status))| {
-                    Session {
+            sessions.extend(
+                agents
+                    .active
+                    .into_iter()
+                    .map(|(_, (id, title, status))| Session {
                         id: SessionId(id),
                         title,
                         title_source: TitleSource::Conversation,
@@ -170,9 +172,8 @@ impl SessionsSource {
                         job: job.clone(),
                         parent: Some(file.session_id.clone()),
                         last_active: None,
-                    }
-                }));
-            }
+                    }),
+            );
             sessions.push(Session {
                 id: file.session_id,
                 title,
@@ -359,6 +360,7 @@ fn autopilot(implementers: &[Implementer]) -> Option<AutopilotProgress> {
             .filter(|implementer| implementer.finished)
             .count(),
         total: batch.len(),
+        since: start,
     })
 }
 
@@ -679,17 +681,24 @@ mod tests {
     }
 
     #[test]
-    fn an_autopilot_shows_once_with_its_progress() -> anyhow::Result<()> {
+    fn an_autopilot_shows_its_progress_over_its_agents() -> anyhow::Result<()> {
         let sessions = implementers_under("/whackagent:wa-autopilot", &[false, false, true])?;
         assert_eq!(
             sessions
                 .iter()
-                .map(|session| (session.status, session.autopilot))
+                .map(|session| (
+                    session.status,
+                    session
+                        .autopilot
+                        .map(|progress| (progress.done, progress.total)),
+                    session.parent.is_some()
+                ))
                 .collect::<Vec<_>>(),
-            vec![(
-                SessionStatus::Running,
-                Some(AutopilotProgress { done: 1, total: 3 })
-            )]
+            vec![
+                (SessionStatus::Running, None, true),
+                (SessionStatus::Running, None, true),
+                (SessionStatus::Running, Some((1, 3)), false),
+            ]
         );
         Ok(())
     }
@@ -739,7 +748,11 @@ mod tests {
                 implementer(5, false),
                 implementer(9, true),
             ]),
-            Some(AutopilotProgress { done: 1, total: 3 })
+            Some(AutopilotProgress {
+                done: 1,
+                total: 3,
+                since: UNIX_EPOCH + Duration::from_mins(5),
+            })
         );
     }
 

@@ -137,7 +137,8 @@ impl<'a> Row<'a> {
             lead.spans.push(gap(spacing::WORD_GAP));
         }
         lead.spans.extend(self.icon.into_line().spans);
-        lead.spans.push(gap(spacing::ICON_GAP));
+        let wide = self.icon.width().saturating_sub(1);
+        lead.spans.push(gap(spacing::ICON_GAP.saturating_sub(wide)));
         if let Some(reference) = self.reference {
             lead.spans.push(Span::styled(reference, Tone::Dim));
             lead.spans.push(gap(spacing::WORD_GAP));
@@ -333,6 +334,14 @@ mod tests {
         assert!(styled(&buffer[(2, 0)], styles::MUTED_ROW));
         assert!(!styled(&buffer[(2, 0)], styles::MARKED_TITLE));
         assert!(styled(&buffer[(5, 0)], styles::MUTED_ROW));
+        Ok(())
+    }
+
+    #[test]
+    fn a_wide_glyph_keeps_the_title_column() -> anyhow::Result<()> {
+        let row = Row::new(Badge::new(glyphs::BLOCKER, Tone::Danger), "Add login");
+        let backend = draw(row, 16, 1)?;
+        assert_eq!(backend.buffer()[(5, 0)].symbol(), "A");
         Ok(())
     }
 

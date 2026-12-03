@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{self, Event, KeyEventKind},
-    layout::Size,
+    layout::{Position, Rect, Size},
 };
 use whackagent::{
     actions::{self, Actions, JobLink, JobLinker, Request},
@@ -31,7 +31,7 @@ use whackagent::{
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
-    terminal::{Output, PtySession},
+    terminal::{MouseCapture, Output, PtyError, PtySession},
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
@@ -64,6 +64,7 @@ fn main() -> Result<()> {
                 links_source(&home),
             );
             let mut terminal = ratatui::init();
+            release_mouse_on_panic();
             let loop_io = LoopIo {
                 worker: &worker,
                 inbox: &inbox,
@@ -73,8 +74,9 @@ fn main() -> Result<()> {
                 outbox: &sender,
             };
             let result = run(&mut terminal, app, &loop_io);
+            let released = MouseCapture::release(&mut io::stdout());
             ratatui::restore();
-            result
+            result.and(released.context("releasing the mouse"))
         }
         Command::Render {
             size,
@@ -194,7 +196,14 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
     let mut stale_frame = true;
     let mut last_tick = Instant::now();
     let mut screen_state = ScreenState::default();
+    let mut mouse = MouseCapture::default();
     loop {
+        mouse
+            .follow(
+                &mut io::stdout(),
+                conversation.as_ref().map(PtySession::screen),
+            )
+            .context("following the conversation's mouse")?;
         if stale_frame {
             screen_state.links.clear();
             let frame = terminal
@@ -230,13 +239,14 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 }
                 Event::Key(_) => {}
                 Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
-                Event::FocusGained | Event::FocusLost | Event::Mouse(_) | Event::Paste(_) => {
+                Event::Mouse(event) => msgs.push(Msg::Mouse(event)),
+                Event::FocusGained | Event::FocusLost | Event::Paste(_) => {
                     stale_frame = true;
                 }
             }
         }
         for msg in msgs {
-            stale_frame = true;
+            stale_frame |= !matches!(msg, Msg::Mouse(_));
             match update(&mut app, msg) {
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
@@ -252,18 +262,16 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 }
                 Flow::Resize => {
                     let size = conversation_size(terminal)?;
-                    if let Some(Err(error)) =
-                        conversation.as_mut().map(|session| session.resize(size))
-                    {
-                        fail(&mut app, &mut conversation, error);
-                    }
+                    drive(&mut app, &mut conversation, |session| session.resize(size));
                 }
                 Flow::Input(key) => {
-                    if let Some(Err(error)) =
-                        conversation.as_mut().map(|session| session.press(key))
-                    {
-                        fail(&mut app, &mut conversation, error);
-                    }
+                    drive(&mut app, &mut conversation, |session| session.press(key));
+                }
+                Flow::Mouse(event) => {
+                    let area = conversation_area(terminal)?;
+                    drive(&mut app, &mut conversation, |session| {
+                        session.point(event, area)
+                    });
                 }
                 Flow::Act(request) => act(actions, request, (*outbox).clone()),
                 Flow::Detach => {
@@ -354,10 +362,41 @@ fn save_tabs(app: &mut App, preferences: &Preferences) {
     }
 }
 
+/// Runs `step` on the conversation, if any; hangs it up when it fails.
+fn drive(
+    app: &mut App,
+    conversation: &mut Option<PtySession>,
+    step: impl FnOnce(&mut PtySession) -> Result<(), PtyError>,
+) {
+    if let Some(Err(error)) = conversation.as_mut().map(step) {
+        fail(app, conversation, error);
+    }
+}
+
 /// Shows why the conversation failed and hangs it up; its job keeps running.
 fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Display) {
     update(app, Msg::OpenFailed(error.to_string()));
     *conversation = None;
+}
+
+/// Turns the mouse capture off before the panic is told, like `ratatui::init` restores the
+/// screen.
+fn release_mouse_on_panic() {
+    let told = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        // Stdout may be gone mid-panic, and ratatui's hook comes next: nobody to tell.
+        MouseCapture::release(&mut io::stdout()).ok();
+        told(panic);
+    }));
+}
+
+/// Where the conversation's terminal is in the window as it is now.
+fn conversation_area(terminal: &DefaultTerminal) -> Result<Rect> {
+    let window = terminal.size().context("reading the window size")?;
+    Ok(ActiveScreen::conversation_area(Rect::from((
+        Position::ORIGIN,
+        window,
+    ))))
 }
 
 /// The conversation's terminal size in the window as it is now.

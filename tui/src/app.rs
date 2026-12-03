@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use ratatui::crossterm::event::KeyEvent;
+use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 
 mod field;
 
@@ -16,7 +16,7 @@ use crate::{
     components::Edit,
     domain::{
         JobId, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task,
-        TaskKey, TaskState,
+        TaskKey,
     },
     theme::spacing,
 };
@@ -164,11 +164,13 @@ pub enum Msg {
     },
     /// A key for the conversation.
     Input(KeyEvent),
+    /// The mouse, for the conversation.
+    Mouse(MouseEvent),
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
     /// keeps running.
     Detach,
     /// The conversation's `claude attach` failed with this exit code: its screen stays, to say
-    /// why, until `⌃Z`.
+    /// why, until `ctrl+z`.
     AttachFailed(u32),
     /// Add this task of the open project to its selection, or take it out.
     ToggleSelection(TaskKey),
@@ -218,6 +220,8 @@ pub enum Flow {
     Resize,
     /// Send a key to the conversation.
     Input(KeyEvent),
+    /// Send the mouse to the conversation.
+    Mouse(MouseEvent),
     /// Close the conversation's `claude attach`, never its job, then draw.
     Detach,
     /// Run this action away from the UI thread, then draw.
@@ -351,19 +355,17 @@ impl App {
     }
 
     /// Whether something on screen moves: the first sync after launch, or a task in progress on
-    /// the open board. Nothing does under a conversation: it redraws when Claude prints.
+    /// the open board, its lock held here included.
+    /// Nothing does under a conversation: it redraws when Claude prints.
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
             return false;
         }
         matches!(self.launch, Launch::Syncing(_))
-            || self.open_project().is_some_and(|project| {
-                project
-                    .tasks
-                    .iter()
-                    .any(|task| matches!(task.state, TaskState::Coding | TaskState::Grilling))
-            })
+            || self
+                .open_project()
+                .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
             || (self.shows_sessions_panel()
                 && self.projects().iter().any(|project| {
                     project
@@ -792,7 +794,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Attached { target, job } => return app.attached(&target, job),
         Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
-        Msg::Input(_) => {}
+        Msg::Mouse(event) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
+            return Flow::Mouse(event);
+        }
+        Msg::Input(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => {
             if let Some(SubjectKey::Task(key)) = &app.conversation {
                 app.jobs.remove(key);
@@ -819,7 +824,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, resolve};
+    use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
     use std::time::SystemTime;
 
     #[test]
@@ -1153,6 +1158,23 @@ mod tests {
         assert!(!app.is_animating());
     }
 
+    #[test]
+    fn animates_while_a_task_held_here_shows() {
+        let board = |mark| {
+            let mut project = Project::new("/repo/weathr");
+            project.tasks = vec![Task {
+                mark,
+                ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToClose)
+            }];
+            vec![project]
+        };
+        let mut app = App::new(board(Some(crate::domain::Mark::Working)));
+        update(&mut app, Msg::Progress(None));
+        assert!(app.is_animating());
+        update(&mut app, Msg::Projects(board(None)));
+        assert!(!app.is_animating());
+    }
+
     fn wide() -> App {
         let mut app = App::new(Vec::new());
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
@@ -1403,6 +1425,20 @@ mod tests {
         update(&mut app, Msg::Open(task_14()));
         let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('o'));
         assert_eq!(update(&mut app, Msg::Input(key)), Flow::Input(key));
+    }
+
+    #[test]
+    fn the_mouse_goes_to_the_conversation_only() {
+        let mut app = with_task_14(vec![background_14()]);
+        let wheel = MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::ScrollUp,
+            column: 3,
+            row: 4,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        };
+        assert_eq!(update(&mut app, Msg::Mouse(wheel)), Flow::Continue);
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(update(&mut app, Msg::Mouse(wheel)), Flow::Mouse(wheel));
     }
 
     #[test]

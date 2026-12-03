@@ -9,13 +9,13 @@ use crate::{
     theme::{Tone, glyphs},
 };
 
-/// One session: its glyph, its title, its autopilot step, its project in its hue. An agent hangs
+/// One session: its glyph, its title, its autopilot count, its project in its hue. An agent hangs
 /// under its session on a tree guide, its project left to the session's row.
 pub(super) struct SessionRow<'a> {
     session: &'a Session,
     project: &'a Project,
     title: Cow<'a, str>,
-    step: Option<String>,
+    delivered: Option<usize>,
     selected: bool,
     frame: usize,
     guide: Option<&'a str>,
@@ -32,17 +32,23 @@ impl<'a> SessionRow<'a> {
             session,
             project,
             title: project.session_title(session),
-            step: session.autopilot.map(|progress| {
-                format!("{}{}{}", progress.step(), glyphs::FRACTION, progress.total)
-            }),
+            delivered: None,
             selected,
             frame,
             guide: None,
         }
     }
 
-    pub(super) fn with_guide(self, guide: Option<&'a str>) -> Self {
-        Self { guide, ..self }
+    pub(super) fn with_guide(self, guide: &'a str) -> Self {
+        Self {
+            guide: Some(guide),
+            ..self
+        }
+    }
+
+    /// Counts the tasks of its batch `delivered` so far, else the task in flight.
+    pub(super) fn with_delivered(self, delivered: Option<usize>) -> Self {
+        Self { delivered, ..self }
     }
 }
 
@@ -54,8 +60,15 @@ impl Widget for SessionRow<'_> {
             SessionStatus::Running => (state_badge::running(self.frame), Tone::Dim),
             SessionStatus::Idle => (state_badge::READY, Tone::Dim),
         };
-        let badges: Vec<Badge> = self
-            .step
+        let step = self.session.autopilot.map(|progress| {
+            format!(
+                "{}{}{}",
+                self.delivered.unwrap_or_else(|| progress.step()),
+                glyphs::FRACTION,
+                progress.total
+            )
+        });
+        let badges: Vec<Badge> = step
             .iter()
             .map(|step| Badge::new(step, Tone::Dim))
             .collect();

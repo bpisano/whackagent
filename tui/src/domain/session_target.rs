@@ -52,6 +52,8 @@ impl SessionTarget {
 /// What a task's row shows beside its state, computed on each sync, never written anywhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mark {
+    /// This machine holds the lock: work goes on here, whatever its state.
+    Working,
     /// Its session here ended, the lock is still held.
     Interrupted,
     /// Someone else holds the lock.
@@ -119,7 +121,8 @@ pub fn resolve(task: &Task, local: &Local) -> Resolution {
         Hold::Here(Some(link)) if link.running.is_none() && live_at_claim.is_none() => {
             Some(Mark::Interrupted)
         }
-        Hold::Free | Hold::Here(_) => task.unpushed.then_some(Mark::Unpushed),
+        Hold::Here(_) => Some(Mark::Working),
+        Hold::Free => task.unpushed.then_some(Mark::Unpushed),
     };
     let target = match (hold, latest) {
         (Hold::Here(_), Some(link)) if link.running.is_some() => Some(target_of(link)),
@@ -360,7 +363,7 @@ mod tests {
         assert_eq!(
             resolved(&mine(14), &links),
             Resolution {
-                mark: None,
+                mark: Some(Mark::Working),
                 target: Some(SessionTarget::Focus { pid: 42 }),
             }
         );
@@ -391,7 +394,7 @@ mod tests {
         assert_eq!(
             resolved(&mine(14), &links),
             Resolution {
-                mark: None,
+                mark: Some(Mark::Working),
                 target: Some(SessionTarget::Focus { pid: 42 }),
             }
         );
@@ -516,12 +519,12 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_of_this_machine_without_link_is_no_mark() {
+    fn a_claim_of_this_machine_without_link_is_working() {
         let claimed = claimed_by("Me-MBP:/repo", 1);
         assert_eq!(
             resolved(&claimed, &[]),
             Resolution {
-                mark: None,
+                mark: Some(Mark::Working),
                 target: Some(start_here()),
             }
         );
@@ -542,14 +545,14 @@ mod tests {
         assert_eq!(
             resolved_with(&claimed, &[], &[elsewhere, there]),
             Resolution {
-                mark: None,
+                mark: Some(Mark::Working),
                 target: Some(SessionTarget::Focus { pid: 9 }),
             }
         );
     }
 
     #[test]
-    fn a_dead_linked_session_with_another_running_at_the_claim_is_no_mark() {
+    fn a_dead_linked_session_with_another_running_at_the_claim_is_working() {
         let there = Session {
             pid: 9,
             ..Session::sample()
@@ -558,10 +561,20 @@ mod tests {
         assert_eq!(
             resolved_with(&mine(14), &links, &[there]),
             Resolution {
-                mark: None,
+                mark: Some(Mark::Working),
                 target: Some(SessionTarget::Focus { pid: 9 }),
             }
         );
+    }
+
+    #[test]
+    fn a_lock_held_here_is_working_whatever_the_state_and_unpushed_work() {
+        let claimed = Task {
+            state: TaskState::ToClose,
+            unpushed: true,
+            ..claimed_by("me-mbp:/repo", 1)
+        };
+        assert_eq!(resolved(&claimed, &[]).mark, Some(Mark::Working));
     }
 
     #[test]
