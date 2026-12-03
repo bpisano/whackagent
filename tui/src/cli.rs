@@ -2,17 +2,21 @@
 
 use ratatui::layout::Size;
 
+const LIVE: &str = "--live";
+
 /// What the binary was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Run the TUI in the terminal.
     Run,
-    /// Print one frame as text: `--render WxH [project]`.
+    /// Print one frame as text: `--render WxH [project] [--live]`.
     Render {
         /// Terminal size to draw at.
         size: Size,
         /// Project to open.
         project: Option<String>,
+        /// Draw after one real sync, instead of without any data.
+        live: bool,
     },
 }
 
@@ -44,11 +48,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, CliError
         return Err(CliError::Unknown(first));
     }
     let size = parse_size(&args.next().ok_or(CliError::MissingSize)?)?;
-    let project = args.next();
-    if let Some(extra) = args.next() {
-        return Err(CliError::Unknown(extra));
+    let (flags, mut words): (Vec<String>, Vec<String>) =
+        args.partition(|arg| arg.starts_with("--"));
+    let live = match flags.as_slice() {
+        [] => false,
+        [flag] if flag == LIVE => true,
+        [flag, ..] => return Err(CliError::Unknown(flag.clone())),
+    };
+    if words.len() > 1 {
+        return Err(CliError::Unknown(words.swap_remove(1)));
     }
-    Ok(Command::Render { size, project })
+    Ok(Command::Render {
+        size,
+        project: words.pop(),
+        live,
+    })
 }
 
 fn parse_size(text: &str) -> Result<Size, CliError> {
@@ -78,7 +92,8 @@ mod tests {
             parse_words(&["--render", "120x30", "weathr"]),
             Ok(Command::Render {
                 size: Size::new(120, 30),
-                project: Some("weathr".to_owned())
+                project: Some("weathr".to_owned()),
+                live: false
             })
         );
     }
@@ -89,8 +104,49 @@ mod tests {
             parse_words(&["--render", "80x24"]),
             Ok(Command::Render {
                 size: Size::new(80, 24),
-                project: None
+                project: None,
+                live: false
             })
+        );
+    }
+
+    #[test]
+    fn live_render_reads_the_flag_after_the_project() {
+        assert_eq!(
+            parse_words(&["--render", "160x45", "whackagent", "--live"]),
+            Ok(Command::Render {
+                size: Size::new(160, 45),
+                project: Some("whackagent".to_owned()),
+                live: true
+            })
+        );
+    }
+
+    #[test]
+    fn live_render_works_without_project() {
+        assert_eq!(
+            parse_words(&["--render", "80x24", "--live"]),
+            Ok(Command::Render {
+                size: Size::new(80, 24),
+                project: None,
+                live: true
+            })
+        );
+    }
+
+    #[test]
+    fn render_refuses_an_unknown_flag() {
+        assert_eq!(
+            parse_words(&["--render", "80x24", "--dump"]),
+            Err(CliError::Unknown("--dump".to_owned()))
+        );
+    }
+
+    #[test]
+    fn render_refuses_a_second_project() {
+        assert_eq!(
+            parse_words(&["--render", "80x24", "weathr", "api"]),
+            Err(CliError::Unknown("api".to_owned()))
         );
     }
 

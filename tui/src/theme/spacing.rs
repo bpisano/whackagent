@@ -12,6 +12,8 @@ pub const TAB_GAP: u16 = 2;
 pub const LOGO_GAP: u16 = 2;
 /// Between a key and its label.
 pub const KEY_GAP: u16 = 1;
+/// Between the items at the right of the nav bar.
+pub const NAV_GAP: u16 = 3;
 /// Between two shortcuts of a toolbar.
 pub const SHORTCUT_GAP: u16 = 3;
 /// Before a row's state glyph.
