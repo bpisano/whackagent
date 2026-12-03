@@ -1,15 +1,18 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
 
 use super::{Checkouts, Listed, Runner, SourceError};
-use crate::domain::{Task, TaskId, TaskKey, TaskState};
+use crate::domain::{Holder, Lock, LockPhase, Task, TaskId, TaskKey, TaskState};
 
 const LIVE_STATES: &str = "draft,grilling,todo,coding,to-test,to-close";
+const SECONDS_PER_DAY: u64 = 86_400;
+/// Days from 0000-03-01 to 1970-01-01, in the proleptic Gregorian calendar.
+const EPOCH_DAYS: u64 = 719_468;
 
 /// One ticket of `<backend>-board list`.
 #[derive(Debug, Deserialize)]
@@ -19,13 +22,37 @@ struct Ticket {
     state: Option<TaskState>,
     size: Option<String>,
     sprint: Option<String>,
+    #[serde(default)]
+    claims: Vec<Claim>,
+}
+
+/// A lock on a ticket, with its owner as `list --owners` resolves it.
+#[derive(Debug, Deserialize)]
+struct Claim {
+    phase: LockPhase,
+    agent: Option<String>,
+    since: Option<String>,
+}
+
+impl Claim {
+    fn into_lock(self) -> Option<Lock> {
+        Some(Lock {
+            phase: self.phase,
+            holder: Holder {
+                agent: self.agent?,
+                since: utc(&self.since?)?,
+            },
+        })
+    }
 }
 
 impl Ticket {
     fn into_task(self) -> Option<Task> {
         let number = self.number?;
         let state = self.state.unwrap_or(TaskState::Draft);
+        let lock = self.claims.into_iter().find_map(Claim::into_lock);
         Some(Task {
+            lock,
             size: self.size,
             sprint: self.sprint.filter(|sprint| !sprint.is_empty()),
             ..Task::new(TaskKey::Number(TaskId(number)), self.title, state)
@@ -53,7 +80,7 @@ impl BoardScript {
     pub(super) fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
         let output = self.runner.run(
             &self.path,
-            &["list", "--state", LIVE_STATES],
+            &["list", "--state", LIVE_STATES, "--owners"],
             &checkouts.root,
         )?;
         let tickets: Vec<Ticket> = serde_json::from_str(&output)?;
@@ -66,6 +93,26 @@ impl BoardScript {
     }
 }
 
+/// `2026-12-02T10:30:00Z`, as GitHub dates commits.
+fn utc(text: &str) -> Option<SystemTime> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let mut date = date.splitn(3, '-').map(str::parse::<u64>);
+    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
+    let mut time = time.splitn(3, ':').map(str::parse::<u64>);
+    let (hour, minute, second) = (time.next()?.ok()?, time.next()?.ok()?, time.next()?.ok()?);
+    let year = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let (era, year_of_era) = (year / 400, year % 400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day.checked_sub(1)?;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = (era * 146_097 + day_of_era).checked_sub(EPOCH_DAYS)?;
+    let seconds = days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,7 +122,10 @@ mod tests {
         {"number": 10, "title": "Add conversation and task collection", "state": "coding",
          "size": "L", "sprint": "TUI", "url": "https://github.com/o/r/issues/10"},
         {"draft": true, "title": "Idea without issue"},
-        {"number": 11, "title": "Show the board", "state": null, "size": null, "sprint": ""}
+        {"number": 11, "title": "Show the board", "state": null, "size": null, "sprint": ""},
+        {"number": 14, "title": "Link sessions", "state": "coding", "claims": [
+            {"phase": "coding", "agent": "alice-mbp:/Users/alice/repo", "since": "2026-12-02T10:30:00Z"}
+        ]}
     ]"#;
 
     fn script(runner: FakeRunner) -> BoardScript {
@@ -103,6 +153,20 @@ mod tests {
                     "Show the board",
                     TaskState::Draft
                 ),
+                Task {
+                    lock: Some(Lock {
+                        phase: LockPhase::Coding,
+                        holder: Holder {
+                            agent: "alice-mbp:/Users/alice/repo".to_owned(),
+                            since: SystemTime::UNIX_EPOCH + Duration::from_mins(29_936_790),
+                        },
+                    }),
+                    ..Task::new(
+                        TaskKey::Number(TaskId(14)),
+                        "Link sessions",
+                        TaskState::Coding
+                    )
+                },
             ]
         );
         Ok(())
@@ -116,10 +180,23 @@ mod tests {
         assert_eq!(
             runner.calls(),
             vec![format!(
-                "/plugin/scripts/plane-board list --state {LIVE_STATES} @ /repo"
+                "/plugin/scripts/plane-board list --state {LIVE_STATES} --owners @ /repo"
             )]
         );
         Ok(())
+    }
+
+    #[test]
+    fn reads_a_github_date() {
+        assert_eq!(
+            utc("1970-01-02T00:00:01Z"),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(86_401))
+        );
+        assert_eq!(
+            utc("2000-03-01T00:00:00Z"),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_hours(264_408))
+        );
+        assert_eq!(utc("yesterday"), None);
     }
 
     #[test]

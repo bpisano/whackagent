@@ -2,7 +2,7 @@
 
 use crate::{
     components::Badge,
-    domain::{Task, TaskState},
+    domain::{Mark, Task, TaskState},
     theme::{Tone, glyphs},
 };
 
@@ -24,11 +24,14 @@ pub(super) const fn running(frame: usize) -> Badge<'static> {
     Badge::new(glyphs::spinner(frame), Tone::Running)
 }
 
-/// The glyph of `task` at animation `frame`: done ones neutral, an open pull request ready to
-/// merge first, else its state.
+/// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
+/// pull request ready to merge, else its state.
 pub(super) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     if !task.state.is_live() {
         return DONE;
+    }
+    if let Some(mark) = &task.mark {
+        return of_mark(mark);
     }
     if task.has_pr_to_merge() {
         return PULL_REQUEST;
@@ -40,6 +43,14 @@ pub(super) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
         TaskState::Done | TaskState::Canceled => DONE,
         TaskState::ToTest => TO_TEST,
         TaskState::ToClose => TO_CLOSE,
+    }
+}
+
+const fn of_mark(mark: &Mark) -> Badge<'static> {
+    match mark {
+        Mark::Interrupted => INTERRUPTED,
+        Mark::Held(_) | Mark::Orphan(_) => HELD,
+        Mark::Unpushed => UNPUSHED,
     }
 }
 
@@ -89,5 +100,40 @@ mod tests {
         let task = Task::new(TaskKey::Number(TaskId(11)), "Add board", TaskState::Coding);
         assert_eq!(of_task(&task, 0), RUNNING);
         assert_ne!(of_task(&task, 1), of_task(&task, 0));
+    }
+
+    #[test]
+    fn an_interrupted_task_shows_its_mark_over_its_state() {
+        let task = Task {
+            mark: Some(Mark::Interrupted),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::Coding,
+            )
+        };
+        assert_eq!(of_task(&task, 0), INTERRUPTED);
+    }
+
+    #[test]
+    fn a_done_task_stays_neutral_whatever_its_mark() {
+        let task = Task {
+            mark: Some(Mark::Unpushed),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::Done,
+            )
+        };
+        assert_eq!(of_task(&task, 0), DONE);
+    }
+
+    #[test]
+    fn an_orphan_lock_shows_as_held() {
+        let holder = crate::domain::Holder {
+            agent: "alice-mbp:/repo".to_owned(),
+            since: std::time::SystemTime::UNIX_EPOCH,
+        };
+        assert_eq!(of_mark(&Mark::Orphan(holder)), HELD);
     }
 }

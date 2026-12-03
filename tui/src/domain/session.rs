@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::AutopilotProgress;
+use super::{AutopilotProgress, SessionTarget};
 
 /// Id of a Claude session, as Claude names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,9 +34,27 @@ pub struct Session {
     pub pid: u32,
     /// Main checkout of the repo it runs in.
     pub project: PathBuf,
+    /// The folder it runs in: the main checkout or a worktree.
+    #[serde(default)]
+    pub cwd: PathBuf,
+    /// The id `claude attach` takes when it runs in the background, none in a terminal tab. An
+    /// agent has its session's.
+    #[serde(default)]
+    pub job: Option<String>,
     /// Its batch, when it runs an autopilot: its implementers show through it, never alone.
     #[serde(default)]
     pub autopilot: Option<AutopilotProgress>,
+}
+
+impl Session {
+    /// Where going to it leads: its background job, else its terminal tab.
+    #[must_use]
+    pub fn target(&self) -> SessionTarget {
+        match &self.job {
+            Some(job) => SessionTarget::Attach { job: job.clone() },
+            None => SessionTarget::Focus { pid: self.pid },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -50,7 +68,9 @@ impl Session {
             status: SessionStatus::Running,
             pid: 1,
             project: PathBuf::from("/repo"),
+            cwd: PathBuf::from("/repo"),
             autopilot: None,
+            job: None,
         }
     }
 }

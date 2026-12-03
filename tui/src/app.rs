@@ -6,7 +6,10 @@ use std::{
 };
 
 use crate::{
-    domain::{Project, SessionId, SessionStatus, Tabs, TaskKey, TaskState},
+    domain::{
+        Project, Session, SessionId, SessionLink, SessionStatus, SessionTarget, Tabs, Task,
+        TaskKey, TaskState, history,
+    },
     theme::spacing,
 };
 
@@ -17,6 +20,8 @@ pub enum Mode {
     Board,
     /// The legend, over the board.
     Help,
+    /// The sessions of this machine linked to a task, over the board.
+    History,
 }
 
 /// Slow work in flight: board and pull request fetches.
@@ -81,16 +86,23 @@ pub enum Msg {
     ToggleDone,
     /// Time for the next frame of the animations.
     Tick,
-    /// Open the conversation of this task.
-    Open(TaskKey),
     /// The terminal is now this many columns wide.
     Resize(u16),
     /// Move the keys between the board and the agents panel.
     SwitchFocus,
     /// Put the panel cursor on this session.
     SelectSession(SessionId),
-    /// Open this session's conversation.
+    /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
+    /// Go to the session of a task of the open project: its tab, its resumed session, or a new
+    /// one.
+    Open(TaskKey),
+    /// Opening a session failed: why, in the user's words.
+    OpenFailed(String),
+    /// List the sessions of this machine linked to a task of the open project.
+    ShowHistory(TaskKey),
+    /// Back to the board from the history.
+    HideHistory,
 }
 
 /// The sync's progress as shown: only the first sync after launch.
@@ -111,12 +123,10 @@ pub enum Flow {
     Refresh,
     /// Save [`App::tabs`], then draw.
     SaveTabs,
-    /// Open the conversation of this task, then draw.
-    Open(TaskKey),
-    /// Bring this session's conversation to the front, then draw.
-    OpenSession(SessionId),
     /// Restore the terminal and exit.
     Quit,
+    /// Take the user to a session, then draw.
+    Open(SessionTarget),
 }
 
 /// Everything the TUI shows, owned in one place.
@@ -133,6 +143,8 @@ pub struct App {
     width: u16,
     focus: Focus,
     selected_session: Option<SessionId>,
+    history: Option<TaskKey>,
+    notice: Option<String>,
 }
 
 impl App {
@@ -159,6 +171,8 @@ impl App {
             width: 0,
             focus: Focus::Board,
             selected_session: None,
+            history: None,
+            notice: None,
         }
     }
 
@@ -286,6 +300,43 @@ impl App {
         }
     }
 
+    /// The task whose history is shown, with its sessions of this machine, newest first.
+    #[must_use]
+    pub fn history(&self) -> Option<(&Task, Vec<&SessionLink>)> {
+        let project = self.open_project()?;
+        let task = self.task(self.history.as_ref()?)?;
+        Some((task, history(&task.key, &project.links)))
+    }
+
+    /// Why the last session failed to open, until the next one is asked for.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it.
+    #[must_use]
+    pub fn target(&self, key: &TaskKey) -> Option<SessionTarget> {
+        self.task(key)?.target.clone()
+    }
+
+    /// Where going to the live session `id` leads: its tab, or its background job.
+    #[must_use]
+    pub fn session_target(&self, id: &SessionId) -> Option<SessionTarget> {
+        self.projects()
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .find(|session| session.id == *id)
+            .map(Session::target)
+    }
+
+    fn task(&self, key: &TaskKey) -> Option<&Task> {
+        self.open_project()?
+            .tasks
+            .iter()
+            .find(|task| task.key == *key)
+    }
+
     fn set_projects(&mut self, mut projects: Vec<Project>) {
         for project in &projects {
             if !self.tab_order.iter().any(|root| root == project.root()) {
@@ -388,14 +439,37 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Select(row) => app.select(row),
         Msg::ToggleDone => app.toggle_done(),
         Msg::Tick => app.frame = app.frame.wrapping_add(1),
-        Msg::Open(task) => return Flow::Open(task),
         Msg::Resize(width) => {
             app.width = width;
             app.focus = app.focus();
         }
         Msg::SwitchFocus => app.switch_focus(),
         Msg::SelectSession(id) => app.selected_session = Some(id),
-        Msg::OpenSession(id) => return Flow::OpenSession(id),
+        Msg::OpenSession(id) => {
+            app.notice = None;
+            if let Some(target) = app.session_target(&id) {
+                return Flow::Open(target);
+            }
+        }
+        Msg::Open(key) => {
+            app.notice = None;
+            if app.mode == Mode::History {
+                app.history = None;
+                app.mode = Mode::Board;
+            }
+            if let Some(target) = app.target(&key) {
+                return Flow::Open(target);
+            }
+        }
+        Msg::OpenFailed(why) => app.notice = Some(why),
+        Msg::ShowHistory(key) => {
+            app.history = Some(key);
+            app.mode = Mode::History;
+        }
+        Msg::HideHistory => {
+            app.history = None;
+            app.mode = Mode::Board;
+        }
     }
     Flow::Continue
 }
@@ -403,7 +477,34 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::TaskId;
+    use crate::domain::{LinkEvent, Local, Running, TaskId, resolve};
+    use std::time::SystemTime;
+
+    /// Task `#14` of `/repo`, its target resolved from `links` as the sync does.
+    fn with_task_14(links: Vec<SessionLink>) -> App {
+        let mut project = Project::new("/repo");
+        let mut task = Task::new(
+            TaskKey::Number(TaskId(14)),
+            "Link sessions",
+            TaskState::Todo,
+        );
+        let checkouts = [PathBuf::from("/repo")];
+        let local = Local {
+            machine: None,
+            checkouts: &checkouts,
+            links: &links,
+            sessions: &[],
+            now: SystemTime::now(),
+        };
+        task.target = resolve(&task, &local).target;
+        project.tasks = vec![task];
+        project.links = links;
+        App::new(vec![project])
+    }
+
+    fn task_14() -> TaskKey {
+        TaskKey::Number(TaskId(14))
+    }
 
     #[test]
     fn opens_the_first_project() {
@@ -566,15 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn open_asks_for_the_conversation_of_the_task() {
-        let task = TaskKey::Number(TaskId(194));
-        assert_eq!(
-            update(&mut three_projects(), Msg::Open(task.clone())),
-            Flow::Open(task)
-        );
-    }
-
-    #[test]
     fn done_tasks_start_folded_and_toggle_per_project() {
         let mut app = three_projects();
         assert!(!app.is_done_unfolded());
@@ -650,11 +742,85 @@ mod tests {
     }
 
     #[test]
-    fn open_session_asks_the_loop() {
-        let id = SessionId("s1".to_owned());
+    fn open_session_focuses_its_tab() {
+        let mut project = Project::new("/repo");
+        project.sessions = vec![Session::sample()];
+        let mut app = App::new(vec![project]);
         assert_eq!(
-            update(&mut App::new(Vec::new()), Msg::OpenSession(id.clone())),
-            Flow::OpenSession(id)
+            update(&mut app, Msg::OpenSession(Session::sample().id)),
+            Flow::Open(SessionTarget::Focus { pid: 1 })
         );
+    }
+
+    #[test]
+    fn open_session_on_an_ended_session_does_nothing() {
+        let id = SessionId("gone".to_owned());
+        assert_eq!(
+            update(&mut App::new(Vec::new()), Msg::OpenSession(id)),
+            Flow::Continue
+        );
+    }
+
+    #[test]
+    fn open_resumes_the_latest_session_of_the_task() {
+        let mut app = with_task_14(vec![SessionLink {
+            event: LinkEvent::Release,
+            ..SessionLink::sample()
+        }]);
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Resume {
+                session: SessionId("s1".to_owned()),
+                cwd: PathBuf::from("/wt/14"),
+            })
+        );
+    }
+
+    #[test]
+    fn open_without_a_session_here_starts_the_skill_of_the_state() {
+        let mut app = with_task_14(Vec::new());
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Start {
+                command: "/wa-code #14".to_owned(),
+                cwd: PathBuf::from("/repo"),
+            })
+        );
+    }
+
+    #[test]
+    fn open_on_an_unknown_task_does_nothing() {
+        let mut app = with_task_14(Vec::new());
+        let unknown = TaskKey::Number(TaskId(99));
+        assert_eq!(update(&mut app, Msg::Open(unknown)), Flow::Continue);
+    }
+
+    #[test]
+    fn a_failed_open_shows_until_the_next_one() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::OpenFailed("Onglet introuvable.".to_owned()));
+        assert_eq!(app.notice(), Some("Onglet introuvable."));
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(app.notice(), None);
+    }
+
+    #[test]
+    fn the_history_lists_the_sessions_of_the_task() {
+        let running = SessionLink {
+            session: SessionId("s2".to_owned()),
+            running: Some(Running::Terminal { pid: 7 }),
+            at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60),
+            ..SessionLink::sample()
+        };
+        let mut app = with_task_14(vec![SessionLink::sample(), running]);
+        update(&mut app, Msg::ShowHistory(task_14()));
+        assert_eq!(app.mode(), Mode::History);
+        let sessions: Vec<&str> = app.history().map_or_default(|(_, links)| {
+            links.iter().map(|link| link.session.0.as_str()).collect()
+        });
+        assert_eq!(sessions, ["s2", "s1"]);
+        update(&mut app, Msg::HideHistory);
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.history().is_none());
     }
 }

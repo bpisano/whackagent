@@ -34,8 +34,9 @@ const UNREACHABLE: EmptyState =
 const STALE: Badge =
     Badge::new("données en cache · r réessayer", Tone::Warning).with_symbol(glyphs::STALE);
 
-const SHORTCUTS: [Shortcut; 12] = [
+const SHORTCUTS: [Shortcut; 13] = [
     Shortcut::new(glyphs::ENTER, "conversation"),
+    Shortcut::new("o", "historique"),
     Shortcut::new("n", "idée"),
     Shortcut::new("g", "griller"),
     Shortcut::new("a", "autopilot"),
@@ -82,6 +83,10 @@ impl<'a> Board<'a> {
                 BoardRow::Task(task) => Msg::Open(task),
                 BoardRow::DoneSection => Msg::ToggleDone,
             }),
+            KeyCode::Char('o') => match self.row_near(0)? {
+                BoardRow::Task(task) => Some(Msg::ShowHistory(task)),
+                BoardRow::DoneSection => None,
+            },
             _ => None,
         }
     }
@@ -120,6 +125,9 @@ impl<'a> Board<'a> {
             .is_some_and(|project| project.stale && !is_empty(project))
         {
             nav_bar = nav_bar.with_notice(STALE);
+        }
+        if let Some(notice) = self.app.notice() {
+            nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
         }
         if let Some(progress) = self.app.progress() {
             nav_bar = nav_bar.with_progress(
@@ -319,7 +327,7 @@ mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{TaskId, TaskKey};
+    use crate::domain::{SessionTarget, TaskId, TaskKey};
     use ratatui::crossterm::event::KeyModifiers;
 
     fn press(app: &App, code: KeyCode) -> Option<Msg> {
@@ -373,12 +381,35 @@ mod tests {
     const TASK_219: TaskKey = TaskKey::Number(TaskId(219));
 
     #[test]
-    fn enter_opens_the_conversation_never_the_pr() {
-        let mut app = weathr_then_quiet();
+    fn enter_opens_the_session_of_the_task_never_the_pr() {
+        let start = SessionTarget::Start {
+            command: "/wa-close #194".to_owned(),
+            cwd: "/Users/me/Dev/weathr".into(),
+        };
+        let mut weathr = fixture::weathr();
+        for task in &mut weathr.tasks {
+            task.target = Some(start.clone());
+        }
+        let mut app = App::new(vec![weathr]);
         let msg = press(&app, KeyCode::Enter);
         assert_eq!(msg, Some(Msg::Open(PR_194)));
         let flow = msg.map(|msg| crate::app::update(&mut app, msg));
-        assert_eq!(flow, Some(crate::app::Flow::Open(PR_194)));
+        assert_eq!(flow, Some(crate::app::Flow::Open(start)));
+    }
+
+    #[test]
+    fn o_shows_the_history_of_the_task_under_the_cursor() {
+        assert_eq!(
+            press(&weathr_then_quiet(), KeyCode::Char('o')),
+            Some(Msg::ShowHistory(PR_194))
+        );
+    }
+
+    #[test]
+    fn o_on_the_done_section_does_nothing() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
+        assert_eq!(press(&app, KeyCode::Char('o')), None);
     }
 
     #[test]

@@ -41,11 +41,11 @@ fn width_of(line: &Line) -> u16 {
 }
 
 #[cfg(test)]
-mod snapshot {
+pub(crate) mod snapshot {
     use ratatui::{Terminal, backend::TestBackend, buffer::Cell, style::Style, widgets::Widget};
 
     /// Draws one widget alone on a terminal of the given size.
-    pub(super) fn draw(
+    pub(crate) fn draw(
         widget: impl Widget,
         width: u16,
         height: u16,
@@ -56,7 +56,7 @@ mod snapshot {
     }
 
     /// Whether `cell` shows every color and modifier `style` sets.
-    pub(super) fn styled(cell: &Cell, style: impl Into<Style>) -> bool {
+    pub(crate) fn styled(cell: &Cell, style: impl Into<Style>) -> bool {
         let style = style.into();
         style.fg.is_none_or(|fg| fg == cell.fg)
             && style.bg.is_none_or(|bg| bg == cell.bg)

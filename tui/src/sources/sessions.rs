@@ -12,13 +12,16 @@ use super::{
     Processes,
     transcript::{self, CommandScan, Transcript},
 };
-use crate::domain::{AutopilotProgress, Session, SessionId, SessionStatus};
+use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus};
 
 const IDLE_KEPT: Duration = Duration::from_hours(24);
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
 const AGENT_META: &str = ".meta.json";
 const IMPLEMENTER: &str = "wa-implementer";
 const AUTOPILOT: &str = "wa-autopilot";
+const BACKGROUND: &str = "background";
+/// `claude --bg` names a background session by the start of its id.
+const JOB_ID_LENGTH: usize = 8;
 
 /// A session file of `~/.claude/sessions`.
 #[derive(Debug, Deserialize)]
@@ -33,6 +36,27 @@ struct SessionFile {
     status: String,
     #[serde(default)]
     status_updated_at: u64,
+    #[serde(default)]
+    kind: String,
+}
+
+impl SessionFile {
+    fn running(&self) -> Running {
+        match self.job() {
+            Some(job) => Running::Background { job },
+            None => Running::Terminal { pid: self.pid },
+        }
+    }
+
+    /// The id `claude attach` takes, none for a session in a terminal tab.
+    fn job(&self) -> Option<String> {
+        (self.kind == BACKGROUND).then(|| {
+            self.session_id
+                .get(..JOB_ID_LENGTH)
+                .unwrap_or(&self.session_id)
+                .to_owned()
+        })
+    }
 }
 
 /// The meta file of an agent a session runs.
@@ -127,6 +151,7 @@ impl SessionsSource {
                 continue;
             }
             let agents = agents(&folder.join(&file.session_id).join("subagents"), now)?;
+            let job = file.job();
             let autopilot = match autopilot(&agents.implementers) {
                 Some(progress) if self.runs_autopilot(&transcript_path)? => Some(progress),
                 Some(_) | None => None,
@@ -142,7 +167,9 @@ impl SessionsSource {
                             status,
                             pid: file.pid,
                             project: project.clone(),
+                            cwd: file.cwd.clone(),
                             autopilot: None,
+                            job: job.clone(),
                         }),
                 );
             }
@@ -155,10 +182,28 @@ impl SessionsSource {
                 },
                 pid: file.pid,
                 project,
+                cwd: file.cwd,
                 autopilot,
+                job,
             });
         }
         Ok(sessions)
+    }
+
+    /// Every session whose process still runs here, idle for days or not, and how it runs.
+    ///
+    /// # Errors
+    /// [`SessionError::Read`] when the sessions folder can't be read.
+    pub fn running(&self) -> Result<HashMap<SessionId, Running>, SessionError> {
+        Ok(self
+            .session_files()?
+            .into_iter()
+            .filter(|file| self.processes.is_alive(file.pid))
+            .map(|file| {
+                let running = file.running();
+                (SessionId(file.session_id), running)
+            })
+            .collect())
     }
 
     /// The user's last slash command in the transcript at `path` is the autopilot.
@@ -336,7 +381,9 @@ mod tests {
                 status: SessionStatus::Running,
                 pid: 42,
                 project: PathBuf::from("/repo"),
+                cwd: PathBuf::from("/wt/10-x"),
                 autopilot: None,
+                job: None,
             }]
         );
         Ok(())
@@ -510,6 +557,36 @@ mod tests {
             ]),
             Some(AutopilotProgress { done: 1, total: 3 })
         );
+    }
+
+    #[test]
+    fn a_session_idle_for_days_still_runs() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "idle", 0)?;
+        let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
+        assert_eq!(
+            running.get(&SessionId("abc".to_owned())),
+            Some(&Running::Terminal { pid: 42 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_background_session_runs_in_the_background() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("sessions"))?;
+        fs::write(
+            home.path().join("sessions/7.json"),
+            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "background"}"#,
+        )?;
+        let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
+        assert_eq!(
+            running.get(&SessionId("bg".to_owned())),
+            Some(&Running::Background {
+                job: "bg".to_owned()
+            })
+        );
+        Ok(())
     }
 
     #[test]
