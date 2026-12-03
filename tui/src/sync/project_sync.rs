@@ -8,7 +8,8 @@ use std::{
 use super::Merge;
 use crate::{
     domain::{
-        Backend, Local, Machine, Project, PullRequest, Session, SessionLink, TaskKey, resolve,
+        Backend, Local, Machine, PluginVersions, Project, PullRequest, Session, SessionLink,
+        TaskKey, resolve,
     },
     sources::{
         Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig, SourceError,
@@ -90,6 +91,8 @@ pub(super) struct ProjectSync {
     pub(super) unpushed: Vec<String>,
     /// This machine, as claims name it.
     pub(super) machine: Option<Machine>,
+    /// The whackagent version it is on and the one installed, none without a config.
+    versions: Option<PluginVersions>,
     branches: Option<TaskBranches>,
     config_failed: bool,
     local_error: Option<SourceError>,
@@ -109,6 +112,10 @@ impl ProjectSync {
     ) -> Self {
         let config_failed = config.is_err();
         let config = config.ok().flatten();
+        let versions = config.as_ref().map(|config| PluginVersions {
+            stamp: config.version.clone(),
+            installed: None,
+        });
         let mut project = Project::new(root);
         if let Some(config) = &config {
             project.backend = config.backend;
@@ -150,10 +157,29 @@ impl ProjectSync {
             links: Vec::new(),
             unpushed: Vec::new(),
             machine: None,
+            versions,
             config_failed,
             local_error: None,
             listed: None,
             prs,
+        }
+    }
+
+    /// Re-reads the version its config is stamped with: `/wa-update` moves it. A config that
+    /// can't be read keeps the last one.
+    pub(super) fn read_stamp(&mut self) {
+        let Some(versions) = &mut self.versions else {
+            return;
+        };
+        if let Ok(Some(config)) = ProjectConfig::read(self.project.root()) {
+            versions.stamp = config.version;
+        }
+    }
+
+    /// Takes `installed` as the whackagent version Claude runs in it.
+    pub(super) fn set_installed(&mut self, installed: Option<&str>) {
+        if let Some(versions) = &mut self.versions {
+            versions.installed = installed.map(str::to_owned);
         }
     }
 
@@ -216,6 +242,7 @@ impl ProjectSync {
             None => self.project.tasks.clone(),
         };
         project.links.clone_from(&self.links);
+        project.versions.clone_from(&self.versions);
         let checkouts: Vec<PathBuf> = iter::once(self.checkouts.root.clone())
             .chain(
                 self.checkouts
@@ -302,6 +329,7 @@ mod tests {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
             branch_prefix: "wa/".to_owned(),
+            version: None,
         };
         let saved_at = SystemTime::now() - Duration::from_secs(60);
         let merge = Merge::from(Board::new(cached().tasks, saved_at));
@@ -335,6 +363,7 @@ mod tests {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
             branch_prefix: "wa/".to_owned(),
+            version: None,
         };
         let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, &git(), None);
         sync.listed = Some(Vec::new());
@@ -425,6 +454,43 @@ mod tests {
         sync.rebuild(&[]);
         assert!(sync.project.tasks[0].unpushed);
         assert_eq!(sync.project.tasks[0].mark, Some(Mark::Unpushed));
+    }
+
+    #[test]
+    fn the_stamp_read_again_and_the_installed_version_reach_the_project() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let config_path = repo.path().join(".whackagent/config.md");
+        std::fs::create_dir_all(repo.path().join(".whackagent"))?;
+        std::fs::write(&config_path, "whackagent_version: 0.41.0\n")?;
+        let mut sync = ProjectSync::new(
+            repo.path(),
+            ProjectConfig::read(repo.path()),
+            github,
+            &git(),
+            None,
+        );
+        sync.set_installed(Some("0.42.1"));
+        sync.rebuild(&[]);
+        assert_eq!(
+            sync.project.update_offer(),
+            Some(crate::domain::UpdateOffer {
+                from: Some("0.41.0"),
+                to: "0.42.1"
+            })
+        );
+        std::fs::write(&config_path, "whackagent_version: 0.42.1\n")?;
+        sync.read_stamp();
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.update_offer(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repo_without_config_has_no_versions() {
+        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(None), github, &git(), None);
+        sync.set_installed(Some("0.42.1"));
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.versions, None);
     }
 
     #[test]

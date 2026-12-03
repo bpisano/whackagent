@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, Actions, JobLink, JobLinker, Request},
+    actions::{self, Action, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
     domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
@@ -336,16 +336,21 @@ fn job_link(
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
-/// a board change asks for a fresh fetch.
+/// a board change asks for a fresh fetch; an update, the job it started.
 fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
     let actions = actions.clone();
     thread::spawn(move || {
-        let report = match actions.run(&request) {
-            Ok(()) if request.action.changes_board() => Some(Msg::Refresh),
-            Ok(()) => None,
+        let ran = actions.run(&request);
+        let started = (request.action == Action::Update).then(|| Msg::UpdateStarted {
+            root: request.root.clone(),
+            job: ran.as_ref().ok().cloned().flatten(),
+        });
+        let report = match ran {
+            Ok(_) if request.action.changes_board() => Some(Msg::Refresh),
+            Ok(_) => None,
             Err(error) => Some(Msg::ActionFailed(error.to_string())),
         };
-        if let Some(msg) = report {
+        for msg in started.into_iter().chain(report) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }

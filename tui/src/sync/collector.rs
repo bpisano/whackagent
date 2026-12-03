@@ -15,8 +15,9 @@ use crate::{
     app::{Msg, SyncProgress},
     domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
     sources::{
-        Change, Git, GithubSource, Listed, PlaneSource, ProjectConfig, ProjectFinder, PullRequests,
-        RunError, Runner, SessionsSource, SourceError, TaskSource, Watch, github_stamp,
+        Change, Git, GithubSource, InstalledPlugin, Listed, PlaneSource, ProjectConfig,
+        ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource,
+        Watch, github_stamp,
     },
 };
 
@@ -48,6 +49,8 @@ pub(super) struct Collector {
     sessions_source: SessionsSource,
     finder: ProjectFinder,
     pull_requests: PullRequests,
+    /// The whackagent installs, read again at each discovery.
+    installed: InstalledPlugin,
     roots: HashMap<PathBuf, PathBuf>,
     projects: BTreeMap<PathBuf, ProjectSync>,
     cached: HashMap<PathBuf, (Project, Merge)>,
@@ -83,6 +86,7 @@ impl Collector {
             ),
             finder: ProjectFinder::new(&config.claude_home),
             pull_requests: PullRequests::new(Arc::clone(&config.runner)),
+            installed: InstalledPlugin::default(),
             config,
             out,
             events,
@@ -166,8 +170,13 @@ impl Collector {
             self.discovered_at = Some(Instant::now());
             self.roots.clear();
             self.discover();
+            self.installed =
+                InstalledPlugin::read(&self.config.claude_home, self.config.plugin_root.as_deref());
             let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
             for root in roots {
+                if let Some(sync) = self.projects.get_mut(&root) {
+                    sync.set_installed(self.installed.version_for(&root));
+                }
                 self.refresh_checkouts(&root);
                 self.reread(&root);
             }
@@ -253,6 +262,7 @@ impl Collector {
         let Some(sync) = self.projects.get_mut(root) else {
             return;
         };
+        sync.read_stamp();
         sync.read_local();
         self.changed |= sync.rebuild(&self.sessions);
     }

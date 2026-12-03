@@ -32,6 +32,8 @@ pub enum Action {
     Draft(String),
     /// One background close over these tasks, one after the other.
     Close(Vec<TaskKey>),
+    /// One background `/wa-update`, bringing the project to the installed plugin version.
+    Update,
 }
 
 impl Action {
@@ -40,7 +42,11 @@ impl Action {
     pub const fn changes_board(&self) -> bool {
         match self {
             Self::SetSprint { .. } | Self::Cancel { .. } | Self::Release { .. } => true,
-            Self::Autopilot(_) | Self::Grill(_) | Self::Draft(_) | Self::Close(_) => false,
+            Self::Autopilot(_)
+            | Self::Grill(_)
+            | Self::Draft(_)
+            | Self::Close(_)
+            | Self::Update => false,
         }
     }
 }

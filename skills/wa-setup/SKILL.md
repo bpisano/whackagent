@@ -87,7 +87,7 @@ One **Question** each, detected value as default. 8–15 total, rest = template 
 ## Scaffold
 
 - Never overwrite a file without asking. Paths = `paths.*` values, parents created; only `.whackagent/config.md` fixed.
-- **Config**: `${CLAUDE_PLUGIN_ROOT}/templates/config.md`, answers + `paths:` filled.
+- **Config**: `${CLAUDE_PLUGIN_ROOT}/templates/config.md`, answers + `paths:` filled, `whackagent_version` = installed (**wa-update** step 2).
 - **Modules** `${CLAUDE_PLUGIN_ROOT}/conventions/` → `{conventions}/`, relevant only:
   - Swift: `style`, `elegance`, `testing`, `architecture-global`; `architecture-app` (`app`) else `architecture-package`; `swiftui` if used.
   - TypeScript / generic: `<lang>.md` alone.
@@ -128,8 +128,8 @@ Team-visible. One **Plan** (token, project, states, estimate, labels, variables,
 1. **Token** — env `WA_PLANE_TOKEN` set? Missing → user creates a key (Plane → Profile settings → Personal access tokens), adds `export WA_PLANE_TOKEN=…` to the shell profile, restarts Claude. Re-check.
 2. **Provision** — ask the project URL (`https://<host>/<workspace>/projects/<id>/…`). `provision --url <url> --tasks-path {tasks} --branch-prefix <prefix>`. Creates the eight states (Draft default), estimate `quickwin` / `medium` / `large`, type labels; sets `WA_*` variables.
    - `--state todo="Ready"` maps a team state, `--type improvement=enhancement` a label.
-   - `states_extra` → name, ask; recommend dropping Plane defaults (Backlog, In Progress…). Yes → `--prune-states`. Items on them → user moves them first.
-   - Unreachable or API error → say it, stop.
+   - `states_extra` → name, ask; recommend dropping Plane defaults (Backlog, In Progress…). Yes → `--prune-states`. Items on them → user moves them.
+   - Unreachable, API error → say it, stop.
 3. **Config**: `tasks.backend: plane`, `tasks.project: <url>`, `branch.per_task: true`.
 4. `.md` tasks exist → no import: say open tasks are recreated with `/wa-draft`.
 5. **Smoke test** — as **GitHub scaffold** 6.

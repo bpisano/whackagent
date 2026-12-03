@@ -1,0 +1,12 @@
+---
+source: src/screens/board/task_list.rs
+expression: backend
+---
+"    ↻  Mettre à jour whackagent 0.41.0 → 0.42.1                 "
+"                                                                "
+"┌─ 1.9                                                          "
+"│     #194 Ajouter les badges de jours de visite        PR #195"
+"│                                                               "
+"│   ⠋  #219 Afficher la pluie heure par heure                   "
+"│   ⠋  #220 Corriger le fond de la météo la nuit                "
+"│                                                               "

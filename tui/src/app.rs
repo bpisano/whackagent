@@ -69,6 +69,17 @@ pub enum BoardRow {
     Task(TaskKey),
     /// The header of the done tasks.
     DoneSection,
+    /// The offer to update whackagent, above the sprints.
+    Update,
+}
+
+/// Where the open project's update stands, once asked here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateProgress<'a> {
+    /// Its job runs, or isn't seen yet.
+    Running,
+    /// Its session asks the user something, or stopped on a blocker.
+    Asking(&'a SessionId),
 }
 
 /// What the conversation on screen is about.
@@ -110,6 +121,43 @@ impl StartedJob {
             Self::Starting(id) if is_live => Some(Self::Live(id)),
             Self::Starting(id) => Some(Self::Starting(id)),
             Self::Live(id) => is_live.then_some(Self::Live(id)),
+        }
+    }
+}
+
+/// An update this TUI asked for a project, until the sync shows it ended or idled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateJob {
+    /// Asked, its job not named yet.
+    Asked,
+    /// Named, not yet among the sync's sessions.
+    Starting(JobId),
+    /// Among the sync's sessions, not yet seen working.
+    Live(JobId),
+    /// Seen working: its session idling ends it.
+    Busy(JobId),
+}
+
+impl UpdateJob {
+    fn id(&self) -> Option<&JobId> {
+        match self {
+            Self::Asked => None,
+            Self::Starting(id) | Self::Live(id) | Self::Busy(id) => Some(id),
+        }
+    }
+
+    /// The update after a sync running the `live` jobs, `idle` among them: none once it was
+    /// seen and is gone, or idles after working.
+    fn after_sync(self, live: &BTreeSet<&JobId>, idle: &BTreeSet<&JobId>) -> Option<Self> {
+        let is_live = self.id().is_some_and(|id| live.contains(id));
+        let is_idle = self.id().is_some_and(|id| idle.contains(id));
+        match self {
+            Self::Asked => Some(Self::Asked),
+            Self::Starting(id) if !is_live => Some(Self::Starting(id)),
+            Self::Live(_) | Self::Busy(_) if !is_live => None,
+            Self::Busy(_) if is_idle => None,
+            Self::Starting(id) | Self::Live(id) if is_idle => Some(Self::Live(id)),
+            Self::Starting(id) | Self::Live(id) | Self::Busy(id) => Some(Self::Busy(id)),
         }
     }
 }
@@ -190,6 +238,14 @@ pub enum Msg {
     Act(Action),
     /// An action failed: why, in the user's words.
     ActionFailed(String),
+    /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
+    /// didn't name its job.
+    UpdateStarted {
+        /// The project updated.
+        root: PathBuf,
+        /// The job `claude --bg` named.
+        job: Option<JobId>,
+    },
 }
 
 /// The sync's progress as shown: only the first sync after launch.
@@ -250,6 +306,7 @@ pub struct App {
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
+    updates: BTreeMap<PathBuf, UpdateJob>,
 }
 
 impl App {
@@ -284,6 +341,7 @@ impl App {
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
+            updates: BTreeMap::new(),
         }
     }
 
@@ -363,6 +421,7 @@ impl App {
             return false;
         }
         matches!(self.launch, Launch::Syncing(_))
+            || self.update_progress() == Some(UpdateProgress::Running)
             || self
                 .open_project()
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
@@ -373,6 +432,32 @@ impl App {
                         .iter()
                         .any(|session| session.status == SessionStatus::Running)
                 }))
+    }
+
+    /// Where the open project's update stands when it was asked here and is still offered: its
+    /// row follows its session until its task shows, or its session ends or idles without one.
+    #[must_use]
+    pub fn update_progress(&self) -> Option<UpdateProgress<'_>> {
+        let project = self.open_project()?;
+        project.update_offer()?;
+        let job = self.updates.get(project.root())?.id();
+        let session = job.and_then(|job| {
+            self.projects()
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .find(|session| session.job.as_ref() == Some(job))
+        });
+        Some(match session {
+            Some(session)
+                if matches!(
+                    session.status,
+                    SessionStatus::Question | SessionStatus::Blocked
+                ) =>
+            {
+                UpdateProgress::Asking(&session.id)
+            }
+            _ => UpdateProgress::Running,
+        })
     }
 
     /// Whether the terminal is wide enough for the agents panel beside the board.
@@ -573,6 +658,16 @@ impl App {
             .into_iter()
             .filter_map(|(key, job)| job.after_sync(&live).map(|job| (key, job)))
             .collect();
+        let idle: BTreeSet<&JobId> = projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| session.status == SessionStatus::Idle)
+            .filter_map(|session| session.job.as_ref())
+            .collect();
+        self.updates = std::mem::take(&mut self.updates)
+            .into_iter()
+            .filter_map(|(root, job)| job.after_sync(&live, &idle).map(|job| (root, job)))
+            .collect();
         self.projects = Some(projects);
         if self.open_project().is_none() {
             self.open = self
@@ -717,7 +812,8 @@ impl App {
         self.act(action)
     }
 
-    /// Hands `action` to the event loop for the open project, and empties its selection.
+    /// Hands `action` to the event loop for the open project, and empties its selection. An
+    /// update asked while one is pending does nothing.
     fn act(&mut self, action: Action) -> Flow {
         let Some(project) = self.open_project() else {
             return Flow::Continue;
@@ -727,6 +823,12 @@ impl App {
             backend: project.backend,
             action,
         };
+        if request.action == Action::Update {
+            if self.updates.contains_key(&request.root) {
+                return Flow::Continue;
+            }
+            self.updates.insert(request.root.clone(), UpdateJob::Asked);
+        }
         self.clear_selection();
         self.notice = None;
         Flow::Act(request)
@@ -817,6 +919,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
+        Msg::UpdateStarted { root, job } => match job {
+            Some(job) => {
+                app.updates.insert(root, UpdateJob::Starting(job));
+            }
+            None => {
+                app.updates.remove(&root);
+            }
+        },
     }
     Flow::Continue
 }
