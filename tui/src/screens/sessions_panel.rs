@@ -7,14 +7,18 @@ use ratatui::{
     widgets::{StatefulWidget, Widget},
 };
 
+mod batch_task_row;
 mod session_row;
 
+use batch_task_row::BatchTaskRow;
 use session_row::SessionRow;
 
 use crate::{
     app::{App, Focus, Msg},
     components::{EmptyState, Panel, Scroll},
-    domain::{Project, Session, SessionId, SessionStatus},
+    domain::{
+        AgentId, BatchTask, BatchTaskState, Project, Session, SessionId, SessionStatus, Task,
+    },
     theme::glyphs,
 };
 
@@ -24,12 +28,22 @@ const IDLE: u8 = 3;
 const EMPTY: EmptyState = EmptyState::new("Aucun agent en cours.");
 const LOADING: EmptyState = EmptyState::new("Chargement des agents…");
 
-/// One line of the panel: a session with its project and its tree guide when it is an agent, or
-/// the blank line between two groups.
+/// One line of the panel: a session with its project and the tasks of its autopilot batch
+/// delivered so far, an agent with its project on its tree guide, a task of an autopilot's batch
+/// on its guide, or the blank line between two groups.
 #[derive(Debug, Clone, Copy)]
 enum Entry<'a> {
     Gap,
-    Session(&'a Project, &'a Session, Option<&'static str>),
+    Session(&'a Project, &'a Session, Option<usize>),
+    Agent(&'a Project, &'a Session, &'static str),
+    BatchTask(&'a Task, BatchTaskState, &'static str),
+}
+
+/// What hangs under a session: a task of its autopilot batch with the agents its links name, or
+/// an agent no task names.
+enum Child<'a> {
+    BatchTask(BatchTask<'a>, Vec<&'a Session>),
+    Agent(&'a Session),
 }
 
 /// What the panel does with a key.
@@ -81,8 +95,9 @@ impl<'a> SessionsPanel<'a> {
         PanelKey::Taken(msg)
     }
 
-    /// Sessions by group then project then title, each followed by its agents, a blank line
-    /// between two groups. Every live session shows, idle ones last.
+    /// Sessions by group then project then title, each followed by the tasks of its autopilot
+    /// batch then its agents no task names, a blank line between two groups. Every live session
+    /// shows, idle ones last.
     fn entries(self) -> Vec<Entry<'a>> {
         let mut tops: Vec<(u8, &Project, &Session, Vec<&Session>)> = self
             .app
@@ -123,16 +138,27 @@ impl<'a> SessionsPanel<'a> {
                 entries.push(Entry::Gap);
             }
             previous = Some(rank);
-            entries.push(Entry::Session(project, session, None));
-            let last = agents.len().saturating_sub(1);
-            entries.extend(agents.into_iter().enumerate().map(|(index, agent)| {
-                let guide = if index == last {
-                    glyphs::TREE_LAST
-                } else {
-                    glyphs::TREE_BRANCH
-                };
-                Entry::Session(project, agent, Some(guide))
-            }));
+            let batch = BatchTask::batch(project, session);
+            entries.push(Entry::Session(
+                project,
+                session,
+                BatchTask::delivered(&batch),
+            ));
+            let children = children(batch, agents);
+            let last = children.len().saturating_sub(1);
+            for (index, child) in children.into_iter().enumerate() {
+                let (guide, under) = guides(index == last);
+                match child {
+                    Child::Agent(agent) => entries.push(Entry::Agent(project, agent, guide)),
+                    Child::BatchTask(task, agents) => {
+                        entries.push(Entry::BatchTask(task.task, task.state, guide));
+                        let last = agents.len().saturating_sub(1);
+                        entries.extend(agents.into_iter().enumerate().map(|(index, agent)| {
+                            Entry::Agent(project, agent, under[usize::from(index == last)])
+                        }));
+                    }
+                }
+            }
         }
         entries
     }
@@ -166,9 +192,9 @@ impl StatefulWidget for SessionsPanel<'_> {
         let cursor = (self.app.focus() == Focus::Sessions)
             .then(|| self.cursor(&sessions(&entries)))
             .flatten();
-        let cursor_line = entries.iter().position(
-            |entry| matches!(entry, Entry::Session(_, session, _) if Some(&session.id) == cursor),
-        );
+        let cursor_line = entries
+            .iter()
+            .position(|entry| session(entry).is_some_and(|session| Some(&session.id) == cursor));
         let top = scroll.follow(cursor_line.map(line), inner.height, line(entries.len()));
         let shown: Vec<&Entry> = entries
             .iter()
@@ -179,11 +205,24 @@ impl StatefulWidget for SessionsPanel<'_> {
             .flex(Flex::Start)
             .split(inner);
         for (entry, slot) in shown.into_iter().zip(slots.iter()) {
-            if let Entry::Session(project, session, guide) = entry {
-                let selected = Some(&session.id) == cursor;
-                SessionRow::new(session, project, selected, self.app.frame())
-                    .with_guide(*guide)
-                    .render(*slot, buf);
+            let frame = self.app.frame();
+            match *entry {
+                Entry::Session(project, session, delivered) => {
+                    let selected = Some(&session.id) == cursor;
+                    SessionRow::new(session, project, selected, frame)
+                        .with_delivered(delivered)
+                        .render(*slot, buf);
+                }
+                Entry::Agent(project, agent, guide) => {
+                    let selected = Some(&agent.id) == cursor;
+                    SessionRow::new(agent, project, selected, frame)
+                        .with_guide(guide)
+                        .render(*slot, buf);
+                }
+                Entry::BatchTask(task, state, guide) => {
+                    BatchTaskRow::new(task, state, guide, frame).render(*slot, buf);
+                }
+                Entry::Gap => {}
             }
         }
     }
@@ -195,13 +234,49 @@ fn line(index: usize) -> u16 {
 
 /// The sessions of `entries`, in order.
 fn sessions<'a>(entries: &[Entry<'a>]) -> Vec<&'a Session> {
-    entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Session(_, session, _) => Some(*session),
-            Entry::Gap => None,
+    entries.iter().filter_map(session).collect()
+}
+
+/// The session `entry` shows, none for a task or a gap.
+fn session<'a>(entry: &Entry<'a>) -> Option<&'a Session> {
+    match entry {
+        Entry::Session(_, session, _) | Entry::Agent(_, session, _) => Some(*session),
+        Entry::BatchTask(..) | Entry::Gap => None,
+    }
+}
+
+/// The tasks of an autopilot's `batch`, each with the `agents` its links name, then the agents
+/// no task names.
+fn children<'a>(batch: Vec<BatchTask<'a>>, mut agents: Vec<&'a Session>) -> Vec<Child<'a>> {
+    let mut children: Vec<Child<'a>> = batch
+        .into_iter()
+        .map(|task| {
+            let named: Vec<SessionId> = task.agents.iter().map(AgentId::session).collect();
+            let (own, rest) = agents
+                .drain(..)
+                .partition(|agent| named.contains(&agent.id));
+            agents = rest;
+            Child::BatchTask(task, own)
         })
-        .collect()
+        .collect();
+    children.extend(agents.into_iter().map(Child::Agent));
+    children
+}
+
+/// The guide of a row under its session, the `last` one or not, then the guides of the rows
+/// under it: before the last, the last.
+const fn guides(last: bool) -> (&'static str, [&'static str; 2]) {
+    if last {
+        (
+            glyphs::TREE_LAST,
+            [glyphs::TREE_SPACE_BRANCH, glyphs::TREE_SPACE_LAST],
+        )
+    } else {
+        (
+            glyphs::TREE_BRANCH,
+            [glyphs::TREE_RAIL_BRANCH, glyphs::TREE_RAIL_LAST],
+        )
+    }
 }
 
 /// Whether `session` is an agent of another session listed in `project`.
@@ -229,7 +304,9 @@ mod tests {
     use super::*;
     use crate::{
         app::update,
-        domain::AutopilotProgress,
+        domain::{
+            AgentId, AutopilotProgress, LinkEvent, SessionLink, Task, TaskId, TaskKey, TaskState,
+        },
         theme::{colors, glyphs, spacing},
     };
     use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
@@ -267,7 +344,11 @@ mod tests {
     }
 
     fn draw(app: &App) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(38, 9))?;
+        draw_lines(app, 9)
+    }
+
+    fn draw_lines(app: &App, height: u16) -> anyhow::Result<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(38, height))?;
         terminal.draw(|frame| {
             frame.render_stateful_widget(
                 SessionsPanel::new(app),
@@ -319,15 +400,7 @@ mod tests {
     }
 
     fn draw_small(app: &App) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(38, 6))?;
-        terminal.draw(|frame| {
-            frame.render_stateful_widget(
-                SessionsPanel::new(app),
-                frame.area(),
-                &mut Scroll::default(),
-            );
-        })?;
-        Ok(terminal.backend().clone())
+        draw_lines(app, 6)
     }
 
     #[test]
@@ -343,6 +416,78 @@ mod tests {
         insta::assert_snapshot!(backend);
         assert_eq!(backend.buffer()[(3, 3)].fg, colors::FAINT);
         Ok(())
+    }
+
+    fn autopilot_over_12_13_14() -> App {
+        let task = |number: u32, title: &str, state: TaskState| {
+            Task::new(TaskKey::Number(TaskId(number)), title, state)
+        };
+        let link = |number: u32, agent: &str, event: LinkEvent, minutes: u64| SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId("p".to_owned()),
+            agent: Some(AgentId(agent.to_owned())),
+            event,
+            at: UNIX_EPOCH + Duration::from_mins(minutes),
+            ..SessionLink::sample()
+        };
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            task(12, "Add agents panel", TaskState::Coding),
+            task(13, "Link sessions", TaskState::ToTest),
+            task(14, "Show batch tasks", TaskState::Todo),
+        ];
+        project.links = vec![
+            link(12, "i12", LinkEvent::Claim, 1),
+            link(13, "i13", LinkEvent::Claim, 2),
+            link(14, "i14", LinkEvent::Claim, 3),
+            link(13, "i13", LinkEvent::Release, 4),
+            link(14, "i14", LinkEvent::Release, 5),
+            link(12, "v12", LinkEvent::Open, 6),
+        ];
+        project.sessions = vec![
+            agent("agent-v12", "Verify #12", "p"),
+            agent("agent-x", "Explore the board", "p"),
+            Session {
+                autopilot: Some(AutopilotProgress {
+                    done: 2,
+                    total: 3,
+                    since: UNIX_EPOCH,
+                }),
+                ..session("p", "Wa-autopilot TUI", SessionStatus::Running)
+            },
+        ];
+        App::new(vec![project])
+    }
+
+    #[test]
+    fn an_autopilot_hangs_its_tasks_and_their_agents() -> anyhow::Result<()> {
+        let backend = draw_lines(&autopilot_over_12_13_14(), 8)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(6, 3)].symbol(), glyphs::RUNNING);
+        assert_eq!(buffer[(6, 5)].symbol(), glyphs::TO_TEST);
+        assert_eq!(buffer[(6, 6)].symbol(), glyphs::BLOCKER);
+        assert_eq!(buffer[(6, 6)].fg, colors::DANGER);
+        assert_eq!(buffer[(9, 6)].symbol(), "#");
+        Ok(())
+    }
+
+    #[test]
+    fn the_autopilot_counts_its_delivered_tasks() -> anyhow::Result<()> {
+        let backend = draw_lines(&autopilot_over_12_13_14(), 8)?;
+        let line: String = (0..38).map(|x| backend.buffer()[(x, 2)].symbol()).collect();
+        assert!(line.contains(&format!("1{}3", glyphs::FRACTION)), "{line}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_cursor_skips_the_tasks_of_an_autopilot() {
+        let app = autopilot_over_12_13_14();
+        let ids: Vec<&str> = sessions(&SessionsPanel::new(&app).entries())
+            .iter()
+            .map(|session| session.id.0.as_str())
+            .collect();
+        assert_eq!(ids, vec!["p", "agent-v12", "agent-x"]);
     }
 
     #[test]

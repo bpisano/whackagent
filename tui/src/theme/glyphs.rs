@@ -59,6 +59,14 @@ pub const DIVIDER: &str = "┆";
 pub const TREE_BRANCH: &str = "├─";
 /// Before the last agent listed under its session.
 pub const TREE_LAST: &str = "└─";
+/// A row two levels deep, more rows below it and below its parent.
+pub const TREE_RAIL_BRANCH: &str = "│  ├─";
+/// The last row two levels deep, more rows below its parent.
+pub const TREE_RAIL_LAST: &str = "│  └─";
+/// A row two levels deep, more rows below it, its parent the last of its level.
+pub const TREE_SPACE_BRANCH: &str = "   ├─";
+/// The last row two levels deep, its parent the last of its level.
+pub const TREE_SPACE_LAST: &str = "   └─";
 /// More project tabs hidden on the left.
 pub const CHEVRON_LEFT: &str = "‹";
 /// More project tabs hidden on the right.
