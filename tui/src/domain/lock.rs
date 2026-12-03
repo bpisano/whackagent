@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,17 @@ pub enum LockPhase {
     Grilling,
     /// `/wa-code`, `/wa-feedback` or a review round works on its code.
     Coding,
+}
+
+impl LockPhase {
+    /// Its name on the board: `grilling`, `coding`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Grilling => "grilling",
+            Self::Coding => "coding",
+        }
+    }
 }
 
 /// A machine as claims name it: `MacBookPro` for `MacBookPro.lan`, case aside.
@@ -44,6 +55,12 @@ impl Holder {
         self.agent.split(':').next().unwrap_or(&self.agent)
     }
 
+    /// How long ago it was taken, at `now`: zero for a claim dated in the future.
+    #[must_use]
+    pub fn age(&self, now: SystemTime) -> Duration {
+        now.duration_since(self.since).unwrap_or_default()
+    }
+
     /// Whether it was taken on `machine`, in one of `checkouts` when it names a folder. An
     /// agent named by `WA_AGENT` names no machine: never this one.
     #[must_use]
@@ -67,7 +84,7 @@ impl Holder {
     }
 }
 
-/// A board lock on a task. Never released by the TUI.
+/// A board lock on a task. The TUI releases it only once orphan, when the user asks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
     /// The step it is taken for.
@@ -93,6 +110,14 @@ mod tests {
             holder("alice-mbp:/Users/alice/Dev/weathr").machine(),
             "alice-mbp"
         );
+    }
+
+    #[test]
+    fn a_claim_is_as_old_as_the_time_since_it_was_taken() {
+        let claim = holder("alice-mbp:/repo");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(2);
+        assert_eq!(claim.age(now), Duration::from_hours(2));
+        assert_eq!(claim.age(SystemTime::UNIX_EPOCH), Duration::ZERO);
     }
 
     #[test]

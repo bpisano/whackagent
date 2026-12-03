@@ -165,8 +165,7 @@ fn hold<'a>(task: &'a Task, local: &Local<'a>) -> Hold<'a> {
 }
 
 fn is_stale(holder: &Holder, now: SystemTime) -> bool {
-    now.duration_since(holder.since)
-        .is_ok_and(|age| age > STALE_AFTER)
+    holder.age(now) > STALE_AFTER
 }
 
 fn session_target(running: &Running) -> SessionTarget {

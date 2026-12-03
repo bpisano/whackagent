@@ -471,7 +471,7 @@ impl App {
             Purpose::Sprint(_) => self
                 .open_project()?
                 .sprint_completing(field.input().value()),
-            Purpose::Cancel(_) | Purpose::Idea => None,
+            Purpose::Cancel(_) | Purpose::Idea | Purpose::Release { .. } => None,
         }
     }
 

@@ -1,7 +1,10 @@
+use std::borrow::Cow;
+
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
+    text::Span,
     widgets::Widget,
 };
 
@@ -23,6 +26,7 @@ const AUTOPILOT: (Shortcut, Needs) = (Shortcut::new("a", "autopilot"), Needs::No
 const SPRINT: (Shortcut, Needs) = (Shortcut::new("s", "sprint"), Needs::Board);
 const CLOSE: (Shortcut, Needs) = (Shortcut::new("c", "close"), Needs::Nothing);
 const CANCEL: (Shortcut, Needs) = (Shortcut::new("x", "annuler"), Needs::Board);
+const RELEASE: Shortcut = Shortcut::new("R", "libérer");
 const SHORTCUTS: [(Shortcut, Needs); 10] = [
     (Shortcut::new(glyphs::ENTER, "conversation"), Needs::Nothing),
     (Shortcut::new("n", "idée"), Needs::Nothing),
@@ -54,11 +58,13 @@ const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 /// tasks are picked.
 pub(super) struct Footer<'a> {
     app: &'a App,
+    releasable: bool,
 }
 
 impl<'a> Footer<'a> {
-    pub(super) const fn new(app: &'a App) -> Self {
-        Self { app }
+    /// The footer of `app`, offering `R` when the cursor's lock is `releasable`.
+    pub(super) const fn new(app: &'a App, releasable: bool) -> Self {
+        Self { app, releasable }
     }
 
     /// The message `key` asks for while a text field is open: every key goes to it.
@@ -86,11 +92,19 @@ impl<'a> Footer<'a> {
         } else {
             &SHORTCUTS
         };
-        shortcuts
+        let mut offered: Vec<Shortcut<'static>> = shortcuts
             .iter()
             .filter(|(_, needs)| has_board || *needs == Needs::Nothing)
             .map(|&(shortcut, _)| shortcut)
-            .collect()
+            .collect();
+        if self.releasable {
+            let after_cancel = offered
+                .iter()
+                .position(|&shortcut| shortcut == CANCEL.0)
+                .map_or(offered.len(), |cancel| cancel + 1);
+            offered.insert(after_cancel, RELEASE);
+        }
+        offered
     }
 }
 
@@ -112,25 +126,32 @@ impl Widget for Footer<'_> {
         };
         let [field_area, keys] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+        Toolbar::new(&FIELD_SHORTCUTS).render(keys, buf);
+        if field.purpose().is_confirm() {
+            Span::styled(label(field.purpose()), Tone::Strong).render(field_area, buf);
+            return;
+        }
         let typed = field.input().value().chars().count();
         let rest: Option<String> = self
             .app
             .completion()
             .map(|sprint| sprint.chars().skip(typed).collect());
-        let mut text_field = TextField::new(label(field.purpose()), field.input());
+        let label = label(field.purpose());
+        let mut text_field = TextField::new(&label, field.input());
         if let Some(rest) = &rest {
             text_field = text_field.with_completion(rest, COMPLETE);
         }
         text_field.render(field_area, buf);
-        Toolbar::new(&FIELD_SHORTCUTS).render(keys, buf);
     }
 }
 
-const fn label(purpose: &Purpose) -> &'static str {
+/// What the field asks: `Sprint`, `Libérer #12 ?`.
+fn label(purpose: &Purpose) -> Cow<'static, str> {
     match purpose {
-        Purpose::Sprint(_) => "Sprint",
-        Purpose::Cancel(_) => "Raison",
-        Purpose::Idea => "Idée",
+        Purpose::Sprint(_) => Cow::Borrowed("Sprint"),
+        Purpose::Cancel(_) => Cow::Borrowed("Raison"),
+        Purpose::Idea => Cow::Borrowed("Idée"),
+        Purpose::Release { task, .. } => Cow::Owned(format!("Libérer {task} ?")),
     }
 }
 

@@ -14,7 +14,7 @@ use crate::{
 
 const TITLE: &str = "Légende";
 
-const LEGEND: [(Badge, &str); 11] = [
+const LEGEND: [(Badge, &str); 12] = [
     (state_badge::QUESTION, "question"),
     (state_badge::BLOCKED, "bloquée"),
     (state_badge::PULL_REQUEST, "PR à merger"),
@@ -27,10 +27,8 @@ const LEGEND: [(Badge, &str); 11] = [
         state_badge::INTERRUPTED,
         "interrompue : conversation fermée, verrou gardé",
     ),
-    (
-        state_badge::HELD,
-        "tenue par quelqu'un d'autre, ou verrou orphelin",
-    ),
+    (state_badge::HELD, "tenue par quelqu'un d'autre"),
+    (state_badge::ORPHAN, "abandonnée : R pour libérer"),
     (state_badge::UNPUSHED, "travail non poussé"),
 ];
 
