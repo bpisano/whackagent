@@ -18,7 +18,7 @@ Read: voice, components, tasks, store
      - Say it, one line, no question: `Proto: Composer, empty vs reply`.
      - No UI in sight → ask the idea, stop.
 2. **Load context.**
-   - Config → `{conventions}/glossary.md`, `wording.md` (**Project voice**, **Validated examples**), `verify.platform`, `ui_strings_language`.
+   - Config → `{conventions}/glossary.md`, `wording.md` (**Project voice**, **Validated examples**), `surfaces:`, `ui_strings_language`.
    - Repo has a look (colors, fonts, components) → start from it.
    - No config → infer from repo and strings, never stop.
 3. **Build** → **Musts**. Everything else is yours: layout, style, framing, how controls look.
@@ -40,7 +40,7 @@ Read: voice, components, tasks, store
   - customization: colors, density, type, copy, sizes
   - labels in `discussion_language`
 - **Real content** in `ui_strings_language`, glossary terms, wording ladder. Never lorem ipsum, `Title`, `Button`.
-- **Platform** (`verify.platform`): size and idioms of the target (iOS → an iPhone screen). Style free.
+- **Surface** (the idea's, by `kind`): its size and idioms (`ios` → an iPhone screen, `web` → a browser window, `terminal` → a monospace grid). Style free.
 - **Interaction**: only what judging the idea needs. No backend, no fetch.
 - Name = subject + `· v<n>`, bumped on each rework.
 
