@@ -1,6 +1,6 @@
 ---
 issue: 11
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -34,7 +34,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
-stacked on: wa/10-add-conversation-and-task-collection @ 408cf9e
+stacked on: wa/10-add-conversation-and-task-collection @ 849f422
 
 - Board by sprint with bracket, rows sorted by step, blank line between steps, unsprinted last, done section (last 3 + `+ n finis`, display only).
 - Tabs (`components/tab_bar.rs`): open tab in project color, others in theirs, grey when no busy session and no PR to merge. `[ ]` `← →` `h l` switch (wrap), `{ }` move (saved in `~/.cache/whackagent/tabs.json` with the open root, restored at launch).
@@ -52,6 +52,11 @@ stacked on: wa/10-add-conversation-and-task-collection @ 408cf9e
 
 ## Review
 
+### validation · 2026-12-03
+
+Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓.
+12 findings, 3 major. Fixed at top of stack (#13 branch): tab save error is a notice, no longer quits (major); done tasks without a date newest number first; manual Rect page → `Viewport` component; dead state-badge arm; sections built once per frame; `TaskRow` + tones → `domain_components`; preferences out of `sync`. Already fixed later: tab bar scrolls with chevrons (major), `? aide` at 150 cols (major), stale tab roots dropped, list scroll keeps its place, deferred-work comment gone.
+
 ## Verification
 
 manual validation — not run by agent (`verify.mode: off`). cmd+click on a PR in iTerm: yours.
@@ -59,3 +64,7 @@ manual validation — not run by agent (`verify.mode: off`). cmd+click on a PR i
 ## Feedback
 
 - Round 2 · "padding de 1 … plus aéré" · "section collapsable \"Terminés\" … masqués par défaut" · "le projet \"whackagent\" est pas affiché en couleur" · "l'animation du progress indicator ne bouge pas" · "L'ordre des taches change" · "L'icone des mergées/done ne doit pas être colorée … garder le groupement dans le sprint" → adjustments 1, 2, 3, 6 (criteria updated), defects 4, 5. Implementer. Review deferred. Run: yours.
+
+### sprint test · 2026-12-03
+
+The sprint was tested on one branch (`sprint/tui-test`). Every feedback fix from that testing, and every review fix, sits at the top of the stack on `wa/13-add-multi-select-actions` (PR #26): they build on #13 code, so they couldn't go back to their own branch (user call).
