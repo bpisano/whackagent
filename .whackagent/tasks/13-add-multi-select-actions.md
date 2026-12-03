@@ -1,6 +1,6 @@
 ---
 issue: 13
-status: to-test
+status: to-close
 wiki: [[tui]], [[skills]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -33,7 +33,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
-stacked on: wa/16-embed-conversations-in-the-tui @ fc1b2ae (contains #11)
+stacked on: wa/16-embed-conversations-in-the-tui @ 78b7684
 
 - Selection per project (`domain/selection.rs`): `space` toggles (cursor stays, done rows ignored), `esc` clears. Gone or done tasks dropped on refresh.
 - Look: other rows secondary, picked rows keep colors + bold title, no glyph. Toolbar `N sélectionnée(s)` (`Tone::Mark`) + `s a g x esc vider`.
@@ -47,6 +47,11 @@ stacked on: wa/16-embed-conversations-in-the-tui @ fc1b2ae (contains #11)
 
 ## Review
 
+### validation · 2026-12-03
+
+Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓.
+Scope: #13 feature + every fix from sprint testing and from the review of #9 to #16, all at the top of the stack. 7 findings on this round, 1 major, all fixed in the follow-up commits: field opened from the agents panel gets every key (major), `? aide` pinned with a selection, `c close` in the selection toolbar, exact sprint name still completes a longer one, `resolve_root` doc back on its fn, test without `let … else panic`, footer shortcuts declared once.
+
 ## Verification
 
 manual validation — not run by agent (`verify.mode: off`).
@@ -54,3 +59,7 @@ manual validation — not run by agent (`verify.mode: off`).
 ## Feedback
 
 - Round 2 · "Ça globalement il faut fix absolument. C'est le bordel un peu." → restacked on #16. Review deferred. Run: yours.
+
+### sprint test · 2026-12-03
+
+The sprint was tested on one branch (`sprint/tui-test`). Every feedback fix from that testing, and every review fix, sits at the top of the stack on `wa/13-add-multi-select-actions` (PR #26): they build on #13 code, so they couldn't go back to their own branch (user call).
