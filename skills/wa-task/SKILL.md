@@ -92,11 +92,12 @@ New task(s) = focus, rest of todo = context.
 
 1. **List** `todo` + `draft` with blockers (**store**).
 2. **YAGNI each** — keep · defer (push down) · cancel (`files`: `status: canceled` + why · `board`: `cancel <n> --reason`).
-3. **Split** a task too big for one feature:
-   - Children: titles per **voice → Titles**, `draft`, linked via `note:` (`board`: store id).
+3. **Split** a task too big for one feature. Proposal: per child, title + `todo` or `draft`.
+   - Children: titles per **voice → Titles**, linked via `note:` (`board`: store id).
+   - Scope settled in this grill, criteria writable now → `todo`, written like the parent (steps 6–7). Open question or never grilled → `draft`, questions in `note:`.
    - Parent → canceled or umbrella; tell the user.
    - Child building on a sibling → blocked by it.
-   - Children inherit the parent's sprint. None → name one after the body of work, set on all, say so in the split proposal. Umbrella keeps it too.
+   - Children + umbrella share the parent's sprint. None → name one (**Sprints**), say so in the proposal.
 4. **Re-size** when the picture changed.
 5. **Reorder** (**store** reorder). Order = priority, no numeric labels.
    - Blocker above what it blocks.
