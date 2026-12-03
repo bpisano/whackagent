@@ -7,7 +7,7 @@ description: Configures whackagent in a project, or re-asks its questions to cha
 
 Sets up whackagent. Re-run = same questions, current answers as defaults. Plugin updates → `/wa-update`.
 
-Read: voice, components, tasks, git, lint, archtest, shots, store-files, store-github, store-plane
+Read: voice, components, tasks, git, lint, archtest, shots, shots-ios, store-files, store-github, store-plane
 
 ## Steps
 
@@ -94,7 +94,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
   - `review.modules` = exactly what was copied, `wording.md` + `glossary.md` included.
 - **Lint** (`tool` ≠ `none`) → **lint → Setup**, after modules: `public_doc` is set.
 - **Archtest** (`tool` ≠ `none`) → **archtest → Setup**, after modules.
-- **Shots** (`replay: on`) → **shots → Setup**.
+- **Shots** (`replay: on`) → **shots-ios → Setup**.
 - **Xcode** → `.xcodebuildmcp/config.yaml` at repo root, unless present: `schemaVersion: 1`, `incrementalBuildsEnabled: true`.
 - Templates below = `${CLAUDE_PLUGIN_ROOT}/templates/`. `files` → `{backlog}` from `BACKLOG.md`, empty `{tasks}/`.
 - `{wiki}/index.md` from `wiki-index.md`, glossary link relative to `{wiki}`; empty `{reports}/`.
