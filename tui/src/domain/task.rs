@@ -114,6 +114,13 @@ impl Task {
         }
     }
 
+    /// Whether work on it goes on: grilled or coded, or its lock held here.
+    #[must_use]
+    pub fn is_in_progress(&self) -> bool {
+        matches!(self.state, TaskState::Grilling | TaskState::Coding)
+            || self.mark == Some(Mark::Working)
+    }
+
     /// Whether its pull request waits for a merge: reviewed, still open.
     #[must_use]
     pub fn has_pr_to_merge(&self) -> bool {
@@ -160,6 +167,19 @@ mod tests {
         assert_eq!(
             TaskKey::from_stem("2fa-login"),
             TaskKey::Slug("2fa-login".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_task_held_here_is_in_progress_whatever_its_state() {
+        let held = Task {
+            mark: Some(Mark::Working),
+            ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToTest)
+        };
+        assert!(held.is_in_progress());
+        assert!(
+            !Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToTest)
+                .is_in_progress()
         );
     }
 

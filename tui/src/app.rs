@@ -16,7 +16,7 @@ use crate::{
     components::Edit,
     domain::{
         JobId, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task,
-        TaskKey, TaskState,
+        TaskKey,
     },
     theme::spacing,
 };
@@ -355,19 +355,17 @@ impl App {
     }
 
     /// Whether something on screen moves: the first sync after launch, or a task in progress on
-    /// the open board. Nothing does under a conversation: it redraws when Claude prints.
+    /// the open board, its lock held here included.
+    /// Nothing does under a conversation: it redraws when Claude prints.
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
             return false;
         }
         matches!(self.launch, Launch::Syncing(_))
-            || self.open_project().is_some_and(|project| {
-                project
-                    .tasks
-                    .iter()
-                    .any(|task| matches!(task.state, TaskState::Coding | TaskState::Grilling))
-            })
+            || self
+                .open_project()
+                .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
             || (self.shows_sessions_panel()
                 && self.projects().iter().any(|project| {
                     project
@@ -826,7 +824,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, resolve};
+    use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
     use std::time::SystemTime;
 
     #[test]
@@ -1157,6 +1155,23 @@ mod tests {
             &mut app,
             Msg::Progress(Some(SyncProgress { done: 0, total: 1 })),
         );
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn animates_while_a_task_held_here_shows() {
+        let board = |mark| {
+            let mut project = Project::new("/repo/weathr");
+            project.tasks = vec![Task {
+                mark,
+                ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToClose)
+            }];
+            vec![project]
+        };
+        let mut app = App::new(board(Some(crate::domain::Mark::Working)));
+        update(&mut app, Msg::Progress(None));
+        assert!(app.is_animating());
+        update(&mut app, Msg::Projects(board(None)));
         assert!(!app.is_animating());
     }
 
