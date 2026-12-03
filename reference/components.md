@@ -18,7 +18,7 @@ In a sentence: `#42 Add Apple login` (`files`: `3 Add Apple login`).
   - `· 🔒 <owner> <age>` — lock held; stale → `🔒⏳`
   - `· ⇡ #42` — stacked on #42 (+ `⛔ #42` while open)
   - `— <outcome>` — only in **Batch report**
-- Id: `files` → `3 ·` (never `3.`), `board` → store id `#42 ·`.
+- Id: `files` → `3 ·`, `board` → store id `#42 ·`.
 - Size: 🟢 quickwin · 🟡 medium · 🔴 large.
 
 ## Task list
@@ -35,7 +35,7 @@ N tasks.
 🏁 Login refacto — 0/1 (1 todo)
 ```
 
-- **Task line** + `summary` indented 4 spaces. Never the body.
+- **Task line** + `summary` indented 4. Never the body.
 - One section per non-empty state, lifecycle order. Done: recent few.
 - Priority order; indexes run on. Legend once, below.
 - One 🏁 line per sprint in play: `🏁 <sprint> — <done>/<total> (<n> <state>, …)` minus canceled. Sprint view → that line on top.
@@ -44,12 +44,12 @@ N tasks.
 
 ```
 **Where does the token live?**
-→ **Keychain** (recommended) — survives relaunch; UserDefaults lands in backups.
-  Alt: memory only — safer, re-login every cold start.
+→ **Keychain** (recommended) — UserDefaults lands in backups.
+  Alt: memory only — re-login every cold start.
 ```
 
 - Recommendation always, one-line grounded why. Real alternative → `Alt:`.
-- No basis → cheapest to undo, flagged as a guess.
+- No basis → cheapest to undo, flagged guess.
 - Named options → numbered, recommended first. Differ by mechanism → **Sketch** under each.
 
 ## Sketch
@@ -63,15 +63,14 @@ N tasks.
 
 ## Warning
 
-`⛔ blocked by #12 Add Apple login (todo) — code it first?` + `ok?`
+`⛔ blocked by #12 Add Apple login — code it first?` + `ok?`
 
-- Icon + what + consequence. `ok?` only if the user decides.
+- Icon + what + consequence. `ok?` only if user decides.
 
 ## Plan
 
 ```
 project : whackagent board (new)
-size    : field added
 ok? [y/n]
 ```
 
@@ -100,7 +99,7 @@ One line mid-run: `⏳ #42 verify — round 2`.
 ```
 
 - Severity first: 🔴 critical · 🟠 major · 🟡 minor. ≤ 12 words. Clean → `✅ review clean`.
-- User decides → line ends with the pick: `fix` / `accept` / `→ /wa-task`.
+- User decides → ends with the pick: `fix` / `accept` / `→ /wa-task`.
 
 ## Branch line
 
@@ -119,7 +118,7 @@ Always in a **Report**.
 
 ## Next
 
-Last line of every skill: `→ next: /wa-code 42`. One command, ≤ one alt (`… or /wa-feedback 42`).
+Last line of every skill: `→ next: /wa-code 42`. One command, ≤ one alt.
 
 ## Report
 
@@ -146,10 +145,11 @@ build ✅ · tests ✅ · run ✅
 - **To test**: unproven criteria + regression zones. All proven → `nothing required` + one smoke test.
 - `✅ agent:` what the runtime check proved.
 - Then **Branch line**, **Status line**, **Next**. Files → saved report only.
+- Test branch round: one line a fix: `#11 Add Apple login : button lower`, then **Status line**, **Next**.
 
 ## Landing
 
-`/wa-close`, at the end. No fence. Blank line between blocks.
+`/wa-close`, at the end. No fence.
 
 ```
 ✅ 2 tasks ready · **TUI** · merge in order
@@ -162,6 +162,8 @@ build ✅ · tests ✅ · run ✅
 
 ⚠️ retest #11 : done tasks sort by date, newest on top
 ⚠️ #10 shot failed : Agents panel · PR without image
+⚠️ fix(#13) spacing : stays on sprint/tui-test
+⛔ fix(#11) sort : applies nowhere
 
 → next: merge https://github.com/acme/app/pull/22
 ```
@@ -170,7 +172,7 @@ build ✅ · tests ✅ · run ✅
 - PRs in merge order, columns. `· merge in order` when stacked. No PR → `branch → target`.
 - `⛔` = not closed: findings numbered, then tasks stacked above.
 - `⚠️` = user must act: `BEHAVIOR:` retest, failed step or shot, action outside code.
-- Fine → never shown. One raw URL in **Next**: first PR to merge.
+- Fine → never shown. One raw URL in **Next**: first PR.
 
 ## Batch report
 

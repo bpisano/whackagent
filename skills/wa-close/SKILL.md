@@ -15,6 +15,7 @@ Read: voice, pr, how-it-works, steps, shots, components, tasks, git, store
    - Order: blockers first, stack order, then backlog order.
    - Not coded (`draft` to `coding`), `done`, `canceled` → dropped, said. Set empty → stop.
    - Stacked on a blocker neither in the set nor closed (PR ready, merged, `done`) → not closed, **Landing** `⛔`.
+   - Test branch holds `fix(#n)` commits → **git → Sprint test branch → Moving fixes** first.
 2. **Each task in order**, steps 3–13. A task stops (findings, conflict, failure) → tasks stacked above it not closed, named under its **Landing** `⛔`. Independent tasks go on.
 3. **Take it.**
    - `board` → `claim <n> coding --keep-state` (**store → Locks**).
@@ -24,7 +25,7 @@ Read: voice, pr, how-it-works, steps, shots, components, tasks, git, store
    - Findings open → task stops, back to `to-test` (its step 5), findings numbered under **Landing** `⛔`.
 5. **Check nothing moved** — `to-close`: `git diff` against the state `## Review` recorded. Changed → **wa-validate**, scope = delta.
 6. **Wiki** → *Wiki*, before commit.
-7. **Retest** — only per implementer `BEHAVIOR:` line (**wa-validate** step 4): **Landing** `⚠️ retest #<id> : <line>`. No line → none, even if code moved.
+7. **Retest** — per implementer `BEHAVIOR:` line (**wa-validate** step 4): **Landing** `⚠️ retest #<id> : <line>`. No line → none, even if code moved.
 8. **Gate** — `files` + `close.strategy: merge` (no PR gate) → **Warning** + `ok?`, wait. No → task stops at `to-close`, wiki pages left in tree.
 9. **Commit** — `files`: when `commit.auto_commit_after_validation`; `board`: always. Author → **git → Commits**.
    - Clean tree → skip.
@@ -121,11 +122,7 @@ Then:
 - Never force-push except own task branch after a rebase or split. Never rewrite a shared branch.
 - Never touch a branch or sprint outside the set.
 - Never delete a branch whose work isn't elsewhere, or one with an open PR.
-- Never delete a remote branch or `push --delete` unless asked.
-
-## Ask
-
-- Conflict, unmerged branch, missing `gh`, dirty worktree → **Question**.
+- Never delete a remote branch unless asked.
 
 ## Next
 
