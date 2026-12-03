@@ -1,0 +1,13 @@
+---
+source: src/screens/sessions_panel.rs
+expression: "draw(&App::new(vec![Project::new(\"weathr\")]))?"
+---
+" Agents                               "
+"                                      "
+" Aucun agent en cours.                "
+"                                      "
+"                                      "
+"                                      "
+"                                      "
+"                                      "
+"                                      "

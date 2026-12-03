@@ -143,6 +143,8 @@ fn run(
     inbox: &Receiver<Msg>,
     preferences: &Preferences,
 ) -> Result<()> {
+    let width = terminal.size().context("reading the terminal size")?.width;
+    update(&mut app, Msg::Resize(width));
     let mut stale_frame = true;
     let mut last_tick = Instant::now();
     loop {
@@ -163,19 +165,22 @@ fn run(
             last_tick = Instant::now();
         }
         if event::poll(FRAME).context("waiting for a key")? {
-            if let Event::Key(key) = event::read().context("reading a key")? {
-                if key.kind == KeyEventKind::Press {
+            match event::read().context("reading a key")? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
                     msgs.extend(ActiveScreen::new(&app).on_key(key));
                 }
-            } else {
-                stale_frame = true;
+                Event::Key(_) => {}
+                Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
+                Event::FocusGained | Event::FocusLost | Event::Mouse(_) | Event::Paste(_) => {
+                    stale_frame = true;
+                }
             }
         }
         for msg in msgs {
             stale_frame = true;
             match update(&mut app, msg) {
                 // Which conversation opens, and how, comes with #14: never the PR.
-                Flow::Continue | Flow::Open(_) => {}
+                Flow::Continue | Flow::Open(_) | Flow::OpenSession(_) => {}
                 Flow::Refresh => worker.refresh(),
                 Flow::SaveTabs => preferences.save(&app.tabs()).context("saving the tabs")?,
                 Flow::Quit => return Ok(()),

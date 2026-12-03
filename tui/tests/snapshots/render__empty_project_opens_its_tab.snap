@@ -1,14 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 21
+assertion_line: 25
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr    whackagent
+  weathr    whackagent                                                            Agents
 
- Rien en cours.
+ Rien en cours.                                                                   Aucun agent en cours.
 
  n pour noter une idée
 

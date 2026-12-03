@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -9,13 +10,15 @@ use serde::Deserialize;
 
 use super::{
     Processes,
-    transcript::{self, Transcript},
+    transcript::{self, CommandScan, Transcript},
 };
-use crate::domain::{Session, SessionId, SessionStatus};
+use crate::domain::{AutopilotProgress, Session, SessionId, SessionStatus};
 
 const IDLE_KEPT: Duration = Duration::from_hours(24);
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
 const AGENT_META: &str = ".meta.json";
+const IMPLEMENTER: &str = "wa-implementer";
+const AUTOPILOT: &str = "wa-autopilot";
 
 /// A session file of `~/.claude/sessions`.
 #[derive(Debug, Deserialize)]
@@ -34,9 +37,35 @@ struct SessionFile {
 
 /// The meta file of an agent a session runs.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AgentMeta {
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    agent_type: String,
+    #[serde(default)]
+    finished: Option<bool>,
+}
+
+impl AgentMeta {
+    /// Whether the agent still works: as its meta says, else as its transcript moving lately.
+    fn is_running(&self, active: bool) -> bool {
+        self.finished.map_or(active, |finished| !finished)
+    }
+}
+
+/// An implementer a session ran: when its meta file was last written, and whether it finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Implementer {
+    written: SystemTime,
+    finished: bool,
+}
+
+/// What a session's agents folder holds: agents active now, every implementer it ran.
+#[derive(Debug, Default)]
+struct Agents {
+    active: Vec<(String, String, SessionStatus)>,
+    implementers: Vec<Implementer>,
 }
 
 /// Session files that could not be read.
@@ -57,6 +86,7 @@ pub enum SessionError {
 pub struct SessionsSource {
     claude_home: PathBuf,
     processes: Arc<dyn Processes>,
+    commands: HashMap<PathBuf, CommandScan>,
 }
 
 impl SessionsSource {
@@ -66,6 +96,7 @@ impl SessionsSource {
         Self {
             claude_home: claude_home.into(),
             processes,
+            commands: HashMap::new(),
         }
     }
 
@@ -74,7 +105,7 @@ impl SessionsSource {
     /// # Errors
     /// [`SessionError::Read`] when the sessions folder or a transcript can't be read.
     pub fn list(
-        &self,
+        &mut self,
         mut project_of: impl FnMut(&Path) -> PathBuf,
     ) -> Result<Vec<Session>, SessionError> {
         let now = SystemTime::now();
@@ -85,7 +116,8 @@ impl SessionsSource {
             }
             let project = project_of(&file.cwd);
             let folder = transcript::folder(&self.claude_home, &file.cwd);
-            let transcript = read_tail(&folder.join(format!("{}.jsonl", file.session_id)))?;
+            let transcript_path = folder.join(format!("{}.jsonl", file.session_id));
+            let transcript = read_tail(&transcript_path)?;
             let status = status_of(&file.status, &transcript);
             let updated = UNIX_EPOCH + Duration::from_millis(file.status_updated_at);
             let long_idle = now
@@ -94,27 +126,53 @@ impl SessionsSource {
             if status == SessionStatus::Idle && long_idle {
                 continue;
             }
-            let agents = folder.join(&file.session_id).join("subagents");
-            sessions.extend(
-                active_agents(&agents, now)?
-                    .into_iter()
-                    .map(|(id, title, status)| Session {
-                        id: SessionId(id),
-                        title,
-                        status,
-                        pid: file.pid,
-                        project: project.clone(),
-                    }),
-            );
+            let agents = agents(&folder.join(&file.session_id).join("subagents"), now)?;
+            let autopilot = match autopilot(&agents.implementers) {
+                Some(progress) if self.runs_autopilot(&transcript_path)? => Some(progress),
+                Some(_) | None => None,
+            };
+            if autopilot.is_none() {
+                sessions.extend(
+                    agents
+                        .active
+                        .into_iter()
+                        .map(|(id, title, status)| Session {
+                            id: SessionId(id),
+                            title,
+                            status,
+                            pid: file.pid,
+                            project: project.clone(),
+                            autopilot: None,
+                        }),
+                );
+            }
             sessions.push(Session {
                 id: SessionId(file.session_id),
                 title: file.name,
-                status,
+                status: match (status, autopilot) {
+                    (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
+                    _ => status,
+                },
                 pid: file.pid,
                 project,
+                autopilot,
             });
         }
         Ok(sessions)
+    }
+
+    /// The user's last slash command in the transcript at `path` is the autopilot.
+    fn runs_autopilot(&mut self, path: &Path) -> Result<bool, SessionError> {
+        let command = self
+            .commands
+            .entry(path.to_path_buf())
+            .or_default()
+            .update(path)
+            .map_err(|source| SessionError::Read {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        Ok(command.is_some_and(|command| command.ends_with(AUTOPILOT)))
     }
 
     fn session_files(&self) -> Result<Vec<SessionFile>, SessionError> {
@@ -143,15 +201,13 @@ fn status_of(claude_status: &str, transcript: &Transcript) -> SessionStatus {
     }
 }
 
-/// Agents whose transcript moved in the last minutes: `(id, description, status)`.
-fn active_agents(
-    folder: &Path,
-    now: SystemTime,
-) -> Result<Vec<(String, String, SessionStatus)>, SessionError> {
+/// Agents not finished whose transcript moved in the last minutes, `(id, description, status)`,
+/// and every implementer the session ran.
+fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
     let Some(metas) = json_files(folder, AGENT_META)? else {
-        return Ok(Vec::new());
+        return Ok(Agents::default());
     };
-    let mut agents = Vec::new();
+    let mut agents = Agents::default();
     for meta in metas {
         let Some(id) = meta
             .file_name()
@@ -164,13 +220,22 @@ fn active_agents(
         let active = fs::metadata(&log)
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < AGENT_ACTIVE));
+        let written = fs::metadata(&meta).and_then(|metadata| metadata.modified());
         let Some(meta) = fs::read_to_string(&meta)
             .ok()
             .and_then(|text| serde_json::from_str::<AgentMeta>(&text).ok())
         else {
             continue;
         };
-        if !active {
+        if let Ok(written) = written
+            && meta.agent_type.ends_with(IMPLEMENTER)
+        {
+            agents.implementers.push(Implementer {
+                written,
+                finished: !meta.is_running(active),
+            });
+        }
+        if !meta.is_running(active) {
             continue;
         }
         let status = if read_tail(&log)?.says_blocked() {
@@ -178,9 +243,31 @@ fn active_agents(
         } else {
             SessionStatus::Running
         };
-        agents.push((id, meta.description, status));
+        agents.active.push((id, meta.description, status));
     }
     Ok(agents)
+}
+
+/// The batch of a session coding several tasks at once, none when fewer than two implementers
+/// run together. The batch starts with its oldest implementer still running: implementers that
+/// finished before it belong to an earlier run.
+fn autopilot(implementers: &[Implementer]) -> Option<AutopilotProgress> {
+    let start = implementers
+        .iter()
+        .filter(|implementer| !implementer.finished)
+        .map(|implementer| implementer.written)
+        .min()?;
+    let batch: Vec<&Implementer> = implementers
+        .iter()
+        .filter(|implementer| implementer.written >= start)
+        .collect();
+    (batch.len() > 1).then(|| AutopilotProgress {
+        done: batch
+            .iter()
+            .filter(|implementer| implementer.finished)
+            .count(),
+        total: batch.len(),
+    })
 }
 
 /// Files of `folder` ending in `suffix`, none when the folder doesn't exist.
@@ -249,6 +336,7 @@ mod tests {
                 status: SessionStatus::Running,
                 pid: 42,
                 project: PathBuf::from("/repo"),
+                autopilot: None,
             }]
         );
         Ok(())
@@ -282,6 +370,146 @@ mod tests {
             vec!["Code #10".to_owned(), "wa-code #10".to_owned()]
         );
         Ok(())
+    }
+
+    fn agent_titles(meta: &str, age: Duration) -> anyhow::Result<Vec<String>> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let agents = transcript::folder(home.path(), Path::new("/wt/10-x")).join("abc/subagents");
+        fs::create_dir_all(&agents)?;
+        fs::write(agents.join("a1.meta.json"), meta)?;
+        let at = SystemTime::now() - age;
+        for file in ["a1.meta.json", "a1.jsonl"] {
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(agents.join(file))?
+                .set_modified(at)?;
+        }
+        Ok(list(home.path())?
+            .into_iter()
+            .map(|session| session.title)
+            .collect())
+    }
+
+    #[test]
+    fn a_finished_agent_is_left_out_however_recent() -> anyhow::Result<()> {
+        let meta = r#"{"description": "Implement #13", "finished": true}"#;
+        assert_eq!(
+            agent_titles(meta, Duration::from_mins(1))?,
+            vec!["wa-code #10".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfinished_agent_that_moved_lately_runs() -> anyhow::Result<()> {
+        let meta = r#"{"description": "Implement #13", "finished": false}"#;
+        assert_eq!(
+            agent_titles(meta, Duration::from_mins(1))?,
+            vec!["Implement #13".to_owned(), "wa-code #10".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_quiet_for_long_is_left_out() -> anyhow::Result<()> {
+        let meta = r#"{"description": "Implement #13"}"#;
+        assert_eq!(
+            agent_titles(meta, Duration::from_mins(20))?,
+            vec!["wa-code #10".to_owned()]
+        );
+        Ok(())
+    }
+
+    fn implementers_under(command: &str, finished: &[bool]) -> anyhow::Result<Vec<Session>> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "idle", now_ms()?)?;
+        let folder = transcript::folder(home.path(), Path::new("/wt/10-x"));
+        let agents = folder.join("abc/subagents");
+        fs::create_dir_all(&agents)?;
+        fs::write(
+            folder.join("abc.jsonl"),
+            format!(
+                r#"{{"type":"user","message":{{"content":"<command-name>{command}</command-name>"}}}}
+"#
+            ),
+        )?;
+        for (index, finished) in finished.iter().enumerate() {
+            fs::write(
+                agents.join(format!("a{index}.meta.json")),
+                format!(
+                    r#"{{"agentType": "whackagent:wa-implementer", "description": "Code a{index}", "finished": {finished}}}"#
+                ),
+            )?;
+            fs::write(agents.join(format!("a{index}.jsonl")), "")?;
+        }
+        list(home.path())
+    }
+
+    #[test]
+    fn an_autopilot_shows_once_with_its_progress() -> anyhow::Result<()> {
+        let sessions = implementers_under("/whackagent:wa-autopilot", &[false, false, true])?;
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|session| (session.status, session.autopilot))
+                .collect::<Vec<_>>(),
+            vec![(
+                SessionStatus::Running,
+                Some(AutopilotProgress { done: 1, total: 3 })
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn implementers_run_one_by_one_outside_an_autopilot() -> anyhow::Result<()> {
+        let sessions = implementers_under("/whackagent:wa-feedback", &[false, true])?;
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|session| (session.title.as_str(), session.status, session.autopilot))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Code a0", SessionStatus::Running, None),
+                ("wa-code #10", SessionStatus::Idle, None),
+            ]
+        );
+        Ok(())
+    }
+
+    fn implementer(minutes: u64, finished: bool) -> Implementer {
+        Implementer {
+            written: UNIX_EPOCH + Duration::from_mins(minutes),
+            finished,
+        }
+    }
+
+    #[test]
+    fn one_implementer_is_no_autopilot() {
+        assert_eq!(autopilot(&[implementer(1, false)]), None);
+    }
+
+    #[test]
+    fn implementers_all_finished_are_no_autopilot() {
+        assert_eq!(
+            autopilot(&[implementer(1, true), implementer(2, true)]),
+            None
+        );
+    }
+
+    #[test]
+    fn implementers_finished_before_the_batch_are_left_out() {
+        assert_eq!(
+            autopilot(&[
+                implementer(1, true),
+                implementer(5, false),
+                implementer(5, false),
+                implementer(9, true),
+            ]),
+            Some(AutopilotProgress { done: 1, total: 3 })
+        );
     }
 
     #[test]

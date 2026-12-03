@@ -1,0 +1,13 @@
+---
+source: src/screens/sessions_panel.rs
+expression: "draw(&App::loading())?"
+---
+" Agents                               "
+"                                      "
+" Chargement des agents…               "
+"                                      "
+"                                      "
+"                                      "
+"                                      "
+"                                      "
+"                                      "

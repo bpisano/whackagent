@@ -2,7 +2,10 @@
 
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Size, text::Span};
 
-use crate::{app::App, screens::ActiveScreen};
+use crate::{
+    app::{App, Msg, update},
+    screens::ActiveScreen,
+};
 
 /// A frame that could not be drawn.
 #[derive(Debug, thiserror::Error)]
@@ -12,14 +15,17 @@ pub enum RenderError {
     Draw(#[from] std::io::Error),
 }
 
-/// The screen of `app` at `size`, one line per terminal row, trailing blanks trimmed.
+/// The screen of `app` on a terminal of `size`, one line per terminal row, trailing blanks
+/// trimmed.
 ///
 /// # Errors
 /// [`RenderError::Draw`] when the frame can't be drawn.
 pub fn to_text(app: &App, size: Size) -> Result<String, RenderError> {
+    let mut app = app.clone();
+    update(&mut app, Msg::Resize(size.width));
     let mut terminal = Terminal::new(TestBackend::new(size.width, size.height))?;
     terminal.draw(|frame| {
-        frame.render_stateful_widget(ActiveScreen::new(app), frame.area(), &mut Vec::new());
+        frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut Vec::new());
     })?;
     Ok(text_of(terminal.backend().buffer()))
 }

@@ -3,11 +3,15 @@ mod common;
 use ratatui::layout::Size;
 use whackagent::{
     app::{App, Msg, SyncProgress, update},
-    domain::{Project, Task, TaskId, TaskKey, TaskState},
+    domain::{
+        AutopilotProgress, Project, Session, SessionId, SessionStatus, Task, TaskId, TaskKey,
+        TaskState,
+    },
     render,
 };
 
 const TERMINAL: Size = Size::new(120, 30);
+const NARROW: Size = Size::new(100, 12);
 
 #[test]
 fn empty_board_shows_the_nav_bar_and_toolbar() -> anyhow::Result<()> {
@@ -89,5 +93,61 @@ fn proto_board_at_120_columns() -> anyhow::Result<()> {
 #[test]
 fn proto_board_at_80_columns() -> anyhow::Result<()> {
     insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(80, 24))?);
+    Ok(())
+}
+
+fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Session {
+    Session {
+        id: SessionId(id.to_owned()),
+        title: title.to_owned(),
+        status,
+        pid: 1,
+        project: project.into(),
+        autopilot: None,
+    }
+}
+
+fn projects_with_agents() -> Vec<Project> {
+    let mut weathr = weathr_with_tasks();
+    weathr.sessions = vec![
+        Session {
+            autopilot: Some(AutopilotProgress { done: 1, total: 3 }),
+            ..session(
+                "w1",
+                "autopilot 1.9",
+                SessionStatus::Running,
+                "/Users/me/Dev/weathr",
+            )
+        },
+        session(
+            "w2",
+            "Ajouter le mode sombre",
+            SessionStatus::Question,
+            "/Users/me/Dev/weathr",
+        ),
+    ];
+    let mut vue = Project::new("/Users/me/Dev/Vue");
+    vue.sessions = vec![session(
+        "v1",
+        "Lire les vidéos HDR",
+        SessionStatus::Blocked,
+        "/Users/me/Dev/Vue",
+    )];
+    vec![weathr, vue]
+}
+
+#[test]
+fn wide_screen_shows_every_agent_beside_the_board() -> anyhow::Result<()> {
+    let mut app = App::new(projects_with_agents());
+    update(&mut app, Msg::Resize(TERMINAL.width));
+    update(&mut app, Msg::SwitchFocus);
+    insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
+    Ok(())
+}
+
+#[test]
+fn narrow_screen_hides_the_agents() -> anyhow::Result<()> {
+    let app = App::new(projects_with_agents());
+    insta::assert_snapshot!(render::to_text(&app, NARROW)?);
     Ok(())
 }

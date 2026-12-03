@@ -5,7 +5,10 @@ use std::{
     path::PathBuf,
 };
 
-use crate::domain::{Project, Tabs, TaskKey, TaskState};
+use crate::{
+    domain::{Project, SessionId, SessionStatus, Tabs, TaskKey, TaskState},
+    theme::spacing,
+};
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +26,16 @@ pub struct SyncProgress {
     pub done: usize,
     /// Fetches started.
     pub total: usize,
+}
+
+/// Where the keys go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focus {
+    /// The open project's board.
+    #[default]
+    Board,
+    /// The agents panel.
+    Sessions,
 }
 
 /// A way along the tab bar.
@@ -70,6 +83,14 @@ pub enum Msg {
     Tick,
     /// Open the conversation of this task.
     Open(TaskKey),
+    /// The terminal is now this many columns wide.
+    Resize(u16),
+    /// Move the keys between the board and the agents panel.
+    SwitchFocus,
+    /// Put the panel cursor on this session.
+    SelectSession(SessionId),
+    /// Open this session's conversation.
+    OpenSession(SessionId),
 }
 
 /// The sync's progress as shown: only the first sync after launch.
@@ -92,6 +113,8 @@ pub enum Flow {
     SaveTabs,
     /// Open the conversation of this task, then draw.
     Open(TaskKey),
+    /// Bring this session's conversation to the front, then draw.
+    OpenSession(SessionId),
     /// Restore the terminal and exit.
     Quit,
 }
@@ -107,6 +130,9 @@ pub struct App {
     mode: Mode,
     launch: Launch,
     frame: usize,
+    width: u16,
+    focus: Focus,
+    selected_session: Option<SessionId>,
 }
 
 impl App {
@@ -130,6 +156,9 @@ impl App {
             mode: Mode::Board,
             launch: Launch::Syncing(None),
             frame: 0,
+            width: 0,
+            focus: Focus::Board,
+            selected_session: None,
         }
     }
 
@@ -202,6 +231,35 @@ impl App {
                     .iter()
                     .any(|task| matches!(task.state, TaskState::Coding | TaskState::Grilling))
             })
+            || (self.shows_sessions_panel()
+                && self.projects().iter().any(|project| {
+                    project
+                        .sessions
+                        .iter()
+                        .any(|session| session.status == SessionStatus::Running)
+                }))
+    }
+
+    /// Whether the terminal is wide enough for the agents panel beside the board.
+    #[must_use]
+    pub const fn shows_sessions_panel(&self) -> bool {
+        self.width >= spacing::PANEL_MIN_SCREEN_WIDTH
+    }
+
+    /// Where the keys go: always the board while the agents panel is hidden.
+    #[must_use]
+    pub const fn focus(&self) -> Focus {
+        if self.shows_sessions_panel() {
+            self.focus
+        } else {
+            Focus::Board
+        }
+    }
+
+    /// The session under the panel cursor, as last picked: it may have ended since.
+    #[must_use]
+    pub const fn selected_session(&self) -> Option<&SessionId> {
+        self.selected_session.as_ref()
     }
 
     /// The tabs to restore at the next launch.
@@ -288,6 +346,13 @@ impl App {
         }
     }
 
+    fn switch_focus(&mut self) {
+        self.focus = match self.focus() {
+            Focus::Board if self.shows_sessions_panel() => Focus::Sessions,
+            Focus::Board | Focus::Sessions => Focus::Board,
+        };
+    }
+
     fn toggle_done(&mut self) {
         let Some(open) = self.open.clone() else {
             return;
@@ -324,6 +389,13 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ToggleDone => app.toggle_done(),
         Msg::Tick => app.frame = app.frame.wrapping_add(1),
         Msg::Open(task) => return Flow::Open(task),
+        Msg::Resize(width) => {
+            app.width = width;
+            app.focus = app.focus();
+        }
+        Msg::SwitchFocus => app.switch_focus(),
+        Msg::SelectSession(id) => app.selected_session = Some(id),
+        Msg::OpenSession(id) => return Flow::OpenSession(id),
     }
     Flow::Continue
 }
@@ -537,5 +609,52 @@ mod tests {
             Msg::Progress(Some(SyncProgress { done: 0, total: 1 })),
         );
         assert!(!app.is_animating());
+    }
+
+    fn wide() -> App {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        app
+    }
+
+    #[test]
+    fn switch_focus_goes_to_the_panel_and_back() {
+        let mut app = wide();
+        update(&mut app, Msg::SwitchFocus);
+        assert_eq!(app.focus(), Focus::Sessions);
+        update(&mut app, Msg::SwitchFocus);
+        assert_eq!(app.focus(), Focus::Board);
+    }
+
+    #[test]
+    fn switch_focus_stays_on_the_board_while_the_panel_is_hidden() {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH - 1));
+        update(&mut app, Msg::SwitchFocus);
+        assert_eq!(app.focus(), Focus::Board);
+    }
+
+    #[test]
+    fn a_narrower_terminal_gives_the_keys_back_to_the_board() {
+        let mut app = wide();
+        update(&mut app, Msg::SwitchFocus);
+        update(&mut app, Msg::Resize(80));
+        assert_eq!(app.focus(), Focus::Board);
+    }
+
+    #[test]
+    fn select_session_moves_the_panel_cursor() {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::SelectSession(SessionId("s2".to_owned())));
+        assert_eq!(app.selected_session(), Some(&SessionId("s2".to_owned())));
+    }
+
+    #[test]
+    fn open_session_asks_the_loop() {
+        let id = SessionId("s1".to_owned());
+        assert_eq!(
+            update(&mut App::new(Vec::new()), Msg::OpenSession(id.clone())),
+            Flow::OpenSession(id)
+        );
     }
 }

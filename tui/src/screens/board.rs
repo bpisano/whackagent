@@ -12,8 +12,9 @@ mod task_row;
 use sections::Sections;
 use task_list::TaskList;
 
+use super::SessionsPanel;
 use crate::{
-    app::{App, BoardRow, Msg, Side},
+    app::{App, BoardRow, Focus, Msg, Side},
     components::{
         Badge, EmptyState, NavBar, PlacedLink, Progress, Shortcut, Tab, TabBar, TabState, Toolbar,
     },
@@ -70,6 +71,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
+            KeyCode::Tab => self.app.shows_sessions_panel().then_some(Msg::SwitchFocus),
             KeyCode::Char(']' | 'l') | KeyCode::Right => Some(Msg::SwitchTab(Side::Right)),
             KeyCode::Char('[' | 'h') | KeyCode::Left => Some(Msg::SwitchTab(Side::Left)),
             KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
@@ -128,6 +130,23 @@ impl<'a> Board<'a> {
         nav_bar
     }
 
+    /// The board column, and the agents panel at its right when the terminal is wide enough.
+    fn columns(self, area: Rect) -> (Rect, Option<Rect>) {
+        let board = Constraint::Max(spacing::BOARD_MAX_WIDTH);
+        if !self.app.shows_sessions_panel() {
+            let [column] = Layout::horizontal([board]).flex(Flex::Start).areas(area);
+            return (column, None);
+        }
+        let [column, _, panel] = Layout::horizontal([
+            board,
+            Constraint::Length(spacing::PANEL_GAP),
+            Constraint::Length(spacing::PANEL_WIDTH),
+        ])
+        .flex(Flex::Start)
+        .areas(area);
+        (column, Some(panel))
+    }
+
     fn tabs(self) -> Vec<Tab<'a>> {
         self.app
             .projects()
@@ -159,9 +178,7 @@ impl StatefulWidget for Board<'_> {
             Constraint::Length(1),
         ])
         .areas(area);
-        let [column] = Layout::horizontal([Constraint::Max(spacing::BOARD_MAX_WIDTH)])
-            .flex(Flex::Start)
-            .areas(content);
+        let (column, panel) = self.columns(content);
         let [tabs, _, body] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -177,7 +194,9 @@ impl StatefulWidget for Board<'_> {
             Some(project) if is_empty(project) && project.stale => UNREACHABLE.render(body, buf),
             Some(project) if is_empty(project) => EMPTY.render(body, buf),
             Some(project) => {
-                let cursor = self.row_near(0);
+                let cursor = (self.app.focus() == Focus::Board)
+                    .then(|| self.row_near(0))
+                    .flatten();
                 TaskList::new(
                     project,
                     cursor.as_ref(),
@@ -186,6 +205,9 @@ impl StatefulWidget for Board<'_> {
                 )
                 .render(body, buf, links);
             }
+        }
+        if let Some(panel) = panel {
+            SessionsPanel::new(self.app).render(panel, buf);
         }
         Toolbar::new(&SHORTCUTS).render(toolbar, buf);
     }
@@ -310,6 +332,18 @@ mod tests {
             press(&App::new(Vec::new()), KeyCode::Char('?')),
             Some(Msg::ShowHelp)
         );
+    }
+
+    #[test]
+    fn tab_moves_the_focus_when_the_panel_shows() {
+        let mut app = App::new(Vec::new());
+        crate::app::update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        assert_eq!(press(&app, KeyCode::Tab), Some(Msg::SwitchFocus));
+    }
+
+    #[test]
+    fn tab_does_nothing_while_the_panel_is_hidden() {
+        assert_eq!(press(&App::new(Vec::new()), KeyCode::Tab), None);
     }
 
     #[test]
