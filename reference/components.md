@@ -113,7 +113,7 @@ Always in a **Report**.
 
 ## Status line
 
-`build ✅ · tests ✅ · run ✅ · review → /wa-close`
+`build ✅ · tests ✅ · run ✅`
 
 - `✅` / `❌` / `yours`. Never claim an unrun check.
 
@@ -137,7 +137,7 @@ Round end: `/wa-code`, `/wa-feedback`.
 
 ✅ agent: tap Apple → sheet → Home
 
-build ✅ · tests ✅ · run ✅ · review → /wa-close
+build ✅ · tests ✅ · run ✅
 → next: test it, then /wa-feedback 42 or /wa-close 42
 ```
 

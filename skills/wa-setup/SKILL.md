@@ -39,49 +39,45 @@ Read: voice, components, tasks, git, lint, archtest, shots, store-files, store-g
 
 ## Questions
 
-One **Question** each, detected value as default. 8–15 total, rest = template default. Ask 8 before 7.
+One **Question** each, detected value as default. 7–14 total, rest = template default. Ask 7 before 6.
 
 1. **Languages** — discussion: detected from the user. `pr_language` (`board` or `close.strategy: pr`): language of the last 10 merged PRs (`gh pr list --state merged`), else discussion.
 2. **Language + kind** — confirm (`app` / `package` / `cli` / `server`); kind picks the architecture module.
-3. **Review timing** → `review.when`, recommend `on_validation`.
-   - `each_round`: drift caught early, verifier round per note.
-   - `on_validation`: whole diff once.
-   - Either way `/wa-close` refuses an unreviewed task.
-4. **Review toggles** — ask `review.public_doc` (`///` on public API). Offer the others.
-5. **Build** — wrapper detected only: `<X>`, or XcodeBuildMCP / default? → `build.command` (+ `build.test_command` if tests). Project path wins.
-6. **Commit** → `auto_commit_after_validation`.
+3. **Review toggles** — ask `review.public_doc` (`///` on public API). Offer the others.
+4. **Build** — wrapper detected only: `<X>`, or XcodeBuildMCP / default? → `build.command` (+ `build.test_command` if tests). Project path wins.
+5. **Commit** → `auto_commit_after_validation`.
    - Say: author = machine git config, never Claude (**git → Commits**). Never ask for or store an author.
    - `user.email` empty → say so now.
    - Outside autopilot, nothing committed before validation.
-7. **Branch** — `board` → skip (`branch.per_task: true`, no close question: draft PR, user merges).
+6. **Branch** — `board` → skip (`branch.per_task: true`, no close question: draft PR, user merges).
    - Branch per task (`wa/add-apple-login`) or current? → `branch.per_task`. Yes → confirm `branch.prefix`, `branch.base` (`current` or `main`).
    - Say: + auto-commit → closing checks out the next task branch (`branch.checkout_next`, offer off). `/wa-autopilot` always branches. `branch.sprint_prefix` exists, not asked.
    - `per_task` → **on close**: `close.strategy` (`nothing` | `pr` | `merge`) + `close.target`, recommend `nothing`.
      - Sprint task merges into its sprint branch first; this sets the sprint's end.
      - `pr` needs `gh`, asks before each PR. `close.delete_branch` stays `auto`.
-8. **Task store** — GitHub remote only, else `files` → `tasks.backend`. Recommend `github` for a team, `plane` if the team runs Plane, `files` alone.
+7. **Task store** — GitHub remote only, else `files` → `tasks.backend`. Recommend `github` for a team, `plane` if the team runs Plane, `files` alone.
    - Explain `github`: issue per task on a Project (column = state, order = priority, sprint = milestone); task file on `wa/<n>-<slug>`, the plugin moves cards from your pushes and merges (no GitHub Actions); locks; each round pushes, one draft PR per task.
    - `plane`: same flow, work item per task on a Plane project (state, estimate, label, module). Asks the project URL. Plane reachable from each machine.
-9. **Paths** → `paths.*`, recommend `.whackagent/`. One question, per path only on "some of them". `board` → no backlog.
+8. **Paths** → `paths.*`, recommend `.whackagent/`. One question, per path only on "some of them". `board` → no backlog.
    - Shared wiki/backlog → committed folder (`docs/`). `paths.reports` stays local.
    - Absolute OK. `.whackagent/config.md` never moves.
-10. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text lands in your repo (public: your call); `/wa-update` refreshes.
-11. **Wording** — UI only → **Project voice** in `{conventions}/wording.md`. Up to 3, `AskUserQuestion`, user's language:
+9. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text lands in your repo (public: your call); `/wa-update` refreshes.
+10. **Wording** — UI only → **Project voice** in `{conventions}/wording.md`. Up to 3, `AskUserQuestion`, user's language:
     - **Base tone** — 4 likeliest of `neutral`, `sober`, `complice`, `premium`, `energetic` (`${CLAUDE_PLUGIN_ROOT}/conventions/wording/tones.md`). Other → `base: custom`, text in **Voice**.
     - **Person** — languages with it only (tu/vous/impersonal, du/Sie, tú/usted).
     - **Audience** — `general`, `tech`, `young`, `pro`.
     - Detected first, recommended. Clear from scan → skip, confirm in summary.
     - Each option previews one button, empty state, error, destructive confirm; real strings if any.
-12. **Verify** — kind `app` only → `verify.mode` + `verify.platform` / `verify.target`. Autopilot always drives. Attended: agent drives, or you test? Recommend you test (`autopilot`).
+11. **Verify** — kind `app` only → `verify.mode` + `verify.platform` / `verify.target`. Autopilot always drives. Attended: agent drives, or you test? Recommend you test (`autopilot`).
     - `always` = agent drives too. Name `off` only on pushback.
     - iOS → XcodeBuildMCP. Android / device → needs `mobile-next/mobile-mcp`, say so.
-13. **PR screenshots** — kind `app` + a PR in the flow (`board` or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
+12. **PR screenshots** — kind `app` + a PR in the flow (`board` or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
     - Say: shot once at validation; new screen → shots, changed screen → before/after (base built aside). **pr → Screenshots**.
     - `gh` < 2.102 (no `--attach`) → say to upgrade.
     - `auto` + iOS → screenshot UI test target? → `replay`, recommend yes. Say: one test per task, replayed before/after, never committed.
-14. **Lint** — strict linter on the build? → `lint.tool`, recommend yes (`none` on no).
+13. **Lint** — strict linter on the build? → `lint.tool`, recommend yes (`none` on no).
     - Say: violation = build error, for agents and CI; old code frozen in a baseline, a task drafted to clear it. Rules from your conventions; yours to edit.
-15. **Archtest** — detected tool only. Architecture rules as unit tests? → `archtest.tool`, recommend yes.
+14. **Archtest** — detected tool only. Architecture rules as unit tests? → `archtest.tool`, recommend yes.
     - Say: layers, naming, file tree checked by tests (`Architecture/`); agents run them each build, never edit them; old code baselined, a task drafted.
 
 ## Scaffold
