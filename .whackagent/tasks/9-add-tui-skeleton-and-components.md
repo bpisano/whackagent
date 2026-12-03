@@ -1,6 +1,6 @@
 ---
 issue: 9
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -33,8 +33,6 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
-stacked on: wa/7-add-rust-language-conventions @ c843ea4 (+ wa/8-add-ui-trait-conventions merged)
-
 - New crate `tui/` (lib + bin `whackagent`), ratatui 0.29 + crossterm, edition 2024.
 - `theme/` (colors, glyphs, spacing, styles, tone): every color, glyph, style. Components take a `Tone`, never a color. Project color = hash of its name.
 - `components/`: tab, row, sprint_bracket, badge, link (OSC 8 string), text_field (+ edit, input), toolbar, progress, nav_bar, empty_state, dialog. Pure, props in.
@@ -48,6 +46,14 @@ stacked on: wa/7-add-rust-language-conventions @ c843ea4 (+ wa/8-add-ui-trait-co
 - Proof: clippy clean, build ✅, `cargo test` 74 passed (snapshot per component and state, one test per text field shortcut in both forms, `tests/render.rs` board + help at 120x30).
 
 ## Review
+
+### validation · 2026-12-03
+
+Scope `sprint/tui..wa/9`. Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓. 9 minor, 0 blocking.
+- Fixed later in stack (#10–#13): footer keys not wired yet, `Session`/`Task` unused yet, help picks state tones (→ `screens/state_badge.rs`).
+- Fixed at the top of the stack (user call: no stack rebase), lands with #13: `? aide` dropped from narrow footers, `row::fit` counts chars not cells, OSC 8 link without control-char strip, `Shortcut` and `Toolbar` in one file, text field `Vec<char>` splits combining marks.
+- Glossary Task row Code `Item` → `Task`: done (conventions).
+- Feedback fixes from sprint testing: all on top of stack (#13 branch), the TUI was tested as one test branch.
 
 ## Verification
 
