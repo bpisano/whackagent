@@ -36,7 +36,7 @@ impl<'a> Conversation<'a> {
         terminal
     }
 
-    /// The message `key` asks for: `⌃Z` leaves, every other key goes to the conversation.
+    /// The message `key` asks for: `ctrl+z` leaves, every other key goes to the conversation.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
         Some(

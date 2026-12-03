@@ -5,9 +5,12 @@ use std::{
 };
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use ratatui::{crossterm::event::KeyEvent, layout::Size};
+use ratatui::{
+    crossterm::event::{KeyEvent, MouseEvent},
+    layout::{Rect, Size},
+};
 
-use super::keys;
+use super::{keys, mouse};
 
 /// Bytes the reader takes from the program at once.
 const READ_CHUNK: usize = 4096;
@@ -111,9 +114,19 @@ impl PtySession {
         let Some(bytes) = keys::bytes_of(key, self.screen().application_cursor()) else {
             return Ok(());
         };
-        self.writer.write_all(&bytes)?;
-        self.writer.flush()?;
-        Ok(())
+        self.send(&bytes)
+    }
+
+    /// Sends `event` to the program as a terminal would, its screen drawn at `area`: nothing
+    /// unless the program asked for the mouse.
+    ///
+    /// # Errors
+    /// [`PtyError::Io`] when the program can't get it.
+    pub fn point(&mut self, event: MouseEvent, area: Rect) -> Result<(), PtyError> {
+        let Some(bytes) = mouse::bytes_of(event, area, self.screen()) else {
+            return Ok(());
+        };
+        self.send(&bytes)
     }
 
     /// Fits the pseudo-terminal and the screen to `size`; the program hears of it.
@@ -135,6 +148,12 @@ impl PtySession {
     /// [`PtyError::Io`] when it can't be signaled or waited for.
     pub fn close(mut self) -> Result<(), PtyError> {
         self.hang_up()?;
+        Ok(())
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), PtyError> {
+        self.writer.write_all(bytes)?;
+        self.writer.flush()?;
         Ok(())
     }
 

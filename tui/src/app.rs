@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use ratatui::crossterm::event::KeyEvent;
+use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 
 mod field;
 
@@ -164,11 +164,13 @@ pub enum Msg {
     },
     /// A key for the conversation.
     Input(KeyEvent),
+    /// The mouse, for the conversation.
+    Mouse(MouseEvent),
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
     /// keeps running.
     Detach,
     /// The conversation's `claude attach` failed with this exit code: its screen stays, to say
-    /// why, until `⌃Z`.
+    /// why, until `ctrl+z`.
     AttachFailed(u32),
     /// Add this task of the open project to its selection, or take it out.
     ToggleSelection(TaskKey),
@@ -218,6 +220,8 @@ pub enum Flow {
     Resize,
     /// Send a key to the conversation.
     Input(KeyEvent),
+    /// Send the mouse to the conversation.
+    Mouse(MouseEvent),
     /// Close the conversation's `claude attach`, never its job, then draw.
     Detach,
     /// Run this action away from the UI thread, then draw.
@@ -792,7 +796,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Attached { target, job } => return app.attached(&target, job),
         Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
-        Msg::Input(_) => {}
+        Msg::Mouse(event) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
+            return Flow::Mouse(event);
+        }
+        Msg::Input(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => {
             if let Some(SubjectKey::Task(key)) = &app.conversation {
                 app.jobs.remove(key);
@@ -1403,6 +1410,20 @@ mod tests {
         update(&mut app, Msg::Open(task_14()));
         let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('o'));
         assert_eq!(update(&mut app, Msg::Input(key)), Flow::Input(key));
+    }
+
+    #[test]
+    fn the_mouse_goes_to_the_conversation_only() {
+        let mut app = with_task_14(vec![background_14()]);
+        let wheel = MouseEvent {
+            kind: ratatui::crossterm::event::MouseEventKind::ScrollUp,
+            column: 3,
+            row: 4,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        };
+        assert_eq!(update(&mut app, Msg::Mouse(wheel)), Flow::Continue);
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(update(&mut app, Msg::Mouse(wheel)), Flow::Mouse(wheel));
     }
 
     #[test]

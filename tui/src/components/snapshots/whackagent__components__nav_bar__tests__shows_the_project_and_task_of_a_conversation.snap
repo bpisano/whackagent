@@ -3,4 +3,4 @@ source: src/components/nav_bar.rs
 assertion_line: 161
 expression: backend
 ---
-"(･ᴥ･)  whackagent  #16 Embed conversations        ⌃Z quitter"
+"(･ᴥ･)  whackagent  #16 Embed conversations    ctrl+z quitter"
