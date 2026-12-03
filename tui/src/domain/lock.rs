@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,12 @@ impl Holder {
     #[must_use]
     pub fn machine(&self) -> &str {
         self.agent.split(':').next().unwrap_or(&self.agent)
+    }
+
+    /// How long ago it was taken, at `now`: zero for a claim dated in the future.
+    #[must_use]
+    pub fn age(&self, now: SystemTime) -> Duration {
+        now.duration_since(self.since).unwrap_or_default()
     }
 
     /// Whether it was taken on `machine`, in one of `checkouts` when it names a folder. An
@@ -93,6 +99,14 @@ mod tests {
             holder("alice-mbp:/Users/alice/Dev/weathr").machine(),
             "alice-mbp"
         );
+    }
+
+    #[test]
+    fn a_claim_is_as_old_as_the_time_since_it_was_taken() {
+        let claim = holder("alice-mbp:/repo");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_hours(2);
+        assert_eq!(claim.age(now), Duration::from_hours(2));
+        assert_eq!(claim.age(SystemTime::UNIX_EPOCH), Duration::ZERO);
     }
 
     #[test]
