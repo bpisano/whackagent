@@ -89,7 +89,7 @@ pub struct Session {
     /// agent has its session's.
     #[serde(default)]
     pub job: Option<JobId>,
-    /// Its batch, when it runs an autopilot: its implementers show through it, never alone.
+    /// Its batch, when it runs an autopilot: its agents show under the tasks they took.
     #[serde(default)]
     pub autopilot: Option<AutopilotProgress>,
     /// The session running it, when it is an agent.

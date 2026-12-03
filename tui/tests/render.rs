@@ -118,7 +118,11 @@ fn projects_with_agents() -> Vec<Project> {
     let mut weathr = weathr_with_tasks();
     weathr.sessions = vec![
         Session {
-            autopilot: Some(AutopilotProgress { done: 1, total: 3 }),
+            autopilot: Some(AutopilotProgress {
+                done: 1,
+                total: 3,
+                since: UNIX_EPOCH,
+            }),
             ..session(
                 "w1",
                 "autopilot 1.9",

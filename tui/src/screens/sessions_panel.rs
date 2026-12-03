@@ -248,7 +248,11 @@ mod tests {
         let mut weathr = Project::new("/Users/me/Dev/weathr");
         weathr.sessions = vec![
             Session {
-                autopilot: Some(AutopilotProgress { done: 1, total: 3 }),
+                autopilot: Some(AutopilotProgress {
+                    done: 1,
+                    total: 3,
+                    since: UNIX_EPOCH,
+                }),
                 ..session("w1", "autopilot 1.9", SessionStatus::Running)
             },
             session("w2", "Ajouter le mode sombre", SessionStatus::Question),
