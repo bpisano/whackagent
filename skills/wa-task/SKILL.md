@@ -20,7 +20,7 @@ Read: voice, components, tasks, store, git
      - `get <n>` → on board as `draft`. Grill seeded with title + body.
      - Rewrite title (**voice → Titles**): `edit <n> --title`.
      - Original body → `>` quote at top of `## Context / Decisions`.
-     - Echo the rename as a **Warning**: old title → new.
+     - Rename → **Warning**: old → new.
    - `release <id>` → **Release**, nothing else.
    - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt `/wa-board <sprint>`.
    - None, or user asks to reorder → **Prioritization** only, explicit run.
@@ -33,7 +33,7 @@ Read: voice, components, tasks, store, git
 5. **Grill** — invoke **grill-me**, one **Question** at a time, down the design tree.
    - YAGNI on scope: push back on speculative.
    - Answer in the code → read it (targeted Grep/Glob).
-   - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit (by feature, nested, never flat), layer boundaries touched.
+   - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit, layer boundaries touched.
    - Builds on an unlanded task → ask or confirm from code, record (**tasks → Blockers**).
    - Quick win too: 1–2 questions.
    - Concept, screen, part or flow named → collect rows, one **Glossary rows** at grill end (**voice → Learning**).
@@ -81,7 +81,6 @@ Read: voice, components, tasks, store, git
 When to set `sprint:` (rules → **tasks → Sprints**):
 
 - User names one → assign per **tasks → Sprints**.
-- `large` task split → children share one.
 - Fits an in-flight sprint (same feature/screen) → propose as a **Question**, joining it recommended.
 - Else empty. Sprint of one = noise; `quickwin` almost never.
 - New name = body of work, not first task.
