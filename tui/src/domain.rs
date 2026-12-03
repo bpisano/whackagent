@@ -1,6 +1,7 @@
 //! Plain data the screens show: projects, tasks, sessions, tabs, and where ↵ on a task leads.
 //! No I/O, no style.
 
+mod autopilot_batch;
 mod autopilot_progress;
 mod backend;
 mod lock;
@@ -14,6 +15,7 @@ mod tabs;
 mod task;
 mod task_state;
 
+pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
 pub use lock::{Holder, Lock, LockPhase, Machine};
