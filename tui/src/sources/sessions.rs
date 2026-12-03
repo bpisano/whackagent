@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -126,6 +126,7 @@ impl SessionsSource {
     ) -> Result<Vec<Session>, SessionError> {
         let now = SystemTime::now();
         let mut sessions = Vec::new();
+        let mut scanned = HashSet::new();
         for file in self.session_files()? {
             if !self.processes.is_alive(file.pid) {
                 continue;
@@ -144,6 +145,7 @@ impl SessionsSource {
             }
             let job = file.job();
             let scan = self.scan(&transcript_path)?;
+            scanned.insert(transcript_path.clone());
             let (title, title_source) = match scan.title() {
                 Some(title) => (title.to_owned(), TitleSource::Conversation),
                 None => (folder_name(&file.cwd), TitleSource::Folder),
@@ -186,6 +188,7 @@ impl SessionsSource {
                 last_active,
             });
         }
+        self.scans.retain(|path, _| scanned.contains(path));
         Ok(sessions)
     }
 
@@ -419,6 +422,19 @@ mod tests {
             Some(SessionId("bf7a0cc4-1d2e-4f5a".to_owned()))
         );
         assert_eq!(source.of_job("c0fb7be2")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_ended_session_drops_its_transcript_scan() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(source.scans.len(), 1);
+        fs::remove_file(home.path().join("sessions/42.json"))?;
+        source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(source.scans.len(), 0);
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use serde::Deserialize;
@@ -15,9 +15,6 @@ const LISTED_STATES: &str = "draft,grilling,todo,coding,to-test,to-close,done";
 pub(super) const GITHUB: &str = "github-board";
 /// Board script of a Plane project.
 pub(super) const PLANE: &str = "plane-board";
-const SECONDS_PER_DAY: u64 = 86_400;
-/// Days from 0000-03-01 to 1970-01-01, in the proleptic Gregorian calendar.
-const EPOCH_DAYS: u64 = 719_468;
 
 /// One ticket of `<backend>-board list`.
 #[derive(Debug, Deserialize)]
@@ -141,28 +138,14 @@ impl BoardScript {
 
 /// `2026-12-02T10:30:00Z`, as GitHub dates commits.
 fn utc(text: &str) -> Option<SystemTime> {
-    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
-    let mut date = date.splitn(3, '-').map(str::parse::<u64>);
-    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
-    let mut time = time.splitn(3, ':').map(str::parse::<u64>);
-    let (hour, minute, second) = (time.next()?.ok()?, time.next()?.ok()?, time.next()?.ok()?);
-    let year = if month <= 2 {
-        year.checked_sub(1)?
-    } else {
-        year
-    };
-    let (era, year_of_era) = (year / 400, year % 400);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day.checked_sub(1)?;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = (era * 146_097 + day_of_era).checked_sub(EPOCH_DAYS)?;
-    let seconds = days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second;
-    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+    humantime::parse_rfc3339(text).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sources::{RunError, testing::FakeRunner};
+    use std::time::Duration;
 
     const LIST: &str = r#"[
         {"number": 10, "title": "Add conversation and task collection", "state": "coding",
@@ -243,6 +226,7 @@ mod tests {
             Some(SystemTime::UNIX_EPOCH + Duration::from_hours(264_408))
         );
         assert_eq!(utc("yesterday"), None);
+        assert_eq!(utc("2026-13-45T00:00:00Z"), None);
     }
 
     #[test]

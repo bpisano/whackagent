@@ -147,7 +147,7 @@ fn newest_first(mut tasks: Vec<&Task>) -> Vec<Vec<&Task>> {
     tasks.sort_by(|left, right| {
         Reverse(left.done_at)
             .cmp(&Reverse(right.done_at))
-            .then_with(|| left.key.cmp(&right.key))
+            .then_with(|| right.key.cmp(&left.key))
     });
     if tasks.is_empty() {
         Vec::new()
@@ -265,6 +265,15 @@ mod tests {
         assert_eq!(
             Sections::of(&project).rows(true),
             [BoardRow::DoneSection, row(3), row(2), row(1)]
+        );
+    }
+
+    #[test]
+    fn done_tasks_without_a_date_go_newest_number_first() {
+        let project = project(vec![task(1, TaskState::Done), task(2, TaskState::Done)]);
+        assert_eq!(
+            Sections::of(&project).rows(true),
+            [BoardRow::DoneSection, row(2), row(1)]
         );
     }
 

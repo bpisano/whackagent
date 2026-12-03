@@ -12,7 +12,7 @@ mod terminal_tab;
 
 pub use action::Action;
 pub use link_job::{JobLink, JobLinker, LinkError};
-pub use open_session::{OpenError, Opened, open};
+pub use open_session::{OpenError, attach, background_job};
 pub use terminal_tab::FocusError;
 
 use std::{

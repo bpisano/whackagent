@@ -87,8 +87,8 @@ impl Project {
             })
     }
 
-    /// The first sprint of its live tasks whose name starts with `prefix`, case aside. None
-    /// for an empty prefix, or once the name is typed exactly.
+    /// The first sprint of its live tasks whose name starts with `prefix`, case aside, other
+    /// than the one typed exactly. None for an empty prefix.
     #[must_use]
     pub fn sprint_completing(&self, prefix: &str) -> Option<&str> {
         if prefix.is_empty() {
@@ -99,8 +99,7 @@ impl Project {
             .iter()
             .filter(|task| task.state.is_live())
             .filter_map(|task| task.sprint.as_deref())
-            .find(|sprint| sprint.to_lowercase().starts_with(&lowered))
-            .filter(|&sprint| sprint != prefix)
+            .find(|&sprint| sprint != prefix && sprint.to_lowercase().starts_with(&lowered))
     }
 }
 
@@ -190,6 +189,16 @@ mod tests {
         assert_eq!(project.sprint_completing("login"), Some("Login"));
         assert_eq!(project.sprint_completing("Login"), None);
         assert_eq!(project.sprint_completing(""), None);
+    }
+
+    #[test]
+    fn a_sprint_typed_exactly_still_completes_a_longer_one() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            in_sprint(12, "Login", TaskState::Todo),
+            in_sprint(13, "Login 2", TaskState::Todo),
+        ];
+        assert_eq!(project.sprint_completing("Login"), Some("Login 2"));
     }
 
     #[test]

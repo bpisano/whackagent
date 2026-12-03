@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Proves scripts/board-hook links tasks to sessions: claim, release, taken claim, /clear (TUI
-# links too),
+# Proves scripts/board-hook links tasks to sessions: claim, release, taken claim (in mixed
+# output too), failed claim, /clear (TUI links too),
 # autopilot claims side by side. Hermetic: temp repo, $WA_LINKS_FILE in a temp folder.
 # Run before any commit touching scripts/board-hook.
 set -uo pipefail
@@ -19,12 +19,13 @@ git -C "$REPO" worktree add -q "$TMP/wt-14" -b wa/14-link 2>/dev/null
 REPO=$(cd "$REPO" && pwd -P)
 WT=$(cd "$TMP/wt-14" && pwd -P)
 
-# post-tool <session> <agent|""> <command> [stdout]
+# post-tool <session> <agent|""> <command> [stdout] [failed]
 post() {
-  python3 - "$1" "$2" "$3" "${4:-{\}}" "$WT" <<'EOF' | "$HOOK" post-tool
+  python3 - "$1" "$2" "$3" "${4:-{\}}" "${5:-}" "$WT" <<'EOF' | "$HOOK" post-tool
 import json, sys
-session, agent, command, stdout, cwd = sys.argv[1:]
-event = {"session_id": session, "cwd": cwd, "hook_event_name": "PostToolUse",
+session, agent, command, stdout, failed, cwd = sys.argv[1:]
+event = {"session_id": session, "cwd": cwd,
+         "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse",
          "tool_input": {"command": command}, "tool_response": {"stdout": stdout}}
 if agent:
     event["agent_id"] = agent
@@ -61,6 +62,20 @@ reset
 post s2 "" "github-board claim 14 coding" '{"number": 14, "phase": "coding", "taken": true, "agent": "mbp:/x"}'
 [ -e "$WA_LINKS_FILE" ] && err "taken claim: linked"
 [ "$fail" = 0 ] && echo "✅ taken claim"
+
+# A taken claim among other output still links nothing; the claim beside it, free, links.
+reset
+post s2 "" "github-board claim 14 coding && github-board claim 15 coding" \
+  $'Claiming…\n{"number": 14, "taken": true, "agent": "mbp:/x"}\n{"number": 15, "taken": false}\ndone'
+got=$(links task | tr '\n' ' ')
+[ "$got" = "15 " ] || err "taken claim in mixed output: got '$got'"
+[ "$fail" = 0 ] && echo "✅ taken claim read from its own object"
+
+# A claim that failed links nothing.
+reset
+post s1 "" "github-board claim 14 coding" '{}' failed
+[ -e "$WA_LINKS_FILE" ] && err "failed claim: linked"
+[ "$fail" = 0 ] && echo "✅ failed claim"
 
 # Autopilot: workers claim side by side under the parent session, each with its agent id.
 reset

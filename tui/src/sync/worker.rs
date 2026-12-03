@@ -396,7 +396,12 @@ impl Collector {
                     events.send(Event::Fetched(root, answer)).ok();
                 });
             }
-            if sync.local.is_some() && sync.pull_requests.is_due(ttls.pull_requests) {
+            if let Some(prefix) = sync
+                .local
+                .as_ref()
+                .map(|local| local.prefix().to_owned())
+                .filter(|_| sync.pull_requests.is_due(ttls.pull_requests))
+            {
                 sync.pull_requests.start();
                 started += 1;
                 let (events, root, prs) = (
@@ -405,7 +410,7 @@ impl Collector {
                     self.pull_requests.clone(),
                 );
                 thread::spawn(move || {
-                    let answer = prs.list(&root);
+                    let answer = prs.list(&root, &prefix);
                     // A stopped sync drops the answer.
                     events.send(Event::PullRequests(root, answer)).ok();
                 });

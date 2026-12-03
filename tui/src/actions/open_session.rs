@@ -30,36 +30,21 @@ pub enum OpenError {
     Terminal(#[from] PtyError),
 }
 
-/// Where the user went.
-pub enum Opened {
-    /// The session's tab, in front.
-    Focused,
-    /// The session's background job, attached inside the TUI.
-    Embedded {
-        /// The job `claude attach` took.
-        job: String,
-        /// `claude attach <job>`, running.
-        terminal: PtySession,
-    },
-}
-
-/// Takes the user to `target`: focuses its tab through `runner`, else attaches its background
-/// job in a pseudo-terminal of `size`, started first with `claude --bg` when none runs.
+/// `claude attach <job>` in a pseudo-terminal of `size`, inside the TUI.
 ///
 /// # Errors
-/// [`OpenError`] when the tab can't be focused, `claude --bg` fails or `claude attach` can't
-/// start.
-pub fn open(target: &SessionTarget, runner: &dyn Runner, size: Size) -> Result<Opened, OpenError> {
-    let Some(job) = background_job(target, runner)? else {
-        return Ok(Opened::Focused);
-    };
-    let terminal = PtySession::spawn(CLAUDE, &[ATTACH, &job], size)?;
-    Ok(Opened::Embedded { job, terminal })
+/// [`OpenError::Terminal`] when `claude attach` can't start.
+pub fn attach(job: &str, size: Size) -> Result<PtySession, OpenError> {
+    Ok(PtySession::spawn(CLAUDE, &[ATTACH, job], size)?)
 }
 
 /// The background job running `target`, as `claude --bg` names it for an ended or new
-/// session; none for a tab, focused through `runner`.
-fn background_job(
+/// session; none for a tab, focused through `runner`. Slow: `claude --bg` waits for its session
+/// to start.
+///
+/// # Errors
+/// [`OpenError`] when the tab can't be focused or `claude --bg` fails.
+pub fn background_job(
     target: &SessionTarget,
     runner: &dyn Runner,
 ) -> Result<Option<String>, OpenError> {

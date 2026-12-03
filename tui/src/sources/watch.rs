@@ -61,12 +61,13 @@ impl Watch {
         self.watch(path, project, RecursiveMode::NonRecursive)
     }
 
-    /// The project a changed `path` belongs to.
+    /// The project a changed `path` belongs to: the one of the deepest watched path holding it.
     #[must_use]
     pub fn project_of(&self, path: &Path) -> Option<&Path> {
         self.projects
             .iter()
-            .find(|(watched, _)| path.starts_with(watched))
+            .filter(|(watched, _)| path.starts_with(watched))
+            .max_by_key(|(watched, _)| watched.components().count())
             .map(|(_, project)| project.as_path())
     }
 
@@ -109,6 +110,20 @@ mod tests {
         };
         let project = paths.iter().find_map(|path| watch.project_of(path));
         assert_eq!(project, Some(Path::new("/repo")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_belongs_to_the_deepest_watched_folder() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path().join("repo");
+        let worktree = repo.join(".wa-worktrees/tui-test");
+        fs::create_dir_all(&worktree)?;
+        let mut watch = Watch::new(|_| {})?;
+        watch.add(&repo, Path::new("/repo"))?;
+        watch.add(&worktree, Path::new("/worktree"))?;
+        let changed = worktree.canonicalize()?.join("x.md");
+        assert_eq!(watch.project_of(&changed), Some(Path::new("/worktree")));
         Ok(())
     }
 

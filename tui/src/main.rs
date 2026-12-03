@@ -18,10 +18,10 @@ use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{self, Event, KeyEventKind},
-    layout::{Position, Rect, Size},
+    layout::Size,
 };
 use whackagent::{
-    actions::{self, Actions, JobLink, JobLinker, Opened, Request},
+    actions::{self, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
     domain::{Machine, Project, SessionTarget, Tabs, TaskKey},
@@ -238,13 +238,14 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
             match update(&mut app, msg) {
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
-                Flow::SaveTabs => preferences.save(&app.tabs()).context("saving the tabs")?,
+                Flow::SaveTabs => save_tabs(&mut app, preferences),
                 Flow::Quit => return Ok(()),
-                Flow::Open(target) => {
+                Flow::Open(target) => start(&app, target, linker, outbox),
+                Flow::Attach(job) => {
                     let size = conversation_size(terminal)?;
-                    conversation = open(&mut app, &target, size);
-                    if let Some(job) = started_job(&app, &target) {
-                        link(linker, job, outbox);
+                    match actions::attach(&job, size) {
+                        Ok(session) => conversation = Some(session),
+                        Err(error) => fail(&mut app, &mut conversation, error),
                     }
                 }
                 Flow::Resize => {
@@ -273,50 +274,55 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
     }
 }
 
-/// Takes the user to `target`: the conversation attached in a terminal of `size`, none for a
-/// tab brought to the front or a failure, which `app` shows.
-fn open(app: &mut App, target: &SessionTarget, size: Size) -> Option<PtySession> {
-    match actions::open(target, &SystemRunner, size) {
-        Ok(Opened::Focused) => None,
-        Ok(Opened::Embedded { job, terminal }) => {
-            update(app, Msg::Attached(job));
-            Some(terminal)
+/// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
+/// for its session to start. The job comes back as [`Msg::Attached`], a failure as
+/// [`Msg::OpenFailed`]. A job just started for a task is then linked to it: Claude writes its
+/// session file a moment after `claude --bg` returns.
+fn start(app: &App, target: SessionTarget, linker: &JobLinker, outbox: &Sender<Msg>) {
+    let job_link = job_link(app, &target);
+    let (linker, outbox) = (linker.clone(), outbox.clone());
+    thread::spawn(move || {
+        // The inbox only closes once the user quits: nobody is left to tell.
+        let job = match actions::background_job(&target, &SystemRunner) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(error) => {
+                outbox.send(Msg::OpenFailed(error.to_string())).ok();
+                return;
+            }
+        };
+        outbox
+            .send(Msg::Attached {
+                target,
+                job: job.clone(),
+            })
+            .ok();
+        if let Some(Err(error)) = job_link.map(|job_link| linker.link(&job_link(job))) {
+            outbox.send(Msg::ActionFailed(error.to_string())).ok();
         }
-        Err(error) => {
-            update(app, Msg::OpenFailed(error.to_string()));
-            None
-        }
-    }
+    });
 }
 
-/// The job just started for a task of the open project, to link to it: none when the
-/// conversation runs a session that was already running, or failed.
-fn started_job(app: &App, target: &SessionTarget) -> Option<JobLink> {
+/// How to link the job `target` starts for a task of the open project: none when it runs a
+/// session that was already running.
+fn job_link(
+    app: &App,
+    target: &SessionTarget,
+) -> Option<impl FnOnce(String) -> JobLink + Send + 'static> {
     let cwd = match target {
-        SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd,
+        SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
         SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
     };
     let TaskKey::Number(task) = app.conversation_task()? else {
         return None;
     };
-    Some(JobLink {
-        project: app.open_project()?.root().to_path_buf(),
-        task: *task,
-        job: app.job(&TaskKey::Number(*task))?.to_owned(),
-        cwd: cwd.clone(),
+    let (project, task) = (app.open_project()?.root().to_path_buf(), *task);
+    Some(move |job| JobLink {
+        project,
+        task,
+        job,
+        cwd,
     })
-}
-
-/// Links `job` to its task on its own thread: Claude writes its session file a moment after
-/// `claude --bg` returns. A failure comes back as a message.
-fn link(linker: &JobLinker, job: JobLink, outbox: &Sender<Msg>) {
-    let (linker, outbox) = (linker.clone(), outbox.clone());
-    thread::spawn(move || {
-        if let Err(error) = linker.link(&job) {
-            // The inbox only closes once the user quits: nobody is left to tell.
-            outbox.send(Msg::ActionFailed(error.to_string())).ok();
-        }
-    });
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
@@ -336,6 +342,13 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
     });
 }
 
+/// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
+fn save_tabs(app: &mut App, preferences: &Preferences) {
+    if let Err(error) = preferences.save(&app.tabs()) {
+        update(app, Msg::ActionFailed(format!("onglets non enregistrés : {error}")));
+    }
+}
+
 /// Shows why the conversation failed and hangs it up; its job keeps running.
 fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Display) {
     update(app, Msg::OpenFailed(error.to_string()));
@@ -345,5 +358,5 @@ fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Displa
 /// The conversation's terminal size in the window as it is now.
 fn conversation_size(terminal: &DefaultTerminal) -> Result<Size> {
     let window = terminal.size().context("reading the window size")?;
-    Ok(ActiveScreen::conversation_area(Rect::from((Position::ORIGIN, window))).as_size())
+    Ok(ActiveScreen::conversation_size(window))
 }

@@ -87,6 +87,33 @@ enum SubjectKey {
     Session(SessionId),
 }
 
+/// A background job this TUI started for a task, until the sync shows it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartedJob {
+    /// Not yet among the sync's sessions.
+    Starting(String),
+    /// Seen among the sync's sessions.
+    Live(String),
+}
+
+impl StartedJob {
+    fn id(&self) -> &str {
+        match self {
+            Self::Starting(id) | Self::Live(id) => id,
+        }
+    }
+
+    /// The job after a sync running the `live` jobs: none once it was seen and is gone.
+    fn after_sync(self, live: &BTreeSet<&str>) -> Option<Self> {
+        let is_live = live.contains(self.id());
+        match self {
+            Self::Starting(id) if is_live => Some(Self::Live(id)),
+            Self::Starting(id) => Some(Self::Starting(id)),
+            Self::Live(id) => is_live.then_some(Self::Live(id)),
+        }
+    }
+}
+
 /// A change asked by the user or brought by the sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -128,8 +155,13 @@ pub enum Msg {
     Open(TaskKey),
     /// Opening a session failed: why, in the user's words.
     OpenFailed(String),
-    /// The conversation's background job is attached: `claude attach <job>`.
-    Attached(String),
+    /// The background job running `target` is known: `claude attach <job>` next.
+    Attached {
+        /// What was opened.
+        target: SessionTarget,
+        /// The job `claude --bg` named, or the one already running.
+        job: String,
+    },
     /// A key for the conversation.
     Input(KeyEvent),
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
@@ -178,8 +210,10 @@ pub enum Flow {
     SaveTabs,
     /// Restore the terminal and exit.
     Quit,
-    /// Take the user to a session, then draw.
+    /// Take the user to a session away from the UI thread, then draw.
     Open(SessionTarget),
+    /// Run `claude attach <job>` in the conversation, then draw.
+    Attach(String),
     /// Fit the conversation's terminal to the window, then draw.
     Resize,
     /// Send a key to the conversation.
@@ -209,8 +243,9 @@ pub struct App {
     selected_session: Option<SessionId>,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
+    starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
-    jobs: BTreeMap<TaskKey, String>,
+    jobs: BTreeMap<TaskKey, StartedJob>,
 }
 
 impl App {
@@ -242,6 +277,7 @@ impl App {
             selected_session: None,
             notice: None,
             conversation: None,
+            starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
         }
@@ -286,12 +322,6 @@ impl App {
             Some(SubjectKey::Task(key)) => Some(key),
             Some(SubjectKey::Session(_)) | None => None,
         }
-    }
-
-    /// The background job this TUI attached for the task `key`.
-    #[must_use]
-    pub fn job(&self, key: &TaskKey) -> Option<&str> {
-        self.jobs.get(key).map(String::as_str)
     }
 
     /// The open project.
@@ -443,6 +473,16 @@ impl App {
         }
     }
 
+    /// Whether the conversation on screen still waits for its job to start.
+    #[must_use]
+    pub fn is_starting(&self) -> bool {
+        self.mode == Mode::Conversation
+            && self
+                .starting
+                .as_ref()
+                .is_some_and(|(_, subject)| Some(subject) == self.conversation.as_ref())
+    }
+
     /// The exit code of the conversation's `claude attach`, once it failed.
     #[must_use]
     pub const fn attach_failed(&self) -> Option<u32> {
@@ -473,7 +513,9 @@ impl App {
             (Some(live @ (SessionTarget::Focus { .. } | SessionTarget::Attach { .. })), _) => {
                 Some(live)
             }
-            (_, Some(job)) => Some(SessionTarget::Attach { job: job.clone() }),
+            (_, Some(job)) => Some(SessionTarget::Attach {
+                job: job.id().to_owned(),
+            }),
             (resolved, None) => resolved,
         }
     }
@@ -520,6 +562,15 @@ impl App {
             });
             !selection.is_empty()
         });
+        let live: BTreeSet<&str> = projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter_map(|session| session.job.as_deref())
+            .collect();
+        self.jobs = std::mem::take(&mut self.jobs)
+            .into_iter()
+            .filter_map(|(key, job)| job.after_sync(&live).map(|job| (key, job)))
+            .collect();
         self.projects = Some(projects);
         if self.open_project().is_none() {
             self.open = self
@@ -590,8 +641,26 @@ impl App {
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
         if target.takes_terminal() {
             self.mode = Mode::Conversation;
+            self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
             self.attach_failed = None;
+        }
+    }
+
+    /// Remembers `job` for the task `target` was opened on, and attaches it while its
+    /// conversation is still on screen.
+    fn attached(&mut self, target: &SessionTarget, job: String) -> Flow {
+        let shown = self.is_starting();
+        let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
+            return Flow::Continue;
+        };
+        if let SubjectKey::Task(key) = subject {
+            self.jobs.insert(key, StartedJob::Starting(job.clone()));
+        }
+        if shown {
+            Flow::Attach(job)
+        } else {
+            Flow::Continue
         }
     }
 
@@ -721,11 +790,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.notice = Some(why);
             app.leave_conversation();
         }
-        Msg::Attached(job) => {
-            if let Some(SubjectKey::Task(key)) = app.conversation.clone() {
-                app.jobs.insert(key, job);
-            }
-        }
+        Msg::Attached { target, job } => return app.attached(&target, job),
         Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
         Msg::Input(_) => {}
         Msg::AttachFailed(code) => {
@@ -794,6 +859,65 @@ mod tests {
 
     fn task_14() -> TaskKey {
         TaskKey::Number(TaskId(14))
+    }
+
+    /// Opens task `#14` and attaches the job its start names.
+    fn open_and_attach(app: &mut App) -> Flow {
+        let Flow::Open(target) = update(app, Msg::Open(task_14())) else {
+            return Flow::Continue;
+        };
+        update(
+            app,
+            Msg::Attached {
+                target,
+                job: "5f0c1d2e".to_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_conversation_starts_until_its_job_is_attached() {
+        let mut app = with_task_14(Vec::new());
+        let Flow::Open(target) = update(&mut app, Msg::Open(task_14())) else {
+            panic!("a free task opens a conversation");
+        };
+        assert!(app.is_starting());
+        let job = "5f0c1d2e".to_owned();
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: job.clone()
+                }
+            ),
+            Flow::Attach(job)
+        );
+        assert!(!app.is_starting());
+    }
+
+    #[test]
+    fn a_job_started_after_leaving_is_remembered_not_attached() {
+        let mut app = with_task_14(Vec::new());
+        let Flow::Open(target) = update(&mut app, Msg::Open(task_14())) else {
+            panic!("a free task opens a conversation");
+        };
+        update(&mut app, Msg::Detach);
+        let job = "5f0c1d2e".to_owned();
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: job.clone()
+                }
+            ),
+            Flow::Continue
+        );
+        assert_eq!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Attach { job })
+        );
     }
 
     #[test]
@@ -1165,8 +1289,7 @@ mod tests {
     #[test]
     fn a_failed_attach_keeps_the_conversation_and_forgets_its_job() {
         let mut app = with_task_14(Vec::new());
-        update(&mut app, Msg::Open(task_14()));
-        update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
+        open_and_attach(&mut app);
         update(&mut app, Msg::AttachFailed(1));
         assert_eq!(
             (app.mode(), app.attach_failed()),
@@ -1294,8 +1417,7 @@ mod tests {
     #[test]
     fn open_again_attaches_the_job_started_before() {
         let mut app = with_task_14(Vec::new());
-        update(&mut app, Msg::Open(task_14()));
-        update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
+        open_and_attach(&mut app);
         update(&mut app, Msg::Detach);
         assert_eq!(
             update(&mut app, Msg::Open(task_14())),
@@ -1306,10 +1428,32 @@ mod tests {
     }
 
     #[test]
+    fn a_job_started_before_that_ended_is_resumed_not_attached() {
+        let mut app = with_task_14(Vec::new());
+        open_and_attach(&mut app);
+        update(&mut app, Msg::Detach);
+        let mut running = with_task_14(Vec::new()).projects().to_vec();
+        for project in &mut running {
+            project.sessions = vec![Session {
+                job: Some("5f0c1d2e".to_owned()),
+                ..Session::sample()
+            }];
+        }
+        update(&mut app, Msg::Projects(running));
+        update(
+            &mut app,
+            Msg::Projects(with_task_14(Vec::new()).projects().to_vec()),
+        );
+        assert!(!matches!(
+            update(&mut app, Msg::Open(task_14())),
+            Flow::Open(SessionTarget::Attach { .. })
+        ));
+    }
+
+    #[test]
     fn a_newer_tab_wins_over_the_job_started_before() {
         let mut app = with_task_14(Vec::new());
-        update(&mut app, Msg::Open(task_14()));
-        update(&mut app, Msg::Attached("5f0c1d2e".to_owned()));
+        open_and_attach(&mut app);
         update(&mut app, Msg::Detach);
         let tab = SessionLink {
             running: Some(Running::Terminal { pid: 7 }),

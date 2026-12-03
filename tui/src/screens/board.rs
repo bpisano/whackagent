@@ -55,9 +55,6 @@ impl<'a> Board<'a> {
     /// cursor's.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
-        if self.app.field().is_some() {
-            return Footer::on_field_key(key);
-        }
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
@@ -102,6 +99,12 @@ impl<'a> Board<'a> {
             KeyCode::Char('c') => self.closable().map(|tasks| Msg::Act(Action::Close(tasks))),
             _ => None,
         }
+    }
+
+    /// The message `key` asks for while a text field is open: every key goes to it.
+    #[must_use]
+    pub fn on_field_key(key: KeyEvent) -> Option<Msg> {
+        Footer::on_field_key(key)
     }
 
     /// The message `key` asks for while the project tabs have the keys: ←/→ open the next
@@ -727,7 +730,8 @@ mod tests {
     /// Updates `app` with what each key asks for.
     fn press_all(app: &mut App, codes: &[KeyCode]) {
         for &code in codes {
-            if let Some(msg) = press(app, code) {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            if let Some(msg) = crate::screens::ActiveScreen::new(app).on_key(key) {
                 crate::app::update(app, msg);
             }
         }

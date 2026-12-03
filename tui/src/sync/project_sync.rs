@@ -123,8 +123,8 @@ impl ProjectSync {
         }
     }
 
-    /// Re-reads the task files of every checkout and of every task branch: the newest copy of
-    /// each task wins.
+    /// Re-reads the task files of every checkout and of every task branch: a copy on the task's
+    /// own branch wins, then the newest.
     pub(super) fn read_local(&mut self) {
         let (Some(local), Some(branches)) = (&self.local, &self.branches) else {
             self.listed = Some(Vec::new());
@@ -132,7 +132,10 @@ impl ProjectSync {
         };
         let read = local.list(&self.checkouts).and_then(|files| {
             let committed = branches.list(&self.checkouts)?;
-            Ok(Listed::newest(files.into_iter().chain(committed)))
+            let copies = files.into_iter().chain(committed);
+            Ok(Listed::best(
+                copies.map(|copy| (copy.task.branch.is_some(), copy)),
+            ))
         });
         match read {
             Ok(listed) => {

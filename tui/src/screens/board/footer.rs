@@ -31,10 +31,11 @@ const SHORTCUTS: [(Shortcut, Needs); 10] = [
     (Shortcut::new("1-9 [ ]", "projets"), Needs::Nothing),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
-const SELECTION_SHORTCUTS: [(Shortcut, Needs); 5] = [
+const SELECTION_SHORTCUTS: [(Shortcut, Needs); 6] = [
     (Shortcut::new("s", "sprint"), Needs::Board),
     (Shortcut::new("a", "autopilot"), Needs::Nothing),
     (Shortcut::new("g", "griller"), Needs::Nothing),
+    (Shortcut::new("c", "close"), Needs::Nothing),
     (Shortcut::new("x", "annuler"), Needs::Board),
     (Shortcut::new("esc", "vider"), Needs::Nothing),
 ];
@@ -96,10 +97,10 @@ impl Widget for Footer<'_> {
                 .app
                 .selection()
                 .map(|selection| picked(selection.len()));
-            let toolbar = Toolbar::new(&shortcuts);
+            let toolbar = Toolbar::new(&shortcuts).with_pinned(HELP);
             let toolbar = match &picked {
                 Some(picked) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
-                None => toolbar.with_pinned(HELP),
+                None => toolbar,
             };
             toolbar.render(area, buf);
             return;

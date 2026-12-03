@@ -13,6 +13,7 @@ use crate::{
 };
 
 const DETACH: Shortcut = Shortcut::new(glyphs::CONTROL_Z, "quitter");
+const STARTING: &str = "démarrage de la session…";
 
 /// A task's conversation: the nav bar, then its `claude attach` screen.
 #[derive(Clone, Copy)]
@@ -76,6 +77,8 @@ impl Widget for Conversation<'_> {
             .map(|code| format!("claude attach s'est arrêté (code {code})"));
         if let Some(failure) = &failure {
             nav_bar = nav_bar.with_notice(Badge::new(failure, Tone::Danger));
+        } else if self.app.is_starting() {
+            nav_bar = nav_bar.with_notice(Badge::new(STARTING, Tone::Dim));
         }
         nav_bar.render(nav, buf);
         if let Some(terminal) = self.terminal {
@@ -88,7 +91,7 @@ impl Widget for Conversation<'_> {
 mod tests {
     use super::*;
     use crate::{
-        app::{Mode, update},
+        app::{Flow, Mode, update},
         domain::{Project, SessionTarget, Task, TaskId, TaskKey, TaskState},
     };
     use ratatui::{Terminal, backend::TestBackend};
@@ -106,8 +109,28 @@ mod tests {
             )
         }];
         let mut app = App::new(vec![project]);
-        update(&mut app, Msg::Open(TaskKey::Number(TaskId(16))));
+        if let Flow::Open(target) = update(&mut app, Msg::Open(TaskKey::Number(TaskId(16)))) {
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: "110c2922".to_owned(),
+                },
+            );
+        }
         app
+    }
+
+    #[test]
+    fn a_conversation_says_it_starts_until_its_job_runs() -> anyhow::Result<()> {
+        let mut app = App::new(in_conversation().projects().to_vec());
+        update(&mut app, Msg::Open(TaskKey::Number(TaskId(16))));
+        let mut terminal = Terminal::new(TestBackend::new(90, 3))?;
+        terminal.draw(|frame| {
+            frame.render_widget(Conversation::new(&app, None), frame.area());
+        })?;
+        insta::assert_snapshot!(terminal.backend());
+        Ok(())
     }
 
     #[test]

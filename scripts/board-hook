@@ -121,25 +121,51 @@ def edit_links(change):
         os.replace(draft, LINKS)
 
 
-def taken(event):
-    """A claim another session holds: the board prints `"taken": true` and nothing is locked."""
+def failed(event):
+    """A tool call that went wrong: nothing was claimed or released."""
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        return True
+    response = event.get("tool_response")
+    if not isinstance(response, dict):
+        return isinstance(response, str) and response.lstrip().startswith("Error")
+    codes = [response.get(k) for k in ("exit_code", "exitCode", "returncode", "code")]
+    return bool(response.get("interrupted") or response.get("is_error")) or any(
+        isinstance(c, int) and c != 0 for c in codes
+    )
+
+
+def printed_objects(event):
+    """The JSON objects in the tool's stdout, other output around them left out."""
     response = event.get("tool_response")
     stdout = response.get("stdout", "") if isinstance(response, dict) else response or ""
-    try:
-        return json.loads(stdout).get("taken") is True
-    except (ValueError, AttributeError):
-        return False
+    decoder, objects, at = json.JSONDecoder(), [], stdout.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(stdout, at)
+        except ValueError:
+            at = stdout.find("{", at + 1)
+            continue
+        if isinstance(value, dict):
+            objects.append(value)
+        at = stdout.find("{", end)
+    return objects
+
+
+def taken(objects, task):
+    """A claim another session holds: the board prints `"taken": true` and nothing is locked."""
+    return any(o.get("taken") is True and o.get("number") in (task, None) for o in objects)
 
 
 def link_locks(event, command, cwd):
     matches = list(LOCK.finditer(command))
     session = event.get("session_id")
-    if not matches or not session or taken(event):
+    if not matches or not session or failed(event):
         return
     root = main_checkout(cwd)
     if not root:
         return
     now = int(time.time())
+    objects = printed_objects(event)
     rows = [
         {
             "project": root,
@@ -152,8 +178,10 @@ def link_locks(event, command, cwd):
             "at": now,
         }
         for verb, number, phase in (m.groups() for m in matches)
+        if not (verb == "claim" and taken(objects, int(number)))
     ]
-    edit_links(lambda data: data["links"].extend(rows))
+    if rows:
+        edit_links(lambda data: data["links"].extend(rows))
 
 
 def clear_ended(event, cwd):
