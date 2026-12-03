@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 
 /// How far an autopilot got through the tasks it codes, one implementer per task.
@@ -7,6 +9,8 @@ pub struct AutopilotProgress {
     pub done: usize,
     /// Tasks of the batch.
     pub total: usize,
+    /// When the batch started: an earlier run of the same session left its links before.
+    pub since: SystemTime,
 }
 
 impl AutopilotProgress {
@@ -21,13 +25,21 @@ impl AutopilotProgress {
 mod tests {
     use super::*;
 
+    fn progress(done: usize, total: usize) -> AutopilotProgress {
+        AutopilotProgress {
+            done,
+            total,
+            since: SystemTime::UNIX_EPOCH,
+        }
+    }
+
     #[test]
     fn one_task_done_out_of_three_runs_the_second() {
-        assert_eq!(AutopilotProgress { done: 1, total: 3 }.step(), 2);
+        assert_eq!(progress(1, 3).step(), 2);
     }
 
     #[test]
     fn every_task_done_stays_on_the_last() {
-        assert_eq!(AutopilotProgress { done: 3, total: 3 }.step(), 3);
+        assert_eq!(progress(3, 3).step(), 3);
     }
 }

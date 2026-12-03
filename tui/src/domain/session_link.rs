@@ -8,6 +8,14 @@ use super::{JobId, LockPhase, SessionId, TaskKey};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AgentId(pub String);
 
+impl AgentId {
+    /// The session it runs as: Claude files its transcript as `agent-<id>`.
+    #[must_use]
+    pub fn session(&self) -> SessionId {
+        SessionId(format!("agent-{}", self.0))
+    }
+}
+
 /// What the session did to the task's lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -94,5 +102,18 @@ impl SessionLink {
             at: SystemTime::UNIX_EPOCH,
             running: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_runs_as_its_transcript_name() {
+        assert_eq!(
+            AgentId("a21c023c63e7c19ef".to_owned()).session(),
+            SessionId("agent-a21c023c63e7c19ef".to_owned())
+        );
     }
 }
