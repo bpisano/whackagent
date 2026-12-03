@@ -1,7 +1,7 @@
 use crate::{
     actions::Action,
     components::{Edit, TextInput},
-    domain::TaskId,
+    domain::{LockPhase, TaskId},
 };
 
 /// What a text field asks the user for.
@@ -13,6 +13,21 @@ pub enum Purpose {
     Cancel(Vec<TaskId>),
     /// A new idea.
     Idea,
+    /// Whether to release the orphan lock of this task: a yes, nothing typed.
+    Release {
+        /// The task.
+        task: TaskId,
+        /// The step its lock was taken for.
+        phase: LockPhase,
+    },
+}
+
+impl Purpose {
+    /// Whether it only asks for a yes, ↵, no text.
+    #[must_use]
+    pub const fn is_confirm(&self) -> bool {
+        matches!(self, Self::Release { .. })
+    }
 }
 
 /// A text field open above the toolbar, and the text typed in it.
@@ -52,10 +67,11 @@ impl Field {
         self.input = TextInput::from(value);
     }
 
-    /// The action the typed text asks for, none while it is blank.
+    /// The action the typed text asks for, none while it is blank. A confirm asks for its
+    /// action whatever is typed.
     pub(super) fn action(&self) -> Option<Action> {
         let text = self.input.value().trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && !self.purpose.is_confirm() {
             return None;
         }
         Some(match &self.purpose {
@@ -68,6 +84,7 @@ impl Field {
                 reason: text,
             },
             Purpose::Idea => Action::Draft(text),
+            &Purpose::Release { task, phase } => Action::Release { task, phase },
         })
     }
 }
@@ -81,6 +98,21 @@ mod tests {
         let mut field = Field::new(Purpose::Cancel(vec![TaskId(12)]));
         field.fill("  ");
         assert_eq!(field.action(), None);
+    }
+
+    #[test]
+    fn a_confirm_asks_for_its_action_with_nothing_typed() {
+        let field = Field::new(Purpose::Release {
+            task: TaskId(12),
+            phase: LockPhase::Coding,
+        });
+        assert_eq!(
+            field.action(),
+            Some(Action::Release {
+                task: TaskId(12),
+                phase: LockPhase::Coding,
+            })
+        );
     }
 
     #[test]

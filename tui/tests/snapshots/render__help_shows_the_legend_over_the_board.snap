@@ -19,12 +19,12 @@ expression: "render::to_text(&app, TERMINAL)?"
      │   ○  to do                                                   │           ┆
      │   ✎  idée                                                    │           ┆
      │   ‖  interrompue : conversation fermée, verrou gardé         │           ┆
-     │   ⊗  tenue par quelqu'un d'autre, ou verrou orphelin         │           ┆
+     │   ⊗  tenue par quelqu'un d'autre                             │           ┆
+     │   ⊗  abandonnée : R pour libérer                             │           ┆
      │   ↑  travail non poussé                                      │           ┆
      │                                                              │           ┆
      │ ⌘ clic sur un #n ouvre la PR                                 │           ┆
      └──────────────────────────────────────────────────────────────┘           ┆
-                                                                                ┆
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆

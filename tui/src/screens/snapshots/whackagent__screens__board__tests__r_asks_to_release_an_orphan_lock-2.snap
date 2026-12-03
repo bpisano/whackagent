@@ -1,0 +1,12 @@
+---
+source: src/screens/board.rs
+expression: "snapshot(&app, 80, 8)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"│   ⊗  #194 Ajouter les badges de jours de… abandonnée · alice-mbp · 3 j PR #195"
+"                                                                                "
+"Libérer #194 ?                                                                  "
+"esc annuler   ↵ valider                                                         "

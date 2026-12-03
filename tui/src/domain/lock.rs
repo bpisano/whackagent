@@ -15,6 +15,17 @@ pub enum LockPhase {
     Coding,
 }
 
+impl LockPhase {
+    /// Its name on the board: `grilling`, `coding`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Grilling => "grilling",
+            Self::Coding => "coding",
+        }
+    }
+}
+
 /// A machine as claims name it: `MacBookPro` for `MacBookPro.lan`, case aside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine(String);
@@ -73,7 +84,7 @@ impl Holder {
     }
 }
 
-/// A board lock on a task. Never released by the TUI.
+/// A board lock on a task. The TUI releases it only once orphan, when the user asks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
     /// The step it is taken for.

@@ -25,6 +25,9 @@ use crate::{
     sources::{BoardScript, RunError, Runner},
 };
 
+/// Why the TUI releases a lock, as the board's comment says it.
+const RELEASE_REASON: &str = "released from the TUI";
+
 /// An action on the project checked out at `root`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -85,6 +88,10 @@ impl Actions {
                     .iter()
                     .try_for_each(|&task| board.cancel(task, reason, root))?;
             }
+            Action::Release { task, phase } => {
+                self.board(request.backend)?
+                    .release(*task, *phase, RELEASE_REASON, root)?;
+            }
             Action::Autopilot(tasks) => {
                 self.launch(&format!("/wa-autopilot {}", joined(tasks)), root)?;
             }
@@ -121,12 +128,14 @@ fn joined(tasks: &[TaskKey]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
     use crate::{
         app::{App, Flow, update},
-        domain::{Project, Task, TaskId, TaskState},
+        domain::{Holder, Lock, LockPhase, Mark, Project, Task, TaskId, TaskState},
         screens::ActiveScreen,
         sources::testing::FakeRunner,
     };
@@ -228,6 +237,45 @@ mod tests {
             ["/plugin/scripts/github-board cancel 12 --reason doublon de #13 @ /repo/weathr"]
         );
         Ok(())
+    }
+
+    /// Weathr on GitHub, task 12 locked in coding by alice, marked by `mark`.
+    fn locked_by_alice(mark: fn(Holder) -> Mark) -> App {
+        let holder = Holder {
+            agent: "alice-mbp:/Users/alice/weathr".to_owned(),
+            since: SystemTime::UNIX_EPOCH,
+        };
+        let mut project = Project::new("/repo/weathr");
+        project.backend = Backend::Github;
+        project.tasks = vec![Task {
+            lock: Some(Lock {
+                phase: LockPhase::Coding,
+                holder: holder.clone(),
+            }),
+            mark: Some(mark(holder)),
+            ..task(12, "Ajouter la connexion")
+        }];
+        App::new(vec![project])
+    }
+
+    #[test]
+    fn a_confirmed_release_frees_the_orphan_lock() -> anyhow::Result<()> {
+        let mut app = locked_by_alice(Mark::Orphan);
+        let requests = press(&mut app, &[KeyCode::Char('R'), KeyCode::Enter]);
+        assert_eq!(
+            commands(&requests)?,
+            [
+                "/plugin/scripts/github-board release 12 coding --reason released from the TUI @ /repo/weathr"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn r_on_a_lock_still_fresh_releases_nothing() {
+        let mut app = locked_by_alice(Mark::Held);
+        let requests = press(&mut app, &[KeyCode::Char('R'), KeyCode::Enter]);
+        assert_eq!((requests, app.field()), (Vec::new(), None));
     }
 
     #[test]
