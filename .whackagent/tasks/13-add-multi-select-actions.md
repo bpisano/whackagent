@@ -52,6 +52,10 @@ stacked on: wa/16-embed-conversations-in-the-tui @ 78b7684
 Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓.
 Scope: #13 feature + every fix from sprint testing and from the review of #9 to #16, all at the top of the stack. 7 findings on this round, 1 major, all fixed in the follow-up commits: field opened from the agents panel gets every key (major), `? aide` pinned with a selection, `c close` in the selection toolbar, exact sprint name still completes a longer one, `resolve_root` doc back on its fn, test without `let … else panic`, footer shortcuts declared once.
 
+### delta · fix(#16) mouse · 2026-12-03
+
+Scope: commits `fix(#16)` leave key `ctrl+z` + mouse forwarding in the embedded conversation. Lenses ✓. 5 findings (1 major: redraw per mouse move), all fixed by autofix: no stale frame on mouse messages, releases keep modifiers in Default/UTF-8, X10 clicks without modifiers or wheel, item order, named modifier consts, panic-hook comment. Not tried in a live terminal.
+
 ## Verification
 
 manual validation — not run by agent (`verify.mode: off`).
