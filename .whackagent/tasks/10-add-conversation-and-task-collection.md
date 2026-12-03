@@ -1,6 +1,6 @@
 ---
 issue: 10
-status: to-test
+status: to-close
 wiki: [[tui]], [[scripts-and-hooks]]
 note: Grilled 2026-12-02 with the TUI rewrite + conventions split.
 created: 2026-12-02
@@ -33,7 +33,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G (vali
 
 ## Implementation
 
-stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
+stacked on: wa/9-add-tui-skeleton-and-components @ 0bd4818
 
 - `sources/`: one `TaskSource` trait, `FilesSource` / `GithubSource` / `PlaneSource` picked from each project's `tasks.backend`; sessions (`~/.claude/sessions`, transcripts, subagents), pull requests, git, `runner` (subprocess, faked in tests), `watch` (`notify` on task files + git refs, main checkout and `../.wa-worktrees/*`).
 - `sync/`: worker thread on TTLs (board 60 s, PR 20 s, git 10 s), `cache` (snapshot `{saved_at, projects}` in `~/.cache/whackagent/snapshot.json`, tmp + rename), `merge` (local change wins until the board agrees or moves on its own).
@@ -55,6 +55,11 @@ stacked on: wa/9-add-tui-skeleton-and-components @ 5348aa6
 
 ## Review
 
+### validation · 2026-12-03
+
+Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓.
+16 findings, 1 major. Fixed at top of stack (#13 branch): own-branch task copy wins under `files` (major, criterion), PR heads checked against branch prefix, quoted titles keep ` #`, deepest watched path, `Fetch` → enum keeping the source error, PR dedup by set + `GhPullRequest`, worker split (`collector.rs`, `config.rs`), test indexing, `let _ =`, `Duration` import, repeated `--live` refused. Already fixed later: `TaskRow` own file, `super::super` import, sprint filter.
+
 ## Verification
 
 manual validation — not run by agent (`verify.mode: off`). Criteria proved by hermetic tests, see Implementation.
@@ -66,3 +71,7 @@ manual validation — not run by agent (`verify.mode: off`). Criteria proved by 
 - Round 3 · "\"Conventions\" est mergé donc je devrais plus le voir ici" · "On peut garder le groupement dans le sprint" · "L'ordre des taches change" → defects: merged PR → done, sprint kept for unlisted tasks, stable order. Review deferred (on_validation). Run: yours.
 
 - Round 2 · "pendant un autopilot le board était pas à jour. Tu as livré la #10 mais c'était pas affiché. Je veux vraiment une synchro parfaite" → state read from pushed task branches + persisted merge (see Implementation).
+
+### sprint test · 2026-12-03
+
+The sprint was tested on one branch (`sprint/tui-test`). Every feedback fix from that testing, and every review fix, sits at the top of the stack on `wa/13-add-multi-select-actions` (PR #26): they build on #13 code, so they couldn't go back to their own branch (user call).
