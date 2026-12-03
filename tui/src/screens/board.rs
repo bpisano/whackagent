@@ -62,10 +62,11 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
-            KeyCode::Char(']') => Some(Msg::SwitchTab(Side::Right)),
-            KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
-            KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
-            KeyCode::Char('{') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Char(']') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('[') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Char('}') => self.section_near(Side::Right).map(Msg::Select),
+            KeyCode::Char('{') => self.section_near(Side::Left).map(Msg::Select),
+            KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
             KeyCode::Right | KeyCode::Char('l') => self
                 .app
                 .shows_sessions_panel()
@@ -111,10 +112,11 @@ impl<'a> Board<'a> {
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
         match key.code {
-            KeyCode::Right | KeyCode::Char(']' | 'l') => Some(Msg::SwitchTab(Side::Right)),
-            KeyCode::Left | KeyCode::Char('[' | 'h') => Some(Msg::SwitchTab(Side::Left)),
-            KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
-            KeyCode::Char('{') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Right | KeyCode::Char('l') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Left | KeyCode::Char('h') => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char(']') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('[') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Esc => {
                 Some(Msg::Focus(self.app.focus_below()))
             }
@@ -171,6 +173,22 @@ impl<'a> Board<'a> {
         let rows = self.rows();
         let row = self.cursor_row(&rows)?.checked_add_signed(offset)?;
         rows.get(row).cloned()
+    }
+
+    /// First row of the next section on the right, or of the section before on the left: of
+    /// the cursor's own section when it sits past that first row.
+    fn section_near(self, side: Side) -> Option<BoardRow> {
+        let project = self.app.open_project()?;
+        let sections = Sections::of(project);
+        let unfolded = self.app.is_done_unfolded();
+        let rows = sections.rows(unfolded);
+        let cursor = self.cursor_row(&rows)?;
+        let starts = sections.starts(unfolded);
+        let start = match side {
+            Side::Right => starts.into_iter().find(|&start| start > cursor),
+            Side::Left => starts.into_iter().rev().find(|&start| start < cursor),
+        }?;
+        rows.get(start).cloned()
     }
 
     fn rows(self) -> Vec<BoardRow> {
@@ -303,6 +321,14 @@ impl StatefulWidget for Board<'_> {
         }
         footer.render(footer_area, buf);
     }
+}
+
+/// Tab index of a digit key, `1` being the first tab.
+fn tab_index(digit: char) -> Option<usize> {
+    digit
+        .to_digit(10)
+        .and_then(|digit| usize::try_from(digit).ok())
+        .and_then(|digit| digit.checked_sub(1))
 }
 
 /// The agents panel's share of `width`, within its bounds.
@@ -543,7 +569,7 @@ mod tests {
     fn the_cursor_comes_back_with_its_project() {
         let mut app = weathr_then_quiet();
         crate::app::update(&mut app, Msg::Select(BoardRow::Task(TASK_219)));
-        for key in [KeyCode::Char(']'), KeyCode::Char('[')] {
+        for key in [KeyCode::Char('2'), KeyCode::Char('1')] {
             if let Some(msg) = press(&app, key) {
                 crate::app::update(&mut app, msg);
             }
@@ -567,15 +593,86 @@ mod tests {
     }
 
     #[test]
-    fn braces_move_the_open_tab() {
+    fn brackets_move_the_open_tab() {
         let app = weathr_then_quiet();
         assert_eq!(
-            press(&app, KeyCode::Char('}')),
+            press(&app, KeyCode::Char(']')),
             Some(Msg::MoveTab(Side::Right))
         );
         assert_eq!(
-            press(&app, KeyCode::Char('{')),
+            press(&app, KeyCode::Char('[')),
             Some(Msg::MoveTab(Side::Left))
+        );
+    }
+
+    #[test]
+    fn digits_open_the_project_at_their_tab() {
+        let app = weathr_then_quiet();
+        assert_eq!(press(&app, KeyCode::Char('1')), Some(Msg::OpenTab(0)));
+        assert_eq!(press(&app, KeyCode::Char('9')), Some(Msg::OpenTab(8)));
+        assert_eq!(press(&app, KeyCode::Char('0')), None);
+    }
+
+    fn task(number: u32) -> BoardRow {
+        BoardRow::Task(TaskKey::Number(TaskId(number)))
+    }
+
+    fn walk_sections(app: &mut App, code: KeyCode) -> Vec<BoardRow> {
+        let mut seen = Vec::new();
+        while let Some(msg) = press(app, code) {
+            if let Msg::Select(row) = &msg {
+                seen.push(row.clone());
+            }
+            crate::app::update(app, msg);
+        }
+        seen
+    }
+
+    #[test]
+    fn closing_brace_jumps_to_each_next_section_and_stops_at_the_last() {
+        let mut app = weathr_then_quiet();
+        assert_eq!(
+            walk_sections(&mut app, KeyCode::Char('}')),
+            [
+                task(120),
+                task(230),
+                task(232),
+                task(233),
+                BoardRow::DoneSection
+            ]
+        );
+    }
+
+    #[test]
+    fn opening_brace_goes_to_its_section_start_first_then_back() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(task(125)));
+        assert_eq!(
+            walk_sections(&mut app, KeyCode::Char('{')),
+            [task(120), BoardRow::Task(PR_194)]
+        );
+        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
+        assert_eq!(
+            walk_sections(&mut app, KeyCode::Char('{')),
+            [
+                task(233),
+                task(232),
+                task(230),
+                task(120),
+                BoardRow::Task(PR_194)
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_brace_enters_the_unfolded_done_sections() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
+        assert_eq!(press(&app, KeyCode::Char('}')), None);
+        crate::app::update(&mut app, Msg::ToggleDone);
+        assert_eq!(
+            press(&app, KeyCode::Char('}')),
+            Some(Msg::Select(task(185)))
         );
     }
 

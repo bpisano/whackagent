@@ -468,7 +468,7 @@ mod tests {
     fn the_keys_it_leaves_go_to_the_board() {
         assert_eq!(
             press(&app(), KeyCode::Char(']')),
-            Some(Msg::SwitchTab(Side::Right))
+            Some(Msg::MoveTab(Side::Right))
         );
     }
 

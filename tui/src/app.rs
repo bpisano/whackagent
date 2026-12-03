@@ -106,6 +106,8 @@ pub enum Msg {
     SwitchTab(Side),
     /// Move the open project's tab one slot to that side.
     MoveTab(Side),
+    /// Open the project at this tab index, counted from 0. None past the last tab.
+    OpenTab(usize),
     /// Put the cursor of the open project on this row.
     Select(BoardRow),
     /// Fold or unfold the done tasks of the open project.
@@ -372,11 +374,25 @@ impl App {
         self.selected_session.as_ref()
     }
 
-    /// The tabs to restore at the next launch.
+    /// The tabs to restore at the next launch. Once every project answered, roots no project
+    /// has any more are dropped.
     #[must_use]
     pub fn tabs(&self) -> Tabs {
+        let order = match self.launch {
+            Launch::Syncing(_) => self.tab_order.clone(),
+            Launch::Synced => self
+                .tab_order
+                .iter()
+                .filter(|root| {
+                    self.projects()
+                        .iter()
+                        .any(|project| project.root() == *root)
+                })
+                .cloned()
+                .collect(),
+        };
         Tabs {
-            order: self.tab_order.clone(),
+            order,
             open: self.open.clone(),
         }
     }
@@ -664,6 +680,13 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.switch_tab(side);
             return Flow::SaveTabs;
         }
+        Msg::OpenTab(index) => {
+            let Some(project) = app.projects().get(index) else {
+                return Flow::Continue;
+            };
+            app.open = Some(project.root().to_path_buf());
+            return Flow::SaveTabs;
+        }
         Msg::MoveTab(side) => {
             app.move_tab(side);
             return Flow::SaveTabs;
@@ -931,6 +954,42 @@ mod tests {
         );
         assert_eq!(names(&app), ["whackagent", "api", "weathr"]);
         assert_eq!(app.open_project().map(Project::name), Some("api"));
+    }
+
+    #[test]
+    fn a_tab_index_opens_its_project_and_nothing_past_the_last() {
+        let mut app = three_projects();
+        assert_eq!(update(&mut app, Msg::OpenTab(2)), Flow::SaveTabs);
+        assert_eq!(app.open_project().map(Project::name), Some("whackagent"));
+        assert_eq!(update(&mut app, Msg::OpenTab(3)), Flow::Continue);
+        assert_eq!(app.open_project().map(Project::name), Some("whackagent"));
+    }
+
+    #[test]
+    fn the_saved_order_appends_new_projects_and_drops_gone_ones_once_synced() {
+        let tabs = Tabs {
+            order: vec![PathBuf::from("/repo/gone"), PathBuf::from("/repo/api")],
+            open: None,
+        };
+        let mut app = App::loading().with_tabs(tabs);
+        update(&mut app, Msg::Projects(vec![Project::new("/repo/weathr")]));
+        let partial = app.tabs().order;
+        assert_eq!(
+            partial[..2],
+            [PathBuf::from("/repo/gone"), PathBuf::from("/repo/api")]
+        );
+        update(
+            &mut app,
+            Msg::Projects(vec![
+                Project::new("/repo/weathr"),
+                Project::new("/repo/api"),
+            ]),
+        );
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(
+            app.tabs().order,
+            [PathBuf::from("/repo/api"), PathBuf::from("/repo/weathr")]
+        );
     }
 
     #[test]

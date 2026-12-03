@@ -98,6 +98,35 @@ impl<'a> Sections<'a> {
         }
         rows
     }
+
+    /// Index in [`Sections::rows`] of each section's first row: each sprint, each step of the
+    /// tasks in no sprint, the done section, then its own sprints and steps when `unfolded`.
+    pub(super) fn starts(&self, unfolded: bool) -> Vec<usize> {
+        let mut starts = Vec::new();
+        let mut next = 0;
+        let mut add = |len: usize| {
+            if len > 0 {
+                starts.push(next);
+                next += len;
+            }
+        };
+        let sizes = |group: &Group| -> Vec<usize> {
+            group
+                .sprints
+                .iter()
+                .map(|sprint| sprint.steps.iter().map(Vec::len).sum())
+                .chain(group.loose.iter().map(Vec::len))
+                .collect()
+        };
+        sizes(&self.live).into_iter().for_each(&mut add);
+        if self.done_count > 0 {
+            add(1);
+            if unfolded {
+                sizes(&self.done).into_iter().for_each(&mut add);
+            }
+        }
+        starts
+    }
 }
 
 /// `tasks` by step, closest to the end first: what waits on the user tops the list.

@@ -41,4 +41,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(150, 40))?"
                                                                                                     ┆
                                                                                                     ┆
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet   { } déplacer   ? aide
+ ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   { } section   1-9 projet   [ ] déplacer
