@@ -50,15 +50,14 @@ N tasks.
 
 - Recommendation always, one-line grounded why. Real alternative → `Alt:`.
 - No basis → cheapest to undo, flagged as a guess.
-- Choice between named options → numbered list, recommended first.
-- Options differ by mechanism → **Sketch** under each.
+- Named options → numbered, recommended first. Differ by mechanism → **Sketch** under each.
 
 ## Sketch
 
 `Sync : headers → save → bodies → save`
 
 - Flow → arrow line. Branches, states → ASCII (`─│└▶`), ≤ 8 lines, no emoji.
-- Logic → pseudo-code. Contract → real code from the diff, cut → `…`. ≤ 6 lines.
+- Logic → pseudo-code. Contract → real code, cut → `…`. ≤ 6 lines.
 - Names: real types or glossary terms.
 - Terminal: never mermaid. PR → **how-it-works**.
 
@@ -109,12 +108,12 @@ Always in a **Report**.
 
 - `branch: wa/42-add-apple-login — you're on it`
 - `test branch: sprint/login-refacto-test = sprint + #42 · #43 — you're on it`
-- Problem → `⚠️` + what + why: `#45 not in — conflicts with #42`, `test branch not built — dirty tree`.
+- Problem → `⚠️` + what + why: `#45 not in — conflicts with #42`.
 - Batch report → task's own branch.
 
 ## Status line
 
-`build ✅ · tests ✅ · run ✅ · review → /wa-validate`
+`build ✅ · tests ✅ · run ✅ · review → /wa-close`
 
 - `✅` / `❌` / `yours`. Never claim an unrun check.
 
@@ -124,7 +123,7 @@ Last line of every skill: `→ next: /wa-code 42`. One command, ≤ one alt (`�
 
 ## Report
 
-Round end: `/wa-code`, `/wa-feedback`, `/wa-validate`.
+Round end: `/wa-code`, `/wa-feedback`.
 
 ```
 🟢 #42 · **Add Apple login** · Login refacto — to test
@@ -138,45 +137,40 @@ Round end: `/wa-code`, `/wa-feedback`, `/wa-validate`.
 
 ✅ agent: tap Apple → sheet → Home
 
-build ✅ · tests ✅ · run ✅ · review → /wa-validate
-→ next: test it, then /wa-feedback 42 or /wa-validate 42
+build ✅ · tests ✅ · run ✅ · review → /wa-close
+→ next: test it, then /wa-feedback 42 or /wa-close 42
 ```
 
-- Header = **Task line** + summary. Feedback → `· round <n>` + **Asked** above Done.
+- Header = **Task line** + summary. Feedback → `· round <n>`, **Asked** above Done.
 - **Done**: app changes, ≤ 5 bullets.
 - **To test**: unproven criteria + regression zones. All proven → `nothing required` + one smoke test.
-- **Review**: `/wa-validate` only, as **Findings**, above To test.
 - `✅ agent:` what the runtime check proved.
-- Then **Shots**, **Branch line**, **Status line**, **Next**. Files → saved report only.
-
-## Shots
-
-PR screenshots, in **Report**. **Landing**: `⚠️` lines only.
-
-```
-📸 Login screen · new · 2
-⚠️ Map screen · error — needs a real login
-```
-
-- Line = screen · kind · count. Skip or fail → `⚠️` + reason.
+- Then **Branch line**, **Status line**, **Next**. Files → saved report only.
 
 ## Landing
 
 `/wa-close`, at the end. No fence. Blank line between blocks.
 
 ```
-✅ #42 **Add Apple login**
-PR #57 `wa/42-add-apple-login` → `main`
+✅ 2 tasks ready · **TUI** · merge in order
+  1.  #10  Add task collection  PR #22
+  2.  #11  Add board view       PR #23
 
-⚠️ before release: enable Sign in with Apple in App Store Connect
+⛔ #12 **Add agents panel** : 1 point to decide, back to test
+  1.  Panel doesn't scroll
+#14 not closed: stacked above #12.
 
-→ next: merge https://github.com/acme/app/pull/57
+⚠️ retest #11 : done tasks sort by date, newest on top
+⚠️ #10 shot failed : Agents panel · PR without image
+
+→ next: merge https://github.com/acme/app/pull/22
 ```
 
-- No PR → branch → target only.
-- `⚠️` = user must act: code changed since their test, failed step or shot, action outside the code. None → block dropped.
-- What went fine → never shown.
-- PR URL raw, in **Next** only.
+- One head line per outcome. One task → `✅ #42 **Add Apple login** · PR #57 ready`.
+- PRs in merge order, columns. `· merge in order` when stacked. No PR → `branch → target`.
+- `⛔` = not closed: findings numbered, then tasks stacked above.
+- `⚠️` = user must act: `BEHAVIOR:` retest, failed step or shot, action outside code.
+- Fine → never shown. One raw URL in **Next**: first PR to merge.
 
 ## Batch report
 
@@ -197,7 +191,7 @@ test branch: wa/autopilot-2026-09-18-test = #42 · #44 — you're on it
 ---
 <Question per blocked task>
 
-→ next: /wa-validate 42
+→ next: /wa-close 42
 ```
 
-- Recap = **Task lines** + outcome: `to test`, `blocked`, `skipped`. By sprint if several.
+- Recap = **Task lines** + outcome (`to test`, `blocked`, `skipped`), by sprint.
