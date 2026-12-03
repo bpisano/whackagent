@@ -246,7 +246,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
             }
         }
         for msg in msgs {
-            stale_frame = true;
+            stale_frame |= !matches!(msg, Msg::Mouse(_));
             match update(&mut app, msg) {
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
@@ -384,6 +384,7 @@ fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Displa
 fn release_mouse_on_panic() {
     let told = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
+        // Stdout may be gone mid-panic, and ratatui's hook comes next: nobody to tell.
         MouseCapture::release(&mut io::stdout()).ok();
         told(panic);
     }));

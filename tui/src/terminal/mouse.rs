@@ -14,6 +14,12 @@ use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
 /// Added to a button code when the mouse moves with it held.
 const MOTION: u8 = 32;
+/// Added to a button code when Shift is held.
+const SHIFT: u8 = 4;
+/// Added to a button code when Alt is held.
+const ALT: u8 = 8;
+/// Added to a button code when Control is held.
+const CONTROL: u8 = 16;
 /// The button code of a release in the default encodings, and of a move with no button.
 const NO_BUTTON: u8 = 3;
 const WHEEL_UP: u8 = 64;
@@ -26,6 +32,12 @@ const PRINTABLE: u32 = 32;
 const DEFAULT_MAX: u32 = 0xff;
 /// Largest value the UTF-8 encoding fits in a char.
 const UTF8_MAX: u32 = 0x7ff;
+
+/// A mouse event as the program gets it: its button code, and whether it is a release.
+struct Report {
+    code: u8,
+    release: bool,
+}
 
 /// Whether the outer terminal reports the mouse: on only while the program shown asked for it,
 /// so the wheel scrolls the outer terminal everywhere else.
@@ -87,53 +99,64 @@ pub(super) fn bytes_of(event: MouseEvent, area: Rect, screen: &vt100::Screen) ->
     }
     let column = u32::from(at.x - area.x) + 1;
     let row = u32::from(at.y - area.y) + 1;
-    let report = report(event.kind, screen.mouse_protocol_mode())?;
-    let code = report.code + modifiers_code(event.modifiers);
+    let mode = screen.mouse_protocol_mode();
+    let report = report(event.kind, mode)?;
+    let modifiers = match mode {
+        MouseProtocolMode::Press => 0,
+        MouseProtocolMode::None
+        | MouseProtocolMode::PressRelease
+        | MouseProtocolMode::ButtonMotion
+        | MouseProtocolMode::AnyMotion => modifiers_code(event.modifiers),
+    };
+    let code = report.code + modifiers;
+    let classic_code = if report.release {
+        NO_BUTTON + modifiers
+    } else {
+        code
+    };
     match screen.mouse_protocol_encoding() {
         MouseProtocolEncoding::Sgr => {
             let end = if report.release { 'm' } else { 'M' };
             Some(format!("\x1b[<{code};{column};{row}{end}").into_bytes())
         }
         MouseProtocolEncoding::Default => {
-            let code = if report.release { NO_BUTTON } else { code };
-            classic([code.into(), column, row], DEFAULT_MAX, |value| {
+            classic([classic_code.into(), column, row], DEFAULT_MAX, |value| {
                 u8::try_from(value).ok().map(|byte| vec![byte])
             })
         }
         MouseProtocolEncoding::Utf8 => {
-            let code = if report.release { NO_BUTTON } else { code };
-            classic([code.into(), column, row], UTF8_MAX, |value| {
+            classic([classic_code.into(), column, row], UTF8_MAX, |value| {
                 char::from_u32(value).map(|letter| letter.to_string().into_bytes())
             })
         }
     }
 }
 
-/// A mouse event as the program gets it: its button code, and whether it is a release.
-struct Report {
-    code: u8,
-    release: bool,
-}
-
 /// The report for `kind`, none when `mode` doesn't ask for it.
 fn report(kind: MouseEventKind, mode: MouseProtocolMode) -> Option<Report> {
-    let (releases, drags, moves) = match mode {
+    let (wheels, releases, drags, moves) = match mode {
         MouseProtocolMode::None => return None,
-        MouseProtocolMode::Press => (false, false, false),
-        MouseProtocolMode::PressRelease => (true, false, false),
-        MouseProtocolMode::ButtonMotion => (true, true, false),
-        MouseProtocolMode::AnyMotion => (true, true, true),
+        MouseProtocolMode::Press => (false, false, false, false),
+        MouseProtocolMode::PressRelease => (true, true, false, false),
+        MouseProtocolMode::ButtonMotion => (true, true, true, false),
+        MouseProtocolMode::AnyMotion => (true, true, true, true),
     };
     let (code, release) = match kind {
         MouseEventKind::Down(button) => (button_code(button), false),
         MouseEventKind::Up(button) if releases => (button_code(button), true),
         MouseEventKind::Drag(button) if drags => (button_code(button) + MOTION, false),
         MouseEventKind::Moved if moves => (NO_BUTTON + MOTION, false),
-        MouseEventKind::ScrollUp => (WHEEL_UP, false),
-        MouseEventKind::ScrollDown => (WHEEL_DOWN, false),
-        MouseEventKind::ScrollLeft => (WHEEL_LEFT, false),
-        MouseEventKind::ScrollRight => (WHEEL_RIGHT, false),
-        MouseEventKind::Up(_) | MouseEventKind::Drag(_) | MouseEventKind::Moved => return None,
+        MouseEventKind::ScrollUp if wheels => (WHEEL_UP, false),
+        MouseEventKind::ScrollDown if wheels => (WHEEL_DOWN, false),
+        MouseEventKind::ScrollLeft if wheels => (WHEEL_LEFT, false),
+        MouseEventKind::ScrollRight if wheels => (WHEEL_RIGHT, false),
+        MouseEventKind::Up(_)
+        | MouseEventKind::Drag(_)
+        | MouseEventKind::Moved
+        | MouseEventKind::ScrollUp
+        | MouseEventKind::ScrollDown
+        | MouseEventKind::ScrollLeft
+        | MouseEventKind::ScrollRight => return None,
     };
     Some(Report { code, release })
 }
@@ -147,9 +170,9 @@ const fn button_code(button: MouseButton) -> u8 {
 }
 
 fn modifiers_code(modifiers: KeyModifiers) -> u8 {
-    4 * u8::from(modifiers.contains(KeyModifiers::SHIFT))
-        + 8 * u8::from(modifiers.contains(KeyModifiers::ALT))
-        + 16 * u8::from(modifiers.contains(KeyModifiers::CONTROL))
+    SHIFT * u8::from(modifiers.contains(KeyModifiers::SHIFT))
+        + ALT * u8::from(modifiers.contains(KeyModifiers::ALT))
+        + CONTROL * u8::from(modifiers.contains(KeyModifiers::CONTROL))
 }
 
 /// `ESC [ M` then each value made printable and written by `write`; none past `max`.
@@ -238,6 +261,37 @@ mod tests {
             bytes_of(click, AREA, parser.screen()),
             Some(b"\x1b[<18;1;1M".to_vec())
         );
+    }
+
+    #[test]
+    fn a_release_keeps_its_modifiers_in_the_default_encodings() {
+        let release = MouseEvent {
+            modifiers: KeyModifiers::SHIFT,
+            ..event(MouseEventKind::Up(MouseButton::Left), 4, 3)
+        };
+        let default = screen(b"\x1b[?1000h");
+        let utf8 = screen(b"\x1b[?1000h\x1b[?1005h");
+        let expected = vec![0x1b, b'[', b'M', 32 + 3 + 4, 32 + 5, 32 + 2];
+        assert_eq!(
+            bytes_of(release, AREA, default.screen()),
+            Some(expected.clone())
+        );
+        assert_eq!(bytes_of(release, AREA, utf8.screen()), Some(expected));
+    }
+
+    #[test]
+    fn x10_gets_clicks_without_modifiers_and_no_wheel() {
+        let parser = screen(b"\x1b[?9h");
+        let click = MouseEvent {
+            modifiers: KeyModifiers::CONTROL,
+            ..event(MouseEventKind::Down(MouseButton::Left), 4, 3)
+        };
+        let up = event(MouseEventKind::ScrollUp, 4, 3);
+        assert_eq!(
+            bytes_of(click, AREA, parser.screen()),
+            Some(vec![0x1b, b'[', b'M', 32, 32 + 5, 32 + 2])
+        );
+        assert_eq!(bytes_of(up, AREA, parser.screen()), None);
     }
 
     #[test]
