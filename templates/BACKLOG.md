@@ -26,7 +26,7 @@ Truth lives in task file's `sprint:` field — this line = echo.
 
 ## To test
 
-<!-- coded, waiting for you to test it — /wa-feedback for notes, /wa-validate when it matches the spec -->
+<!-- coded, waiting for you to test it — /wa-feedback for notes, /wa-close when it matches the spec -->
 
 ## To close
 

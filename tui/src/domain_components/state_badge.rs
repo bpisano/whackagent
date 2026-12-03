@@ -1,0 +1,164 @@
+//! The glyph each task state shows, shared by the board, the agents panel and the legend.
+
+use crate::{
+    components::Badge,
+    domain::{Mark, Task, TaskState},
+    theme::{Tone, glyphs},
+};
+
+pub(crate) const QUESTION: Badge = Badge::new(glyphs::QUESTION, Tone::Question);
+pub(crate) const BLOCKED: Badge = Badge::new(glyphs::BLOCKED, Tone::Danger);
+pub(crate) const BLOCKER: Badge = Badge::new(glyphs::BLOCKER, Tone::Danger);
+pub(crate) const PULL_REQUEST: Badge = Badge::new(glyphs::PULL_REQUEST, Tone::SuccessStrong);
+pub(crate) const TO_CLOSE: Badge = Badge::new(glyphs::TO_CLOSE, Tone::WarningStrong);
+pub(crate) const TO_TEST: Badge = Badge::new(glyphs::TO_TEST, Tone::SuccessStrong);
+pub(crate) const RUNNING: Badge = Badge::new(glyphs::RUNNING, Tone::Running);
+pub(crate) const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
+pub(crate) const IDEA: Badge = Badge::new(glyphs::IDEA, Tone::Dim);
+pub(crate) const DONE: Badge = Badge::new(glyphs::DONE, Tone::Dim);
+pub(crate) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warning);
+pub(crate) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
+pub(crate) const ORPHAN: Badge = Badge::new(glyphs::HELD, Tone::Danger);
+pub(crate) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
+
+/// The spinner of work in progress at animation `frame`.
+pub(crate) const fn running(frame: usize) -> Badge<'static> {
+    Badge::new(glyphs::spinner(frame), Tone::Running)
+}
+
+/// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
+/// pull request ready to merge, else its state. A lock held here spins like work in progress.
+pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
+    let state = match task.state {
+        TaskState::Done | TaskState::Canceled => return DONE,
+        TaskState::Draft => IDEA,
+        TaskState::Grilling | TaskState::Coding => running(frame),
+        TaskState::Todo => READY,
+        TaskState::ToTest => TO_TEST,
+        TaskState::ToClose => TO_CLOSE,
+    };
+    if let Some(mark) = &task.mark {
+        return of_mark(mark, frame);
+    }
+    if task.has_pr_to_merge() {
+        return PULL_REQUEST;
+    }
+    state
+}
+
+const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {
+    match mark {
+        Mark::Working => running(frame),
+        Mark::Interrupted => INTERRUPTED,
+        Mark::Held(_) => HELD,
+        Mark::Orphan(_) => ORPHAN,
+        Mark::Unpushed => UNPUSHED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{PrState, PullRequest, TaskId, TaskKey};
+
+    #[test]
+    fn a_reviewed_task_with_an_open_pull_request_waits_for_merge() {
+        let task = Task {
+            pr: Some(PullRequest {
+                number: 31,
+                state: PrState::Open,
+                url: "u31".to_owned(),
+                merged_at: None,
+            }),
+            ..Task::new(
+                TaskKey::Number(TaskId(10)),
+                "Add collection",
+                TaskState::ToClose,
+            )
+        };
+        assert_eq!(of_task(&task, 0), PULL_REQUEST);
+    }
+
+    #[test]
+    fn a_done_task_with_a_merged_pull_request_stays_neutral() {
+        let task = Task {
+            pr: Some(PullRequest {
+                number: 31,
+                state: PrState::Merged,
+                url: "u31".to_owned(),
+                merged_at: None,
+            }),
+            ..Task::new(
+                TaskKey::Number(TaskId(10)),
+                "Add collection",
+                TaskState::Done,
+            )
+        };
+        assert_eq!(of_task(&task, 0), DONE);
+    }
+
+    #[test]
+    fn a_task_in_progress_spins_with_the_frame() {
+        let task = Task::new(TaskKey::Number(TaskId(11)), "Add board", TaskState::Coding);
+        assert_eq!(of_task(&task, 0), RUNNING);
+        assert_ne!(of_task(&task, 1), of_task(&task, 0));
+    }
+
+    #[test]
+    fn a_task_held_here_spins_whatever_its_state() {
+        let task = Task {
+            mark: Some(Mark::Working),
+            ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToClose)
+        };
+        assert_eq!(of_task(&task, 0), RUNNING);
+        assert_ne!(of_task(&task, 1), of_task(&task, 0));
+    }
+
+    #[test]
+    fn a_task_held_elsewhere_never_spins() {
+        let holder = crate::domain::Holder {
+            agent: "alice-mbp:/repo".to_owned(),
+            since: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let task = Task {
+            mark: Some(Mark::Held(holder)),
+            ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToTest)
+        };
+        assert_eq!(of_task(&task, 0), HELD);
+    }
+
+    #[test]
+    fn an_interrupted_task_shows_its_mark_over_its_state() {
+        let task = Task {
+            mark: Some(Mark::Interrupted),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::Coding,
+            )
+        };
+        assert_eq!(of_task(&task, 0), INTERRUPTED);
+    }
+
+    #[test]
+    fn a_done_task_stays_neutral_whatever_its_mark() {
+        let task = Task {
+            mark: Some(Mark::Unpushed),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::Done,
+            )
+        };
+        assert_eq!(of_task(&task, 0), DONE);
+    }
+
+    #[test]
+    fn an_orphan_lock_shows_as_held_in_danger() {
+        let holder = crate::domain::Holder {
+            agent: "alice-mbp:/repo".to_owned(),
+            since: std::time::SystemTime::UNIX_EPOCH,
+        };
+        assert_eq!(of_mark(&Mark::Orphan(holder), 0), ORPHAN);
+    }
+}

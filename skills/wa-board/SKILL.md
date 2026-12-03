@@ -23,7 +23,7 @@ Read: voice, components, tasks, store
 4. **Pick one next**, first match wins (sprint view → inside that sprint):
    1. `board` sprint complete, branch not merged, no PR → offer the sprint PR (**wa-close → Sprint landing**). Ask, never open it here.
    2. `to-close` → `/wa-close <id>` (retest found something → `/wa-feedback`)
-   3. `to-test` → `/wa-feedback <id> <notes>`, or `/wa-validate <id>`
+   3. `to-test` → `/wa-feedback <id> <notes>`, or `/wa-close <id>`
    4. `coding` → `/wa-code <id>` resumes
    5. top unblocked `todo` → `/wa-code <id>`
    6. top unlocked `draft` → `/wa-task <id>`

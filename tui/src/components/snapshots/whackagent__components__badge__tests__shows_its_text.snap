@@ -1,0 +1,6 @@
+---
+source: src/components/badge.rs
+assertion_line: 77
+expression: backend
+---
+"alice · 2 h "

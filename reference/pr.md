@@ -1,6 +1,6 @@
 # PR
 
-Every PR whackagent opens or edits. Read by teammates who never saw the task. **voice** applies.
+Every PR whackagent opens or edits, read by teammates who never saw the task. **voice** applies.
 
 ## Language
 
@@ -17,9 +17,9 @@ Every PR whackagent opens or edits. Read by teammates who never saw the task. **
 - Template = `.github/pull_request_template.md` if the repo has one, else `{conventions}/pr.md`. Fill it as-is: sections, order (headings translated), `Closes` last (`plane`: **store → Other**). ≤ 20 lines, folds aside.
 - **Rewritten whole** at every write: end state, never round history.
 - **Sprint PR**: intro sums up the sprint, `Changes` → **steps → Sprint PR**.
-- No task slugs, sprint jargon, verifier rounds, test counts, process section, follow-up list.
-- Rule doesn't fit → ask, never keep a deviation.
-- Before publishing → drop any `🤖`, `Generated with`, `Co-Authored-By` line, then **how-it-works → Check**.
+- No task slugs, sprint jargon, verifier rounds, test counts, process or follow-up section.
+- Rule doesn't fit → ask, never deviate.
+- Before publishing → drop `🤖`, `Generated with`, `Co-Authored-By` line, then **how-it-works → Check**.
 
 ## Changes
 
@@ -38,19 +38,19 @@ One change a line, glossary terms. `commit.steps: on` → one line a step, build
 
 ## Screenshots
 
-`pr_screenshots.mode: auto` + `verify.platform` set + a PR in the flow (`board`, or `close.strategy: pr`). Else none, section dropped.
+`pr_screenshots.mode: auto` + a surface + a PR in the flow (`board`, or `close.strategy: pr`). Else none, section dropped.
 
-- **Capture** — task review clean → one `wa-screenshot`. Inputs: task file, diff, `merge-base`, `verify.platform`, `pr_screenshots.replay`, glossary **Screens** / **Parts**, out dir `{reports}/<key>/shots/`.
-  - Cached with its sha, `ShotsTests.swift` too. Later delta touches a shot screen → re-shoot that screen only.
-  - No screen touched → none.
-- **Section** `## Screenshots`, after `## Changes`, even if the template lacks it. Caption = glossary screen name.
+- **Request** — `wa-pr-writer` marks each image's place `<!-- shot:<id> -->`, returns `SHOTS:` → one `wa-screenshot`, out dir `{reports}/<key>/shots/`.
+  - Cached with its sha and test file. Later delta touches a shot → re-shoot that one only.
+- **Screens** → `## Screenshots`, after `## Changes`, even if the template lacks it. Caption = glossary screen name.
   - New screen → images in a row.
   - Changed screen → `| Before | After |` table, one row a state. State absent before → `—`.
+  - Several surfaces → `### <surface name>` above its screens.
+- **Component, behavior** → inside its `Changes` fold, **how-it-works → UI bullet**. Several surfaces → caption prefixed by surface name.
 - **Upload** → **shots → Upload**.
-- **Components** — `COMPONENTS` shots: same upload, placed per **how-it-works → UI bullet**.
 - **Sprint PR** → reuse task PR URLs: per screen, first task's before, last task's after. No capture, no upload.
-- **Failure** never blocks (build, sim, `gh` < 2.102, `--attach` non-zero). Keep what uploaded, never half a pair. **Warning** + **components → Shots**.
-- No confirm before upload. Never a shot from the sprint test branch.
+- **Failure** never blocks (build, device, `gh` < 2.102, `--attach`). Keep what uploaded, never half a pair or sequence. **components → Landing** `⚠️`.
+- Still images only, no confirm before upload. Never shoot the sprint test branch.
 
 ## To test
 

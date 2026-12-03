@@ -1,0 +1,12 @@
+---
+source: src/screens/board.rs
+assertion_line: 508
+expression: "snapshot(&app, 80, 7)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"                                                                                "
+"Sprint › l e secret   ⇥ compléter                                               "
+"esc annuler   ↵ valider                                                         "

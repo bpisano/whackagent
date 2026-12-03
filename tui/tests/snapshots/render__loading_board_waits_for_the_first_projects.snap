@@ -1,0 +1,34 @@
+---
+source: tests/render.rs
+assertion_line: 58
+expression: "render::to_text(&App::loading(), TERMINAL)?"
+---
+
+ (･ᴥ･)  whackagent
+
+                                                                                ┆  Agents
+                                                                                ┆
+ Chargement des projets…                                                        ┆  Chargement des agents…
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+
+ ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Proves scripts/board-hook links tasks to sessions: claim, release, taken claim (in mixed
+# output too), failed claim, /clear (TUI links too),
+# autopilot claims side by side. Hermetic: temp repo, $WA_LINKS_FILE in a temp folder.
+# Run before any commit touching scripts/board-hook.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+HOOK="$PWD/scripts/board-hook"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+export WA_LINKS_FILE="$TMP/cache/links.json"
+fail=0
+err() { echo "❌ $1"; fail=1; }
+
+REPO="$TMP/repo"
+git init -q "$REPO" && git -C "$REPO" commit -q --allow-empty -m init
+git -C "$REPO" worktree add -q "$TMP/wt-14" -b wa/14-link 2>/dev/null
+REPO=$(cd "$REPO" && pwd -P)
+WT=$(cd "$TMP/wt-14" && pwd -P)
+
+# post-tool <session> <agent|""> <command> [stdout] [failed]
+post() {
+  python3 - "$1" "$2" "$3" "${4:-{\}}" "${5:-}" "$WT" <<'EOF' | "$HOOK" post-tool
+import json, sys
+session, agent, command, stdout, failed, cwd = sys.argv[1:]
+event = {"session_id": session, "cwd": cwd,
+         "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse",
+         "tool_input": {"command": command}, "tool_response": {"stdout": stdout}}
+if agent:
+    event["agent_id"] = agent
+print(json.dumps(event))
+EOF
+}
+session() { printf '{"session_id": "%s", "cwd": "%s"}' "$2" "$WT" | "$HOOK" "$1"; }
+links() {
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(" ".join(str(r[k]) for k in sys.argv[2:]) for r in d["links"]))' \
+    "$WA_LINKS_FILE" "$@"
+}
+reset() { rm -f "$WA_LINKS_FILE"; }
+
+# A command without a board lock links nothing.
+post s1 "" "git status"
+[ -e "$WA_LINKS_FILE" ] && err "plain command: links.json written"
+[ "$fail" = 0 ] && echo "✅ plain command"
+
+# Claim: the session, the main checkout, the worktree it runs in.
+post s1 "" '"${CLAUDE_PLUGIN_ROOT}/scripts/github-board" claim 14 coding' '{"number": 14, "taken": false}'
+got=$(links session_id project task phase event cwd agent_id)
+[ "$got" = "s1 $REPO 14 coding claim $WT None" ] || err "claim: got '$got'"
+[ -e "$WA_LINKS_FILE.tmp" ] && err "claim: draft left behind"
+[ "$fail" = 0 ] && echo "✅ claim"
+
+# Release: appended, the claim kept for the history.
+post s1 "" "cd $WT && /plugin/scripts/plane-board release 14 coding --reset-to todo"
+got=$(links event | tr '\n' ' ')
+[ "$got" = "claim release " ] || err "release: got '$got'"
+[ "$fail" = 0 ] && echo "✅ release"
+
+# A claim someone else holds links nothing.
+reset
+post s2 "" "github-board claim 14 coding" '{"number": 14, "phase": "coding", "taken": true, "agent": "mbp:/x"}'
+[ -e "$WA_LINKS_FILE" ] && err "taken claim: linked"
+[ "$fail" = 0 ] && echo "✅ taken claim"
+
+# A taken claim among other output still links nothing; the claim beside it, free, links.
+reset
+post s2 "" "github-board claim 14 coding && github-board claim 15 coding" \
+  $'Claiming…\n{"number": 14, "taken": true, "agent": "mbp:/x"}\n{"number": 15, "taken": false}\ndone'
+got=$(links task | tr '\n' ' ')
+[ "$got" = "15 " ] || err "taken claim in mixed output: got '$got'"
+[ "$fail" = 0 ] && echo "✅ taken claim read from its own object"
+
+# A claim that failed links nothing.
+reset
+post s1 "" "github-board claim 14 coding" '{}' failed
+[ -e "$WA_LINKS_FILE" ] && err "failed claim: linked"
+[ "$fail" = 0 ] && echo "✅ failed claim"
+
+# Autopilot: workers claim side by side under the parent session, each with its agent id.
+reset
+for n in 21 22 23 24 25 26 27 28; do post parent "agent-$n" "github-board claim $n coding" & done
+wait
+got=$(links task session_id agent_id | sort -n | tr '\n' ' ')
+want=""
+for n in 21 22 23 24 25 26 27 28; do want+="$n parent agent-$n "; done
+[ "$got" = "$want" ] || err "autopilot: got '$got'"
+[ "$fail" = 0 ] && echo "✅ autopilot claims side by side"
+
+# /clear: the new session id takes over the tasks still held, not the released ones.
+reset
+post old "" "github-board claim 14 coding"
+post old "" "github-board claim 15 grilling"
+post old "" "github-board release 15 grilling"
+session clear-end old
+session clear-start new
+got=$(links session_id task event | tail -n 1)
+[ "$got" = "new 14 clear" ] || err "/clear: got last '$got'"
+[ "$(links session_id | grep -c new)" = 1 ] || err "/clear: released task moved too"
+python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["clears"] != {})' "$WA_LINKS_FILE" || err "/clear: pending clear kept"
+[ "$fail" = 0 ] && echo "✅ /clear"
+
+# /clear of a job the TUI opened: its open link moves as is, the claim beside it stays held.
+reset
+post old "" "github-board claim 14 coding"
+python3 - "$WA_LINKS_FILE" "$REPO" "$WT" <<'EOF'
+import json, sys
+path, project, cwd = sys.argv[1:]
+data = json.load(open(path))
+data["links"].append({"project": project, "task": 14, "session_id": "old", "agent_id": None,
+                      "phase": "coding", "event": "open", "cwd": cwd, "at": 0})
+json.dump(data, open(path, "w"))
+EOF
+session clear-end old
+session clear-start new
+got=$(links session_id event | grep new | sort | tr '\n' ' ')
+[ "$got" = "new clear new open " ] || err "TUI open /clear: got '$got'"
+[ "$fail" = 0 ] && echo "✅ /clear keeps a TUI link apart"
+
+# A start without a /clear before it changes nothing.
+reset
+post s1 "" "github-board claim 14 coding"
+session clear-start other
+[ "$(links session_id | tr '\n' ' ')" = "s1 " ] || err "lone clear-start: links changed"
+[ "$fail" = 0 ] && echo "✅ lone clear-start"
+
+# The task comes from the board command, never from an agent's description.
+grep -n "description" scripts/board-hook && err "board-hook reads a description"
+[ "$fail" = 0 ] && echo "✅ no description read"
+
+exit $fail

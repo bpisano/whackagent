@@ -1,0 +1,6 @@
+---
+source: src/components/badge.rs
+assertion_line: 88
+expression: backend
+---
+"⛔ #6 " Hidden by multi-width symbols: [(1, " ")]

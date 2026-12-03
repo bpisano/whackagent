@@ -1,0 +1,6 @@
+---
+source: src/components/row.rs
+assertion_line: 206
+expression: terminal.backend()
+---
+"  ○  #194 Add visit badges   PR #195"

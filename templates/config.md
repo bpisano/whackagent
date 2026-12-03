@@ -1,15 +1,17 @@
 ---
 # whackagent config — written by /wa-setup, edit freely.
+whackagent_version: ""         # plugin version this project is on. Written by /wa-setup and /wa-update,
+                               # never by hand. Differs from installed → TUI offers the update.
 discussion_language: fr        # language Claude talk to you in
 code_language: en              # identifiers, comments, log messages, commits
 ui_strings_language: en        # user-facing strings
 pr_language: ""                # PR titles + bodies. Empty → discussion_language
 pr_title_prefix: false         # true → PR title starts with the commit prefix (`fix: …`): squash
                                # merges then keep conventional commits on main. Not asked at setup.
-pr_screenshots:                # screenshots of changed screens in PR, at /wa-validate or /wa-close.
+pr_screenshots:                # screenshots of changed screens, components, behaviors in PR, at /wa-close.
                                # Ignore verify.mode: taken even under autopilot / off.
+                               # Width set per surface (surfaces:).
   mode: auto                   # auto — UI changed → new screen shots, changed screen before/after · off
-  width: 250                   # px in PR body, height auto (250 = iPhone)
   replay: on                   # iOS: on — one XCUITest per task in <App>Screenshots, replayed before/after
                                # (needs the target, wa-setup) · off — agent drives the app tap by tap
 primary_language: swift        # swift | typescript | generic | ...
@@ -46,23 +48,14 @@ tasks:                         # WHERE tasks live. See wa-board → Task store.
   project: ""                  # github: <owner>/<number> of the board · plane: project URL. Set by /wa-setup.
                                #   One board per repo, owned by whackagent.
 
-review:
-  when: on_validation          # WHEN wa-verifier run.
-                               #   on_validation — once, at /wa-validate: your green light say feature
-                               #     match spec, and THAT fire review over whole diff (code + every
-                               #     feedback round). Coding and feedback round stay fast; nothing
-                               #     reviewed while still moving.
-                               #   each_round — also after /wa-code and after every /wa-feedback fix.
-                               #     Catch drift earlier, cost verifier round each time. /wa-validate
-                               #     still run final pass.
-                               # Either way no task close unreviewed — /wa-close refuse task the
-                               # verifier never saw.
+review:                        # one wa-verifier pass, at /wa-close, over whole diff. /wa-close
+                               # refuse task the verifier never saw.
   inline_micro_fixes: true     # /wa-feedback may apply MICRO-fix itself instead of spawn
                                # implementer (~50k tokens context for one-liner). Bounded: ≤2 files,
                                # ≤~20 lines, no new file/type/folder, no layer or public-API change.
                                # Bigger, or any doubt → wa-implementer.
                                # false → every change go through implementer, whatever size.
-  autofix: true                # wa-code verify phase re-dispatch implementer until clean
+  autofix: true                # /wa-close review re-dispatch implementer until clean
   public_doc: true             # require doc on public API — flip false per company
   modules: [style.md, elegance.md, swiftui.md, testing.md, architecture-global.md, architecture-app.md]
                                # what single wa-verifier load before judging. Setup drop
@@ -108,8 +101,18 @@ verify:                        # runtime check — implementer drive app it just
                                # it can't write feature without seeing it run (reproduce bug, judge
                                # layout, follow nav flow). That implementation, not proof: it drive
                                # minimum it need and say so in NOTES.
-  platform: ios                # ios | android | both  (ios drive via XcodeBuildMCP, else mobile-mcp)
-  target: simulator            # simulator | emulator | device
+
+surfaces: []                   # each UI of the repo: runtime check + PR screenshots. Set by /wa-setup.
+                               # Empty → no runtime check, no screenshot. One entry each:
+                               #   - name: app          shown above its shots when several
+                               #     kind: ios          ios | android | web | terminal | macos | other
+                               #     root: App          folder; changed file → deepest root holding it
+                               #     run: ""            how to launch it ("npm run dev", scheme). Empty →
+                               #                        driver default
+                               #     target: simulator  ios / android: simulator | emulator | device
+                               #     shot: ""           kind other: command, gets the state, writes the PNG
+                               #     width: 250         px in PR body, height auto. Default ios / android
+                               #                        250, else 600
 
 commit:
   auto_commit_after_validation: false   # may Claude commit once YOU validate feature?

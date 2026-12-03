@@ -42,7 +42,7 @@ Read: voice, components, tasks, store
 
 `{conventions}/wording.md` absent → before drawing:
 - Copy `${CLAUDE_PLUGIN_ROOT}/conventions/wording.md` + `${CLAUDE_PLUGIN_ROOT}/conventions/wording/` into `{conventions}/`.
-- Ask **wa-setup → Questions** 11 (tone, person, audience), samples from the pitch's screens. Fill **Project voice** + **Voice**.
+- Ask **wa-setup → Questions** 10 (tone, person, audience), samples from the pitch's screens. Fill **Project voice** + **Voice**.
 - Add `wording.md` to config `review.modules`.
 - No `{conventions}/glossary.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md`, add to `review.modules`.
 - Say what was added, one line. No extra yes.

@@ -1,0 +1,9 @@
+---
+source: src/components/dialog.rs
+assertion_line: 66
+expression: backend
+---
+"┌────────────┐"
+"│ Légende    │"
+"│            │"
+"└────────────┘"

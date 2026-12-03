@@ -12,12 +12,13 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
 ## Steps
 
 1. **Resolve the task** per **tasks → Ids**.
+   - On a test branch holding several tasks → **Test branch round** instead, nothing below.
    - No id → the `coding` task, else the most recent `to-test`. Ambiguous → ask.
    - Read config + task per **store**: criteria, `## Implementation`, `## Review`, `## Verification`.
-   - `to-close` → review is stale. Apply notes, round ends `to-test`: needs a fresh `/wa-validate`.
+   - `to-close` → review is stale. Apply notes, round ends `to-test`: needs a fresh review at `/wa-close`.
 2. **Get on the right branch** (**git → Task branch**).
    - Code on `<branch.prefix><key>`, you're elsewhere → say which, switch only on yes.
-   - On the sprint test branch, clean tree → switch, no ask (**git → Sprint test branch → Leaving it**). Values tweaked there → carry over, they're feedback.
+   - On a test branch holding one task, clean tree → switch, no ask (**git → Sprint test branch → Leaving it**). Values tweaked there → carry over, they're feedback.
    - `board` → `git fetch` + pull first.
    - `stacked on:` line, blocker moved → rebase own commits onto its new tip, update the line (**git → Stacking**).
    - Task is a blocker with stacked dependents → say they go stale until their next round.
@@ -38,30 +39,42 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - Mixed batch → inline ones yourself, dispatch the rest. One item never split across both.
    - **Inline** → **Micro-fix** steps.
    - **Implementer** → `wa-implementer` fix mode, one dispatch per coherent batch, sequential (builds collide).
-     - Resume by `agentId` when you have one (**wa-code → Verify** resume rules): notes verbatim + triage, nothing else.
+     - Resume by `agentId` when you have one (**wa-validate → Autofix** resume rules): notes verbatim + triage, nothing else.
      - Else fresh, note the id: task ref, conventions dir, notes + triage, changed files from `## Implementation`, `build.command` / `build.test_command` / `lint.fix_command` if set, `autopilot: false`.
      - No id is normal (new session, `/wa-autopilot` run).
      - Tell it: fix only what's named, minimal diff, no explanatory comments, re-run build + tests.
      - Criteria moved → tell it, so the runtime check uses the new ones.
    - `RESULT: blocked` → ask its `BLOCKED:` question.
-7. **Review** per `review.when`:
-   - `on_validation` (default) → skip, echo `review: → /wa-validate`. Note round hunks in `## Implementation`: `/wa-validate` needs the cumulative diff.
-   - `each_round` → one `wa-verifier` per **wa-code → Verify**, scoped to touched files, hunks inline.
-     - Flag `inline` hunks: main thread, no convention pass, judge harder.
-     - Resumed → send hunks + its earlier findings to mark fixed / open.
-     - Check `LENSES:` covers all four. Autofix per `review.autofix`, cap 3 rounds.
-     - Append to `## Review` under a dated feedback round, never overwrite.
+7. **Note round hunks** in `## Implementation`: `/wa-close` reviews the cumulative diff.
 8. **Runtime check** per `verify.mode`:
    - `always` → re-driven in step 6 (you inline, implementer else), against updated criteria. Prior proof is void.
      - Fails → back to step 6. Can't run → ask.
      - Append to `## Verification`, keep earlier rounds.
    - `autopilot` / `off` → append `round <n>: manual validation — not run by agent`, `run: yours`.
-9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, review verdict (`deferred` if `on_validation`), verify verdict, rule captured, `inline` hunk tags.
+9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, verify verdict, rule captured, `inline` hunk tags.
    - Refresh `{reports}/<key>.md`.
    - `board` → `status: to-test`, commit (**git → Commits**), push, mergeable check (**store → Rounds**).
    - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`).
    - Sprint task → rebuild + check out **git → Sprint test branch**.
 10. **Report** → **components → Report**, feedback variant: `· round <n>` + **Asked**.
+
+## Test branch round
+
+Fast: fixes stay on the test branch, `/wa-close` moves them (**git → Sprint test branch → Moving fixes**).
+
+1. **Owner** per note: the task whose branch holds the code. Spans several → one fix per task when separable, else the lowest task it needs. Unclear → ask.
+2. **Each owner**:
+   - `board` → `claim <n> coding`.
+   - Triage, rule, fix: steps 4–6, on the test branch. Implementer: task ref, notes + triage, `autopilot: false`.
+   - Build + tests green.
+   - Commit `fix(#<n>): <what changed>` (**git → Sprint test branch → Fix commits**, author → **git → Commits**).
+     - Adjustment → body `criteria: <new criterion>`, one line each, no criteria edit.
+     - Rule captured → its own `fix(#<n>): rule <module>` commit, conventions file only.
+   - `board` → `release <n> coding --reset-to to-test`.
+3. **Rebuild** the binary or app (`build.command`).
+4. **Report** → **components → Report**, test branch round.
+
+Nothing else: no push, no task file edit, no PR edit, no report file, no review, no runtime check.
 
 ## Micro-fix
 
@@ -89,9 +102,9 @@ Mid-fix needs a third file, a new type, or a layer call → stop, hand the whole
 - Never skip review or runtime check because the change is small. Deferred ≠ skipped.
 - Never leave an inline fix unbuilt, untested or untagged.
 - Never code new scope disguised as feedback.
-- Never apply feedback on a branch without the code, never on a test branch.
+- Never apply feedback on a branch without the code, never on a test branch outside **Test branch round**.
 - Never claim a check nobody ran.
-- Never set `done`, never close. Never commit, except `board` round end. Never mark the PR ready, never merge.
+- Never set `done`, never close. Never commit, except `board` round end and **Test branch round**. Never mark the PR ready, never merge.
 - Never push mid-round.
 
 ## Ask
@@ -101,4 +114,5 @@ Mid-fix needs a third file, a new type, or a layer call → stop, hand the whole
 ## Next
 
 - More notes → `/wa-feedback <id> <notes>`.
-- Matches spec → `→ next: retest, then /wa-validate 42 or /wa-close 42` (`/wa-close` runs the verifier itself).
+- Matches spec → `→ next: retest, then /wa-close 42`.
+- Test branch round → `→ next: retest, then /wa-close <sprint or ids>`.

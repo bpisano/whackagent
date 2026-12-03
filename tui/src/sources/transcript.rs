@@ -1,0 +1,372 @@
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+
+const TAIL_BYTES: u64 = 256 * 1024;
+const BLOCKED: &str = "BLOCKED";
+const QUESTION_TOOL: &str = "AskUserQuestion";
+const COMMAND_OPEN: &str = "<command-name>";
+const COMMAND_CLOSE: &str = "</command-name>";
+const AI_TITLE: &str = "ai-title";
+const CUSTOM_TITLE: &str = "custom-title";
+
+/// The last turns of a Claude transcript, newest first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Transcript {
+    turns: Vec<Value>,
+}
+
+impl Transcript {
+    /// The last turns of the transcript at `path`, none when it doesn't exist yet.
+    pub(super) fn tail(path: &Path) -> io::Result<Self> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let whole = match (start > 0, text.split_once('\n')) {
+            (true, Some((_, rest))) => rest,
+            _ => &text,
+        };
+        Ok(Self::parse(whole))
+    }
+
+    /// The turns of `text`, one JSON object per line.
+    pub(super) fn parse(text: &str) -> Self {
+        Self {
+            turns: text
+                .lines()
+                .rev()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect(),
+        }
+    }
+
+    /// The last turn is Claude asking: an open `AskUserQuestion`, or text ending in `?`.
+    pub(super) fn asks_user(&self) -> bool {
+        let Some(last) = self
+            .turns
+            .iter()
+            .find(|turn| turn["type"] == "assistant" || turn["type"] == "user")
+        else {
+            return false;
+        };
+        last["type"] == "assistant"
+            && content(last)
+                .iter()
+                .rev()
+                .any(|part| match part["type"].as_str() {
+                    Some("tool_use") => part["name"] == QUESTION_TOOL,
+                    Some("text") => part["text"].as_str().is_some_and(|text| {
+                        text.trim_end_matches(['*', '_', ' ', '\n']).ends_with('?')
+                    }),
+                    _ => false,
+                })
+    }
+
+    /// Claude's last text starts with `BLOCKED`.
+    pub(super) fn says_blocked(&self) -> bool {
+        self.turns
+            .iter()
+            .find(|turn| turn["type"] == "assistant")
+            .is_some_and(|turn| {
+                content(turn).iter().any(|part| {
+                    part["text"]
+                        .as_str()
+                        .is_some_and(|text| text.trim_start().starts_with(BLOCKED))
+                })
+            })
+    }
+}
+
+/// What a transcript says about its whole conversation, read up to `offset`: the user's last
+/// slash command and the conversation title. The transcript only grows: each scan reads the lines
+/// added since the last one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct TranscriptScan {
+    offset: u64,
+    command: Option<String>,
+    ai_title: Option<String>,
+    custom_title: Option<String>,
+}
+
+impl TranscriptScan {
+    /// Reads what the transcript at `path` gained since the last scan. A file shorter than the
+    /// offset was replaced: it is read again from the start. A missing file holds nothing.
+    pub(super) fn update(&mut self, path: &Path) -> io::Result<&Self> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *self = Self::default();
+                return Ok(self);
+            }
+            Err(error) => return Err(error),
+        };
+        let len = file.metadata()?.len();
+        if len < self.offset {
+            *self = Self::default();
+        }
+        if len > self.offset {
+            file.seek(SeekFrom::Start(self.offset))?;
+            self.read_lines(BufReader::new(file))?;
+        }
+        Ok(self)
+    }
+
+    /// The user's last slash command.
+    pub(super) fn command(&self) -> Option<&str> {
+        self.command.as_deref()
+    }
+
+    /// The conversation title Claude shows: the user's `/rename` first, else Claude's own.
+    pub(super) fn title(&self) -> Option<&str> {
+        self.custom_title.as_deref().or(self.ai_title.as_deref())
+    }
+
+    /// Reads whole lines only: a line still being written is read at the next scan.
+    fn read_lines(&mut self, mut reader: impl BufRead) -> io::Result<()> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line)?;
+            if read == 0 || !line.ends_with('\n') {
+                return Ok(());
+            }
+            self.offset += u64::try_from(read).map_err(io::Error::other)?;
+            self.read_line(&line);
+        }
+    }
+
+    fn read_line(&mut self, line: &str) {
+        if ![COMMAND_OPEN, AI_TITLE, CUSTOM_TITLE]
+            .iter()
+            .any(|mark| line.contains(mark))
+        {
+            return;
+        }
+        let Ok(turn) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let text = |field: &str| turn[field].as_str().map(str::to_owned);
+        match turn["type"].as_str() {
+            Some("user") => {
+                if let Some(command) = command_of(&turn) {
+                    self.command = Some(command);
+                }
+            }
+            Some(AI_TITLE) => self.ai_title = text("aiTitle").or(self.ai_title.take()),
+            Some(CUSTOM_TITLE) => {
+                self.custom_title = text("customTitle").or(self.custom_title.take());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The slash command a user turn carries.
+fn command_of(turn: &Value) -> Option<String> {
+    turn["message"]["content"]
+        .as_str()?
+        .split_once(COMMAND_OPEN)?
+        .1
+        .split_once(COMMAND_CLOSE)
+        .map(|(command, _)| command.to_owned())
+}
+
+/// Where Claude keeps the transcripts of sessions run in `cwd`:
+/// `<claude home>/projects/<cwd, every non-alphanumeric char as '-'>`.
+pub(super) fn folder(claude_home: &Path, cwd: &Path) -> PathBuf {
+    let encoded: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    claude_home.join("projects").join(encoded)
+}
+
+fn content(turn: &Value) -> &[Value] {
+    turn["message"]["content"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn assistant(part: &str) -> String {
+        format!(r#"{{"type":"assistant","message":{{"content":[{part}]}}}}"#)
+    }
+
+    #[test]
+    fn a_question_mark_asks_the_user() {
+        let text = assistant(r#"{"type":"text","text":"On garde le cache ?"}"#);
+        assert!(Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn an_answered_question_asks_nothing() {
+        let text = assistant(r#"{"type":"text","text":"On garde le cache ?"}"#)
+            + "\n"
+            + r#"{"type":"user","message":{"content":"oui"}}"#;
+        assert!(!Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn the_question_tool_asks_the_user() {
+        let text = assistant(r#"{"type":"tool_use","name":"AskUserQuestion","input":{}}"#);
+        assert!(Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn blocked_text_says_blocked() {
+        let text = assistant(r#"{"type":"text","text":"BLOCKED: which backend?"}"#);
+        assert!(Transcript::parse(&text).says_blocked());
+    }
+
+    fn user(command: &str) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":"<command-name>{command}</command-name>"}}}}"#
+        ) + "\n"
+    }
+
+    #[test]
+    fn the_last_command_is_the_users_latest() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        let quoted =
+            assistant(r#"{"type":"text","text":"<command-name>/wa-autopilot</command-name>"}"#);
+        std::fs::write(
+            &path,
+            user("/whackagent:wa-autopilot") + &user("/whackagent:wa-feedback") + &quoted + "\n",
+        )?;
+        assert_eq!(
+            TranscriptScan::default().update(&path)?.command(),
+            Some("/whackagent:wa-feedback")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unchanged_transcript_is_not_read_again() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, user("/whackagent:wa-feedback"))?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        std::fs::write(&path, user("/whackagent:wa-validate"))?;
+        assert_eq!(
+            scan.update(&path)?.command(),
+            Some("/whackagent:wa-feedback")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_appended_is_picked_up_from_the_offset() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, user("/whackagent:wa-feedback"))?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        let first = scan.offset;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(user("/whackagent:wa-autopilot").as_bytes())?;
+        assert_eq!(
+            scan.update(&path)?.command(),
+            Some("/whackagent:wa-autopilot")
+        );
+        assert_eq!(scan.offset, std::fs::metadata(&path)?.len());
+        assert!(scan.offset > first);
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_still_being_written_waits_for_its_end() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        let line = user("/whackagent:wa-autopilot");
+        std::fs::write(&path, line.trim_end())?;
+        let mut scan = TranscriptScan::default();
+        assert_eq!(scan.update(&path)?.command(), None);
+        std::fs::write(&path, &line)?;
+        assert_eq!(
+            scan.update(&path)?.command(),
+            Some("/whackagent:wa-autopilot")
+        );
+        Ok(())
+    }
+
+    fn title_line(kind: &str, field: &str, title: &str) -> String {
+        format!(r#"{{"type":"{kind}","{field}":"{title}","sessionId":"s1"}}"#) + "\n"
+    }
+
+    fn title_of(lines: &[String]) -> anyhow::Result<Option<String>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, lines.concat())?;
+        Ok(TranscriptScan::default()
+            .update(&path)?
+            .title()
+            .map(str::to_owned))
+    }
+
+    #[test]
+    fn the_title_is_the_one_claude_gave() -> anyhow::Result<()> {
+        let lines = [
+            user("/whackagent:wa-autopilot"),
+            title_line("ai-title", "aiTitle", "Wa-autopilot TUI"),
+        ];
+        assert_eq!(title_of(&lines)?, Some("Wa-autopilot TUI".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_title_replaces_an_earlier_one() -> anyhow::Result<()> {
+        let lines = [
+            title_line("ai-title", "aiTitle", "Wa-autopilot TUI"),
+            title_line("ai-title", "aiTitle", "Agents panel fixes"),
+        ];
+        assert_eq!(title_of(&lines)?, Some("Agents panel fixes".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_renamed_conversation_keeps_the_users_title() -> anyhow::Result<()> {
+        let lines = [
+            title_line("custom-title", "customTitle", "Merge des PR"),
+            title_line("ai-title", "aiTitle", "Wa-autopilot TUI"),
+        ];
+        assert_eq!(title_of(&lines)?, Some("Merge des PR".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn no_title_line_gives_no_title() -> anyhow::Result<()> {
+        assert_eq!(title_of(&[user("/whackagent:wa-feedback")])?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_folder_encodes_the_cwd() {
+        assert_eq!(
+            folder(
+                Path::new("/home/.claude"),
+                Path::new("/Users/me/Dev/weathr")
+            ),
+            PathBuf::from("/home/.claude/projects/-Users-me-Dev-weathr")
+        );
+    }
+}

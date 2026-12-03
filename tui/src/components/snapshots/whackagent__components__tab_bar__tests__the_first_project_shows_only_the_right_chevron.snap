@@ -1,0 +1,6 @@
+---
+source: src/components/tab_bar.rs
+assertion_line: 190
+expression: shown
+---
+ whackagent    RPN-Calculator    whackTV    Vue  ›

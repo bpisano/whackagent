@@ -1,0 +1,38 @@
+[package]
+name = "whackagent"
+version = "0.1.0"
+edition = "2024"
+description = "Terminal overview of running Claude sessions and whackagent tasks"
+publish = false
+
+[dependencies]
+anyhow = "1"
+humantime = "2.4.0"
+notify = "9.0.0"
+portable-pty = "0.9.0"
+ratatui = "0.29"
+rustix = { version = "1.1.6", features = ["process", "system"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2"
+tui-term = "0.2.0"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+vt100 = "0.15"
+
+[dev-dependencies]
+insta = "1"
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+
+[profile.release]
+lto = true
+strip = true

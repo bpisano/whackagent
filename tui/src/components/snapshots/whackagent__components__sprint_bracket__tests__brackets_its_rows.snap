@@ -1,0 +1,9 @@
+---
+source: src/components/sprint_bracket.rs
+assertion_line: 72
+expression: backend
+---
+"┌─ TUI    "
+"│         "
+"│         "
+"└─        "

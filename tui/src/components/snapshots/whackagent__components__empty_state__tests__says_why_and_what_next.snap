@@ -1,0 +1,8 @@
+---
+source: src/components/empty_state.rs
+assertion_line: 48
+expression: backend
+---
+"Rien en cours.        "
+"                      "
+"n pour noter une idée "

@@ -1,0 +1,13 @@
+---
+source: src/screens/board/task_list.rs
+assertion_line: 364
+expression: backend
+---
+"                                                                "
+"┌─ 1.9                                                          "
+"│      #185 Changer la police des degrés                        "
+"└─                                                              "
+"                                                                "
+"       #190 Corriger le crash au lancement                      "
+"       #188 Ajouter Paris par défaut                            "
+"       #180 Ajouter le widget                                   "

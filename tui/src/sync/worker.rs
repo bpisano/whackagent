@@ -1,0 +1,871 @@
+use std::{
+    sync::mpsc::{self, Sender},
+    thread,
+};
+
+use super::{
+    SyncConfig,
+    collector::{Collector, Event},
+};
+use crate::{
+    app::Msg,
+    sources::{Watch, WatchError},
+};
+
+/// The sync, running on its own threads. Sends [`Msg::Projects`] and [`Msg::Progress`].
+#[derive(Debug)]
+pub struct Worker {
+    events: Sender<Event>,
+}
+
+impl Worker {
+    /// Starts the sync: the cached snapshot goes to `out` first, then live data as it lands.
+    ///
+    /// # Errors
+    /// [`WatchError`] when the file watcher can't start.
+    pub fn spawn(config: SyncConfig, out: Sender<Msg>) -> Result<Self, WatchError> {
+        let (events, inbox) = mpsc::channel();
+        let watched = events.clone();
+        let watch = Watch::new(move |change| {
+            // A closed inbox means the sync stopped: the change has no one left to tell.
+            watched.send(Event::Files(change)).ok();
+        })?;
+        let collector = Collector::new(config, out, events.clone(), watch);
+        thread::spawn(move || collector.run(&inbox));
+        Ok(Self { events })
+    }
+
+    /// Asks every source to run now.
+    pub fn refresh(&self) {
+        // A stopped sync has nothing to refresh.
+        self.events.send(Event::Refresh).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::{Backend, Machine, Project, PullRequest, TaskId, TaskKey, TaskState},
+        sources::{
+            LinksSource, RunError, Runner, SystemRunner,
+            testing::{self, AllAlive, FakeRunner, GitRepo},
+        },
+        sync::{Cache, Ttls},
+    };
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::{Path, PathBuf},
+        sync::{
+            Arc, Mutex, PoisonError,
+            mpsc::{Receiver, RecvTimeoutError},
+        },
+        time::{Duration, Instant, SystemTime},
+    };
+    use tempfile::TempDir;
+
+    const BRANCH: &str = "wa/10-add-collection";
+    const QUIET: Duration = Duration::from_millis(300);
+
+    type BoardAnswer = Arc<Mutex<Result<String, String>>>;
+
+    /// Real `git`, a fake board printing `board`, `gh` without pull requests.
+    struct BoardOverGit {
+        board: BoardAnswer,
+        prs: String,
+    }
+
+    impl Runner for BoardOverGit {
+        fn run_with_input(
+            &self,
+            program: &Path,
+            args: &[&str],
+            cwd: &Path,
+            input: Option<&str>,
+        ) -> Result<String, RunError> {
+            if program == Path::new("git") {
+                return SystemRunner.run_with_input(program, args, cwd, input);
+            }
+            if program == Path::new("gh") {
+                return Ok(self.prs.clone());
+            }
+            if !program.ends_with("github-board") {
+                return Ok("[]".to_owned());
+            }
+            self.board
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .map_err(|stderr| RunError::Failed {
+                    program: program.to_path_buf(),
+                    stderr,
+                })
+        }
+    }
+
+    /// A GitHub-board project pushing to a bare `origin`, with task #10 claimed in a worktree
+    /// on its task branch, found from a Claude transcript.
+    struct Delivery {
+        home: TempDir,
+        repo: GitRepo,
+        origin: TempDir,
+        worktree: PathBuf,
+        _worktrees: TempDir,
+    }
+
+    impl Delivery {
+        fn new() -> anyhow::Result<Self> {
+            let home = tempfile::tempdir()?;
+            let origin = tempfile::tempdir()?;
+            testing::git(origin.path(), &["init", "-q", "--bare", "-b", "main"])?;
+            let repo = GitRepo::new()?;
+            repo.commit(".whackagent/config.md", "---\ntasks:\n  backend: github\n")?;
+            repo.commit(TASK_FILE, "---\nissue: 10\nstatus: coding\n---\n")?;
+            repo.git(&["remote", "add", "origin", &origin.path().to_string_lossy()])?;
+            repo.git(&["push", "-q", "origin", "main"])?;
+            fs::File::options()
+                .write(true)
+                .open(repo.path().join(TASK_FILE))?
+                .set_modified(SystemTime::now() - Duration::from_secs(60))?;
+            let worktrees = tempfile::tempdir()?;
+            let worktree = worktrees.path().canonicalize()?.join("10-add-collection");
+            repo.git(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                BRANCH,
+                &worktree.to_string_lossy(),
+            ])?;
+            let transcripts = home.path().join(".claude/projects/-repo");
+            fs::create_dir_all(&transcripts)?;
+            fs::write(
+                transcripts.join("s1.jsonl"),
+                format!("{{\"cwd\":{:?}}}\n", repo.path()),
+            )?;
+            Ok(Self {
+                home,
+                repo,
+                origin,
+                worktree,
+                _worktrees: worktrees,
+            })
+        }
+
+        fn start(
+            &self,
+            board: &BoardAnswer,
+            ttls: Ttls,
+        ) -> anyhow::Result<(Worker, Receiver<Msg>)> {
+            self.start_with_prs(board, "[]", ttls)
+        }
+
+        fn start_with_prs(
+            &self,
+            board: &BoardAnswer,
+            prs: &str,
+            ttls: Ttls,
+        ) -> anyhow::Result<(Worker, Receiver<Msg>)> {
+            let (sender, inbox) = mpsc::channel();
+            let config = SyncConfig {
+                claude_home: self.home.path().join(".claude"),
+                cache: Cache::in_home(self.home.path()),
+                plugin_root: Some(PathBuf::from("/plugin")),
+                runner: Arc::new(BoardOverGit {
+                    board: Arc::clone(board),
+                    prs: prs.to_owned(),
+                }),
+                processes: Arc::new(AllAlive),
+                links: LinksSource::in_home(self.home.path()),
+                machine: Machine::new("test-mbp"),
+                ttls,
+            };
+            Ok((Worker::spawn(config, sender)?, inbox))
+        }
+
+        /// What the implementer does: `status` in the worktree's task file.
+        fn write_status(&self, status: &str) -> anyhow::Result<()> {
+            fs::write(
+                self.worktree.join(TASK_FILE),
+                format!("---\nissue: 10\nstatus: {status}\n---\n"),
+            )?;
+            Ok(())
+        }
+
+        /// What the end of an autopilot round does: commit, push, remove the worktree.
+        fn push_and_remove(&self) -> anyhow::Result<()> {
+            testing::git(&self.worktree, &["commit", "-q", "-am", "deliver"])?;
+            testing::git(&self.worktree, &["push", "-q", "origin", BRANCH])?;
+            self.repo
+                .git(&["worktree", "remove", &self.worktree.to_string_lossy()])?;
+            Ok(())
+        }
+    }
+
+    fn answer(state: &str) -> BoardAnswer {
+        Arc::new(Mutex::new(Ok(board_json(state))))
+    }
+
+    fn set(board: &BoardAnswer, state: &str) {
+        *board.lock().unwrap_or_else(PoisonError::into_inner) = Ok(board_json(state));
+    }
+
+    /// The projects shown once the fetches `refresh` asked for answered and the sync went quiet,
+    /// `shown` when nothing changed.
+    fn after_refresh(
+        worker: &Worker,
+        inbox: &Receiver<Msg>,
+        mut shown: Vec<Project>,
+    ) -> anyhow::Result<Vec<Project>> {
+        worker.refresh();
+        let deadline = Instant::now() + WAIT;
+        let mut settled = false;
+        loop {
+            let wait = if settled {
+                QUIET
+            } else {
+                deadline.saturating_duration_since(Instant::now())
+            };
+            match inbox.recv_timeout(wait) {
+                Ok(Msg::Projects(projects)) => shown = projects,
+                Ok(Msg::Progress(None)) => settled = true,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) if settled => return Ok(shown),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn branch_of(projects: &[Project]) -> Option<&str> {
+        projects
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .find(|task| task.id() == Some(TaskId(10)))
+            .and_then(|task| task.branch.as_deref())
+    }
+
+    const TASK_FILE: &str = ".whackagent/tasks/10-add-collection.md";
+    const WAIT: Duration = Duration::from_secs(3);
+    const LONG: Duration = Duration::from_secs(600);
+
+    /// A repo with one task file, found from a Claude transcript.
+    struct Fixture {
+        home: TempDir,
+        repo: PathBuf,
+        _repo_dir: TempDir,
+    }
+
+    impl Fixture {
+        fn new(backend: &str) -> anyhow::Result<Self> {
+            let home = tempfile::tempdir()?;
+            let repo_dir = tempfile::tempdir()?;
+            let repo = repo_dir.path().canonicalize()?;
+            fs::create_dir_all(repo.join(".whackagent/tasks"))?;
+            fs::write(
+                repo.join(".whackagent/config.md"),
+                format!("---\ntasks:\n  backend: {backend}\n"),
+            )?;
+            let fixture = Self {
+                home,
+                repo,
+                _repo_dir: repo_dir,
+            };
+            fixture.write_task("coding")?;
+            let transcripts = fixture.home.path().join(".claude/projects/-repo");
+            fs::create_dir_all(&transcripts)?;
+            fs::write(
+                transcripts.join("s1.jsonl"),
+                format!("{{\"cwd\":{:?}}}\n", fixture.repo),
+            )?;
+            Ok(fixture)
+        }
+
+        fn write_task(&self, status: &str) -> anyhow::Result<()> {
+            fs::write(
+                self.repo.join(TASK_FILE),
+                format!("---\nissue: 10\nstatus: {status}\n---\n"),
+            )?;
+            Ok(())
+        }
+
+        fn cache(&self) -> Cache {
+            Cache::in_home(self.home.path())
+        }
+
+        /// A runner playing `git` for this repo, `gh` without pull requests, and a board
+        /// printing `board`.
+        fn runner(&self, board: BoardAnswer) -> FakeRunner {
+            self.runner_with_prs(board, Arc::new(Mutex::new(Ok("[]".to_owned()))))
+        }
+
+        /// A runner playing `git` for this repo, a board printing `board` and `gh` printing `prs`.
+        fn runner_with_prs(&self, board: BoardAnswer, prs: BoardAnswer) -> FakeRunner {
+            let repo = self.repo.clone();
+            let answer = |answer: &BoardAnswer| {
+                answer
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                    .map_err(|stderr| RunError::Failed {
+                        program: PathBuf::from("gh"),
+                        stderr,
+                    })
+            };
+            FakeRunner::with(move |command| {
+                if command.starts_with("git rev-parse") {
+                    Ok(format!("{}/.git\n", repo.display()))
+                } else if command.starts_with("git worktree") {
+                    Ok(format!(
+                        "worktree {}\nbranch refs/heads/main\n",
+                        repo.display()
+                    ))
+                } else if command.contains("-board list") {
+                    answer(&board)
+                } else if command.starts_with("gh pr list") {
+                    answer(&prs)
+                } else {
+                    Ok("[]".to_owned())
+                }
+            })
+        }
+
+        fn start(&self, runner: FakeRunner, ttls: Ttls) -> anyhow::Result<(Worker, Receiver<Msg>)> {
+            let (sender, inbox) = mpsc::channel();
+            let config = SyncConfig {
+                claude_home: self.home.path().join(".claude"),
+                cache: self.cache(),
+                plugin_root: Some(PathBuf::from("/plugin")),
+                runner: Arc::new(runner),
+                processes: Arc::new(AllAlive),
+                links: LinksSource::in_home(self.home.path()),
+                machine: Machine::new("test-mbp"),
+                ttls,
+            };
+            Ok((Worker::spawn(config, sender)?, inbox))
+        }
+    }
+
+    fn ttls(board: Duration, git: Duration) -> Ttls {
+        Ttls {
+            board,
+            pull_requests: LONG,
+            git,
+            sessions: Duration::from_millis(50),
+        }
+    }
+
+    fn board_json(state: &str) -> String {
+        format!(r#"[{{"number": 10, "title": "Add collection", "state": "{state}"}}]"#)
+    }
+
+    /// The first projects `inbox` sends that `wanted` accepts, within `WAIT`.
+    fn wait_for(
+        inbox: &Receiver<Msg>,
+        wanted: impl Fn(&[Project]) -> bool,
+    ) -> anyhow::Result<Vec<Project>> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Msg::Projects(projects) = inbox.recv_timeout(left)?
+                && wanted(&projects)
+            {
+                return Ok(projects);
+            }
+        }
+    }
+
+    fn state_of(projects: &[Project]) -> Option<TaskState> {
+        projects
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .find(|task| task.id() == Some(TaskId(10)))
+            .map(|task| task.state)
+    }
+
+    #[test]
+    fn sends_the_cached_snapshot_first() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        let mut cached = Project::new("/cached/weathr");
+        cached.stale = true;
+        fixture
+            .cache()
+            .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
+        let (_worker, inbox) = fixture.start(FakeRunner::answering("[]"), ttls(LONG, LONG))?;
+        assert_eq!(inbox.recv_timeout(WAIT)?, Msg::Projects(vec![cached]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_worktree_status_change_shows_within_a_second() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        let runner = fixture.runner(Arc::new(Mutex::new(Ok("[]".to_owned()))));
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG, LONG))?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        let written = Instant::now();
+        fixture.write_task("to-test")?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        assert!(
+            written.elapsed() < Duration::from_secs(1),
+            "shown after {:?}",
+            written.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_board_move_shows_within_its_ttl() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        let board = Arc::new(Mutex::new(Ok(board_json("coding"))));
+        let ttl = Duration::from_millis(200);
+        let (_worker, inbox) =
+            fixture.start(fixture.runner(Arc::clone(&board)), ttls(ttl, LONG))?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        *board.lock().unwrap_or_else(PoisonError::into_inner) = Ok(board_json("to-close"));
+        let moved = Instant::now();
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToClose)
+        })?;
+        assert!(
+            moved.elapsed() < ttl * 2,
+            "shown after {:?}",
+            moved.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_merged_pull_request_shows_done_within_its_ttl_while_the_board_lags() -> anyhow::Result<()>
+    {
+        let fixture = Fixture::new("github")?;
+        let board = answer("to-close");
+        let prs: BoardAnswer = Arc::new(Mutex::new(Ok("[]".to_owned())));
+        let ttl = Duration::from_millis(200);
+        let fast_prs = Ttls {
+            pull_requests: ttl,
+            ..ttls(LONG, LONG)
+        };
+        let runner = || fixture.runner_with_prs(Arc::clone(&board), Arc::clone(&prs));
+        let (worker, inbox) = fixture.start(runner(), fast_prs)?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToClose)
+        })?;
+        let merged_at = humantime::format_rfc3339_seconds(SystemTime::now() - QUIET);
+        *prs.lock().unwrap_or_else(PoisonError::into_inner) = Ok(format!(
+            r#"[{{"number": 30, "state": "MERGED", "isDraft": false, "headRefName": "{BRANCH}",
+                "url": "u30", "mergedAt": "{merged_at}"}}]"#
+        ));
+        let merged = Instant::now();
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Done)
+        })?;
+        assert!(
+            merged.elapsed() < ttl * 2,
+            "shown after {:?}",
+            merged.elapsed()
+        );
+        drop((worker, inbox));
+
+        *prs.lock().unwrap_or_else(PoisonError::into_inner) = Err("offline".to_owned());
+        let (worker, inbox) = fixture.start(runner(), ttls(LONG, LONG))?;
+        let cached = wait_for(&inbox, |_| true)?;
+        let restarted = after_refresh(&worker, &inbox, cached)?;
+        assert_eq!(state_of(&restarted), Some(TaskState::Done));
+        *board.lock().unwrap_or_else(PoisonError::into_inner) = Ok("[]".to_owned());
+        let closed = after_refresh(&worker, &inbox, restarted)?;
+        let done_at = closed
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .find(|task| task.id() == Some(TaskId(10)))
+            .and_then(|task| task.done_at);
+        assert_eq!(
+            (state_of(&closed), done_at),
+            (
+                Some(TaskState::Done),
+                Some(humantime::parse_rfc3339(&merged_at.to_string())?)
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_offline_board_keeps_its_tasks_and_goes_stale() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        let mut cached = Project::new(&fixture.repo);
+        cached.backend = Backend::Github;
+        cached.tasks = vec![crate::domain::Task::new(
+            TaskKey::Number(TaskId(12)),
+            "Show the board",
+            TaskState::Todo,
+        )];
+        fixture
+            .cache()
+            .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
+        let offline = Arc::new(Mutex::new(Err(
+            "error connecting to api.github.com".to_owned()
+        )));
+        let (_worker, inbox) = fixture.start(fixture.runner(offline), ttls(LONG, LONG))?;
+        let projects = wait_for(&inbox, |projects| {
+            projects.iter().any(|project| project.stale)
+        })?;
+        let titles: Vec<&str> = projects
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .map(|task| task.title.as_str())
+            .collect();
+        assert!(titles.contains(&"Show the board"), "tasks: {titles:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_plane_project_lists_its_tasks_like_a_github_one() -> anyhow::Result<()> {
+        let fixture = Fixture::new("plane")?;
+        let runner = Arc::new(fixture.runner(Arc::new(Mutex::new(Ok(board_json("to-test"))))));
+        let (sender, inbox) = mpsc::channel();
+        let config = SyncConfig {
+            claude_home: fixture.home.path().join(".claude"),
+            cache: fixture.cache(),
+            plugin_root: Some(PathBuf::from("/plugin")),
+            runner: Arc::clone(&runner) as Arc<dyn Runner>,
+            processes: Arc::new(AllAlive),
+            links: LinksSource::in_home(fixture.home.path()),
+            machine: Machine::new("test-mbp"),
+            ttls: ttls(LONG, LONG),
+        };
+        let _worker = Worker::spawn(config, sender)?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("/plugin/scripts/plane-board list"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pull_requests_stay_shown_until_gh_answers() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        let mut cached = Project::new(&fixture.repo);
+        cached.backend = Backend::Github;
+        cached.tasks = vec![crate::domain::Task {
+            pr: Some(PullRequest {
+                number: 30,
+                state: crate::domain::PrState::Open,
+                url: "u30".to_owned(),
+                merged_at: None,
+            }),
+            ..crate::domain::Task::new(
+                TaskKey::Number(TaskId(10)),
+                "Add collection",
+                TaskState::Coding,
+            )
+        }];
+        fixture
+            .cache()
+            .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
+        let repo = fixture.repo.clone();
+        let runner = FakeRunner::with(move |command| {
+            if command.starts_with("git rev-parse") {
+                Ok(format!("{}/.git\n", repo.display()))
+            } else if command.starts_with("git worktree") {
+                Ok(format!(
+                    "worktree {}\nbranch refs/heads/main\n",
+                    repo.display()
+                ))
+            } else if command.contains("-board list") {
+                Ok(board_json("coding"))
+            } else if command.starts_with("gh pr list") {
+                thread::sleep(QUIET * 2);
+                Ok(format!(
+                    r#"[{{"number": 31, "state": "OPEN", "isDraft": false,
+                        "headRefName": "{BRANCH}", "url": "u31", "mergedAt": null}}]"#
+                ))
+            } else {
+                Ok("[]".to_owned())
+            }
+        });
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG, LONG))?;
+        let pr_of = |projects: &[Project]| {
+            projects
+                .iter()
+                .flat_map(|project| &project.tasks)
+                .find(|task| task.id() == Some(TaskId(10)))
+                .and_then(|task| task.pr.as_ref().map(|pr| pr.number))
+        };
+        let mut shown = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while shown.last() != Some(&Some(31)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Msg::Projects(projects) = inbox.recv_timeout(left)? {
+                shown.push(pr_of(&projects));
+            }
+        }
+        assert!(
+            shown.iter().all(Option::is_some),
+            "pull requests shown: {shown:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_board_stamp_fetches_its_board_without_waiting_the_ttl() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        fs::create_dir_all(fixture.repo.join(".git/whackagent"))?;
+        fs::write(
+            fixture.repo.join(".git/whackagent/github-cache.json"),
+            r#"{"owner": "bpisano", "project_number": 3}"#,
+        )?;
+        let runner = Arc::new(fixture.runner(answer("coding")));
+        let (sender, inbox) = mpsc::channel();
+        let config = SyncConfig {
+            claude_home: fixture.home.path().join(".claude"),
+            cache: fixture.cache(),
+            plugin_root: Some(PathBuf::from("/plugin")),
+            runner: Arc::clone(&runner) as Arc<dyn Runner>,
+            processes: Arc::new(AllAlive),
+            links: LinksSource::in_home(fixture.home.path()),
+            machine: Machine::new("test-mbp"),
+            ttls: ttls(LONG, LONG),
+        };
+        let _worker = Worker::spawn(config, sender)?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        let board_calls = || {
+            runner
+                .calls()
+                .iter()
+                .filter(|call| call.contains("github-board list"))
+                .count()
+        };
+        let stamps = fixture.cache().board_stamps();
+        fs::write(stamps.join("someone-9.stamp"), "claim")?;
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(board_calls(), 1, "another board's stamp fetched this one");
+        let stamped = Instant::now();
+        fs::write(stamps.join("bpisano-3.stamp"), "claim")?;
+        while board_calls() < 2 && stamped.elapsed() < WAIT {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            board_calls() == 2 && stamped.elapsed() < Duration::from_secs(1),
+            "fetched {} times after {:?}",
+            board_calls(),
+            stamped.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pushed_delivery_shows_at_once_and_survives_a_restart() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        let board = answer("coding");
+        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        let delivered = Instant::now();
+        delivery.write_status("to-test")?;
+        delivery.push_and_remove()?;
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        assert!(
+            delivered.elapsed() < Duration::from_secs(1),
+            "shown after {:?}",
+            delivered.elapsed()
+        );
+        let lagging = after_refresh(&worker, &inbox, shown)?;
+        assert_eq!(
+            (state_of(&lagging), branch_of(&lagging)),
+            (Some(TaskState::ToTest), Some(BRANCH))
+        );
+        drop((worker, inbox));
+
+        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let cached = wait_for(&inbox, |_| true)?;
+        let restarted = after_refresh(&worker, &inbox, cached)?;
+        assert_eq!(state_of(&restarted), Some(TaskState::ToTest));
+        set(&board, "to-test");
+        let agreed = after_refresh(&worker, &inbox, restarted)?;
+        assert_eq!(state_of(&agreed), Some(TaskState::ToTest));
+        set(&board, "done");
+        let closed = after_refresh(&worker, &inbox, agreed)?;
+        assert_eq!(state_of(&closed), Some(TaskState::Done));
+        Ok(())
+    }
+
+    #[test]
+    fn a_delivery_pushed_while_closed_shows_from_its_branch() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        let board = answer("coding");
+        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        delivery.write_status("to-test")?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        drop((worker, inbox));
+        delivery.push_and_remove()?;
+
+        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let cached = wait_for(&inbox, |_| true)?;
+        let restarted = after_refresh(&worker, &inbox, cached)?;
+        assert_eq!(
+            (state_of(&restarted), branch_of(&restarted)),
+            (Some(TaskState::ToTest), Some(BRANCH))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_copies_in_a_sprint_test_worktree_change_no_task() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        delivery.write_status("to-test")?;
+        testing::git(&delivery.worktree, &["commit", "-q", "-am", "deliver"])?;
+        let sprint = delivery.worktree.with_file_name("sprint-test");
+        delivery.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "sprint/x-test",
+            &sprint.to_string_lossy(),
+        ])?;
+        let board: BoardAnswer = Arc::new(Mutex::new(Ok(r#"[
+            {"number": 6, "title": "Add traits", "state": "done"},
+            {"number": 10, "title": "Add collection", "state": "to-test"}]"#
+            .to_owned())));
+        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        for (file, number) in [(TASK_FILE, 10), (".whackagent/tasks/6-add-traits.md", 6)] {
+            fs::write(
+                sprint.join(file),
+                format!("---\nissue: {number}\nstatus: to-close\n---\n"),
+            )?;
+        }
+        let shown = after_refresh(&worker, &inbox, shown)?;
+        let tasks: Vec<_> = shown
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .map(|task| (task.id(), task.state, task.branch.as_deref()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![(Some(TaskId(10)), TaskState::ToTest, Some(BRANCH))]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sibling_branch_copies_and_a_merged_task_file_change_no_task() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        delivery.write_status("to-test")?;
+        testing::git(&delivery.worktree, &["commit", "-q", "-am", "deliver"])?;
+        let checkout = |name: &str| -> anyhow::Result<PathBuf> {
+            let path = delivery.worktree.with_file_name(name);
+            delivery.repo.git(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &format!("wa/{name}"),
+                &path.to_string_lossy(),
+            ])?;
+            Ok(path)
+        };
+        let (sibling, merged) = (checkout("12-add-panel")?, checkout("6-add-traits")?);
+        let board: BoardAnswer = Arc::new(Mutex::new(Ok(r#"[
+            {"number": 6, "title": "Add traits", "state": "done"},
+            {"number": 10, "title": "Add collection", "state": "to-test"}]"#
+            .to_owned())));
+        let prs = r#"[{"number": 17, "state": "MERGED", "isDraft": false,
+            "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "2026-12-01T10:00:00Z"}]"#;
+        let (worker, inbox) = delivery.start_with_prs(&board, prs, ttls(LONG, LONG))?;
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        thread::sleep(Duration::from_secs(1));
+        testing::commit(
+            &sibling,
+            TASK_FILE,
+            "---\nissue: 10\nstatus: todo\n---\n",
+            None,
+        )?;
+        testing::commit(
+            &merged,
+            ".whackagent/tasks/6-add-traits.md",
+            "---\nissue: 6\nstatus: to-close\n---\n",
+            None,
+        )?;
+        let shown = after_refresh(&worker, &inbox, shown)?;
+        let tasks: Vec<_> = shown
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .map(|task| (task.id(), task.state, task.branch.as_deref()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![
+                (Some(TaskId(10)), TaskState::ToTest, Some(BRANCH)),
+                (Some(TaskId(6)), TaskState::Done, Some("wa/6-add-traits")),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_teammate_push_shows_after_the_next_fetch() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        let teammate = tempfile::tempdir()?;
+        let clone = teammate.path().join("clone");
+        testing::git(
+            teammate.path(),
+            &[
+                "clone",
+                "-q",
+                &delivery.origin.path().to_string_lossy(),
+                &clone.to_string_lossy(),
+            ],
+        )?;
+        let board = answer("coding");
+        let ttl = Duration::from_millis(300);
+        let (_worker, inbox) = delivery.start(&board, ttls(ttl, LONG))?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        thread::sleep(Duration::from_secs(1));
+        testing::git(&clone, &["checkout", "-q", "-b", BRANCH])?;
+        testing::commit(
+            &clone,
+            TASK_FILE,
+            "---\nissue: 10\nstatus: to-test\n---\n",
+            None,
+        )?;
+        testing::git(&clone, &["push", "-q", "origin", "HEAD"])?;
+        let pushed = Instant::now();
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        assert!(
+            pushed.elapsed() < ttl * 3,
+            "shown after {:?}",
+            pushed.elapsed()
+        );
+        assert_eq!(branch_of(&shown), Some(BRANCH));
+        Ok(())
+    }
+}

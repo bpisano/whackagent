@@ -4,6 +4,13 @@
   board-hook post-tool   PostToolUse on Bash: after `git push` / `gh pr merge|close`, reconciles
                          the ticket of that branch or PR, synchronously (1–2 s).
   board-hook session     SessionStart: reconciles every open card, in the background.
+  board-hook clear-end   SessionEnd on /clear: notes the session id the cwd leaves.
+  board-hook clear-start SessionStart on /clear: the new session id takes over its tasks.
+
+On a `<backend>-board claim|release`, post-tool also links the task to the session (and the
+agent, for an autopilot worker) in ~/.cache/whackagent/links.json ($WA_LINKS_FILE in tests),
+read by the TUI. Only this hook and the TUI (`open` rows, for the jobs it starts) write it,
+never the model.
 
 Calls `<backend>-board reconcile`. Never fails the tool call, never prints: an error lands in
 <git-common-dir>/whackagent/reconcile.log, read by /wa-board; the next good run deletes it.
@@ -11,17 +18,23 @@ Projects without `tasks.backend: github | plane` exit at once.
 """
 
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PUSH = re.compile(r"(^|[;&|(]\s*)git\s+push\b")
 PR = re.compile(r"\bgh\s+pr\s+(merge|close)\b(.*)")
+LOCK = re.compile(r"\b(?:github|plane)-board[\"']?\s+(claim|release)\s+#?(\d+)\s+(grilling|coding)\b")
+LINKS = Path(os.environ.get("WA_LINKS_FILE") or Path.home() / ".cache" / "whackagent" / "links.json")
+LINKS_KEPT = 500
+CLEAR_KEPT = 3600
 
 
 def git(cwd, *args):
@@ -85,6 +98,129 @@ def run(root, kind, args):
         log.unlink()
 
 
+def main_checkout(cwd):
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return str(Path(common).parent) if common and common.endswith("/.git") else git(cwd, "rev-parse", "--show-toplevel")
+
+
+def edit_links(change):
+    """Read-change-write links.json under a lock: autopilot workers claim side by side."""
+    LINKS.parent.mkdir(parents=True, exist_ok=True)
+    with open(LINKS.with_name(LINKS.name + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(LINKS.read_text())
+        except (OSError, ValueError):
+            data = {}
+        data.setdefault("links", [])
+        data.setdefault("clears", {})
+        change(data)
+        data["links"] = data["links"][-LINKS_KEPT:]
+        draft = LINKS.with_name(LINKS.name + ".tmp")
+        draft.write_text(json.dumps(data, indent=1))
+        os.replace(draft, LINKS)
+
+
+def failed(event):
+    """A tool call that went wrong: nothing was claimed or released."""
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        return True
+    response = event.get("tool_response")
+    if not isinstance(response, dict):
+        return isinstance(response, str) and response.lstrip().startswith("Error")
+    codes = [response.get(k) for k in ("exit_code", "exitCode", "returncode", "code")]
+    return bool(response.get("interrupted") or response.get("is_error")) or any(
+        isinstance(c, int) and c != 0 for c in codes
+    )
+
+
+def printed_objects(event):
+    """The JSON objects in the tool's stdout, other output around them left out."""
+    response = event.get("tool_response")
+    stdout = response.get("stdout", "") if isinstance(response, dict) else response or ""
+    decoder, objects, at = json.JSONDecoder(), [], stdout.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(stdout, at)
+        except ValueError:
+            at = stdout.find("{", at + 1)
+            continue
+        if isinstance(value, dict):
+            objects.append(value)
+        at = stdout.find("{", end)
+    return objects
+
+
+def taken(objects, task):
+    """A claim another session holds: the board prints `"taken": true` and nothing is locked."""
+    return any(o.get("taken") is True and o.get("number") in (task, None) for o in objects)
+
+
+def link_locks(event, command, cwd):
+    matches = list(LOCK.finditer(command))
+    session = event.get("session_id")
+    if not matches or not session or failed(event):
+        return
+    root = main_checkout(cwd)
+    if not root:
+        return
+    now = int(time.time())
+    objects = printed_objects(event)
+    rows = [
+        {
+            "project": root,
+            "task": int(number),
+            "session_id": session,
+            "agent_id": event.get("agent_id"),
+            "phase": phase,
+            "event": verb,
+            "cwd": cwd,
+            "at": now,
+        }
+        for verb, number, phase in (m.groups() for m in matches)
+        if not (verb == "claim" and taken(objects, int(number)))
+    ]
+    if rows:
+        edit_links(lambda data: data["links"].extend(rows))
+
+
+def clear_ended(event, cwd):
+    session = event.get("session_id")
+    if not session:
+        return
+
+    def note(data):
+        data["clears"][cwd] = {"session_id": session, "at": int(time.time())}
+
+    edit_links(note)
+
+
+def clear_started(event, cwd):
+    """The session /clear opened holds what the cleared one held: same process, new id."""
+    session = event.get("session_id")
+    if not session:
+        return
+
+    def take_over(data):
+        now = int(time.time())
+        data["clears"] = {k: v for k, v in data["clears"].items() if now - v["at"] < CLEAR_KEPT}
+        left = data["clears"].pop(cwd, None)
+        if not left:
+            return
+        last = {}
+        for row in data["links"]:
+            if row["session_id"] == left["session_id"]:
+                last[(row["project"], row["task"], row["phase"], row["event"] == "open")] = row
+        data["links"].extend(
+            {**row, "session_id": session, "agent_id": None, "at": now,
+             "event": "open" if row["event"] == "open" else "clear"}
+            for row in last.values()
+            if row["event"] != "release"
+        )
+
+    edit_links(take_over)
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
@@ -94,6 +230,7 @@ def main():
     cwd = event.get("cwd") or os.getcwd()
     if mode == "post-tool":
         command = (event.get("tool_input") or {}).get("command") or ""
+        link_locks(event, command, cwd)
         if not (PUSH.search(command) or PR.search(command)):
             return
         root = git(cwd, "rev-parse", "--show-toplevel")
@@ -111,6 +248,10 @@ def main():
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
+    elif mode == "clear-end":
+        clear_ended(event, cwd)
+    elif mode == "clear-start":
+        clear_started(event, cwd)
     elif mode == "sweep":
         root = sys.argv[2]
         run(root, backend(root), [])

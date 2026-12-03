@@ -1,0 +1,564 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::{Board, Merge, SyncConfig, project_sync::ProjectSync};
+use crate::{
+    app::{Msg, SyncProgress},
+    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
+    sources::{
+        Change, Git, GithubSource, InstalledPlugin, Listed, PlaneSource, ProjectConfig,
+        ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource,
+        Watch, github_stamp,
+    },
+};
+
+const GIT_FOLDER: &str = ".git";
+/// Quiet time after a board stamp before the board is fetched: one write touches it in a burst.
+const STAMP_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Watched with what they hold: branch tips, loose and logged.
+const REF_FOLDERS: [&str; 2] = [".git/refs", ".git/logs/refs"];
+/// What moves when git writes a ref, inside `.git`: a push, a fetch, a commit, a `pack-refs`.
+const REF_PATHS: [&str; 4] = ["refs", "logs/refs", "packed-refs", "FETCH_HEAD"];
+
+/// What the sync thread waits on.
+#[derive(Debug)]
+pub(super) enum Event {
+    Board(PathBuf, Result<Vec<Listed>, SourceError>),
+    PullRequests(PathBuf, Result<Vec<(TaskKey, PullRequest)>, SourceError>),
+    Fetched(PathBuf, Result<(), RunError>),
+    Files(Change),
+    Refresh,
+}
+
+/// The sync thread's state.
+pub(super) struct Collector {
+    config: SyncConfig,
+    out: Sender<Msg>,
+    events: Sender<Event>,
+    watch: Watch,
+    git: Git,
+    sessions_source: SessionsSource,
+    finder: ProjectFinder,
+    pull_requests: PullRequests,
+    /// The whackagent installs, read again at each discovery.
+    installed: InstalledPlugin,
+    roots: HashMap<PathBuf, PathBuf>,
+    projects: BTreeMap<PathBuf, ProjectSync>,
+    cached: HashMap<PathBuf, (Project, Merge)>,
+    sessions: Vec<Session>,
+    links: BTreeMap<PathBuf, Vec<SessionLink>>,
+    /// Projects whose task files or refs changed since their last read: true when refs moved.
+    touched: BTreeMap<PathBuf, bool>,
+    /// The folder the board scripts stamp after each write, none when it can't be watched.
+    stamps: Option<PathBuf>,
+    /// Projects whose board was stamped, with when their board is fetched.
+    stamped: BTreeMap<PathBuf, Instant>,
+    progress: SyncProgress,
+    discovered_at: Option<Instant>,
+    sessions_at: Option<Instant>,
+    changed: bool,
+}
+
+impl Collector {
+    pub(super) fn new(
+        config: SyncConfig,
+        out: Sender<Msg>,
+        events: Sender<Event>,
+        mut watch: Watch,
+    ) -> Self {
+        let stamps = watch_stamps(&mut watch, &config.cache.board_stamps());
+        Self {
+            stamps,
+            stamped: BTreeMap::new(),
+            git: Git::new(Arc::clone(&config.runner)),
+            sessions_source: SessionsSource::new(
+                &config.claude_home,
+                Arc::clone(&config.processes),
+            ),
+            finder: ProjectFinder::new(&config.claude_home),
+            pull_requests: PullRequests::new(Arc::clone(&config.runner)),
+            installed: InstalledPlugin::default(),
+            config,
+            out,
+            events,
+            watch,
+            roots: HashMap::new(),
+            projects: BTreeMap::new(),
+            cached: HashMap::new(),
+            sessions: Vec::new(),
+            links: BTreeMap::new(),
+            touched: BTreeMap::new(),
+            progress: SyncProgress { done: 0, total: 0 },
+            discovered_at: None,
+            sessions_at: None,
+            changed: false,
+        }
+    }
+
+    pub(super) fn run(mut self, inbox: &Receiver<Event>) {
+        if !self.load_snapshot() {
+            return;
+        }
+        let tick = self.tick();
+        loop {
+            self.round();
+            let wait = self.stamped.values().min().map_or(tick, |at| {
+                at.saturating_duration_since(Instant::now()).min(tick)
+            });
+            match inbox.recv_timeout(wait) {
+                Ok(event) => self.handle(event),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            while let Ok(event) = inbox.try_recv() {
+                self.handle(event);
+            }
+            self.reread_touched();
+            if self.changed && !self.publish() {
+                return;
+            }
+        }
+    }
+
+    /// Sends the cached snapshot. False when the UI is gone.
+    fn load_snapshot(&mut self) -> bool {
+        // A snapshot from an older build can't be read: the next save replaces it.
+        let Ok(Some(mut snapshot)) = self.config.cache.load() else {
+            return true;
+        };
+        let saved_at = snapshot.saved_at;
+        self.cached = snapshot
+            .projects
+            .iter()
+            .map(|project| {
+                let merge = snapshot
+                    .merges
+                    .remove(project.root())
+                    .unwrap_or_else(|| Merge::from(Board::new(project.tasks.clone(), saved_at)));
+                (project.root().to_path_buf(), (project.clone(), merge))
+            })
+            .collect();
+        self.out.send(Msg::Projects(snapshot.projects)).is_ok()
+    }
+
+    fn tick(&self) -> Duration {
+        self.config.ttls.sessions.min(self.config.ttls.git)
+    }
+
+    fn round(&mut self) {
+        let ttls = self.config.ttls;
+        let now = Instant::now();
+        let (due, waiting) = std::mem::take(&mut self.stamped)
+            .into_iter()
+            .partition(|(_, at)| *at <= now);
+        self.stamped = waiting;
+        for (root, _) in due {
+            if let Some(sync) = self.projects.get_mut(&root) {
+                sync.board.last = None;
+            }
+        }
+        if self.discovered_at.is_none_or(|at| at.elapsed() >= ttls.git) {
+            self.discovered_at = Some(Instant::now());
+            self.roots.clear();
+            self.discover();
+            self.installed =
+                InstalledPlugin::read(&self.config.claude_home, self.config.plugin_root.as_deref());
+            let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
+            for root in roots {
+                if let Some(sync) = self.projects.get_mut(&root) {
+                    sync.set_installed(self.installed.version_for(&root));
+                }
+                self.refresh_checkouts(&root);
+                self.reread(&root);
+            }
+        }
+        if self
+            .sessions_at
+            .is_none_or(|at| at.elapsed() >= ttls.sessions)
+        {
+            self.sessions_at = Some(Instant::now());
+            self.read_sessions();
+            self.read_links();
+        }
+        self.start_fetches();
+    }
+
+    fn discover(&mut self) {
+        self.read_sessions();
+        let mut roots: Vec<PathBuf> = self
+            .sessions
+            .iter()
+            .map(|session| session.project.clone())
+            .collect();
+        // A transcripts folder that can't be listed leaves the projects found from sessions.
+        if let Ok(recent) = self.finder.recent() {
+            let (git, known) = (&self.git, &mut self.roots);
+            roots.extend(recent.iter().map(|cwd| resolve_root(known, git, cwd)));
+        }
+        for root in roots {
+            if !self.projects.contains_key(&root) {
+                self.track(root);
+            }
+        }
+    }
+
+    fn track(&mut self, root: PathBuf) {
+        let runner = Arc::clone(&self.config.runner);
+        let plugin_root = self.config.plugin_root.clone();
+        let mut sync = ProjectSync::new(
+            &root,
+            ProjectConfig::read(&root),
+            |config| remote_for(config.backend, runner, plugin_root.as_deref()),
+            &self.git,
+            self.cached.remove(&root),
+        );
+        sync.links = self.links.get(&root).cloned().unwrap_or_default();
+        sync.machine = Some(self.config.machine.clone());
+        self.projects.insert(root, sync);
+        self.changed = true;
+    }
+
+    fn refresh_checkouts(&mut self, root: &Path) {
+        let checkouts = self.git.checkouts(root);
+        let Some(sync) = self.projects.get_mut(root) else {
+            return;
+        };
+        // Outside git, the main checkout alone holds the task files.
+        if let Ok(checkouts) = checkouts {
+            sync.checkouts = checkouts;
+        }
+        sync.unpushed = sync
+            .checkouts
+            .worktrees
+            .iter()
+            // A worktree git can't read shows no mark: its work is unknown, not unpushed.
+            .filter(|worktree| self.git.unpushed(&worktree.path).unwrap_or(false))
+            .filter_map(|worktree| worktree.branch.clone())
+            .collect();
+        let mut folders: Vec<PathBuf> = sync
+            .local
+            .iter()
+            .flat_map(|local| local.folders(&sync.checkouts).map(|(folder, _)| folder))
+            .collect();
+        folders.extend(REF_FOLDERS.map(|refs| root.join(refs)));
+        for folder in folders {
+            // An unwatchable folder still refreshes on its TTL.
+            self.watch.add(&folder, root).ok();
+        }
+        // Unwatchable, `packed-refs` and `FETCH_HEAD` are still re-read on the git TTL.
+        self.watch.add_shallow(&root.join(GIT_FOLDER), root).ok();
+    }
+
+    fn reread(&mut self, root: &Path) {
+        let Some(sync) = self.projects.get_mut(root) else {
+            return;
+        };
+        sync.read_stamp();
+        sync.read_local();
+        self.changed |= sync.rebuild(&self.sessions);
+    }
+
+    fn read_sessions(&mut self) {
+        let (git, roots) = (&self.git, &mut self.roots);
+        let listed = self
+            .sessions_source
+            .list(|cwd| resolve_root(roots, git, cwd));
+        // Unreadable session files keep the sessions last seen.
+        let Ok(sessions) = listed else {
+            return;
+        };
+        if sessions == self.sessions {
+            return;
+        }
+        self.sessions = sessions;
+        for sync in self.projects.values_mut() {
+            self.changed |= sync.rebuild(&self.sessions);
+        }
+    }
+
+    /// Links each project to the sessions of this machine that took its tasks' locks.
+    fn read_links(&mut self) {
+        // Unreadable session files or links keep the links last seen.
+        let Ok(running) = self.sessions_source.running() else {
+            return;
+        };
+        let Ok(links) = self.config.links.list(&running) else {
+            return;
+        };
+        if links == self.links {
+            return;
+        }
+        self.links = links;
+        for (root, sync) in &mut self.projects {
+            let links = self.links.get(root).cloned().unwrap_or_default();
+            if links != sync.links {
+                sync.links = links;
+                self.changed |= sync.rebuild(&self.sessions);
+            }
+        }
+    }
+
+    fn start_fetches(&mut self) {
+        let ttls = self.config.ttls;
+        let mut started = 0;
+        for (root, sync) in &mut self.projects {
+            if let Some(remote) = sync
+                .remote
+                .clone()
+                .filter(|_| sync.board.is_due(ttls.board))
+            {
+                sync.board.start();
+                started += 1;
+                let (events, root, checkouts) =
+                    (self.events.clone(), root.clone(), sync.checkouts.clone());
+                thread::spawn(move || {
+                    // A stopped sync drops the answer.
+                    events
+                        .send(Event::Board(root, remote.list(&checkouts)))
+                        .ok();
+                });
+            }
+            if sync.local.is_some() && sync.git_fetch.is_due(ttls.board) {
+                sync.git_fetch.start();
+                let (events, root, git) = (self.events.clone(), root.clone(), self.git.clone());
+                thread::spawn(move || {
+                    let answer = git.fetch(&root);
+                    // A stopped sync drops the answer.
+                    events.send(Event::Fetched(root, answer)).ok();
+                });
+            }
+            if let Some(prefix) = sync
+                .local
+                .as_ref()
+                .map(|local| local.prefix().to_owned())
+                .filter(|_| sync.pull_requests.is_due(ttls.pull_requests))
+            {
+                sync.pull_requests.start();
+                started += 1;
+                let (events, root, prs) = (
+                    self.events.clone(),
+                    root.clone(),
+                    self.pull_requests.clone(),
+                );
+                thread::spawn(move || {
+                    let answer = prs.list(&root, &prefix);
+                    // A stopped sync drops the answer.
+                    events.send(Event::PullRequests(root, answer)).ok();
+                });
+            }
+        }
+        if started > 0 {
+            self.progress.total += started;
+            self.send_progress();
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Board(root, answer) => {
+                if let Some(sync) = self.projects.get_mut(&root) {
+                    sync.board_answered(answer);
+                    self.changed |= sync.rebuild(&self.sessions);
+                }
+                self.fetch_done();
+            }
+            Event::PullRequests(root, answer) => {
+                if let Some(sync) = self.projects.get_mut(&root) {
+                    sync.pull_requests_answered(answer);
+                    self.changed |= sync.rebuild(&self.sessions);
+                }
+                self.fetch_done();
+            }
+            Event::Fetched(root, answer) => {
+                if let Some(sync) = self.projects.get_mut(&root) {
+                    // No origin or no network: remote branches show through the board alone.
+                    sync.git_fetch.finish(answer.is_err());
+                }
+                self.reread(&root);
+            }
+            Event::Files(Change::Paths(paths)) => {
+                for path in &paths {
+                    if let Some(stamp) = self.stamp_of(path) {
+                        self.board_stamped(&stamp);
+                        continue;
+                    }
+                    let (Some(root), Some(moved)) = (self.watch.project_of(path), moved(path))
+                    else {
+                        continue;
+                    };
+                    *self.touched.entry(root.to_path_buf()).or_default() |= moved == Moved::Refs;
+                }
+            }
+            Event::Files(Change::Unknown) => {
+                for root in self.projects.keys() {
+                    self.touched.entry(root.clone()).or_default();
+                }
+            }
+            Event::Refresh => {
+                self.discovered_at = None;
+                self.sessions_at = None;
+                for sync in self.projects.values_mut() {
+                    sync.board.last = None;
+                    sync.pull_requests.last = None;
+                    sync.git_fetch.last = None;
+                }
+            }
+        }
+    }
+
+    /// The board stamp `path` is, none when it is no stamp.
+    fn stamp_of(&self, path: &Path) -> Option<String> {
+        let stamps = self.stamps.as_deref()?;
+        (path.parent()? == stamps).then(|| path.file_name()?.to_str().map(str::to_owned))?
+    }
+
+    /// Fetches the board of each GitHub project whose board is `stamp`, once the burst is over.
+    fn board_stamped(&mut self, stamp: &str) {
+        let at = Instant::now() + STAMP_DEBOUNCE;
+        for (root, sync) in &self.projects {
+            if sync.project.backend == Backend::Github
+                && github_stamp(root).as_deref() == Some(stamp)
+            {
+                self.stamped.insert(root.clone(), at);
+            }
+        }
+    }
+
+    /// Re-reads each project touched since the last call, once: a push writes a burst of refs.
+    fn reread_touched(&mut self) {
+        for (root, refs_moved) in std::mem::take(&mut self.touched) {
+            if refs_moved {
+                self.refresh_checkouts(&root);
+            }
+            self.reread(&root);
+        }
+    }
+
+    fn fetch_done(&mut self) {
+        self.progress.done += 1;
+        self.send_progress();
+    }
+
+    fn send_progress(&mut self) {
+        let progress = self.progress;
+        if progress.done >= progress.total {
+            self.progress = SyncProgress { done: 0, total: 0 };
+            // The loop notices a closed UI at its next publish.
+            self.out.send(Msg::Progress(None)).ok();
+        } else {
+            self.out.send(Msg::Progress(Some(progress))).ok();
+        }
+    }
+
+    /// Sends the projects and saves them as the snapshot. False when the UI is gone.
+    fn publish(&mut self) -> bool {
+        self.changed = false;
+        let projects: Vec<Project> = self
+            .projects
+            .values()
+            .map(|sync| sync.project.clone())
+            .collect();
+        let merges = self
+            .projects
+            .iter()
+            .map(|(root, sync)| (root.as_path(), &sync.merge))
+            .collect();
+        // A snapshot that can't be written only costs the next launch its head start and the
+        // local states the board doesn't show yet.
+        self.config.cache.save(&projects, &merges).ok();
+        self.out.send(Msg::Projects(projects)).is_ok()
+    }
+}
+
+/// What a changed path moved in its project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moved {
+    /// A task file.
+    Files,
+    /// A branch tip: a commit, a push, a fetch.
+    Refs,
+}
+
+/// What changing `path` moved, none for the rest of `.git`: its index, its objects.
+fn moved(path: &Path) -> Option<Moved> {
+    let mut parts = path.components();
+    if !parts.any(|part| part.as_os_str() == GIT_FOLDER) {
+        return Some(Moved::Files);
+    }
+    let inside = parts.as_path();
+    REF_PATHS
+        .iter()
+        .any(|refs| inside.starts_with(refs))
+        .then_some(Moved::Refs)
+}
+
+/// Watches the board stamps `folder`, created when missing: its canonical path, none when it can't
+/// be watched and boards refresh on their TTL alone.
+fn watch_stamps(watch: &mut Watch, folder: &Path) -> Option<PathBuf> {
+    fs::create_dir_all(folder).ok()?;
+    let folder = folder.canonicalize().ok()?;
+    watch.add_shallow(&folder, &folder).ok()?;
+    Some(folder)
+}
+
+/// The main checkout of the repo `cwd` is in, asked to `git` once per discovery; `cwd` itself
+/// outside git.
+fn resolve_root(roots: &mut HashMap<PathBuf, PathBuf>, git: &Git, cwd: &Path) -> PathBuf {
+    roots
+        .entry(cwd.to_path_buf())
+        .or_insert_with(|| git.root_of(cwd).unwrap_or_else(|_| cwd.to_path_buf()))
+        .clone()
+}
+
+/// The board source `backend` asks for, none for task files alone or without the plugin's scripts.
+fn remote_for(
+    backend: Backend,
+    runner: Arc<dyn Runner>,
+    plugin_root: Option<&Path>,
+) -> Option<Arc<dyn TaskSource>> {
+    let plugin_root = plugin_root?;
+    match backend {
+        Backend::Files => None,
+        Backend::Github => Some(Arc::new(GithubSource::new(runner, plugin_root))),
+        Backend::Plane => Some(Arc::new(PlaneSource::new(runner, plugin_root))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ref_changes_count_inside_git() {
+        let moves: Vec<Option<Moved>> = [
+            "/repo/.whackagent/tasks/10-add-collection.md",
+            "/repo/.git/refs/remotes/origin/wa/10-add-collection",
+            "/repo/.git/packed-refs",
+            "/repo/.git/FETCH_HEAD",
+            "/repo/.git/logs/refs/heads/main",
+            "/repo/.git/index",
+        ]
+        .map(|path| moved(Path::new(path)))
+        .into();
+        assert_eq!(
+            moves,
+            vec![
+                Some(Moved::Files),
+                Some(Moved::Refs),
+                Some(Moved::Refs),
+                Some(Moved::Refs),
+                Some(Moved::Refs),
+                None,
+            ]
+        );
+    }
+}

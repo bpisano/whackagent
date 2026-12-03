@@ -46,7 +46,7 @@ Human style, plus:
 | `Avatars à 52 pt, sinon ils débordent.` | `Avatars fixés à 52 pt.` |
 | `Je les synchroniserai au prochain round.` | *(cut)* |
 | `avec au moins un PNG` | *(cut)* |
-| `testez, puis /wa-validate 330 et /wa-validate 331` | `teste, puis /wa-validate 330 et 331` |
+| `testez, puis /wa-close 330 et /wa-close 331` | `teste, puis /wa-close 330 331` |
 
 ## Tics
 

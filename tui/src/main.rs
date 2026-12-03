@@ -1,0 +1,411 @@
+//! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
+//! wiring, action threads, saved tabs, `--render` dispatch.
+
+use std::{
+    env,
+    fmt::Display,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use ratatui::{
+    DefaultTerminal,
+    crossterm::event::{self, Event, KeyEventKind},
+    layout::{Position, Rect, Size},
+};
+use whackagent::{
+    actions::{self, Action, Actions, JobLink, JobLinker, Request},
+    app::{App, Flow, Msg, update},
+    cli::{self, Command},
+    domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    hyperlinks,
+    preferences::{Preferences, PreferencesError},
+    render,
+    screens::{ActiveScreen, ScreenState},
+    sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
+    sync::{Cache, SyncConfig, Ttls, Worker},
+    terminal::{MouseCapture, Output, PtyError, PtySession},
+};
+
+/// Longest wait for a key before the loop takes the sync's messages.
+const FRAME: Duration = Duration::from_millis(30);
+/// Time between two frames of the animations.
+const TICK: Duration = Duration::from_millis(100);
+const PLUGIN_ROOT_VAR: &str = "WHACKAGENT_ROOT";
+const BOARD_SCRIPT: &str = "scripts/github-board";
+/// Longest wait for every project's first answer in `--render --live`.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Quiet time after the first answers: the projects they rebuilt still have to land.
+const SETTLE: Duration = Duration::from_millis(500);
+/// Where `scripts/board-hook` writes the links, in tests.
+const LINKS_VAR: &str = "WA_LINKS_FILE";
+const CLAUDE_HOME: &str = ".claude";
+
+fn main() -> Result<()> {
+    match cli::parse(env::args().skip(1)).context("reading arguments")? {
+        Command::Run => {
+            let home = home()?;
+            let preferences = Preferences::in_home(&home);
+            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
+            let (sender, inbox) = mpsc::channel();
+            let plugin_root = plugin_root();
+            let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
+            let worker = Worker::spawn(sync_config(&home, plugin_root), sender.clone())
+                .context("starting the sync")?;
+            let linker = JobLinker::new(
+                SessionsSource::new(home.join(CLAUDE_HOME), Arc::new(SystemProcesses)),
+                links_source(&home),
+            );
+            let mut terminal = ratatui::init();
+            release_mouse_on_panic();
+            let loop_io = LoopIo {
+                worker: &worker,
+                inbox: &inbox,
+                preferences: &preferences,
+                actions: &actions,
+                linker: &linker,
+                outbox: &sender,
+            };
+            let result = run(&mut terminal, app, &loop_io);
+            let released = MouseCapture::release(&mut io::stdout());
+            ratatui::restore();
+            result.and(released.context("releasing the mouse"))
+        }
+        Command::Render {
+            size,
+            project,
+            live,
+        } => {
+            let app = if live {
+                synced_app(project.as_deref())?
+            } else {
+                App::new(project.map(Project::new).into_iter().collect())
+            };
+            let text = render::to_text(&app, size).context("rendering the screen")?;
+            io::stdout()
+                .write_all(text.as_bytes())
+                .context("printing the screen")
+        }
+    }
+}
+
+/// The app after the first sync: every project answered once or failed, or `LIVE_TIMEOUT`
+/// passed. Tabs as the user left them, only `project` kept when given.
+fn synced_app(project: Option<&str>) -> Result<App> {
+    let home = home()?;
+    let (sender, inbox) = mpsc::channel();
+    let _worker =
+        Worker::spawn(sync_config(&home, plugin_root()), sender).context("starting the sync")?;
+    let deadline = Instant::now() + LIVE_TIMEOUT;
+    let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
+    let mut settled = false;
+    loop {
+        let wait = if settled {
+            SETTLE
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        let msg = match inbox.recv_timeout(wait) {
+            Ok(Msg::Projects(projects)) => Msg::Projects(
+                projects
+                    .into_iter()
+                    .filter(|shown| project.is_none_or(|name| shown.name() == name))
+                    .collect(),
+            ),
+            Ok(msg) => msg,
+            Err(RecvTimeoutError::Timeout) => return Ok(app),
+            Err(RecvTimeoutError::Disconnected) => bail!("the sync stopped"),
+        };
+        settled |= msg == Msg::Progress(None);
+        update(&mut app, msg);
+    }
+}
+
+fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
+}
+
+fn sync_config(home: &Path, plugin_root: Option<PathBuf>) -> SyncConfig {
+    SyncConfig {
+        claude_home: home.join(CLAUDE_HOME),
+        cache: Cache::in_home(home),
+        plugin_root,
+        runner: Arc::new(SystemRunner),
+        processes: Arc::new(SystemProcesses),
+        links: links_source(home),
+        machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
+        ttls: Ttls::default(),
+    }
+}
+
+fn links_source(home: &Path) -> LinksSource {
+    env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new)
+}
+
+/// The tabs as the user left them; none from a file an older build wrote.
+fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
+    match preferences.load() {
+        Ok(tabs) => Ok(tabs.unwrap_or_default()),
+        Err(PreferencesError::Format(_)) => Ok(Tabs::default()),
+        Err(error) => Err(error).context("reading the saved tabs"),
+    }
+}
+
+/// The plugin folder: `$WHACKAGENT_ROOT`, else the first parent of this binary holding the
+/// board scripts.
+fn plugin_root() -> Option<PathBuf> {
+    if let Some(root) = env::var_os(PLUGIN_ROOT_VAR) {
+        return Some(PathBuf::from(root));
+    }
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
+    exe.ancestors()
+        .find(|folder| folder.join(BOARD_SCRIPT).is_file())
+        .map(Path::to_path_buf)
+}
+
+/// What the event loop talks to besides the terminal.
+struct LoopIo<'a> {
+    worker: &'a Worker,
+    inbox: &'a Receiver<Msg>,
+    preferences: &'a Preferences,
+    actions: &'a Actions,
+    linker: &'a JobLinker,
+    /// Back into the inbox: what the action threads report.
+    outbox: &'a Sender<Msg>,
+}
+
+fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> {
+    let LoopIo {
+        worker,
+        inbox,
+        preferences,
+        actions,
+        linker,
+        outbox,
+    } = io;
+    let width = terminal.size().context("reading the terminal size")?.width;
+    update(&mut app, Msg::Resize(width));
+    let mut conversation: Option<PtySession> = None;
+    let mut stale_frame = true;
+    let mut last_tick = Instant::now();
+    let mut screen_state = ScreenState::default();
+    let mut mouse = MouseCapture::default();
+    loop {
+        mouse
+            .follow(
+                &mut io::stdout(),
+                conversation.as_ref().map(PtySession::screen),
+            )
+            .context("following the conversation's mouse")?;
+        if stale_frame {
+            screen_state.links.clear();
+            let frame = terminal
+                .draw(|frame| {
+                    let screen = ActiveScreen::new(&app);
+                    let screen = match &conversation {
+                        Some(session) => screen.with_terminal(session.screen()),
+                        None => screen,
+                    };
+                    frame.render_stateful_widget(screen, frame.area(), &mut screen_state);
+                })
+                .context("drawing the frame")?;
+            hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
+                .context("printing the links")?;
+            stale_frame = false;
+        }
+        let mut msgs: Vec<Msg> = inbox.try_iter().collect();
+        if app.is_animating() && last_tick.elapsed() >= TICK {
+            msgs.push(Msg::Tick);
+            last_tick = Instant::now();
+        }
+        match conversation.as_mut().map(PtySession::pump) {
+            None | Some(Ok(Output::Quiet)) => {}
+            Some(Ok(Output::Changed)) => stale_frame = true,
+            Some(Ok(Output::Ended(0))) => msgs.push(Msg::Detach),
+            Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
+            Some(Err(error)) => fail(&mut app, &mut conversation, error),
+        }
+        if event::poll(FRAME).context("waiting for a key")? {
+            match event::read().context("reading a key")? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    msgs.extend(ActiveScreen::new(&app).on_key(key));
+                }
+                Event::Key(_) => {}
+                Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
+                Event::Mouse(event) => msgs.push(Msg::Mouse(event)),
+                Event::FocusGained | Event::FocusLost | Event::Paste(_) => {
+                    stale_frame = true;
+                }
+            }
+        }
+        for msg in msgs {
+            stale_frame |= !matches!(msg, Msg::Mouse(_));
+            match update(&mut app, msg) {
+                Flow::Continue => {}
+                Flow::Refresh => worker.refresh(),
+                Flow::SaveTabs => save_tabs(&mut app, preferences),
+                Flow::Quit => return Ok(()),
+                Flow::Open(target) => start(&app, target, linker, outbox),
+                Flow::Attach(job) => {
+                    let size = conversation_size(terminal)?;
+                    match actions::attach(&job, size) {
+                        Ok(session) => conversation = Some(session),
+                        Err(error) => fail(&mut app, &mut conversation, error),
+                    }
+                }
+                Flow::Resize => {
+                    let size = conversation_size(terminal)?;
+                    drive(&mut app, &mut conversation, |session| session.resize(size));
+                }
+                Flow::Input(key) => {
+                    drive(&mut app, &mut conversation, |session| session.press(key));
+                }
+                Flow::Mouse(event) => {
+                    let area = conversation_area(terminal)?;
+                    drive(&mut app, &mut conversation, |session| {
+                        session.point(event, area)
+                    });
+                }
+                Flow::Act(request) => act(actions, request, (*outbox).clone()),
+                Flow::Detach => {
+                    if let Some(Err(error)) = conversation.take().map(PtySession::close) {
+                        update(&mut app, Msg::OpenFailed(error.to_string()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
+/// for its session to start. The job comes back as [`Msg::Attached`], a failure as
+/// [`Msg::OpenFailed`]. A job just started for a task is then linked to it: Claude writes its
+/// session file a moment after `claude --bg` returns.
+fn start(app: &App, target: SessionTarget, linker: &JobLinker, outbox: &Sender<Msg>) {
+    let job_link = job_link(app, &target);
+    let (linker, outbox) = (linker.clone(), outbox.clone());
+    thread::spawn(move || {
+        // The inbox only closes once the user quits: nobody is left to tell.
+        let job = match actions::background_job(&target, &SystemRunner) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(error) => {
+                outbox.send(Msg::OpenFailed(error.to_string())).ok();
+                return;
+            }
+        };
+        outbox
+            .send(Msg::Attached {
+                target,
+                job: job.clone(),
+            })
+            .ok();
+        if let Some(Err(error)) = job_link.map(|job_link| linker.link(&job_link(job))) {
+            outbox.send(Msg::ActionFailed(error.to_string())).ok();
+        }
+    });
+}
+
+/// How to link the job `target` starts for a task of the open project: none when it runs a
+/// session that was already running.
+fn job_link(
+    app: &App,
+    target: &SessionTarget,
+) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
+    let cwd = match target {
+        SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
+        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
+    };
+    let TaskKey::Number(task) = app.conversation_task()? else {
+        return None;
+    };
+    let (project, task) = (app.open_project()?.root().to_path_buf(), *task);
+    Some(move |job| JobLink {
+        project,
+        task,
+        job,
+        cwd,
+    })
+}
+
+/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
+/// a board change asks for a fresh fetch; an update, the job it started.
+fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
+    let actions = actions.clone();
+    thread::spawn(move || {
+        let ran = actions.run(&request);
+        let started = (request.action == Action::Update).then(|| Msg::UpdateStarted {
+            root: request.root.clone(),
+            job: ran.as_ref().ok().cloned().flatten(),
+        });
+        let report = match ran {
+            Ok(_) if request.action.changes_board() => Some(Msg::Refresh),
+            Ok(_) => None,
+            Err(error) => Some(Msg::ActionFailed(error.to_string())),
+        };
+        for msg in started.into_iter().chain(report) {
+            // The inbox only closes once the user quits: nobody is left to tell.
+            outbox.send(msg).ok();
+        }
+    });
+}
+
+/// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
+fn save_tabs(app: &mut App, preferences: &Preferences) {
+    if let Err(error) = preferences.save(&app.tabs()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("onglets non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Runs `step` on the conversation, if any; hangs it up when it fails.
+fn drive(
+    app: &mut App,
+    conversation: &mut Option<PtySession>,
+    step: impl FnOnce(&mut PtySession) -> Result<(), PtyError>,
+) {
+    if let Some(Err(error)) = conversation.as_mut().map(step) {
+        fail(app, conversation, error);
+    }
+}
+
+/// Shows why the conversation failed and hangs it up; its job keeps running.
+fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Display) {
+    update(app, Msg::OpenFailed(error.to_string()));
+    *conversation = None;
+}
+
+/// Turns the mouse capture off before the panic is told, like `ratatui::init` restores the
+/// screen.
+fn release_mouse_on_panic() {
+    let told = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        // Stdout may be gone mid-panic, and ratatui's hook comes next: nobody to tell.
+        MouseCapture::release(&mut io::stdout()).ok();
+        told(panic);
+    }));
+}
+
+/// Where the conversation's terminal is in the window as it is now.
+fn conversation_area(terminal: &DefaultTerminal) -> Result<Rect> {
+    let window = terminal.size().context("reading the window size")?;
+    Ok(ActiveScreen::conversation_area(Rect::from((
+        Position::ORIGIN,
+        window,
+    ))))
+}
+
+/// The conversation's terminal size in the window as it is now.
+fn conversation_size(terminal: &DefaultTerminal) -> Result<Size> {
+    let window = terminal.size().context("reading the window size")?;
+    Ok(ActiveScreen::conversation_size(window))
+}
