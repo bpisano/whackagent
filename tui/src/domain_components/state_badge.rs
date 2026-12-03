@@ -18,6 +18,7 @@ pub(crate) const IDEA: Badge = Badge::new(glyphs::IDEA, Tone::Dim);
 pub(crate) const DONE: Badge = Badge::new(glyphs::DONE, Tone::Dim);
 pub(crate) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warning);
 pub(crate) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
+pub(crate) const ORPHAN: Badge = Badge::new(glyphs::HELD, Tone::Danger);
 pub(crate) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
 
 /// The spinner of work in progress at animation `frame`.
@@ -49,7 +50,8 @@ const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {
     match mark {
         Mark::Working => running(frame),
         Mark::Interrupted => INTERRUPTED,
-        Mark::Held(_) | Mark::Orphan(_) => HELD,
+        Mark::Held(_) => HELD,
+        Mark::Orphan(_) => ORPHAN,
         Mark::Unpushed => UNPUSHED,
     }
 }
@@ -152,11 +154,11 @@ mod tests {
     }
 
     #[test]
-    fn an_orphan_lock_shows_as_held() {
+    fn an_orphan_lock_shows_as_held_in_danger() {
         let holder = crate::domain::Holder {
             agent: "alice-mbp:/repo".to_owned(),
             since: std::time::SystemTime::UNIX_EPOCH,
         };
-        assert_eq!(of_mark(&Mark::Orphan(holder), 0), HELD);
+        assert_eq!(of_mark(&Mark::Orphan(holder), 0), ORPHAN);
     }
 }

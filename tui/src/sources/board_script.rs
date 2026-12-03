@@ -119,6 +119,26 @@ impl BoardScript {
         Ok(())
     }
 
+    /// Releases the `phase` lock on `task` for `reason`, run from the project at `root`.
+    ///
+    /// # Errors
+    /// [`RunError`] when the script fails.
+    pub(crate) fn release(
+        &self,
+        task: TaskId,
+        phase: LockPhase,
+        reason: &str,
+        root: &Path,
+    ) -> Result<(), RunError> {
+        let number = task.0.to_string();
+        self.runner.run(
+            &self.path,
+            &["release", &number, phase.name(), "--reason", reason],
+            root,
+        )?;
+        Ok(())
+    }
+
     /// The board's live and done tasks, stamped with the time they were fetched.
     pub(super) fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
         let output = self.runner.run(
@@ -259,6 +279,24 @@ mod tests {
         assert_eq!(
             runner.calls(),
             ["/plugin/scripts/github-board cancel 12 --reason plus utile @ /repo"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn releases_a_lock_with_its_reason() -> anyhow::Result<()> {
+        let runner = Arc::new(FakeRunner::answering("{}"));
+        BoardScript::new(runner.clone(), Path::new("/plugin"), GITHUB).release(
+            TaskId(12),
+            LockPhase::Coding,
+            "released from the TUI",
+            Path::new("/repo"),
+        )?;
+        assert_eq!(
+            runner.calls(),
+            [
+                "/plugin/scripts/github-board release 12 coding --reason released from the TUI @ /repo"
+            ]
         );
         Ok(())
     }

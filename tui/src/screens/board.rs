@@ -18,7 +18,7 @@ use crate::{
     actions::Action,
     app::{App, BoardRow, Focus, Msg, Purpose, Side},
     components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
-    domain::{Project, Task, TaskId, TaskKey, TaskState},
+    domain::{Mark, Project, Task, TaskId, TaskKey, TaskState},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -95,6 +95,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('x') => self
                 .board_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
+            KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             KeyCode::Char('a') => self
                 .targets()
                 .map(|tasks| Msg::Act(Action::Autopilot(tasks))),
@@ -184,6 +185,21 @@ impl<'a> Board<'a> {
             })
             .collect();
         (!tasks.is_empty()).then_some(tasks)
+    }
+
+    /// Releasing the cursor task's lock, only when it is orphan and the board has a script.
+    fn release_purpose(&self) -> Option<Purpose> {
+        let has_board = self
+            .app
+            .open_project()
+            .is_some_and(|project| project.backend.has_board());
+        let task = self
+            .cursor_task()
+            .filter(|task| has_board && matches!(task.mark, Some(Mark::Orphan(_))))?;
+        Some(Purpose::Release {
+            task: task.id()?,
+            phase: task.lock.as_ref()?.phase,
+        })
     }
 
     /// The row `offset` rows from the cursor's.
@@ -295,7 +311,7 @@ impl StatefulWidget for Board<'_> {
     type State = ScreenState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let footer = Footer::new(self.app);
+        let footer = Footer::new(self.app, self.release_purpose().is_some());
         let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -838,6 +854,40 @@ mod tests {
     fn task_files_leave_out_sprint_and_cancel() -> anyhow::Result<()> {
         insta::assert_snapshot!(snapshot(&weathr_then_quiet(), 80, 6)?);
         Ok(())
+    }
+
+    /// Weathr on GitHub, its first task's lock left by `alice-mbp` 3 days ago.
+    fn weathr_with_an_orphan() -> App {
+        let holder = crate::domain::Holder {
+            agent: "alice-mbp:/Users/alice/Dev/weathr".to_owned(),
+            since: std::time::SystemTime::now() - std::time::Duration::from_hours(72),
+        };
+        let mut project = fixture::weathr();
+        project.backend = crate::domain::Backend::Github;
+        project.tasks[0].lock = Some(crate::domain::Lock {
+            phase: crate::domain::LockPhase::Coding,
+            holder: holder.clone(),
+        });
+        project.tasks[0].mark = Some(Mark::Orphan(holder));
+        App::new(vec![project])
+    }
+
+    #[test]
+    fn r_asks_to_release_an_orphan_lock() -> anyhow::Result<()> {
+        let mut app = weathr_with_an_orphan();
+        let toolbar = snapshot(&app, 120, 7)?;
+        insta::assert_snapshot!(toolbar);
+        press_all(&mut app, &[KeyCode::Char('R')]);
+        insta::assert_snapshot!(snapshot(&app, 80, 8)?);
+        Ok(())
+    }
+
+    #[test]
+    fn r_off_an_orphan_row_does_nothing() {
+        let mut app = weathr_with_an_orphan();
+        press_all(&mut app, &[KeyCode::Down]);
+        assert_eq!(press(&app, KeyCode::Char('R')), None);
+        assert_eq!(press(&weathr_on_github(), KeyCode::Char('R')), None);
     }
 
     fn snapshot(app: &App, width: u16, height: u16) -> anyhow::Result<TestBackend> {
