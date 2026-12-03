@@ -76,7 +76,7 @@ Mandatory. User launches once, every feature coded this run is there. After the 
 - Nothing delivered → no branch, stay put, say so.
 - One task → its branch. Sprint task → its sprint test branch.
 - All delivered tasks in one sprint → sprint test branch (**git → Sprint test branch**).
-  - Commits found on it → leave it, build the run test branch.
+  - `fix(#n)` commits on it → kept, delivered branches merged on top. Other commits → leave it, build the run test branch.
 - Else → **run test branch** `<branch.prefix>autopilot-<YYYY-MM-DD>-test`:
   ```
   git checkout -B <run test branch> <branch.base>   # board: origin/<branch.base>, fetched
@@ -85,8 +85,8 @@ Mandatory. User launches once, every feature coded this run is there. After the 
 
   - Every task delivered this run, board order, blocker before stacked.
   - Sprint task branch brings its sprint branch along: expected.
-  - Same rules as **git → Sprint test branch**: local, throwaway, conflicts skipped.
-  - Same name with commits on it → don't rebuild, add `-2`, `-3`…
+  - Same rules as **git → Sprint test branch**: local, conflicts skipped, `fix(#n)` commits kept.
+  - Same name with other commits on it → don't rebuild, add `-2`, `-3`…
   - Older `autopilot-*-test` with all tasks `done` → delete, say so.
 - Dirty main checkout → build in `git worktree add ../.wa-worktrees/autopilot-test -B <branch> <base>`, merge there, remove it. Don't check out. **Warning** `⚠️ built <branch>, not checked out — dirty tree (<files>) · git checkout <branch>`.
 
@@ -108,5 +108,5 @@ Mandatory. User launches once, every feature coded this run is there. After the 
 ## Next
 
 - Test everything on the test branch.
-- Notes on one → `/wa-feedback <id> <notes>`.
+- Notes → `/wa-feedback <notes>` on the test branch.
 - Matches spec → `/wa-close <id>`, or the sprint name: blocker first, one PR each.
