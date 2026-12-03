@@ -1,6 +1,6 @@
 ---
 issue: 16
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: From /wa-proto TUI (v5): Enter opens the conversation inside the TUI.
 created: 2026-12-02
@@ -29,7 +29,7 @@ proto: [[protos/tui]] · https://claude.ai/artifact/7SyqsVVkDL2t5SmdREPb8G
 
 ## Implementation
 
-stacked on: wa/14-link-conversations-to-tasks @ 24de1eb
+stacked on: wa/14-link-conversations-to-tasks @ 53323fb
 
 - ↵ on a background target → `claude attach <job>` in an embedded PTY under the nav bar (`terminal/pty_session.rs`, `terminal/keys.rs`, `screens/conversation.rs`; portable-pty 0.9, tui-term 0.2, vt100 0.15). Nav: logo, project in its color, `#n title` secondary, `⌃Z quitter` right.
 - Every conversation the TUI starts is `--bg`: new → `claude --bg --session-id <uuid> "<command>"` in the project root; ended → `claude --bg --resume <id>` in its cwd (`claude --help`: supported). Job = first 8 chars of the session id (checked in `~/.claude/jobs/`); `claude --bg` output never parsed.
@@ -44,6 +44,11 @@ stacked on: wa/14-link-conversations-to-tasks @ 24de1eb
 
 ## Review
 
+### validation · 2026-12-03
+
+Lenses: style ✓ · elegance ✓ · structure ✓ · correctness ✓.
+8 findings, 2 major. Fixed at top of stack (#13 branch): conversation size clamped ≥ 1 row/col, no vt100 panic in a tiny window (major); remembered job dropped once its session ends, first ↵ resumes (major); `claude --bg` off the UI thread with a "démarrage de la session…" badge; `#[error(transparent)]` on PtyError; `JobId` newtype; test imports. Already fixed later: failed attach shows a notice. Kept: `Conversation` names the embedded view (task title word); glossary row to add.
+
 ## Verification
 
 manual validation — not run by agent (`verify.mode: off`). Needs a real Claude, see Implementation → Manual.
@@ -51,3 +56,7 @@ manual validation — not run by agent (`verify.mode: off`). Needs a real Claude
 ## Feedback
 
 - Round 2 · "Ça globalement il faut fix absolument. C'est le bordel un peu." → restacked on #14 so the test branch carries every TUI task. Review deferred. Run: yours.
+
+### sprint test · 2026-12-03
+
+The sprint was tested on one branch (`sprint/tui-test`). Every feedback fix from that testing, and every review fix, sits at the top of the stack on `wa/13-add-multi-select-actions` (PR #26): they build on #13 code, so they couldn't go back to their own branch (user call).
