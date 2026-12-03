@@ -6,6 +6,14 @@ pub const SCREEN_MARGIN: u16 = 1;
 pub const SECTION_GAP: u16 = 1;
 /// Widest the board grows.
 pub const BOARD_MAX_WIDTH: u16 = 100;
+/// Narrowest screen that shows the agents panel next to the board.
+pub const PANEL_MIN_SCREEN_WIDTH: u16 = 102;
+/// Width of the agents panel.
+pub const PANEL_WIDTH: u16 = 38;
+/// Between the board and the agents panel.
+pub const PANEL_GAP: u16 = 4;
+/// Inside a panel, left and right.
+pub const PANEL_PADDING: u16 = 1;
 /// Inside a tab, on each side of its name.
 pub const TAB_PADDING: u16 = 1;
 /// Between two tabs.

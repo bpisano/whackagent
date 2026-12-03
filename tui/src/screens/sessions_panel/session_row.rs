@@ -1,0 +1,61 @@
+use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+
+use super::super::state_badge;
+use crate::{
+    components::{Badge, Row},
+    domain::{Project, Session, SessionStatus},
+    theme::{Tone, glyphs},
+};
+
+/// One agent: its glyph, its title, its autopilot step, its project in its hue.
+pub(super) struct SessionRow<'a> {
+    session: &'a Session,
+    project: &'a Project,
+    step: Option<String>,
+    selected: bool,
+    frame: usize,
+}
+
+impl<'a> SessionRow<'a> {
+    pub(super) fn new(
+        session: &'a Session,
+        project: &'a Project,
+        selected: bool,
+        frame: usize,
+    ) -> Self {
+        Self {
+            session,
+            project,
+            step: session.autopilot.map(|progress| {
+                format!("{}{}{}", progress.step(), glyphs::FRACTION, progress.total)
+            }),
+            selected,
+            frame,
+        }
+    }
+}
+
+impl Widget for SessionRow<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let (icon, title_tone) = match self.session.status {
+            SessionStatus::Question => (state_badge::QUESTION, Tone::Normal),
+            SessionStatus::Blocked => (state_badge::BLOCKED, Tone::Normal),
+            SessionStatus::Running => (state_badge::running(self.frame), Tone::Dim),
+            SessionStatus::Idle => (state_badge::READY, Tone::Dim),
+        };
+        let badges: Vec<Badge> = self
+            .step
+            .iter()
+            .map(|step| Badge::new(step, Tone::Dim))
+            .collect();
+        let row = Row::new(icon, &self.session.title)
+            .with_title_tone(title_tone)
+            .with_badges(&badges)
+            .with_project(self.project.name());
+        if self.selected {
+            row.selected().render(area, buf);
+        } else {
+            row.render(area, buf);
+        }
+    }
+}

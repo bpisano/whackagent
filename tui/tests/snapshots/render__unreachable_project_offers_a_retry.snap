@@ -1,14 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 60
+assertion_line: 64
 expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr
+  weathr                                                                          Agents
 
- Tâches injoignables : board hors ligne, rien en cache.
+ Tâches injoignables : board hors ligne, rien en cache.                           Aucun agent en cours.
 
  r pour réessayer
 

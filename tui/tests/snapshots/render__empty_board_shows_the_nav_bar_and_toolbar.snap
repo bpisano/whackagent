@@ -1,14 +1,14 @@
 ---
 source: tests/render.rs
-assertion_line: 14
+assertion_line: 18
 expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
+                                                                                  Agents
 
-
- Rien en cours.
+ Rien en cours.                                                                   Aucun agent en cours.
 
  n pour noter une idée
 

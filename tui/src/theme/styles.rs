@@ -6,6 +6,8 @@ use super::colors;
 
 /// Row under the cursor.
 pub const SELECTED_ROW: Style = Style::new().bg(colors::SELECTION);
+/// Side panel fill.
+pub const PANEL: Style = Style::new().bg(colors::PANEL);
 /// Block caret of a text field.
 pub const CARET: Style = Style::new().fg(colors::BACKGROUND).bg(colors::FOREGROUND);
 /// Name of a sprint in its bracket.
@@ -18,6 +20,12 @@ pub const fn open_tab(hue: Color) -> Style {
         .fg(colors::BACKGROUND)
         .bg(hue)
         .add_modifier(Modifier::BOLD)
+}
+
+/// Name of a project in its hue, beside something that runs in it.
+#[must_use]
+pub const fn project_name(hue: Color) -> Style {
+    Style::new().fg(hue)
 }
 
 /// Name of a project that has something going on.

@@ -1,0 +1,16 @@
+---
+source: tests/render.rs
+assertion_line: 146
+expression: "render::to_text(&app, NARROW)?"
+---
+
+ (･ᴥ･)  whackagent
+
+  weathr    Vue
+
+     ✓  #12 Add Apple login
+
+     ○  #13 Show the forecast
+
+
+ ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler
