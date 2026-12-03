@@ -41,7 +41,7 @@ Each finding gets exactly one lens tag.
 
 1. **`style`** — one type per file, explicit types + `.init()`, member order, comment + doc discipline, file header, multi-line formatting, SwiftUI structure, test/mock shape.
 2. **`elegance`** — idiomatic Swift, not C-in-Swift: value types, enums for state, optionals over sentinels, functional transforms, `guard`, protocol-oriented, structured concurrency (no Combine).
-3. **`structure`** — layer boundaries (Coordinator → ViewModel → Store → View), responsibilities in the right place, naming, dependency direction. File tree: grouped by feature not type, no flat dump, proper nesting, every file in the right folder.
+3. **`structure`** — layer boundaries (Coordinator → ViewModel → Store → View), responsibilities in the right place, naming, dependency direction. File tree: grouped by feature not type, no flat dump, proper nesting, every file in the right folder. Size-limit dodge (same-type code moved to an extension file or split by size; protocol conformance or another module's type excluded) → 🔴, cite `${CLAUDE_PLUGIN_ROOT}/reference/lint.md` → Size limits.
 4. **`correctness`** — no module, pure reasoning. Real bugs only: logic errors, edge cases, crashing force-unwraps, data races, broken async, off-by-one, wrong conditions. Plus: does the diff meet the acceptance criteria.
 
 ## Read budget
