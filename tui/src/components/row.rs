@@ -6,6 +6,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Badge, Link, PlacedLink, gap, width_of};
 use crate::theme::{Tone, colors, glyphs, spacing, styles};
@@ -213,10 +214,17 @@ impl Widget for Row<'_> {
 /// `text` cut to `width` cells, an ellipsis marking the cut.
 fn fit(text: &str, width: u16) -> Cow<'_, str> {
     let width = usize::from(width);
-    if text.chars().count() <= width {
+    if text.width() <= width {
         return Cow::Borrowed(text);
     }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    let room = width.saturating_sub(glyphs::ELLIPSIS.width());
+    let kept: String = text
+        .chars()
+        .scan(0, |used, letter| {
+            *used += letter.width().unwrap_or(0);
+            (*used <= room).then_some(letter)
+        })
+        .collect();
     Cow::Owned(kept + glyphs::ELLIPSIS)
 }
 
@@ -348,5 +356,12 @@ mod tests {
         assert_eq!(buffer[(0, 0)].bg, colors::SELECTION);
         assert_eq!(buffer[(23, 0)].bg, colors::SELECTION);
         Ok(())
+    }
+
+    #[test]
+    fn cuts_a_wide_title_by_cells() {
+        let cut = fit("天気予報アプリ", 6);
+        assert_eq!(cut, "天気…");
+        assert_eq!(cut.width(), 5);
     }
 }

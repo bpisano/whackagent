@@ -47,7 +47,7 @@ impl<'a> TextField<'a> {
 impl Widget for TextField<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let (before, caret, after) = self.input.around_cursor();
-        let caret = caret.map_or_else(|| " ".to_owned(), String::from);
+        let caret = caret.unwrap_or(" ");
         let mut line = Line::from(vec![
             Span::styled(self.label, Tone::Strong),
             gap(spacing::WORD_GAP),

@@ -438,7 +438,7 @@ impl App {
         match field.purpose() {
             Purpose::Sprint(_) => self
                 .open_project()?
-                .sprint_completing(&field.input().value()),
+                .sprint_completing(field.input().value()),
             Purpose::Cancel(_) | Purpose::Idea => None,
         }
     }

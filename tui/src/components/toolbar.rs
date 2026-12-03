@@ -1,47 +1,15 @@
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    text::{Line, Span},
-    widgets::Widget,
-};
+use ratatui::{buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
 
-use super::{Badge, gap, width_of};
-use crate::theme::{Tone, spacing};
+use super::{Badge, Shortcut, gap, width_of};
+use crate::theme::spacing;
 
-/// A key and what it does: `↵ conversation`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Shortcut<'a> {
-    key: &'a str,
-    label: &'a str,
-}
-
-impl<'a> Shortcut<'a> {
-    /// The shortcut `key`, doing `label`.
-    #[must_use]
-    pub const fn new(key: &'a str, label: &'a str) -> Self {
-        Self { key, label }
-    }
-
-    /// The shortcut as a line, to compose with other text.
-    #[must_use]
-    pub fn into_line(self) -> Line<'a> {
-        Line::from_iter(self.spans())
-    }
-
-    fn spans(self) -> [Span<'a>; 3] {
-        [
-            Span::styled(self.key, Tone::Strong),
-            gap(spacing::KEY_GAP),
-            Span::styled(self.label, Tone::Dim),
-        ]
-    }
-}
-
-/// Shortcuts in a line, after an optional status; the ones past the width are left out whole.
+/// Shortcuts in a line, after an optional status and before an optional pinned one; the ones
+/// past the width are left out whole, from the last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Toolbar<'a> {
     status: Option<Badge<'a>>,
     shortcuts: &'a [Shortcut<'a>],
+    pinned: Option<Shortcut<'a>>,
 }
 
 impl<'a> Toolbar<'a> {
@@ -51,6 +19,7 @@ impl<'a> Toolbar<'a> {
         Self {
             status: None,
             shortcuts,
+            pinned: None,
         }
     }
 
@@ -62,21 +31,45 @@ impl<'a> Toolbar<'a> {
             ..self
         }
     }
+
+    /// Keeps `pinned` last and always shown, such as the help key: the others make room for it.
+    #[must_use]
+    pub const fn with_pinned(self, pinned: Shortcut<'a>) -> Self {
+        Self {
+            pinned: Some(pinned),
+            ..self
+        }
+    }
 }
 
 impl Widget for Toolbar<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let pinned = self.pinned.map(Shortcut::into_line);
+        let room = pinned.as_ref().map_or(area.width, |pinned| {
+            area.width
+                .saturating_sub(width_of(pinned))
+                .saturating_sub(spacing::SHORTCUT_GAP)
+        });
         let mut line = self.status.map_or_default(Badge::into_line);
         for shortcut in self.shortcuts {
-            let separator = (!line.spans.is_empty()).then(|| gap(spacing::SHORTCUT_GAP));
-            let next = Line::from_iter(separator.into_iter().chain(shortcut.spans()));
-            if width_of(&line).saturating_add(width_of(&next)) > area.width {
+            let next = after(&line, shortcut.into_line());
+            if width_of(&line).saturating_add(width_of(&next)) > room {
                 break;
             }
             line.spans.extend(next.spans);
         }
+        if let Some(pinned) = pinned {
+            let next = after(&line, pinned);
+            line.spans.extend(next.spans);
+        }
         line.render(area, buf);
     }
+}
+
+/// `next`, after a gap when `line` already shows something.
+fn after<'a>(line: &Line, next: Line<'a>) -> Line<'a> {
+    let separator = (!line.spans.is_empty()).then(|| gap(spacing::SHORTCUT_GAP));
+    Line::from_iter(separator.into_iter().chain(next.spans))
 }
 
 #[cfg(test)]
@@ -84,7 +77,7 @@ mod tests {
     use super::*;
     use crate::{
         components::snapshot::{draw, styled},
-        theme::glyphs,
+        theme::{Tone, glyphs},
     };
 
     const SHORTCUTS: [Shortcut; 3] = [
@@ -115,6 +108,14 @@ mod tests {
     #[test]
     fn leaves_out_the_shortcuts_past_the_width() -> anyhow::Result<()> {
         let backend = draw(Toolbar::new(&SHORTCUTS), 24, 1)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_the_pinned_shortcut_when_the_width_runs_out() -> anyhow::Result<()> {
+        let toolbar = Toolbar::new(&SHORTCUTS[..2]).with_pinned(Shortcut::new("?", "aide"));
+        let backend = draw(toolbar, 24, 1)?;
         insta::assert_snapshot!(backend);
         Ok(())
     }

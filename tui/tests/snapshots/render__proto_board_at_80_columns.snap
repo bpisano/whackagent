@@ -25,4 +25,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
  │   ✎  #125 Cacher l'œuf de Pâques
  └─
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close
+ ↵ conversation   n idée   g griller   a autopilot   s sprint   ? aide

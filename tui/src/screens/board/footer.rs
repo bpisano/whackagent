@@ -18,7 +18,7 @@ enum Needs {
     Board,
 }
 
-const SHORTCUTS: [(Shortcut, Needs); 12] = [
+const SHORTCUTS: [(Shortcut, Needs); 10] = [
     (Shortcut::new(glyphs::ENTER, "conversation"), Needs::Nothing),
     (Shortcut::new("n", "idée"), Needs::Nothing),
     (Shortcut::new("g", "griller"), Needs::Nothing),
@@ -28,10 +28,9 @@ const SHORTCUTS: [(Shortcut, Needs); 12] = [
     (Shortcut::new("x", "annuler"), Needs::Board),
     (Shortcut::new("espace", "sélection"), Needs::Nothing),
     (Shortcut::new("{ }", "section"), Needs::Nothing),
-    (Shortcut::new("1-9", "projet"), Needs::Nothing),
-    (Shortcut::new("[ ]", "déplacer"), Needs::Nothing),
-    (Shortcut::new("?", "aide"), Needs::Nothing),
+    (Shortcut::new("1-9 [ ]", "projets"), Needs::Nothing),
 ];
+const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [(Shortcut, Needs); 5] = [
     (Shortcut::new("s", "sprint"), Needs::Board),
     (Shortcut::new("a", "autopilot"), Needs::Nothing),
@@ -97,10 +96,11 @@ impl Widget for Footer<'_> {
                 .app
                 .selection()
                 .map(|selection| picked(selection.len()));
-            let mut toolbar = Toolbar::new(&shortcuts);
-            if let Some(picked) = &picked {
-                toolbar = toolbar.with_status(Badge::new(picked, Tone::Mark));
-            }
+            let toolbar = Toolbar::new(&shortcuts);
+            let toolbar = match &picked {
+                Some(picked) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
+                None => toolbar.with_pinned(HELP),
+            };
             toolbar.render(area, buf);
             return;
         };
