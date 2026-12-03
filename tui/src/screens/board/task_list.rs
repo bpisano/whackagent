@@ -399,6 +399,25 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_task_held_here_spins_in_its_section() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            Task {
+                mark: Some(crate::domain::Mark::Working),
+                ..Task::new(
+                    TaskKey::Number(TaskId(16)),
+                    "Add claim",
+                    crate::domain::TaskState::ToClose,
+                )
+            },
+            numbered(12, None),
+        ];
+        let (backend, _) = draw(&project, None, false, 34, 4)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
     fn first_line(
         project: &Project,
         cursor: u32,

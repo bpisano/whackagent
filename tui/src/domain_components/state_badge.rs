@@ -25,7 +25,7 @@ pub(crate) const fn running(frame: usize) -> Badge<'static> {
 }
 
 /// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
-/// pull request ready to merge, else its state.
+/// pull request ready to merge, else its state. A lock held here spins like work in progress.
 pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     let state = match task.state {
         TaskState::Done | TaskState::Canceled => return DONE,
@@ -36,7 +36,7 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
         TaskState::ToClose => TO_CLOSE,
     };
     if let Some(mark) = &task.mark {
-        return of_mark(mark);
+        return of_mark(mark, frame);
     }
     if task.has_pr_to_merge() {
         return PULL_REQUEST;
@@ -44,8 +44,9 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     state
 }
 
-const fn of_mark(mark: &Mark) -> Badge<'static> {
+const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {
     match mark {
+        Mark::Working => running(frame),
         Mark::Interrupted => INTERRUPTED,
         Mark::Held(_) | Mark::Orphan(_) => HELD,
         Mark::Unpushed => UNPUSHED,
@@ -101,6 +102,29 @@ mod tests {
     }
 
     #[test]
+    fn a_task_held_here_spins_whatever_its_state() {
+        let task = Task {
+            mark: Some(Mark::Working),
+            ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToClose)
+        };
+        assert_eq!(of_task(&task, 0), RUNNING);
+        assert_ne!(of_task(&task, 1), of_task(&task, 0));
+    }
+
+    #[test]
+    fn a_task_held_elsewhere_never_spins() {
+        let holder = crate::domain::Holder {
+            agent: "alice-mbp:/repo".to_owned(),
+            since: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let task = Task {
+            mark: Some(Mark::Held(holder)),
+            ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToTest)
+        };
+        assert_eq!(of_task(&task, 0), HELD);
+    }
+
+    #[test]
     fn an_interrupted_task_shows_its_mark_over_its_state() {
         let task = Task {
             mark: Some(Mark::Interrupted),
@@ -132,6 +156,6 @@ mod tests {
             agent: "alice-mbp:/repo".to_owned(),
             since: std::time::SystemTime::UNIX_EPOCH,
         };
-        assert_eq!(of_mark(&Mark::Orphan(holder)), HELD);
+        assert_eq!(of_mark(&Mark::Orphan(holder), 0), HELD);
     }
 }
