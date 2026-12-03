@@ -2,7 +2,7 @@ use std::{fmt, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{PullRequest, TaskState};
+use super::{PrState, PullRequest, TaskState};
 
 /// Number of a task, as in `#9`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -86,6 +86,13 @@ impl Task {
             TaskKey::Number(id) => Some(id),
             TaskKey::Slug(_) => None,
         }
+    }
+
+    /// Whether its pull request waits for a merge: reviewed, still open.
+    #[must_use]
+    pub fn has_pr_to_merge(&self) -> bool {
+        self.state == TaskState::ToClose
+            && self.pr.as_ref().is_some_and(|pr| pr.state == PrState::Open)
     }
 }
 

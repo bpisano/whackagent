@@ -1,3 +1,5 @@
+mod common;
+
 use ratatui::layout::Size;
 use whackagent::{
     app::{App, Msg, SyncProgress, update},
@@ -69,5 +71,23 @@ fn stale_project_keeps_its_tasks_with_a_notice() -> anyhow::Result<()> {
         Msg::Progress(Some(SyncProgress { done: 1, total: 3 })),
     );
     insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
+    Ok(())
+}
+
+#[test]
+fn proto_board_at_150_columns() -> anyhow::Result<()> {
+    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(150, 40))?);
+    Ok(())
+}
+
+#[test]
+fn proto_board_at_120_columns() -> anyhow::Result<()> {
+    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(120, 30))?);
+    Ok(())
+}
+
+#[test]
+fn proto_board_at_80_columns() -> anyhow::Result<()> {
+    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(80, 24))?);
     Ok(())
 }

@@ -1,13 +1,13 @@
 use std::{
     collections::BTreeMap,
-    fs, io,
+    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::Merge;
+use super::{Merge, json_file::JsonFile};
 use crate::domain::Project;
 
 const SNAPSHOT: &str = ".cache/whackagent/snapshot.json";
@@ -31,7 +31,7 @@ pub struct Snapshot {
     pub merges: BTreeMap<PathBuf, Merge>,
 }
 
-/// A snapshot that could not be read or written.
+/// A cache file that could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     /// The file system refused.
@@ -42,22 +42,24 @@ pub enum CacheError {
         /// Why.
         source: io::Error,
     },
-    /// The file holds something else than a snapshot, such as one from an older build.
-    #[error("reading the snapshot")]
+    /// The file holds something else than expected, such as one from an older build.
+    #[error("reading a cache file")]
     Format(#[from] serde_json::Error),
 }
 
 /// The last projects shown, on disk: drawn at launch before any source answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cache {
-    path: PathBuf,
+    file: JsonFile,
 }
 
 impl Cache {
     /// The snapshot file at `path`.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            file: JsonFile::new(path),
+        }
     }
 
     /// The snapshot in the user's cache folder, `home` being their home folder.
@@ -71,12 +73,7 @@ impl Cache {
     /// # Errors
     /// [`CacheError`] when the file can't be read or isn't a snapshot.
     pub fn load(&self) -> Result<Option<Snapshot>, CacheError> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(self.io_error(source)),
-        };
-        Ok(Some(serde_json::from_str(&text)?))
+        self.file.load()
     }
 
     /// Writes `projects` and their `merges` as the snapshot, whole or not at all: a reader never
@@ -89,24 +86,11 @@ impl Cache {
         projects: &[Project],
         merges: &BTreeMap<&Path, &Merge>,
     ) -> Result<(), CacheError> {
-        if let Some(folder) = self.path.parent() {
-            fs::create_dir_all(folder).map_err(|source| self.io_error(source))?;
-        }
-        let text = serde_json::to_string(&SnapshotRef {
+        self.file.save(&SnapshotRef {
             saved_at: SystemTime::now(),
             projects,
             merges,
-        })?;
-        let draft = self.path.with_extension("json.tmp");
-        fs::write(&draft, text).map_err(|source| self.io_error(source))?;
-        fs::rename(&draft, &self.path).map_err(|source| self.io_error(source))
-    }
-
-    fn io_error(&self, source: io::Error) -> CacheError {
-        CacheError::Io {
-            path: self.path.clone(),
-            source,
-        }
+        })
     }
 }
 
@@ -117,7 +101,10 @@ mod tests {
         domain::{Session, Task, TaskId, TaskKey, TaskState},
         sync::Board,
     };
-    use std::time::{Duration, Instant};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
 
     const SNAPSHOT_BUDGET: Duration = Duration::from_millis(100);
 

@@ -1,0 +1,155 @@
+use std::path::PathBuf;
+
+use whackagent::{
+    app::{App, Msg, update},
+    domain::{
+        PrState, Project, PullRequest, Session, SessionId, SessionStatus, Tabs, Task, TaskId,
+        TaskKey, TaskState,
+    },
+};
+
+/// Root of the fixture project `name`.
+pub fn root(name: &str) -> PathBuf {
+    PathBuf::from("/Users/me/Dev").join(name)
+}
+
+fn task(number: u32, title: &str, state: TaskState) -> Task {
+    Task::new(TaskKey::Number(TaskId(number)), title, state)
+}
+
+fn sprint(name: &str, tasks: Vec<Task>) -> impl Iterator<Item = Task> {
+    tasks.into_iter().map(move |task| Task {
+        sprint: Some(name.to_owned()),
+        ..task
+    })
+}
+
+fn pr(task: Task, number: u32, state: PrState) -> Task {
+    Task {
+        pr: Some(PullRequest {
+            number,
+            state,
+            url: format!("https://github.com/acme/weathr/pull/{number}"),
+            merged_at: None,
+        }),
+        ..task
+    }
+}
+
+fn session(name: &str, status: SessionStatus) -> Session {
+    Session {
+        id: SessionId(format!("{name}-1")),
+        title: "Fusionner les boîtes".to_owned(),
+        status,
+        pid: 1,
+        project: root(name),
+    }
+}
+
+fn project(name: &str, tasks: Vec<Task>, sessions: Vec<Session>) -> Project {
+    let mut project = Project::new(root(name));
+    project.tasks = tasks;
+    project.sessions = sessions;
+    project
+}
+
+fn weathr() -> Project {
+    let mut tasks: Vec<Task> = sprint(
+        "1.9",
+        vec![
+            pr(
+                task(
+                    194,
+                    "Ajouter les badges de jours de visite",
+                    TaskState::ToClose,
+                ),
+                195,
+                PrState::Open,
+            ),
+            task(221, "Ajouter le mode sombre au widget", TaskState::Coding),
+            task(
+                220,
+                "Corriger le fond de la météo la nuit",
+                TaskState::Coding,
+            ),
+            task(219, "Afficher la pluie heure par heure", TaskState::Coding),
+            task(222, "Ajouter l'alerte canicule", TaskState::Coding),
+            task(218, "Agrandir le feu d'artifice", TaskState::Todo),
+        ],
+    )
+    .collect();
+    tasks.extend(sprint(
+        "Le secret",
+        vec![
+            pr(
+                task(120, "Ajouter l'écran secret", TaskState::ToTest),
+                121,
+                PrState::Draft,
+            ),
+            task(125, "Cacher l'œuf de Pâques", TaskState::Draft),
+        ],
+    ));
+    tasks.extend([
+        pr(
+            task(230, "Mettre à jour les icônes", TaskState::ToClose),
+            231,
+            PrState::Merged,
+        ),
+        task(232, "Ajouter la vue semaine", TaskState::Todo),
+        task(233, "Partager une ville", TaskState::Draft),
+        task(234, "Choisir l'unité de vent", TaskState::Draft),
+        task(190, "Corriger le crash au lancement", TaskState::Done),
+        task(188, "Ajouter Paris par défaut", TaskState::Done),
+        task(185, "Changer la police des degrés", TaskState::Done),
+        task(180, "Ajouter le widget", TaskState::Done),
+        task(176, "Traduire en allemand", TaskState::Done),
+    ]);
+    project("weathr", tasks, Vec::new())
+}
+
+/// The projects of the prototype, as the sync sends them.
+pub fn projects() -> Vec<Project> {
+    vec![
+        project(
+            "Courriel",
+            vec![task(
+                41,
+                "Fusionner les boîtes iCloud et Gmail",
+                TaskState::Coding,
+            )],
+            vec![session("Courriel", SessionStatus::Running)],
+        ),
+        project(
+            "french-map",
+            vec![task(20, "Ajouter la recherche de commune", TaskState::Todo)],
+            vec![session("french-map", SessionStatus::Question)],
+        ),
+        project(
+            "MacSnow",
+            vec![task(31, "Ralentir la neige sur batterie", TaskState::Todo)],
+            vec![session("MacSnow", SessionStatus::Idle)],
+        ),
+        project(
+            "Vue",
+            vec![task(3, "Lire les vidéos HDR", TaskState::Coding)],
+            vec![session("Vue", SessionStatus::Blocked)],
+        ),
+        project("RPN-Calculator", Vec::new(), Vec::new()),
+        weathr(),
+        project(
+            "whackagent",
+            vec![task(11, "Add project board view", TaskState::Todo)],
+            Vec::new(),
+        ),
+    ]
+}
+
+/// The prototype's board: its projects, weathr open.
+pub fn proto_app() -> App {
+    let mut app = App::loading().with_tabs(Tabs {
+        order: Vec::new(),
+        open: Some(root("weathr")),
+    });
+    update(&mut app, Msg::Projects(projects()));
+    app
+}

@@ -2,16 +2,21 @@ use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Flex, Layout, Rect},
-    widgets::Widget,
+    widgets::{StatefulWidget, Widget},
 };
 
+mod sections;
 mod task_list;
+mod task_row;
 
+use sections::Sections;
 use task_list::TaskList;
 
 use crate::{
-    app::{App, Msg},
-    components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabState, Toolbar},
+    app::{App, BoardRow, Msg, Side},
+    components::{
+        Badge, EmptyState, NavBar, PlacedLink, Progress, Shortcut, Tab, TabBar, TabState, Toolbar,
+    },
     domain::Project,
     theme::{Tone, glyphs, spacing},
 };
@@ -44,6 +49,8 @@ const SHORTCUTS: [Shortcut; 12] = [
 ];
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
+///
+/// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Board<'a> {
     app: &'a App,
@@ -63,8 +70,44 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
+            KeyCode::Char(']' | 'l') | KeyCode::Right => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Char('[' | 'h') | KeyCode::Left => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char('}') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('{') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Down | KeyCode::Char('j') => self.row_near(1).map(Msg::Select),
+            KeyCode::Up | KeyCode::Char('k') => self.row_near(-1).map(Msg::Select),
+            KeyCode::Enter => self.row_near(0).map(|row| match row {
+                BoardRow::Task(task) => Msg::Open(task),
+                BoardRow::DoneSection => Msg::ToggleDone,
+            }),
             _ => None,
         }
+    }
+
+    /// The row `offset` rows from the cursor's.
+    fn row_near(self, offset: isize) -> Option<BoardRow> {
+        let rows = self.rows();
+        let row = self.cursor_row(&rows)?.checked_add_signed(offset)?;
+        rows.get(row).cloned()
+    }
+
+    fn rows(self) -> Vec<BoardRow> {
+        self.app.open_project().map_or_else(Vec::new, |project| {
+            Sections::of(project).rows(self.app.is_done_unfolded())
+        })
+    }
+
+    /// Row of the cursor: on the first row until the user moves it, or once its row is gone.
+    fn cursor_row(self, rows: &[BoardRow]) -> Option<usize> {
+        if rows.is_empty() {
+            return None;
+        }
+        let cursor = self.app.cursor();
+        Some(
+            rows.iter()
+                .position(|row| Some(row) == cursor)
+                .unwrap_or_default(),
+        )
     }
 
     fn nav_bar(self) -> NavBar<'a> {
@@ -77,8 +120,10 @@ impl<'a> Board<'a> {
             nav_bar = nav_bar.with_notice(STALE);
         }
         if let Some(progress) = self.app.progress() {
-            nav_bar =
-                nav_bar.with_progress(Progress::new(SYNC_LABEL, progress.done, progress.total));
+            nav_bar = nav_bar.with_progress(
+                Progress::new(SYNC_LABEL, progress.done, progress.total)
+                    .with_spinner(glyphs::spinner(self.app.frame())),
+            );
         }
         nav_bar
     }
@@ -91,6 +136,8 @@ impl<'a> Board<'a> {
             .map(|(index, project)| {
                 let state = if Some(index) == self.app.open() {
                     TabState::Open
+                } else if project.is_active() {
+                    TabState::Busy
                 } else {
                     TabState::Quiet
                 };
@@ -100,8 +147,10 @@ impl<'a> Board<'a> {
     }
 }
 
-impl Widget for Board<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+impl StatefulWidget for Board<'_> {
+    type State = Vec<PlacedLink>;
+
+    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
         let [nav, _, content, _, toolbar] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -121,33 +170,134 @@ impl Widget for Board<'_> {
         .areas(column);
 
         self.nav_bar().render(nav, buf);
-        let tabs_list = self.tabs();
-        let slots = Layout::horizontal(tabs_list.iter().map(|tab| Constraint::Length(tab.width())))
-            .spacing(spacing::TAB_GAP)
-            .flex(Flex::Start)
-            .split(tabs);
-        tabs_list
-            .into_iter()
-            .zip(slots.iter())
-            .for_each(|(tab, slot)| tab.render(*slot, buf));
+        TabBar::new(&self.tabs()).render(tabs, buf);
         match self.app.open_project() {
             _ if self.app.is_loading() => LOADING.render(body, buf),
             None => EMPTY.render(body, buf),
             Some(project) if is_empty(project) && project.stale => UNREACHABLE.render(body, buf),
             Some(project) if is_empty(project) => EMPTY.render(body, buf),
-            Some(project) => TaskList::new(project).render(body, buf),
+            Some(project) => {
+                let cursor = self.row_near(0);
+                TaskList::new(
+                    project,
+                    cursor.as_ref(),
+                    self.app.is_done_unfolded(),
+                    self.app.frame(),
+                )
+                .render(body, buf, links);
+            }
         }
         Toolbar::new(&SHORTCUTS).render(toolbar, buf);
     }
 }
 
 fn is_empty(project: &Project) -> bool {
-    project.tasks.is_empty() && project.sessions.is_empty()
+    project.tasks.is_empty()
+}
+
+#[cfg(test)]
+mod fixture {
+    use std::time::{Duration, SystemTime};
+
+    use crate::domain::{PrState, Project, PullRequest, Task, TaskId, TaskKey, TaskState};
+
+    fn task(number: u32, title: &str, state: TaskState) -> Task {
+        Task::new(TaskKey::Number(TaskId(number)), title, state)
+    }
+
+    fn done(number: u32, title: &str) -> Task {
+        Task {
+            done_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(number))),
+            ..task(number, title, TaskState::Done)
+        }
+    }
+
+    fn with_pr(task: Task, number: u32, state: PrState) -> Task {
+        Task {
+            pr: Some(PullRequest {
+                number,
+                state,
+                url: format!("https://github.com/acme/weathr/pull/{number}"),
+                merged_at: None,
+            }),
+            ..task
+        }
+    }
+
+    fn in_sprint(task: Task, sprint: &str) -> Task {
+        Task {
+            sprint: Some(sprint.to_owned()),
+            ..task
+        }
+    }
+
+    /// The weathr board of the prototype: two sprints, tasks in no sprint, four done.
+    pub(super) fn weathr() -> Project {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.tasks = vec![
+            in_sprint(
+                with_pr(
+                    task(
+                        194,
+                        "Ajouter les badges de jours de visite",
+                        TaskState::ToClose,
+                    ),
+                    195,
+                    PrState::Open,
+                ),
+                "1.9",
+            ),
+            in_sprint(
+                task(
+                    220,
+                    "Corriger le fond de la météo la nuit",
+                    TaskState::Coding,
+                ),
+                "1.9",
+            ),
+            in_sprint(
+                task(219, "Afficher la pluie heure par heure", TaskState::Coding),
+                "1.9",
+            ),
+            in_sprint(
+                Task {
+                    blockers: vec!["#194".to_owned()],
+                    ..task(218, "Agrandir le feu d'artifice", TaskState::Todo)
+                },
+                "1.9",
+            ),
+            in_sprint(
+                with_pr(
+                    task(120, "Ajouter l'écran secret", TaskState::ToTest),
+                    121,
+                    PrState::Draft,
+                ),
+                "Le secret",
+            ),
+            in_sprint(
+                task(125, "Cacher l'œuf de Pâques", TaskState::Draft),
+                "Le secret",
+            ),
+            with_pr(
+                task(230, "Mettre à jour les icônes", TaskState::ToClose),
+                231,
+                PrState::Merged,
+            ),
+            task(232, "Ajouter la vue semaine", TaskState::Todo),
+            task(233, "Partager une ville", TaskState::Draft),
+            done(190, "Corriger le crash au lancement"),
+            done(188, "Ajouter Paris par défaut"),
+            in_sprint(done(185, "Changer la police des degrés"), "1.9"),
+            done(180, "Ajouter le widget"),
+        ];
+        project
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{TaskId, TaskKey};
     use ratatui::crossterm::event::KeyModifiers;
 
     fn press(app: &App, code: KeyCode) -> Option<Msg> {
@@ -176,5 +326,109 @@ mod tests {
             press(&App::new(Vec::new()), KeyCode::Char('q')),
             Some(Msg::Quit)
         );
+    }
+
+    fn weathr_then_quiet() -> App {
+        App::new(vec![
+            fixture::weathr(),
+            Project::new("/Users/me/Dev/MacSnow"),
+        ])
+    }
+
+    const PR_194: TaskKey = TaskKey::Number(TaskId(194));
+    const TASK_219: TaskKey = TaskKey::Number(TaskId(219));
+
+    #[test]
+    fn enter_opens_the_conversation_never_the_pr() {
+        let mut app = weathr_then_quiet();
+        let msg = press(&app, KeyCode::Enter);
+        assert_eq!(msg, Some(Msg::Open(PR_194)));
+        let flow = msg.map(|msg| crate::app::update(&mut app, msg));
+        assert_eq!(flow, Some(crate::app::Flow::Open(PR_194)));
+    }
+
+    #[test]
+    fn down_moves_the_cursor_to_the_next_row() {
+        assert_eq!(
+            press(&weathr_then_quiet(), KeyCode::Down),
+            Some(Msg::Select(BoardRow::Task(TASK_219)))
+        );
+    }
+
+    #[test]
+    fn up_on_the_first_row_stays() {
+        assert_eq!(press(&weathr_then_quiet(), KeyCode::Up), None);
+    }
+
+    #[test]
+    fn the_cursor_comes_back_with_its_project() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(BoardRow::Task(TASK_219)));
+        for key in [KeyCode::Char(']'), KeyCode::Char('[')] {
+            if let Some(msg) = press(&app, key) {
+                crate::app::update(&mut app, msg);
+            }
+        }
+        assert_eq!(press(&app, KeyCode::Enter), Some(Msg::Open(TASK_219)));
+    }
+
+    #[test]
+    fn enter_on_the_done_section_unfolds_it() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Select(BoardRow::DoneSection));
+        let msg = press(&app, KeyCode::Enter);
+        assert_eq!(msg, Some(Msg::ToggleDone));
+        if let Some(msg) = msg {
+            crate::app::update(&mut app, msg);
+        }
+        assert_eq!(
+            press(&app, KeyCode::Down),
+            Some(Msg::Select(BoardRow::Task(TaskKey::Number(TaskId(185)))))
+        );
+    }
+
+    #[test]
+    fn braces_move_the_open_tab() {
+        let app = weathr_then_quiet();
+        assert_eq!(
+            press(&app, KeyCode::Char('}')),
+            Some(Msg::MoveTab(Side::Right))
+        );
+        assert_eq!(
+            press(&app, KeyCode::Char('{')),
+            Some(Msg::MoveTab(Side::Left))
+        );
+    }
+
+    fn draw(app: &App, width: u16, height: u16) -> anyhow::Result<(Buffer, Vec<PlacedLink>)> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
+        let mut links = Vec::new();
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(Board::new(app), frame.area(), &mut links);
+        })?;
+        Ok((terminal.backend().buffer().clone(), links))
+    }
+
+    #[test]
+    fn a_quiet_project_shows_a_grey_tab() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        let (buffer, _) = draw(&app, 80, 24)?;
+        assert_eq!(buffer[(11, 2)].fg, crate::theme::colors::DIM);
+        crate::app::update(&mut app, Msg::SwitchTab(Side::Right));
+        let (buffer, _) = draw(&app, 80, 24)?;
+        assert_eq!(buffer[(1, 2)].fg, crate::theme::colors::project("weathr"));
+        Ok(())
+    }
+
+    #[test]
+    fn places_the_pr_link_of_the_rows() -> anyhow::Result<()> {
+        let (_, links) = draw(&weathr_then_quiet(), 80, 24)?;
+        let pr = crate::components::Link::new("#195", "https://github.com/acme/weathr/pull/195");
+        assert_eq!(
+            links.first(),
+            Some(&pr.placed_at(ratatui::layout::Position::new(76, 5)))
+        );
+        Ok(())
     }
 }

@@ -3,12 +3,14 @@
 //!
 //! Layers point down: [`theme`] → [`components`] → [`screens`]. [`domain`] is plain data,
 //! [`app`] owns the state. [`sources`] does the I/O, [`sync`] runs it on worker threads and
-//! sends the result to [`app`] as messages.
+//! sends the result to [`app`] as messages. [`hyperlinks`] makes the PR links of a frame
+//! clickable once it is out.
 
 pub mod app;
 pub mod cli;
 pub mod components;
 pub mod domain;
+pub mod hyperlinks;
 pub mod render;
 pub mod screens;
 pub mod sources;

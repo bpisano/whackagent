@@ -1,225 +1,319 @@
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Flex, Layout, Rect},
-    widgets::Widget,
+    layout::{Constraint, Flex, Layout, Position, Rect},
+    widgets::{StatefulWidget, Widget},
 };
 
-use super::super::state_badge;
+use super::{
+    sections::{Group, Sections, Sprint},
+    task_row::TaskRow,
+};
 use crate::{
-    components::{Badge, Row, SprintBracket},
-    domain::{Project, Session, Task, TaskState},
-    theme::{Tone, glyphs},
+    app::BoardRow,
+    components::{Badge, PlacedLink, Row, SprintBracket},
+    domain::{Project, Task},
+    theme::{Tone, glyphs, spacing},
 };
 
-/// One block of the list: a row, or a sprint bracket around its rows.
-enum Entry<'a> {
-    Session(&'a Session),
-    Task(&'a Task),
-    Sprint(&'a str, Vec<&'a Task>),
+const DONE_TITLE: &str = "Terminés";
+
+/// One block of the list, a blank line between two.
+enum Block<'a> {
+    Sprint(&'a Sprint<'a>),
+    Loose(&'a [Vec<&'a Task>]),
+    DoneHeader { count: usize, unfolded: bool },
 }
 
-impl Entry<'_> {
+impl Block<'_> {
     fn height(&self) -> u16 {
         match self {
-            Self::Session(_) | Self::Task(_) => 1,
-            Self::Sprint(_, tasks) => u16::try_from(tasks.len())
-                .unwrap_or(u16::MAX)
-                .saturating_add(2),
+            Self::Sprint(sprint) => steps_height(&sprint.steps).saturating_add(2),
+            Self::Loose(steps) => steps_height(steps),
+            Self::DoneHeader { .. } => 1,
         }
     }
 }
 
-/// A project's sessions that wait on something, then its tasks, sprints bracketed.
-#[derive(Debug, Clone, Copy)]
+/// A project's tasks by sprint and step, the done ones folded under a section at the bottom,
+/// the cursor's row kept on screen.
+///
+/// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 pub struct TaskList<'a> {
-    project: &'a Project,
+    sections: Sections<'a>,
+    cursor: Option<&'a BoardRow>,
+    unfolded: bool,
+    frame: usize,
 }
 
 impl<'a> TaskList<'a> {
-    /// The list of `project`.
+    /// The list of `project`, `cursor` on the selected row, its done tasks shown when `unfolded`,
+    /// its spinners at animation `frame`.
     #[must_use]
-    pub const fn new(project: &'a Project) -> Self {
-        Self { project }
+    pub fn new(
+        project: &'a Project,
+        cursor: Option<&'a BoardRow>,
+        unfolded: bool,
+        frame: usize,
+    ) -> Self {
+        Self {
+            sections: Sections::of(project),
+            cursor,
+            unfolded,
+            frame,
+        }
     }
 
-    fn entries(self) -> Vec<Entry<'a>> {
-        let mut tasks: Vec<&Task> = self.project.tasks.iter().collect();
-        tasks.sort_by_key(|task| step(task.state));
-        let mut entries: Vec<Entry> = self
-            .project
-            .sessions
-            .iter()
-            .filter(|session| state_badge::of_session(session.status).is_some())
-            .map(Entry::Session)
-            .collect();
-        entries.extend(
-            tasks
-                .iter()
-                .filter(|task| task.sprint.is_none())
-                .map(|task| Entry::Task(task)),
-        );
-        for task in tasks.iter().filter(|task| task.sprint.is_some()) {
-            let name = task.sprint.as_deref().unwrap_or_default();
-            let bracket = entries.iter_mut().find_map(|entry| match entry {
-                Entry::Sprint(sprint, rows) if *sprint == name => Some(rows),
-                Entry::Session(_) | Entry::Task(_) | Entry::Sprint(..) => None,
+    fn blocks(&self) -> Vec<Block<'_>> {
+        let mut blocks = group_blocks(&self.sections.live);
+        if self.sections.done_count > 0 {
+            blocks.push(Block::DoneHeader {
+                count: self.sections.done_count,
+                unfolded: self.unfolded,
             });
-            match bracket {
-                Some(rows) => rows.push(task),
-                None => entries.push(Entry::Sprint(name, vec![task])),
+            if self.unfolded {
+                blocks.extend(group_blocks(&self.sections.done));
             }
         }
-        entries
+        blocks
     }
 }
 
-impl Widget for TaskList<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let mut entries = self.entries();
-        let mut used = 0_u16;
-        entries.retain(|entry| {
-            used = used.saturating_add(entry.height());
-            used <= area.height
-        });
+fn group_blocks<'a>(group: &'a Group<'a>) -> Vec<Block<'a>> {
+    let mut blocks: Vec<Block> = group.sprints.iter().map(Block::Sprint).collect();
+    if !group.loose.is_empty() {
+        blocks.push(Block::Loose(&group.loose));
+    }
+    blocks
+}
+
+impl StatefulWidget for TaskList<'_> {
+    type State = Vec<PlacedLink>;
+
+    fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
+        let blocks = self.blocks();
+        let gaps = count(blocks.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
+        let height = blocks
+            .iter()
+            .map(Block::height)
+            .fold(gaps, u16::saturating_add);
+        let mut page = Page::new(
+            Rect::new(area.x, 0, area.width, height),
+            self.cursor,
+            self.frame,
+        );
         let slots = Layout::vertical(
-            entries
+            blocks
                 .iter()
-                .map(|entry| Constraint::Length(entry.height())),
+                .map(|block| Constraint::Length(block.height())),
         )
+        .spacing(spacing::STEP_GAP)
+        .flex(Flex::Start)
+        .split(page.buffer.area);
+        for (block, slot) in blocks.iter().zip(slots.iter()) {
+            page.draw_block(block, *slot);
+        }
+        page.show(area, buf, links);
+    }
+}
+
+/// The whole list drawn off screen, then shown from the line that keeps the cursor in view.
+struct Page<'a> {
+    buffer: Buffer,
+    links: Vec<PlacedLink>,
+    cursor: Option<&'a BoardRow>,
+    cursor_line: Option<u16>,
+    frame: usize,
+}
+
+impl<'a> Page<'a> {
+    fn new(area: Rect, cursor: Option<&'a BoardRow>, frame: usize) -> Self {
+        Self {
+            buffer: Buffer::empty(area),
+            links: Vec::new(),
+            cursor,
+            cursor_line: None,
+            frame,
+        }
+    }
+
+    fn is_cursor(&mut self, row: &BoardRow, line: u16) -> bool {
+        let selected = self.cursor == Some(row);
+        if selected {
+            self.cursor_line = Some(line);
+        }
+        selected
+    }
+
+    fn draw_block(&mut self, block: &Block, area: Rect) {
+        match block {
+            Block::Sprint(sprint) => {
+                SprintBracket::new(sprint.name).render(area, &mut self.buffer);
+                self.draw_steps(&sprint.steps, SprintBracket::inner(area));
+            }
+            Block::Loose(steps) => self.draw_steps(steps, inset(area)),
+            Block::DoneHeader { count, unfolded } => {
+                let glyph = if *unfolded {
+                    glyphs::UNFOLDED
+                } else {
+                    glyphs::FOLDED
+                };
+                let title = format!("{DONE_TITLE} {count}");
+                let mut header =
+                    Row::new(Badge::new(glyph, Tone::Dim), &title).with_title_tone(Tone::Dim);
+                if self.is_cursor(&BoardRow::DoneSection, area.y) {
+                    header = header.selected();
+                }
+                StatefulWidget::render(header, inset(area), &mut self.buffer, &mut self.links);
+            }
+        }
+    }
+
+    fn draw_steps(&mut self, steps: &[Vec<&Task>], area: Rect) {
+        let slots = Layout::vertical(
+            steps
+                .iter()
+                .map(|step| Constraint::Length(count(step.len()))),
+        )
+        .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
         .split(area);
-        for (entry, slot) in entries.iter().zip(slots.iter()) {
-            match entry {
-                Entry::Session(session) => session_row(session).render(*slot, buf),
-                Entry::Task(task) => TaskRow::new(task).render(*slot, buf),
-                Entry::Sprint(name, tasks) => {
-                    SprintBracket::new(name).render(*slot, buf);
-                    let inner = SprintBracket::inner(*slot);
-                    let rows =
-                        Layout::vertical(tasks.iter().map(|_| Constraint::Length(1))).split(inner);
-                    for (task, row) in tasks.iter().zip(rows.iter()) {
-                        TaskRow::new(task).render(*row, buf);
-                    }
-                }
+        for (step, slot) in steps.iter().zip(slots.iter()) {
+            self.draw_tasks(step, *slot);
+        }
+    }
+
+    fn draw_tasks(&mut self, tasks: &[&Task], area: Rect) {
+        let rows = Layout::vertical(tasks.iter().map(|_| Constraint::Length(1))).split(area);
+        for (task, row) in tasks.iter().zip(rows.iter()) {
+            let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), row.y);
+            TaskRow::new(task, selected, self.frame).render(
+                *row,
+                &mut self.buffer,
+                &mut self.links,
+            );
+        }
+    }
+
+    /// Copies the lines that fit in `area`, scrolled just enough to show the cursor's row.
+    fn show(self, area: Rect, buf: &mut Buffer, links: &mut Vec<PlacedLink>) {
+        let top = self
+            .cursor_line
+            .map_or(0, |line| line.saturating_add(1).saturating_sub(area.height));
+        let shown = top..top.saturating_add(area.height);
+        for (screen_y, page_y) in (area.top()..area.bottom()).zip(shown.clone()) {
+            for x in area.left()..area.right() {
+                let (Some(cell), Some(target)) = (
+                    self.buffer.cell(Position::new(x, page_y)),
+                    buf.cell_mut(Position::new(x, screen_y)),
+                ) else {
+                    continue;
+                };
+                *target = cell.clone();
             }
         }
+        links.extend(
+            self.links
+                .into_iter()
+                .filter(|link| shown.contains(&link.position.y))
+                .map(|link| PlacedLink {
+                    position: Position::new(link.position.x, link.position.y - top + area.y),
+                    ..link
+                }),
+        );
     }
 }
 
-fn session_row(session: &Session) -> Row<'_> {
-    let icon = state_badge::of_session(session.status).unwrap_or(state_badge::READY);
-    Row::new(icon, &session.title)
+/// `area` right of where a sprint's rail goes: rows line up inside and outside sprints.
+fn inset(area: Rect) -> Rect {
+    let [_, inset] =
+        Layout::horizontal([Constraint::Length(spacing::RAIL_WIDTH), Constraint::Fill(1)])
+            .areas(area);
+    inset
 }
 
-/// One task: its glyph, number, title and blockers.
-struct TaskRow<'a> {
-    task: &'a Task,
-    reference: Option<String>,
+fn steps_height(steps: &[Vec<&Task>]) -> u16 {
+    let gaps = count(steps.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
+    steps
+        .iter()
+        .map(|step| count(step.len()))
+        .fold(gaps, u16::saturating_add)
 }
 
-impl<'a> TaskRow<'a> {
-    fn new(task: &'a Task) -> Self {
-        Self {
-            task,
-            reference: task.id().map(|id| id.to_string()),
-        }
-    }
-}
-
-impl Widget for TaskRow<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let blockers: Vec<Badge> = self
-            .task
-            .blockers
-            .iter()
-            .map(|blocker| Badge::new(blocker, Tone::Dim).with_symbol(glyphs::BLOCKER))
-            .collect();
-        let row =
-            Row::new(state_badge::of_task(self.task), &self.task.title).with_badges(&blockers);
-        match &self.reference {
-            Some(reference) => row.with_reference(reference).render(area, buf),
-            None => row.render(area, buf),
-        }
-    }
-}
-
-/// Closest to the end first: what waits on the user tops the list.
-const fn step(state: TaskState) -> u8 {
-    match state {
-        TaskState::ToClose => 0,
-        TaskState::ToTest => 1,
-        TaskState::Coding | TaskState::Grilling => 2,
-        TaskState::Todo => 3,
-        TaskState::Draft => 4,
-        TaskState::Done | TaskState::Canceled => 5,
-    }
+fn count(lines: usize) -> u16 {
+    u16::try_from(lines).unwrap_or(u16::MAX)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::domain::{SessionStatus, TaskId, TaskKey};
+    use super::{super::fixture, *};
+    use crate::domain::{TaskId, TaskKey};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn project() -> Project {
-        let mut project = Project::new("/repo");
-        project.sessions = vec![
-            Session {
-                status: SessionStatus::Question,
-                title: "On garde le cache ?".to_owned(),
-                ..Session::sample()
-            },
-            Session {
-                status: SessionStatus::Idle,
-                ..Session::sample()
-            },
-        ];
-        project.tasks = vec![
-            Task::new(
-                TaskKey::Slug("add-login".to_owned()),
-                "Add Apple login",
-                TaskState::Draft,
-            ),
-            Task {
-                sprint: Some("TUI".to_owned()),
-                ..Task::new(
-                    TaskKey::Number(TaskId(10)),
-                    "Add task collection",
-                    TaskState::ToTest,
-                )
-            },
-            Task {
-                sprint: Some("TUI".to_owned()),
-                blockers: vec!["#10".to_owned()],
-                ..Task::new(
-                    TaskKey::Number(TaskId(11)),
-                    "Show the board",
-                    TaskState::Todo,
-                )
-            },
-        ];
-        project
+    fn draw(
+        project: &Project,
+        cursor: Option<&BoardRow>,
+        unfolded: bool,
+        width: u16,
+        height: u16,
+    ) -> anyhow::Result<(TestBackend, Vec<PlacedLink>)> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+        let mut links = Vec::new();
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                TaskList::new(project, cursor, unfolded, 0),
+                frame.area(),
+                &mut links,
+            );
+        })?;
+        Ok((terminal.backend().clone(), links))
     }
 
     #[test]
-    fn lists_sessions_then_tasks_then_sprints() -> anyhow::Result<()> {
-        let mut terminal = Terminal::new(TestBackend::new(40, 7))?;
-        let project = project();
-        terminal.draw(|frame| frame.render_widget(TaskList::new(&project), frame.area()))?;
-        insta::assert_snapshot!(terminal.backend());
-        assert_eq!(
-            terminal.backend().buffer()[(2, 0)].fg,
-            crate::theme::colors::QUESTION
-        );
+    fn brackets_sprints_and_spaces_steps() -> anyhow::Result<()> {
+        let project = fixture::weathr();
+        let (backend, _) = draw(&project, None, false, 64, 22)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(4, 1)].fg, crate::theme::colors::SUCCESS);
+        assert_eq!(buffer[(12, 21)].fg, crate::theme::colors::DIM);
         Ok(())
     }
 
     #[test]
-    fn leaves_out_what_does_not_fit() -> anyhow::Result<()> {
-        let mut terminal = Terminal::new(TestBackend::new(40, 3))?;
-        let project = project();
-        terminal.draw(|frame| frame.render_widget(TaskList::new(&project), frame.area()))?;
-        insta::assert_snapshot!(terminal.backend());
+    fn highlights_the_cursor_row() -> anyhow::Result<()> {
+        let project = fixture::weathr();
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(232)));
+        let (backend, _) = draw(&project, Some(&cursor), false, 64, 25)?;
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(2, 17)].bg, crate::theme::colors::SELECTION);
+        assert_eq!(buffer[(63, 17)].bg, crate::theme::colors::SELECTION);
+        Ok(())
+    }
+
+    #[test]
+    fn scrolls_to_keep_the_cursor_in_view() -> anyhow::Result<()> {
+        let project = fixture::weathr();
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(188)));
+        let (backend, _) = draw(&project, Some(&cursor), true, 64, 8)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(backend.buffer()[(2, 7)].bg, crate::theme::colors::SELECTION);
+        Ok(())
+    }
+
+    #[test]
+    fn places_links_where_they_show() -> anyhow::Result<()> {
+        let project = fixture::weathr();
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(232)));
+        let (_, links) = draw(&project, Some(&cursor), true, 64, 8)?;
+        let link = |number: &str, url: &str| {
+            crate::components::Link::new(number, url).placed_at(Position::new(60, 0))
+        };
+        let secret = link("#121", "https://github.com/acme/weathr/pull/121");
+        let icons = PlacedLink {
+            position: Position::new(60, 5),
+            ..link("#231", "https://github.com/acme/weathr/pull/231")
+        };
+        assert_eq!(links, vec![secret, icons]);
         Ok(())
     }
 }

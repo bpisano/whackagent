@@ -18,7 +18,9 @@ pub enum RenderError {
 /// [`RenderError::Draw`] when the frame can't be drawn.
 pub fn to_text(app: &App, size: Size) -> Result<String, RenderError> {
     let mut terminal = Terminal::new(TestBackend::new(size.width, size.height))?;
-    terminal.draw(|frame| frame.render_widget(ActiveScreen::new(app), frame.area()))?;
+    terminal.draw(|frame| {
+        frame.render_stateful_widget(ActiveScreen::new(app), frame.area(), &mut Vec::new());
+    })?;
     Ok(text_of(terminal.backend().buffer()))
 }
 

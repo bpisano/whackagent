@@ -37,10 +37,12 @@ impl<'a> Tab<'a> {
     /// Cells the tab takes.
     #[must_use]
     pub fn width(&self) -> u16 {
-        width_of(&self.line())
+        width_of(&self.into_line())
     }
 
-    fn line(&self) -> Line<'a> {
+    /// The tab as a line, to compose with other tabs.
+    #[must_use]
+    pub fn into_line(self) -> Line<'a> {
         let hue = colors::project(self.name);
         let style = match self.state {
             TabState::Open => styles::open_tab(hue),
@@ -48,17 +50,16 @@ impl<'a> Tab<'a> {
             TabState::Quiet => Style::from(Tone::Dim),
         };
         Line::from(vec![
-            gap(spacing::TAB_PADDING),
-            Span::raw(self.name),
-            gap(spacing::TAB_PADDING),
+            gap(spacing::TAB_PADDING).style(style),
+            Span::styled(self.name, style),
+            gap(spacing::TAB_PADDING).style(style),
         ])
-        .style(style)
     }
 }
 
 impl Widget for Tab<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        self.line().render(area, buf);
+        self.into_line().render(area, buf);
     }
 }
 
