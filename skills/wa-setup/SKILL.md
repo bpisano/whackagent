@@ -79,7 +79,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 13. **Lint** — strict linter on the build? → `lint.tool`, recommend yes (`none` on no).
     - Say: violation = build error, for agents and CI; old code baselined, a task drafted to clear it. Rules yours to edit.
 14. **Archtest** — detected tool only. Architecture rules as unit tests? → `archtest.tool`, recommend yes.
-    - Say: layers, naming, file tree checked by tests (`Architecture/`); agents run them each build, never edit them; old code baselined, a task drafted.
+    - Say: layers, naming, file tree checked by tests (`Architecture/`); a violation fails the build; agents never edit them; old code baselined, a task drafted.
 
 ## Scaffold
 
