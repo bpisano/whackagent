@@ -1,0 +1,6 @@
+---
+source: src/components/progress.rs
+assertion_line: 66
+expression: backend
+---
+"board ██████░░░░  3/5"

@@ -1,0 +1,35 @@
+---
+source: tests/render.rs
+assertion_line: 19
+expression: "render::to_text(&app, TERMINAL)?"
+---
+(･ᴥ･)  whackagent
+
+ weathr    whackagent
+
+Rien en cours.
+
+n pour noter une idée
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet
