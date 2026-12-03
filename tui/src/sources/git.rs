@@ -9,6 +9,7 @@ use super::{RunError, Runner};
 const GIT: &str = "git";
 const REF_FORMAT: &str = "--format=%(objectname) %(committerdate:unix) %(refname)";
 const MISSING: &str = " missing";
+const AHEAD: &str = "# branch.ab ";
 
 /// A branch tip, local or remote-tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +169,18 @@ impl Git {
             .map(drop)
     }
 
+    /// Whether the checkout at `path` has commits its upstream lacks or changes not committed.
+    ///
+    /// # Errors
+    /// [`RunError`] when `path` is in no repo or `git` fails.
+    pub fn unpushed(&self, path: &Path) -> Result<bool, RunError> {
+        let status = self.git(path, &["status", "--porcelain=v2", "--branch"])?;
+        Ok(status.lines().any(|line| {
+            line.strip_prefix(AHEAD)
+                .map_or(!line.starts_with('#'), |counts| !counts.starts_with("+0 "))
+        }))
+    }
+
     fn git(&self, cwd: &Path, args: &[&str]) -> Result<String, RunError> {
         self.runner.run(Path::new(GIT), args, cwd)
     }
@@ -212,6 +225,32 @@ mod tests {
     const PORCELAIN: &str = "worktree /repo\nHEAD 1a0d\nbranch refs/heads/main\n\n\
         worktree /wt/10-add-collection\nHEAD 2b1e\nbranch refs/heads/wa/10-add-collection\n\n\
         worktree /wt/detached\nHEAD 3c2f\ndetached\n";
+
+    fn unpushed(status: &str) -> Result<bool, RunError> {
+        Git::new(Arc::new(FakeRunner::answering(status))).unpushed(Path::new("/wt/14"))
+    }
+
+    #[test]
+    fn a_checkout_in_step_with_its_upstream_is_pushed() -> anyhow::Result<()> {
+        assert!(!unpushed(
+            "# branch.oid 1a0d\n# branch.head wa/14\n# branch.upstream origin/wa/14\n# branch.ab +0 -2\n"
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_commit_ahead_of_the_upstream_is_unpushed() -> anyhow::Result<()> {
+        assert!(unpushed("# branch.head wa/14\n# branch.ab +1 -0\n")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_file_is_unpushed() -> anyhow::Result<()> {
+        assert!(unpushed(
+            "# branch.head wa/14\n# branch.ab +0 -0\n? notes.md\n"
+        )?);
+        Ok(())
+    }
 
     #[test]
     fn lists_the_worktrees_beside_the_main_checkout() -> anyhow::Result<()> {

@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
-    layout::{Constraint, Flex, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     widgets::Widget,
 };
 
@@ -58,19 +58,7 @@ impl Widget for Help {
             Constraint::Length(1),
         ]);
         let content_height = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-
-        let [_, band] = Layout::vertical([
-            Constraint::Length(spacing::DIALOG_OFFSET),
-            Constraint::Length(Dialog::height(content_height)),
-        ])
-        .flex(Flex::Start)
-        .areas(area);
-        let [_, dialog] = Layout::horizontal([
-            Constraint::Length(spacing::DIALOG_OFFSET),
-            Constraint::Max(spacing::DIALOG_MAX_WIDTH),
-        ])
-        .flex(Flex::Start)
-        .areas(band);
+        let dialog = Dialog::area(area, content_height);
 
         Dialog::new(TITLE).render(dialog, buf);
         let slots = Layout::vertical(lines).split(Dialog::inner(dialog));

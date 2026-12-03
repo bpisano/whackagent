@@ -43,7 +43,9 @@ fn session(name: &str, status: SessionStatus) -> Session {
         status,
         pid: 1,
         project: root(name),
+        cwd: root(name),
         autopilot: None,
+        job: None,
     }
 }
 

@@ -2,7 +2,7 @@ use std::{fmt, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{PrState, PullRequest, TaskState};
+use super::{Lock, Mark, PrState, PullRequest, SessionTarget, TaskState};
 
 /// Number of a task, as in `#9`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -60,6 +60,18 @@ pub struct Task {
     /// When it was done: its pull request's merge, else the first sign of it.
     #[serde(default)]
     pub done_at: Option<SystemTime>,
+    /// Its board lock.
+    #[serde(default)]
+    pub lock: Option<Lock>,
+    /// Its worktree has commits not pushed or changes not committed.
+    #[serde(default)]
+    pub unpushed: bool,
+    /// What its row shows beside its state, computed from this machine's sessions.
+    #[serde(default)]
+    pub mark: Option<Mark>,
+    /// Where ↵ on it leads, computed with its mark.
+    #[serde(default)]
+    pub target: Option<SessionTarget>,
 }
 
 impl Task {
@@ -76,6 +88,10 @@ impl Task {
             pr: None,
             blockers: Vec::new(),
             done_at: None,
+            lock: None,
+            unpushed: false,
+            mark: None,
+            target: None,
         }
     }
 
