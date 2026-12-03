@@ -15,6 +15,17 @@ pub enum Backend {
     Plane,
 }
 
+impl Backend {
+    /// Whether a board script keeps its tasks, to change them through it.
+    #[must_use]
+    pub const fn has_board(self) -> bool {
+        match self {
+            Self::Files => false,
+            Self::Github | Self::Plane => true,
+        }
+    }
+}
+
 /// A `tasks.backend` value whackagent doesn't know.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown task backend {0:?}")]

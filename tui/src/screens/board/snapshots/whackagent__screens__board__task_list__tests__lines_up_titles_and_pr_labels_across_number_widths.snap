@@ -1,0 +1,9 @@
+---
+source: src/screens/board/task_list.rs
+assertion_line: 414
+expression: backend
+---
+"    ○   #9 Add TUI          PR  #9"
+"    ○  #10 Add TUI          PR #21"
+"    ○  #12 Add TUI                "
+"    ○  Add login                  "

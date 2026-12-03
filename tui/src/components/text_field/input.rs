@@ -1,20 +1,22 @@
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::Edit;
 
 /// Text being typed in a field, with its cursor.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInput {
-    chars: Vec<char>,
+    text: String,
     cursor: usize,
 }
 
 impl TextInput {
     /// The typed text.
     #[must_use]
-    pub fn value(&self) -> String {
-        self.chars.iter().collect()
+    pub fn value(&self) -> &str {
+        &self.text
     }
 
-    /// Cursor position, in chars from the start.
+    /// Cursor position, in bytes from the start, always between two graphemes.
     #[must_use]
     pub const fn cursor(&self) -> usize {
         self.cursor
@@ -24,83 +26,82 @@ impl TextInput {
     pub fn apply(&mut self, edit: Edit) {
         match edit {
             Edit::Insert(letter) => {
-                self.chars.insert(self.cursor, letter);
-                self.cursor += 1;
+                self.text.insert(self.cursor, letter);
+                self.cursor += letter.len_utf8();
             }
-            Edit::Backspace => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                    self.chars.remove(self.cursor);
-                }
-            }
+            Edit::Backspace => self.delete_back_to(self.previous()),
             Edit::Delete => {
-                if self.cursor < self.chars.len() {
-                    self.chars.remove(self.cursor);
-                }
+                let end = self.next();
+                self.text.replace_range(self.cursor..end, "");
             }
             Edit::ClearToStart => self.delete_back_to(0),
             Edit::DeleteWordBack => self.delete_back_to(self.word_start()),
             Edit::DeleteWordForward => {
                 let end = self.word_end();
-                self.chars.drain(self.cursor..end);
+                self.text.replace_range(self.cursor..end, "");
             }
-            Edit::Left => self.cursor = self.cursor.saturating_sub(1),
-            Edit::Right => self.cursor = (self.cursor + 1).min(self.chars.len()),
+            Edit::Left => self.cursor = self.previous(),
+            Edit::Right => self.cursor = self.next(),
             Edit::WordLeft => self.cursor = self.word_start(),
             Edit::WordRight => self.cursor = self.word_end(),
             Edit::Start => self.cursor = 0,
-            Edit::End => self.cursor = self.chars.len(),
+            Edit::End => self.cursor = self.text.len(),
         }
     }
 
-    /// The text before the cursor, the char under it if any, the text after it.
+    /// The text before the cursor, the grapheme under it if any, the text after it.
     #[must_use]
-    pub fn around_cursor(&self) -> (String, Option<char>, String) {
-        let (before, rest) = self.chars.split_at(self.cursor);
-        let under = rest.first().copied();
-        let after = rest.iter().skip(1).collect();
-        (before.iter().collect(), under, after)
+    pub fn around_cursor(&self) -> (&str, Option<&str>, &str) {
+        let (before, rest) = self.split();
+        let mut graphemes = rest.graphemes(true);
+        let under = graphemes.next();
+        (before, under, graphemes.as_str())
+    }
+
+    fn split(&self) -> (&str, &str) {
+        self.text.split_at(self.cursor)
+    }
+
+    fn previous(&self) -> usize {
+        let (before, _) = self.split();
+        before
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(start, _)| start)
+    }
+
+    fn next(&self) -> usize {
+        let (_, after) = self.split();
+        self.cursor + after.graphemes(true).next().map_or(0, str::len)
     }
 
     fn delete_back_to(&mut self, start: usize) {
-        self.chars.drain(start..self.cursor);
+        self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
     }
 
     fn word_start(&self) -> usize {
-        let before = self.chars.iter().take(self.cursor).rev();
-        let spaces = before
-            .clone()
-            .take_while(|letter| letter.is_whitespace())
-            .count();
-        let word = before
-            .skip(spaces)
-            .take_while(|letter| !letter.is_whitespace())
-            .count();
-        self.cursor - spaces - word
+        let (before, _) = self.split();
+        let spaces = before.trim_end_matches(char::is_whitespace);
+        spaces
+            .trim_end_matches(|letter: char| !letter.is_whitespace())
+            .len()
     }
 
     fn word_end(&self) -> usize {
-        let after = self.chars.iter().skip(self.cursor);
-        let spaces = after
-            .clone()
-            .take_while(|letter| letter.is_whitespace())
-            .count();
-        let word = after
-            .skip(spaces)
-            .take_while(|letter| !letter.is_whitespace())
-            .count();
-        self.cursor + spaces + word
+        let (_, after) = self.split();
+        let spaces = after.trim_start_matches(char::is_whitespace);
+        let rest = spaces.trim_start_matches(|letter: char| !letter.is_whitespace());
+        self.text.len() - rest.len()
     }
 }
 
 impl From<&str> for TextInput {
     /// `value` with the cursor at its end.
     fn from(value: &str) -> Self {
-        let chars: Vec<char> = value.chars().collect();
         Self {
-            cursor: chars.len(),
-            chars,
+            text: value.to_owned(),
+            cursor: value.len(),
         }
     }
 }
@@ -160,5 +161,18 @@ mod tests {
         input.apply(Edit::WordRight);
         input.apply(Edit::WordRight);
         assert_eq!(input.cursor(), 10);
+    }
+
+    #[test]
+    fn combining_accents_move_and_delete_with_their_letter() {
+        let mut input = TextInput::from("cafe\u{301}s");
+        input.apply(Edit::Left);
+        input.apply(Edit::Left);
+        assert_eq!(input.around_cursor(), ("caf", Some("e\u{301}"), "s"));
+        input.apply(Edit::Delete);
+        assert_eq!(input.value(), "cafs");
+        let mut input = TextInput::from("cafe\u{301}");
+        input.apply(Edit::Backspace);
+        assert_eq!(input.value(), "caf");
     }
 }

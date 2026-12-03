@@ -1,43 +1,41 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
 
 use super::{
     Processes,
-    transcript::{self, CommandScan, Transcript},
+    transcript::{self, Transcript, TranscriptScan},
 };
-use crate::domain::{AutopilotProgress, Running, Session, SessionId, SessionStatus};
+use crate::domain::{
+    AutopilotProgress, JobId, Running, Session, SessionId, SessionStatus, TitleSource,
+};
 
-const IDLE_KEPT: Duration = Duration::from_hours(24);
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
+const IDLE_KEPT: Duration = Duration::from_hours(48);
 const AGENT_META: &str = ".meta.json";
 const IMPLEMENTER: &str = "wa-implementer";
 const AUTOPILOT: &str = "wa-autopilot";
-const BACKGROUND: &str = "background";
-/// `claude --bg` names a background session by the start of its id.
-const JOB_ID_LENGTH: usize = 8;
+const BACKGROUND: &str = "bg";
 
 /// A session file of `~/.claude/sessions`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionFile {
     pid: u32,
-    session_id: String,
+    session_id: SessionId,
     cwd: PathBuf,
-    #[serde(default)]
-    name: String,
     #[serde(default)]
     status: String,
     #[serde(default)]
-    status_updated_at: u64,
-    #[serde(default)]
     kind: String,
+    #[serde(skip)]
+    modified: Option<SystemTime>,
 }
 
 impl SessionFile {
@@ -49,13 +47,8 @@ impl SessionFile {
     }
 
     /// The id `claude attach` takes, none for a session in a terminal tab.
-    fn job(&self) -> Option<String> {
-        (self.kind == BACKGROUND).then(|| {
-            self.session_id
-                .get(..JOB_ID_LENGTH)
-                .unwrap_or(&self.session_id)
-                .to_owned()
-        })
+    fn job(&self) -> Option<JobId> {
+        (self.kind == BACKGROUND).then(|| self.session_id.job())
     }
 }
 
@@ -66,7 +59,7 @@ struct AgentMeta {
     #[serde(default)]
     description: String,
     #[serde(default)]
-    agent_type: String,
+    agent_type: Option<String>,
     #[serde(default)]
     finished: Option<bool>,
 }
@@ -85,10 +78,11 @@ struct Implementer {
     finished: bool,
 }
 
-/// What a session's agents folder holds: agents active now, every implementer it ran.
+/// What a session's agents folder holds: agents active now, oldest first, with when their meta
+/// was written; every implementer it ran.
 #[derive(Debug, Default)]
 struct Agents {
-    active: Vec<(String, String, SessionStatus)>,
+    active: Vec<(Option<SystemTime>, (String, String, SessionStatus))>,
     implementers: Vec<Implementer>,
 }
 
@@ -110,7 +104,7 @@ pub enum SessionError {
 pub struct SessionsSource {
     claude_home: PathBuf,
     processes: Arc<dyn Processes>,
-    commands: HashMap<PathBuf, CommandScan>,
+    scans: HashMap<PathBuf, TranscriptScan>,
 }
 
 impl SessionsSource {
@@ -120,7 +114,7 @@ impl SessionsSource {
         Self {
             claude_home: claude_home.into(),
             processes,
-            commands: HashMap::new(),
+            scans: HashMap::new(),
         }
     }
 
@@ -134,59 +128,73 @@ impl SessionsSource {
     ) -> Result<Vec<Session>, SessionError> {
         let now = SystemTime::now();
         let mut sessions = Vec::new();
+        let mut scanned = HashSet::new();
         for file in self.session_files()? {
             if !self.processes.is_alive(file.pid) {
                 continue;
             }
             let project = project_of(&file.cwd);
             let folder = transcript::folder(&self.claude_home, &file.cwd);
-            let transcript_path = folder.join(format!("{}.jsonl", file.session_id));
+            let transcript_path = folder.join(format!("{}.jsonl", file.session_id.0));
             let transcript = read_tail(&transcript_path)?;
             let status = status_of(&file.status, &transcript);
-            let updated = UNIX_EPOCH + Duration::from_millis(file.status_updated_at);
-            let long_idle = now
-                .duration_since(updated)
-                .is_ok_and(|idle| idle > IDLE_KEPT);
-            if status == SessionStatus::Idle && long_idle {
+            let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
+            let last_active = modified(&transcript_path).or(file.modified);
+            let long_idle = last_active
+                .is_some_and(|at| now.duration_since(at).is_ok_and(|idle| idle > IDLE_KEPT));
+            if status == SessionStatus::Idle && agents.active.is_empty() && long_idle {
                 continue;
             }
-            let agents = agents(&folder.join(&file.session_id).join("subagents"), now)?;
             let job = file.job();
-            let autopilot = match autopilot(&agents.implementers) {
-                Some(progress) if self.runs_autopilot(&transcript_path)? => Some(progress),
-                Some(_) | None => None,
+            let scan = self.scan(&transcript_path)?;
+            scanned.insert(transcript_path.clone());
+            let (title, title_source) = match scan.title() {
+                Some(title) => (title.to_owned(), TitleSource::Conversation),
+                None => (folder_name(&file.cwd), TitleSource::Folder),
             };
+            let runs_autopilot = scan
+                .command()
+                .is_some_and(|command| command.ends_with(AUTOPILOT));
+            let autopilot = autopilot(&agents.implementers).filter(|_| runs_autopilot);
             if autopilot.is_none() {
-                sessions.extend(
-                    agents
-                        .active
-                        .into_iter()
-                        .map(|(id, title, status)| Session {
-                            id: SessionId(id),
-                            title,
-                            status,
-                            pid: file.pid,
-                            project: project.clone(),
-                            cwd: file.cwd.clone(),
-                            autopilot: None,
-                            job: job.clone(),
-                        }),
-                );
+                sessions.extend(agents.active.into_iter().map(|(_, (id, title, status))| {
+                    Session {
+                        id: SessionId(id),
+                        title,
+                        title_source: TitleSource::Conversation,
+                        status,
+                        pid: file.pid,
+                        project: project.clone(),
+                        cwd: file.cwd.clone(),
+                        autopilot: None,
+                        job: job.clone(),
+                        parent: Some(file.session_id.clone()),
+                        last_active: None,
+                    }
+                }));
             }
             sessions.push(Session {
-                id: SessionId(file.session_id),
-                title: file.name,
+                id: file.session_id,
+                title,
+                title_source,
                 status: match (status, autopilot) {
                     (SessionStatus::Idle, Some(_)) => SessionStatus::Running,
-                    _ => status,
+                    (SessionStatus::Idle, None)
+                    | (
+                        SessionStatus::Question | SessionStatus::Blocked | SessionStatus::Running,
+                        _,
+                    ) => status,
                 },
                 pid: file.pid,
                 project,
                 cwd: file.cwd,
                 autopilot,
                 job,
+                parent: None,
+                last_active,
             });
         }
+        self.scans.retain(|path, _| scanned.contains(path));
         Ok(sessions)
     }
 
@@ -201,23 +209,33 @@ impl SessionsSource {
             .filter(|file| self.processes.is_alive(file.pid))
             .map(|file| {
                 let running = file.running();
-                (SessionId(file.session_id), running)
+                (file.session_id, running)
             })
             .collect())
     }
 
-    /// The user's last slash command in the transcript at `path` is the autopilot.
-    fn runs_autopilot(&mut self, path: &Path) -> Result<bool, SessionError> {
-        let command = self
-            .commands
+    /// The session of the background `job`, none before Claude writes its session file.
+    ///
+    /// # Errors
+    /// [`SessionError::Read`] when the sessions folder can't be read.
+    pub fn of_job(&self, job: &JobId) -> Result<Option<SessionId>, SessionError> {
+        Ok(self
+            .session_files()?
+            .into_iter()
+            .find(|file| file.job().as_ref() == Some(job))
+            .map(|file| file.session_id))
+    }
+
+    /// What the transcript at `path` says about its conversation, read since the last list.
+    fn scan(&mut self, path: &Path) -> Result<&TranscriptScan, SessionError> {
+        self.scans
             .entry(path.to_path_buf())
             .or_default()
             .update(path)
             .map_err(|source| SessionError::Read {
                 path: path.to_path_buf(),
                 source,
-            })?;
-        Ok(command.is_some_and(|command| command.ends_with(AUTOPILOT)))
+            })
     }
 
     fn session_files(&self) -> Result<Vec<SessionFile>, SessionError> {
@@ -227,10 +245,31 @@ impl SessionsSource {
         };
         Ok(paths
             .iter()
-            .filter_map(|path| fs::read_to_string(path).ok())
-            .filter_map(|text| serde_json::from_str(&text).ok())
+            .filter_map(|path| {
+                let text = fs::read_to_string(path).ok()?;
+                let file: SessionFile = serde_json::from_str(&text).ok()?;
+                Some(SessionFile {
+                    modified: modified(path),
+                    ..file
+                })
+            })
             .collect())
     }
+}
+
+/// When `path` last changed, none when it can't be told.
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// The last folder of `cwd`, what a session without a title yet is called by.
+fn folder_name(cwd: &Path) -> String {
+    cwd.file_name()
+        .unwrap_or(cwd.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `waiting` or a question in the transcript → question; `BLOCKED` → blocked; `busy` → running.
@@ -265,15 +304,20 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
         let active = fs::metadata(&log)
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < AGENT_ACTIVE));
-        let written = fs::metadata(&meta).and_then(|metadata| metadata.modified());
+        let written = fs::metadata(&meta)
+            .and_then(|metadata| metadata.modified())
+            .ok();
         let Some(meta) = fs::read_to_string(&meta)
             .ok()
             .and_then(|text| serde_json::from_str::<AgentMeta>(&text).ok())
         else {
             continue;
         };
-        if let Ok(written) = written
-            && meta.agent_type.ends_with(IMPLEMENTER)
+        if let Some(written) = written
+            && meta
+                .agent_type
+                .as_deref()
+                .is_some_and(|agent_type| agent_type.ends_with(IMPLEMENTER))
         {
             agents.implementers.push(Implementer {
                 written,
@@ -288,8 +332,11 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
         } else {
             SessionStatus::Running
         };
-        agents.active.push((id, meta.description, status));
+        agents
+            .active
+            .push((written, (id, meta.description, status)));
     }
+    agents.active.sort_by_key(|(written, _)| *written);
     Ok(agents)
 }
 
@@ -349,6 +396,7 @@ fn read_tail(path: &Path) -> Result<Transcript, SessionError> {
 mod tests {
     use super::*;
     use crate::sources::testing::AllAlive;
+    use std::time::UNIX_EPOCH;
 
     fn now_ms() -> anyhow::Result<u128> {
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())
@@ -370,6 +418,57 @@ mod tests {
     }
 
     #[test]
+    fn a_background_job_names_its_session() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("sessions"))?;
+        fs::write(
+            home.path().join("sessions/7.json"),
+            r#"{"pid": 7, "sessionId": "bf7a0cc4-1d2e-4f5a", "cwd": "/repo", "kind": "bg"}"#,
+        )?;
+        let source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        assert_eq!(
+            source.of_job(&SessionId("bf7a0cc4".to_owned()).job())?,
+            Some(SessionId("bf7a0cc4-1d2e-4f5a".to_owned()))
+        );
+        assert_eq!(
+            source.of_job(&SessionId("c0fb7be2".to_owned()).job())?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_ended_session_drops_its_transcript_scan() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(source.scans.len(), 1);
+        fs::remove_file(home.path().join("sessions/42.json"))?;
+        source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(source.scans.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_shows_its_conversation_title() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let folder = transcript::folder(home.path(), Path::new("/wt/10-x"));
+        fs::create_dir_all(&folder)?;
+        fs::write(
+            folder.join("abc.jsonl"),
+            "{\"type\":\"ai-title\",\"aiTitle\":\"Wa-autopilot TUI\",\"sessionId\":\"abc\"}\n",
+        )?;
+        let titles: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.title)
+            .collect();
+        assert_eq!(titles, vec!["Wa-autopilot TUI".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
     fn a_busy_session_runs_in_its_project() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         session_file(home.path(), "busy", now_ms()?)?;
@@ -377,23 +476,82 @@ mod tests {
             list(home.path())?,
             vec![Session {
                 id: SessionId("abc".to_owned()),
-                title: "wa-code #10".to_owned(),
+                title: "10-x".to_owned(),
+                title_source: TitleSource::Folder,
                 status: SessionStatus::Running,
                 pid: 42,
                 project: PathBuf::from("/repo"),
                 cwd: PathBuf::from("/wt/10-x"),
                 autopilot: None,
                 job: None,
+                parent: None,
+                last_active: modified(&home.path().join("sessions/42.json")),
             }]
         );
         Ok(())
     }
 
-    #[test]
-    fn a_session_idle_for_days_is_left_out() -> anyhow::Result<()> {
+    fn statuses_after(status: &str, quiet: Duration) -> anyhow::Result<Vec<SessionStatus>> {
         let home = tempfile::tempdir()?;
-        session_file(home.path(), "idle", 0)?;
-        assert_eq!(list(home.path())?, Vec::new());
+        session_file(home.path(), status, 0)?;
+        let folder = transcript::folder(home.path(), Path::new("/wt/10-x"));
+        fs::create_dir_all(&folder)?;
+        let transcript = folder.join("abc.jsonl");
+        fs::write(&transcript, "")?;
+        for path in [home.path().join("sessions/42.json"), transcript] {
+            fs::File::options()
+                .append(true)
+                .open(path)?
+                .set_modified(SystemTime::now() - quiet)?;
+        }
+        Ok(list(home.path())?
+            .into_iter()
+            .map(|session| session.status)
+            .collect())
+    }
+
+    #[test]
+    fn a_session_idle_for_47_hours_shows() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("idle", Duration::from_hours(47))?,
+            vec![SessionStatus::Idle]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_idle_for_49_hours_is_left_out() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("idle", Duration::from_hours(49))?,
+            Vec::new()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_at_work_shows_however_quiet() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("busy", Duration::from_hours(5 * 24))?,
+            vec![SessionStatus::Running]
+        );
+        Ok(())
+    }
+
+    struct AllEnded;
+
+    impl Processes for AllEnded {
+        fn is_alive(&self, _: u32) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_ended_session_is_left_out() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "idle", now_ms()?)?;
+        let sessions = SessionsSource::new(home.path(), Arc::new(AllEnded))
+            .list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(sessions, Vec::new());
         Ok(())
     }
 
@@ -410,12 +568,38 @@ mod tests {
         fs::write(agents.join("a1.jsonl"), "")?;
         let titles: Vec<_> = list(home.path())?
             .into_iter()
-            .map(|session| session.title)
+            .map(|session| (session.title, session.parent))
             .collect();
         assert_eq!(
             titles,
-            vec!["Code #10".to_owned(), "wa-code #10".to_owned()]
+            vec![
+                ("Code #10".to_owned(), Some(SessionId("abc".to_owned()))),
+                ("10-x".to_owned(), None)
+            ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn agents_come_oldest_first() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let agents = transcript::folder(home.path(), Path::new("/wt/10-x")).join("abc/subagents");
+        fs::create_dir_all(&agents)?;
+        for (id, minutes) in [("b", 1), ("a", 5)] {
+            let meta = agents.join(format!("{id}.meta.json"));
+            fs::write(&meta, format!(r#"{{"description": "Code {id}"}}"#))?;
+            fs::write(agents.join(format!("{id}.jsonl")), "")?;
+            fs::File::options()
+                .append(true)
+                .open(&meta)?
+                .set_modified(SystemTime::now() - Duration::from_mins(minutes))?;
+        }
+        let titles: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.title)
+            .collect();
+        assert_eq!(titles, vec!["Code a", "Code b", "10-x"]);
         Ok(())
     }
 
@@ -444,7 +628,7 @@ mod tests {
         let meta = r#"{"description": "Implement #13", "finished": true}"#;
         assert_eq!(
             agent_titles(meta, Duration::from_mins(1))?,
-            vec!["wa-code #10".to_owned()]
+            vec!["10-x".to_owned()]
         );
         Ok(())
     }
@@ -454,7 +638,7 @@ mod tests {
         let meta = r#"{"description": "Implement #13", "finished": false}"#;
         assert_eq!(
             agent_titles(meta, Duration::from_mins(1))?,
-            vec!["Implement #13".to_owned(), "wa-code #10".to_owned()]
+            vec!["Implement #13".to_owned(), "10-x".to_owned()]
         );
         Ok(())
     }
@@ -464,7 +648,7 @@ mod tests {
         let meta = r#"{"description": "Implement #13"}"#;
         assert_eq!(
             agent_titles(meta, Duration::from_mins(20))?,
-            vec!["wa-code #10".to_owned()]
+            vec!["10-x".to_owned()]
         );
         Ok(())
     }
@@ -520,7 +704,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 ("Code a0", SessionStatus::Running, None),
-                ("wa-code #10", SessionStatus::Idle, None),
+                ("10-x", SessionStatus::Idle, None),
             ]
         );
         Ok(())
@@ -577,13 +761,13 @@ mod tests {
         fs::create_dir_all(home.path().join("sessions"))?;
         fs::write(
             home.path().join("sessions/7.json"),
-            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "background"}"#,
+            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "bg"}"#,
         )?;
         let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
         assert_eq!(
             running.get(&SessionId("bg".to_owned())),
             Some(&Running::Background {
-                job: "bg".to_owned()
+                job: SessionId("bg".to_owned()).job()
             })
         );
         Ok(())

@@ -80,29 +80,24 @@ pub struct Lock {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_machine_is_the_agent_before_its_repo() {
-        let holder = Holder {
-            agent: "alice-mbp:/Users/alice/Dev/weathr".to_owned(),
-            since: SystemTime::UNIX_EPOCH,
-        };
-        assert_eq!(holder.machine(), "alice-mbp");
-    }
-
-    #[test]
-    fn an_agent_named_by_hand_is_its_own_machine() {
-        let holder = Holder {
-            agent: "ci".to_owned(),
-            since: SystemTime::UNIX_EPOCH,
-        };
-        assert_eq!(holder.machine(), "ci");
-    }
-
     fn holder(agent: &str) -> Holder {
         Holder {
             agent: agent.to_owned(),
             since: SystemTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn the_machine_is_the_agent_before_its_repo() {
+        assert_eq!(
+            holder("alice-mbp:/Users/alice/Dev/weathr").machine(),
+            "alice-mbp"
+        );
+    }
+
+    #[test]
+    fn an_agent_named_by_hand_is_its_own_machine() {
+        assert_eq!(holder("ci").machine(), "ci");
     }
 
     fn here() -> (Machine, Vec<PathBuf>) {

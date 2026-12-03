@@ -1,17 +1,23 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::domain::{
     AgentId, LinkEvent, LockPhase, Running, SessionId, SessionLink, TaskId, TaskKey,
 };
 
 const LINKS: &str = ".cache/whackagent/links.json";
+/// The links the hook keeps, oldest dropped first.
+const LINKS_KEPT: usize = 500;
+const LOCK_EXTENSION: &str = "json.lock";
+const DRAFT_EXTENSION: &str = "json.tmp";
+const LINKS_KEY: &str = "links";
 
 /// `links.json`, as `scripts/board-hook` writes it.
 #[derive(Debug, Default, Deserialize)]
@@ -21,7 +27,7 @@ struct LinksFile {
 }
 
 /// One claim or release the hook saw.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Row {
     project: PathBuf,
     task: u32,
@@ -49,6 +55,22 @@ impl Row {
         };
         (self.project, link)
     }
+
+    fn of(project: &Path, task: TaskId, link: &SessionLink) -> Self {
+        Self {
+            project: project.to_path_buf(),
+            task: task.0,
+            session_id: link.session.0.clone(),
+            agent_id: link.agent.as_ref().map(|agent| agent.0.clone()),
+            phase: link.phase,
+            event: link.event,
+            cwd: link.cwd.clone(),
+            at: link
+                .at
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        }
+    }
 }
 
 /// `links.json` could not be read.
@@ -69,6 +91,14 @@ pub enum LinksError {
         path: PathBuf,
         /// Why.
         source: serde_json::Error,
+    },
+    /// The file system refused the new link.
+    #[error("writing {}", .path.display())]
+    Write {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
     },
 }
 
@@ -120,6 +150,59 @@ impl LinksSource {
         }
         Ok(links)
     }
+
+    /// Adds `link` of the task `task` of `project`, as the board hook does: under its lock,
+    /// keeping its other entries and the latest [`LINKS_KEPT`] links.
+    ///
+    /// # Errors
+    /// [`LinksError`] when the file can't be read, holds something else or can't be written.
+    pub fn record(
+        &self,
+        project: &Path,
+        task: TaskId,
+        link: &SessionLink,
+    ) -> Result<(), LinksError> {
+        let write = |source| LinksError::Write {
+            path: self.path.clone(),
+            source,
+        };
+        if let Some(folder) = self.path.parent() {
+            fs::create_dir_all(folder).map_err(write)?;
+        }
+        let lock = File::create(self.path.with_extension(LOCK_EXTENSION)).map_err(write)?;
+        lock.lock().map_err(write)?;
+        let mut file = match fs::read_to_string(&self.path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|source| LinksError::Format {
+                path: self.path.clone(),
+                source,
+            })?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
+            Err(source) => {
+                return Err(LinksError::Read {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+        let format = |source| LinksError::Format {
+            path: self.path.clone(),
+            source,
+        };
+        let mut links: Vec<serde_json::Value> = file
+            .remove(LINKS_KEY)
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(format)?
+            .unwrap_or_default();
+        links.push(serde_json::to_value(Row::of(project, task, link)).map_err(format)?);
+        let dropped = links.len().saturating_sub(LINKS_KEPT);
+        links.drain(..dropped);
+        file.insert(LINKS_KEY.to_owned(), links.into());
+        let draft = self.path.with_extension(DRAFT_EXTENSION);
+        let text = serde_json::to_string_pretty(&file).map_err(format)?;
+        fs::write(&draft, text).map_err(write)?;
+        fs::rename(&draft, &self.path).map_err(write)
+    }
 }
 
 #[cfg(test)]
@@ -143,6 +226,39 @@ mod tests {
         fs::create_dir_all(home.path().join(".cache/whackagent"))?;
         fs::write(home.path().join(LINKS), WRITTEN)?;
         Ok((home, source))
+    }
+
+    #[test]
+    fn a_recorded_link_reads_back_beside_the_hook_ones() -> anyhow::Result<()> {
+        let (home, source) = written()?;
+        let opened = SessionLink {
+            session: SessionId("bf7a0cc4-1d2e".to_owned()),
+            event: LinkEvent::Open,
+            at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_000_200),
+            ..SessionLink::sample()
+        };
+        source.record(Path::new("/repo"), TaskId(14), &opened)?;
+        let links = source.list(&HashMap::new())?;
+        assert_eq!(
+            links.get(Path::new("/repo")).and_then(|links| links.last()),
+            Some(&opened)
+        );
+        assert_eq!(links.values().map(Vec::len).sum::<usize>(), 3);
+        let text = fs::read_to_string(home.path().join(LINKS))?;
+        assert!(text.contains(r#""clears": {}"#));
+        Ok(())
+    }
+
+    #[test]
+    fn a_first_recorded_link_creates_the_file() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let source = LinksSource::in_home(home.path());
+        source.record(Path::new("/repo"), TaskId(14), &SessionLink::sample())?;
+        assert_eq!(
+            source.list(&HashMap::new())?.get(Path::new("/repo")),
+            Some(&vec![SessionLink::sample()])
+        );
+        Ok(())
     }
 
     #[test]

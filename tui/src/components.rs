@@ -8,11 +8,14 @@ mod nav_bar;
 mod panel;
 mod progress;
 mod row;
+mod scroll;
+mod shortcut;
 mod sprint_bracket;
 mod tab;
 mod tab_bar;
 mod text_field;
 mod toolbar;
+mod viewport;
 
 pub use badge::Badge;
 pub use dialog::Dialog;
@@ -21,12 +24,15 @@ pub use link::{Link, PlacedLink};
 pub use nav_bar::NavBar;
 pub use panel::Panel;
 pub use progress::Progress;
-pub use row::Row;
+pub use row::{Emphasis, Row};
+pub use scroll::Scroll;
+pub use shortcut::Shortcut;
 pub use sprint_bracket::SprintBracket;
 pub use tab::{Tab, TabState};
-pub use tab_bar::TabBar;
+pub use tab_bar::{TabBar, TabScroll};
 pub use text_field::{Edit, TextField, TextInput};
-pub use toolbar::{Shortcut, Toolbar};
+pub use toolbar::Toolbar;
+pub use viewport::Viewport;
 
 use ratatui::text::{Line, Span};
 

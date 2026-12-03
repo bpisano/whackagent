@@ -10,8 +10,6 @@ pub const BACKGROUND: Color = Color::Rgb(14, 16, 20);
 pub const DIM: Color = Color::Rgb(115, 119, 127);
 /// Structure: rails, borders, empty progress cells.
 pub const FAINT: Color = Color::Rgb(70, 73, 80);
-/// Background of a side panel.
-pub const PANEL: Color = Color::Rgb(23, 26, 32);
 /// Background of the row under the cursor.
 pub const SELECTION: Color = Color::Rgb(38, 42, 51);
 /// Clickable text.
@@ -24,6 +22,8 @@ pub const DANGER: Color = Color::Rgb(239, 107, 107);
 pub const SUCCESS: Color = Color::Rgb(127, 209, 138);
 /// Something needs care soon.
 pub const WARNING: Color = Color::Rgb(240, 160, 75);
+/// Tasks the user picked.
+pub const MARK: Color = Color::Rgb(111, 168, 255);
 /// Something is in progress.
 pub const RUNNING: Color = Color::Rgb(111, 168, 255);
 

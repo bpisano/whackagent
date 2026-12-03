@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Proves scripts/github-board stamps the board after a write: a claim writes
+# ~/.cache/whackagent/board/<owner>-<number>.stamp, a list writes none, a stamp that can't be
+# written leaves the claim a success. Hermetic: the op itself faked, $HOME in a temp folder.
+# Run before any commit touching scripts/github-board.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+python3 -I - "$PWD/scripts/github-board" "$TMP" <<'EOF'
+import importlib.machinery, importlib.util, json, os, sys
+from pathlib import Path
+
+script, tmp = sys.argv[1], Path(sys.argv[2])
+loader = importlib.machinery.SourceFileLoader("github_board", script)
+board = importlib.util.module_from_spec(importlib.util.spec_from_loader("github_board", loader))
+loader.exec_module(board)
+
+cache = tmp / "github-cache.json"
+cache.write_text(json.dumps({"owner": "bpisano", "project_number": 3}))
+board.cache_path = lambda: cache
+board.op_claim = lambda args: None
+board.op_list = lambda args: None
+fail = False
+
+
+def run(home, *argv):
+    os.environ["HOME"] = str(home)
+    sys.argv = ["github-board", *argv]
+    try:
+        board.main()
+    except SystemExit as exit:
+        return exit.code or 0
+    return 0
+
+
+def check(ok, message):
+    global fail
+    if not ok:
+        print(f"❌ {message}")
+        fail = True
+
+
+home = tmp / "home"
+stamp = home / ".cache/whackagent/board/bpisano-3.stamp"
+check(run(home, "list") == 0 and not stamp.exists(), "list writes no stamp")
+check(run(home, "claim", "14", "coding") == 0, "claim succeeds")
+check(stamp.is_file() and stamp.read_text().startswith("claim "), "claim writes the board stamp")
+check(not list(stamp.parent.glob("*.tmp")), "stamp written atomically, no tmp left")
+
+blocked = tmp / "blocked"
+blocked.write_text("a file where the cache folder should be")
+check(run(blocked, "claim", "14", "coding") == 0, "unwritable stamp leaves the claim a success")
+
+sys.exit(1 if fail else 0)
+EOF
+status=$?
+[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write"
+exit $status

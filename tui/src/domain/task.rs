@@ -38,6 +38,16 @@ impl TaskKey {
     }
 }
 
+impl fmt::Display for TaskKey {
+    /// `#14`, or the slug.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(id) => id.fmt(f),
+            Self::Slug(slug) => f.write_str(slug),
+        }
+    }
+}
+
 /// One unit of work: one state, one branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -115,6 +125,19 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_key_reads_as_its_number() {
+        assert_eq!(TaskKey::Number(TaskId(14)).to_string(), "#14");
+    }
+
+    #[test]
+    fn a_slug_key_reads_as_its_slug() {
+        assert_eq!(
+            TaskKey::Slug("add-login".to_owned()).to_string(),
+            "add-login"
+        );
+    }
 
     #[test]
     fn a_branch_names_its_task_number() {

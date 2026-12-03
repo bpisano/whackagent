@@ -1,0 +1,8 @@
+---
+source: src/components/panel.rs
+assertion_line: 71
+expression: backend
+---
+"┆  Agents   "
+"┆           "
+"┆           "

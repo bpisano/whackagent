@@ -1,34 +1,34 @@
 ---
 source: tests/render.rs
-assertion_line: 64
+assertion_line: 66
 expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr                                                                          Agents
+  weathr                                                                        ┆  Agents
+                                                                                ┆
+ Tâches injoignables : board hors ligne, rien en cache.                         ┆  Aucun agent en cours.
+                                                                                ┆
+ r pour réessayer                                                               ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
 
- Tâches injoignables : board hors ligne, rien en cache.                           Aucun agent en cours.
-
- r pour réessayer
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection
+ ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide

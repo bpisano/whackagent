@@ -10,6 +10,7 @@ const GIT: &str = "git";
 const REF_FORMAT: &str = "--format=%(objectname) %(committerdate:unix) %(refname)";
 const MISSING: &str = " missing";
 const AHEAD: &str = "# branch.ab ";
+const UPSTREAM: &str = "# branch.upstream ";
 
 /// A branch tip, local or remote-tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,15 +171,21 @@ impl Git {
     }
 
     /// Whether the checkout at `path` has commits its upstream lacks or changes not committed.
+    /// A branch never pushed has commits no remote has.
     ///
     /// # Errors
     /// [`RunError`] when `path` is in no repo or `git` fails.
     pub fn unpushed(&self, path: &Path) -> Result<bool, RunError> {
         let status = self.git(path, &["status", "--porcelain=v2", "--branch"])?;
-        Ok(status.lines().any(|line| {
+        let ahead_or_changed = status.lines().any(|line| {
             line.strip_prefix(AHEAD)
                 .map_or(!line.starts_with('#'), |counts| !counts.starts_with("+0 "))
-        }))
+        });
+        if ahead_or_changed || status.lines().any(|line| line.starts_with(UPSTREAM)) {
+            return Ok(ahead_or_changed);
+        }
+        let off_remotes = self.git(path, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?;
+        Ok(off_remotes.trim() != "0")
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> Result<String, RunError> {
@@ -241,6 +248,29 @@ mod tests {
     #[test]
     fn a_commit_ahead_of_the_upstream_is_unpushed() -> anyhow::Result<()> {
         assert!(unpushed("# branch.head wa/14\n# branch.ab +1 -0\n")?);
+        Ok(())
+    }
+
+    fn never_pushed(off_remotes: &'static str) -> Result<bool, RunError> {
+        let runner = FakeRunner::with(move |command| {
+            Ok(if command.starts_with("git rev-list") {
+                off_remotes.to_owned()
+            } else {
+                "# branch.oid 1a0d\n# branch.head wa/14\n".to_owned()
+            })
+        });
+        Git::new(Arc::new(runner)).unpushed(Path::new("/wt/14"))
+    }
+
+    #[test]
+    fn a_branch_never_pushed_with_its_own_commits_is_unpushed() -> anyhow::Result<()> {
+        assert!(never_pushed("2\n")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_never_pushed_without_its_own_commits_is_pushed() -> anyhow::Result<()> {
+        assert!(!never_pushed("0\n")?);
         Ok(())
     }
 

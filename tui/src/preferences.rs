@@ -1,9 +1,41 @@
-use std::path::{Path, PathBuf};
+//! The tabs as the user left them, saved beside the snapshot and restored at launch.
 
-use super::{CacheError, json_file::JsonFile};
-use crate::domain::Tabs;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    domain::Tabs,
+    sync::{JsonFile, JsonFileError},
+};
 
 const TABS: &str = ".cache/whackagent/tabs.json";
+
+/// A tabs file that could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum PreferencesError {
+    /// The file system refused.
+    #[error("accessing {}", .path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The file holds something else than tabs, such as one from an older build.
+    #[error("reading the tabs file")]
+    Format(#[source] serde_json::Error),
+}
+
+impl From<JsonFileError> for PreferencesError {
+    fn from(error: JsonFileError) -> Self {
+        match error {
+            JsonFileError::Io { path, source } => Self::Io { path, source },
+            JsonFileError::Format(error) => Self::Format(error),
+        }
+    }
+}
 
 /// The tabs as the user left them, on disk: restored at launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,17 +62,17 @@ impl Preferences {
     /// The tabs last saved, none before the first save.
     ///
     /// # Errors
-    /// [`CacheError`] when the file can't be read or holds no tabs.
-    pub fn load(&self) -> Result<Option<Tabs>, CacheError> {
-        self.file.load()
+    /// [`PreferencesError`] when the file can't be read or holds no tabs.
+    pub fn load(&self) -> Result<Option<Tabs>, PreferencesError> {
+        Ok(self.file.load()?)
     }
 
     /// Writes `tabs`, whole or not at all.
     ///
     /// # Errors
-    /// [`CacheError`] when the file can't be written.
-    pub fn save(&self, tabs: &Tabs) -> Result<(), CacheError> {
-        self.file.save(tabs)
+    /// [`PreferencesError`] when the file can't be written.
+    pub fn save(&self, tabs: &Tabs) -> Result<(), PreferencesError> {
+        Ok(self.file.save(tabs)?)
     }
 }
 

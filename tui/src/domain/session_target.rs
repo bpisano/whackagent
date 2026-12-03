@@ -1,12 +1,11 @@
 use std::{
-    cmp::Reverse,
     path::PathBuf,
     time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::{Holder, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey, TaskState};
+use super::{Holder, JobId, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey};
 
 /// A lock someone else took longer ago than this is an orphan: the board's default
 /// `WA_STALE_AFTER_HOURS`.
@@ -20,29 +19,27 @@ pub enum SessionTarget {
         /// The session's Claude process.
         pid: u32,
     },
-    /// Its session runs in the background here: `claude attach <job>`.
+    /// Its session runs in the background here: `claude attach <job>` inside the TUI.
     Attach {
         /// The id `claude --bg` printed.
-        job: String,
+        job: JobId,
     },
-    /// Its session ended here: `claude --resume <session>` in `cwd`.
+    /// Its session ended here: `claude --bg --resume <session>` in `cwd`, then attached.
     Resume {
         /// The session.
         session: SessionId,
         /// Where it ran.
         cwd: PathBuf,
     },
-    /// No session here: a new one running the command of the task's state.
+    /// No session here: a new background one, idle with no prompt, then attached.
     Start {
-        /// `/wa-code #14`.
-        command: String,
         /// The project's main checkout.
         cwd: PathBuf,
     },
 }
 
 impl SessionTarget {
-    /// Whether the TUI hands the terminal over until it ends: everything but a focused tab.
+    /// Whether the session shows inside the TUI: everything but a focused tab.
     #[must_use]
     pub const fn takes_terminal(&self) -> bool {
         match self {
@@ -135,24 +132,6 @@ pub fn resolve(task: &Task, local: &Local) -> Resolution {
     Resolution { mark, target }
 }
 
-/// Sessions of this machine that worked on `key`, newest first, each once.
-#[must_use]
-pub fn history<'a>(key: &TaskKey, links: &'a [SessionLink]) -> Vec<&'a SessionLink> {
-    let mut sessions: Vec<&SessionLink> = Vec::new();
-    for link in links_of(key, links) {
-        match sessions
-            .iter_mut()
-            .find(|kept| kept.session == link.session)
-        {
-            Some(kept) if kept.at < link.at => *kept = link,
-            Some(_) => {}
-            None => sessions.push(link),
-        }
-    }
-    sessions.sort_by_key(|link| Reverse(link.at));
-    sessions
-}
-
 fn links_of<'a, 'k>(
     key: &'k TaskKey,
     links: &'a [SessionLink],
@@ -168,7 +147,7 @@ fn hold<'a>(task: &'a Task, local: &Local<'a>) -> Hold<'a> {
         return Hold::Free;
     };
     let link = links_of(&task.key, local.links)
-        .filter(|link| link.phase == lock.phase)
+        .filter(|link| link.phase == lock.phase && link.event.is_lock())
         .max_by_key(|link| link.at)
         .filter(|link| link.event.holds());
     let names_a_machine = lock.holder.agent.contains(':');
@@ -204,31 +183,16 @@ fn target_of(link: &SessionLink) -> SessionTarget {
     )
 }
 
-/// A new session in the main checkout running the skill of the task's state, none once it is
-/// closed.
+/// A new idle session in the main checkout, none once the task is closed.
 fn start(task: &Task, checkouts: &[PathBuf]) -> Option<SessionTarget> {
-    let root = checkouts.first()?;
-    let skill = match task.state {
-        TaskState::Draft | TaskState::Grilling => "/wa-task",
-        TaskState::Todo | TaskState::Coding => "/wa-code",
-        TaskState::ToTest => "/wa-feedback",
-        TaskState::ToClose => "/wa-close",
-        TaskState::Done | TaskState::Canceled => return None,
-    };
-    let task = match &task.key {
-        TaskKey::Number(id) => id.to_string(),
-        TaskKey::Slug(slug) => slug.clone(),
-    };
-    Some(SessionTarget::Start {
-        command: format!("{skill} {task}"),
-        cwd: root.clone(),
-    })
+    let root = checkouts.first().filter(|_| task.state.is_live())?;
+    Some(SessionTarget::Start { cwd: root.clone() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{AgentId, LinkEvent, Lock, LockPhase, TaskId};
+    use crate::domain::{AgentId, LinkEvent, Lock, LockPhase, TaskId, TaskState};
 
     const ROOT: &str = "/repo";
     const HOUR: Duration = Duration::from_hours(1);
@@ -305,9 +269,8 @@ mod tests {
         }
     }
 
-    fn start_code(number: u32) -> SessionTarget {
+    fn start_here() -> SessionTarget {
         SessionTarget::Start {
-            command: format!("/wa-code #{number}"),
             cwd: PathBuf::from(ROOT),
         }
     }
@@ -319,7 +282,38 @@ mod tests {
     }
 
     #[test]
-    fn exit_with_the_lock_held_is_interrupted_and_resumes() {
+    fn a_job_opened_here_for_a_free_task_is_attached_again() {
+        let opened = SessionLink {
+            running: Some(Running::Background {
+                job: SessionId("bf7a0cc4".to_owned()).job(),
+            }),
+            ..link(14, "bf7a0cc4-1d2e", LinkEvent::Open, 95)
+        };
+        assert_eq!(
+            resolved(&task(14, TaskState::Todo), &[opened]),
+            Resolution {
+                mark: None,
+                target: Some(SessionTarget::Attach {
+                    job: SessionId("bf7a0cc4".to_owned()).job()
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_job_opened_here_never_holds_a_lock() {
+        let links = [link(14, "s1", LinkEvent::Open, 95)];
+        assert_eq!(
+            resolved(&locked(14, "teammate", at(90)), &links).mark,
+            Some(Mark::Held(Holder {
+                agent: "teammate".to_owned(),
+                since: at(90),
+            }))
+        );
+    }
+
+    #[test]
+    fn a_gone_process_holding_the_lock_is_interrupted_however_it_ended() {
         assert_eq!(
             ended_while_holding(),
             Resolution {
@@ -327,18 +321,6 @@ mod tests {
                 target: Some(resume("s1")),
             }
         );
-    }
-
-    #[test]
-    fn a_closed_terminal_is_interrupted_and_resumes() {
-        assert_eq!(ended_while_holding().mark, Some(Mark::Interrupted));
-        assert_eq!(ended_while_holding().target, Some(resume("s1")));
-    }
-
-    #[test]
-    fn a_quit_iterm_is_interrupted_and_resumes() {
-        assert_eq!(ended_while_holding().mark, Some(Mark::Interrupted));
-        assert_eq!(ended_while_holding().target, Some(resume("s1")));
     }
 
     #[test]
@@ -388,14 +370,14 @@ mod tests {
     fn a_background_session_is_attached_by_its_job_id() {
         let links = [SessionLink {
             running: Some(Running::Background {
-                job: "110c2922".to_owned(),
+                job: SessionId("110c2922".to_owned()).job(),
             }),
             ..link(14, "110c2922-255f-49cb", LinkEvent::Claim, 90)
         }];
         assert_eq!(
             resolved(&mine(14), &links).target,
             Some(SessionTarget::Attach {
-                job: "110c2922".to_owned()
+                job: SessionId("110c2922".to_owned()).job()
             })
         );
     }
@@ -452,26 +434,21 @@ mod tests {
             resolved(&locked(14, &holder.agent, holder.since), &[]),
             Resolution {
                 mark: Some(Mark::Held(holder)),
-                target: Some(start_code(14)),
+                target: Some(start_here()),
             }
         );
     }
 
     #[test]
-    fn a_take_over_lists_the_new_session_in_the_history() {
+    fn a_take_over_resumes_the_new_session() {
         let mut links = vec![link(14, "mine-before", LinkEvent::Release, 50)];
         let taken = task(14, TaskState::Todo);
         assert_eq!(resolved(&taken, &links).target, Some(resume("mine-before")));
         let elsewhere = locked(14, "alice-mbp:/repo", at(60));
-        assert_eq!(resolved(&elsewhere, &links).target, Some(start_code(14)));
+        assert_eq!(resolved(&elsewhere, &links).target, Some(start_here()));
 
         links.push(running(link(14, "taken-over", LinkEvent::Claim, 95), 7));
         let mine_now = locked(14, "me-mbp:/repo", at(95));
-        let sessions: Vec<&str> = history(&mine_now.key, &links)
-            .iter()
-            .map(|link| link.session.0.as_str())
-            .collect();
-        assert_eq!(sessions, ["taken-over", "mine-before"]);
         assert_eq!(
             resolved(&mine_now, &links).target,
             Some(SessionTarget::Focus { pid: 7 })
@@ -497,38 +474,20 @@ mod tests {
     }
 
     #[test]
-    fn each_state_starts_its_own_skill() {
-        let command = |state| match resolved(&task(9, state), &[]).target {
-            Some(SessionTarget::Start { command, .. }) => command,
-            other => format!("{other:?}"),
-        };
-        assert_eq!(command(TaskState::Draft), "/wa-task #9");
-        assert_eq!(command(TaskState::Todo), "/wa-code #9");
-        assert_eq!(command(TaskState::ToTest), "/wa-feedback #9");
-        assert_eq!(command(TaskState::ToClose), "/wa-close #9");
+    fn every_live_state_starts_an_idle_session_in_the_main_checkout() {
+        for state in [
+            TaskState::Draft,
+            TaskState::Todo,
+            TaskState::ToTest,
+            TaskState::ToClose,
+        ] {
+            assert_eq!(resolved(&task(9, state), &[]).target, Some(start_here()));
+        }
     }
 
     #[test]
     fn a_closed_task_nobody_worked_on_here_goes_nowhere() {
         assert_eq!(resolved(&task(9, TaskState::Done), &[]).target, None);
-    }
-
-    #[test]
-    fn the_history_keeps_each_session_once_newest_first() {
-        let links = [
-            link(14, "s1", LinkEvent::Claim, 10),
-            link(14, "s2", LinkEvent::Claim, 20),
-            link(14, "s1", LinkEvent::Release, 30),
-            link(15, "s3", LinkEvent::Claim, 40),
-        ];
-        let sessions: Vec<(&str, LinkEvent)> = history(&TaskKey::Number(TaskId(14)), &links)
-            .iter()
-            .map(|link| (link.session.0.as_str(), link.event))
-            .collect();
-        assert_eq!(
-            sessions,
-            [("s1", LinkEvent::Release), ("s2", LinkEvent::Claim)]
-        );
     }
 
     #[test]
@@ -563,7 +522,7 @@ mod tests {
             resolved(&claimed, &[]),
             Resolution {
                 mark: None,
-                target: Some(start_code(14)),
+                target: Some(start_here()),
             }
         );
     }

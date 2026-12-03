@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{LockPhase, SessionId, TaskKey};
+use super::{JobId, LockPhase, SessionId, TaskKey};
 
 /// Id of an agent a session runs, as Claude names it: an autopilot worker.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -18,6 +18,8 @@ pub enum LinkEvent {
     Release,
     /// It was cleared with `/clear` while holding the lock: a new session id holds it now.
     Clear,
+    /// The TUI started or resumed it for the task, without touching the lock.
+    Open,
 }
 
 impl LinkEvent {
@@ -26,7 +28,16 @@ impl LinkEvent {
     pub const fn holds(self) -> bool {
         match self {
             Self::Claim | Self::Clear => true,
-            Self::Release => false,
+            Self::Release | Self::Open => false,
+        }
+    }
+
+    /// Whether it tells something about the lock.
+    #[must_use]
+    pub const fn is_lock(self) -> bool {
+        match self {
+            Self::Claim | Self::Release | Self::Clear => true,
+            Self::Open => false,
         }
     }
 }
@@ -42,7 +53,7 @@ pub enum Running {
     /// In the background, started by `claude --bg`.
     Background {
         /// The id `claude --bg` printed, that `claude attach` takes.
-        job: String,
+        job: JobId,
     },
 }
 

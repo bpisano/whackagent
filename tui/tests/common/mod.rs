@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use whackagent::{
     app::{App, Msg, update},
     domain::{
-        PrState, Project, PullRequest, Session, SessionId, SessionStatus, Tabs, Task, TaskId,
-        TaskKey, TaskState,
+        Backend, PrState, Project, PullRequest, Session, SessionId, SessionStatus, Tabs, Task,
+        TaskId, TaskKey, TaskState, TitleSource,
     },
 };
 
@@ -40,11 +40,14 @@ fn session(name: &str, status: SessionStatus) -> Session {
     Session {
         id: SessionId(format!("{name}-1")),
         title: "Fusionner les boîtes".to_owned(),
+        title_source: TitleSource::Conversation,
         status,
         pid: 1,
         project: root(name),
         cwd: root(name),
         autopilot: None,
+        parent: None,
+        last_active: None,
         job: None,
     }
 }
@@ -107,7 +110,9 @@ fn weathr() -> Project {
         task(180, "Ajouter le widget", TaskState::Done),
         task(176, "Traduire en allemand", TaskState::Done),
     ]);
-    project("weathr", tasks, Vec::new())
+    let mut weathr = project("weathr", tasks, Vec::new());
+    weathr.backend = Backend::Github;
+    weathr
 }
 
 /// The projects of the prototype, as the sync sends them.
