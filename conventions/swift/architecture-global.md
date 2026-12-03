@@ -24,7 +24,7 @@ arch: no_class_inheritance, error_is_enum
 - **Protocol + struct over enum when cases not fixed.** `enum` only for fixed, closed one-of (domain values, events, errors — each case carry own associated data). When set open/extensible, or each case own its creation/logic, model as `protocol` with conforming `struct`s. Reach for enum only when cases truly finite + stable.
 - **Constructor injection.** Every dependency required or defaulted in `init`. No service locators, no global singletons for logic. Complex construction → factory `struct` or `static func` factory.
 - **Errors as enums.** `enum FooError: Error` (sum types) over exceptions/codes/sentinels.
-- **Single responsibility, small files.** One type, one reason to change; files stay small + focused. One primary type per file; extensions in `<Type>Extension.swift`.
+- **Single responsibility, small files.** One type, one reason to change; files stay small + focused. One primary type per file; `<Type>Extension.swift` only for a protocol conformance or another module's type, never a same-type split to fit a size limit.
 - **Testability by design.** Protocol boundaries + constructor DI make fakes trivial. Type hard to test = design wrong.
 
 ## Review checklist (architecture category)
