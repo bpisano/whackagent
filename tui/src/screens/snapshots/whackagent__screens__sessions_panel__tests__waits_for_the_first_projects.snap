@@ -1,13 +1,14 @@
 ---
 source: src/screens/sessions_panel.rs
-expression: "draw(&App::loading())?"
+assertion_line: 354
+expression: backend
 ---
-" Agents                               "
-"                                      "
-" Chargement des agents…               "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
-"                                      "
+"┆  Agents                             "
+"┆                                     "
+"┆  Chargement des agents…             "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "
+"┆                                     "

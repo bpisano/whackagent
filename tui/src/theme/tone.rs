@@ -30,6 +30,8 @@ pub enum Tone {
     WarningStrong,
     /// In progress.
     Running,
+    /// Picked by the user.
+    Mark,
 }
 
 impl From<Tone> for Style {
@@ -48,6 +50,7 @@ impl From<Tone> for Style {
             Tone::Warning => style.fg(colors::WARNING),
             Tone::WarningStrong => style.fg(colors::WARNING).add_modifier(Modifier::BOLD),
             Tone::Running => style.fg(colors::RUNNING),
+            Tone::Mark => style.fg(colors::MARK).add_modifier(Modifier::BOLD),
         }
     }
 }

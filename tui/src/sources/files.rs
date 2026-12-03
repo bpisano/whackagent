@@ -19,7 +19,19 @@ pub enum Copies {
     OwnBranch,
 }
 
-/// Task files, read in the main checkout and every worktree: the newest copy of a task wins.
+/// Where a copy of a task sits, from the least to the most trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    /// A worktree on another branch than the task's.
+    Elsewhere,
+    /// The main checkout, on another branch than the task's.
+    MainCheckout,
+    /// A checkout on the task's own branch.
+    OwnBranch,
+}
+
+/// Task files, read in the main checkout and every worktree: the copy on the task's own branch
+/// wins, else the main checkout's, else the newest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesSource {
     tasks: PathBuf,
@@ -37,6 +49,12 @@ impl FilesSource {
             prefix: prefix.into(),
             copies,
         }
+    }
+
+    /// What every task branch starts with.
+    #[must_use]
+    pub fn prefix(&self) -> &str {
+        &self.prefix
     }
 
     /// The task folders to read, with the branch each one is checked out on.
@@ -86,10 +104,15 @@ impl TaskSource for FilesSource {
                     continue;
                 }
                 listed.task.branch = own.map(str::to_owned);
-                copies.push(listed);
+                let standing = match (own, index) {
+                    (Some(_), _) => Standing::OwnBranch,
+                    (None, 0) => Standing::MainCheckout,
+                    (None, _) => Standing::Elsewhere,
+                };
+                copies.push((standing, listed));
             }
         }
-        Ok(Listed::newest(copies))
+        Ok(Listed::best(copies))
     }
 }
 
@@ -152,11 +175,21 @@ fn frontmatter(text: &str) -> HashMap<&str, &str> {
         .take_while(|line| *line != "---")
         .filter(|line| !line.starts_with(' '))
         .filter_map(|line| line.split_once(':'))
-        .map(|(key, value)| {
-            let value = value.split(" #").next().unwrap_or(value);
-            (key.trim(), value.trim().trim_matches('"'))
-        })
+        .map(|(key, value)| (key.trim(), field_value(value)))
         .collect()
+}
+
+/// `"Fix #12 crash"` → `Fix #12 crash`, `coding # was todo` → `coding`.
+fn field_value(raw: &str) -> &str {
+    let value = raw.trim();
+    if let Some(quoted) = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(quoted, _)| quoted)
+    {
+        return quoted;
+    }
+    value.split(" #").next().unwrap_or(value).trim()
 }
 
 /// `[a, b]` → `a`, `b`.
@@ -224,6 +257,18 @@ mod tests {
                 TaskKey::Slug("add-login".to_owned()),
                 "Add Apple login".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    fn a_hash_inside_quotes_stays_in_the_title() {
+        let task = parse_task(
+            "12-fix-crash",
+            "---\nstatus: todo # was draft\ntitle: \"Fix #12 crash\" # from the issue\n---\n",
+        );
+        assert_eq!(
+            task.map(|task| (task.state, task.title)),
+            Some((TaskState::Todo, "Fix #12 crash".to_owned()))
         );
     }
 
@@ -338,16 +383,31 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_off_its_task_branch_has_no_branch() -> anyhow::Result<()> {
+    fn a_newer_copy_off_its_task_branch_never_changes_the_task() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let checkouts = sprint_checkouts(dir.path())?;
+        write(
+            &checkouts.root.join(".whackagent/tasks"),
+            "6-add-traits.md",
+            "---\nissue: 6\nstatus: coding\n---\n",
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &dir.path().join("wt-sprint/.whackagent/tasks"),
+            "6-add-traits.md",
+            "---\nissue: 6\nstatus: to-close\n---\n",
+        )?;
         let listed =
             FilesSource::new(".whackagent/tasks", "wa/", Copies::Everywhere).list(&checkouts)?;
         assert_eq!(
             states(&listed),
             vec![
-                (TaskKey::Number(TaskId(6)), TaskState::ToClose, None),
-                (TaskKey::Number(TaskId(10)), TaskState::ToClose, None),
+                (TaskKey::Number(TaskId(6)), TaskState::Coding, None),
+                (
+                    TaskKey::Number(TaskId(10)),
+                    TaskState::Coding,
+                    Some("wa/10-add-task-collection")
+                ),
             ]
         );
         Ok(())

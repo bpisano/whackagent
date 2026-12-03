@@ -8,6 +8,8 @@ pub const ENTER: &str = "↵";
 pub const TAB: &str = "⇥";
 /// Command key.
 pub const COMMAND: &str = "⌘";
+/// Control-Z, leaving a conversation. Two columns.
+pub const CONTROL_Z: &str = "⌃Z";
 /// Between a text field label and its value.
 pub const PROMPT: &str = "›";
 /// End of a cut text.
@@ -50,6 +52,16 @@ pub const SPRINT_TOP: &str = "┌─";
 pub const RAIL: &str = "│";
 /// Bottom of a sprint bracket.
 pub const SPRINT_END: &str = "└─";
+/// Dashed line between the board and a side panel, one per row.
+pub const DIVIDER: &str = "┆";
+/// Before an agent listed under its session, more agents below.
+pub const TREE_BRANCH: &str = "├─";
+/// Before the last agent listed under its session.
+pub const TREE_LAST: &str = "└─";
+/// More project tabs hidden on the left.
+pub const CHEVRON_LEFT: &str = "‹";
+/// More project tabs hidden on the right.
+pub const CHEVRON_RIGHT: &str = "›";
 /// A folded section.
 pub const FOLDED: &str = "▸";
 /// An unfolded section.

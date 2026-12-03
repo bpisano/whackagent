@@ -1,0 +1,6 @@
+---
+source: src/components/tab_bar.rs
+assertion_line: 199
+expression: shown
+---
+‹  Vue    weathr    Courriel    french-map       ›

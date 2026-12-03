@@ -6,8 +6,10 @@ use super::colors;
 
 /// Row under the cursor.
 pub const SELECTED_ROW: Style = Style::new().bg(colors::SELECTION);
-/// Side panel fill.
-pub const PANEL: Style = Style::new().bg(colors::PANEL);
+/// Row out of the selection while there is one: secondary.
+pub const MUTED_ROW: Style = Style::new().fg(colors::DIM).remove_modifier(Modifier::BOLD);
+/// Title of a picked row: its colors, bold.
+pub const MARKED_TITLE: Style = Style::new().add_modifier(Modifier::BOLD);
 /// Block caret of a text field.
 pub const CARET: Style = Style::new().fg(colors::BACKGROUND).bg(colors::FOREGROUND);
 /// Name of a sprint in its bracket.
@@ -22,6 +24,15 @@ pub const fn open_tab(hue: Color) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// Tab of the open project while the tabs have the keys: filled white.
+#[must_use]
+pub const fn focused_tab() -> Style {
+    Style::new()
+        .fg(colors::BACKGROUND)
+        .bg(colors::FOREGROUND)
+        .add_modifier(Modifier::BOLD)
+}
+
 /// Name of a project in its hue, beside something that runs in it.
 #[must_use]
 pub const fn project_name(hue: Color) -> Style {
@@ -32,4 +43,10 @@ pub const fn project_name(hue: Color) -> Style {
 #[must_use]
 pub const fn busy_tab(hue: Color) -> Style {
     Style::new().fg(hue)
+}
+
+/// Name of the project a screen belongs to, in its hue.
+#[must_use]
+pub const fn project_title(hue: Color) -> Style {
+    Style::new().fg(hue).add_modifier(Modifier::BOLD)
 }

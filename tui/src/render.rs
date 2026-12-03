@@ -4,7 +4,7 @@ use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Size, text
 
 use crate::{
     app::{App, Msg, update},
-    screens::ActiveScreen,
+    screens::{ActiveScreen, ScreenState},
 };
 
 /// A frame that could not be drawn.
@@ -25,7 +25,11 @@ pub fn to_text(app: &App, size: Size) -> Result<String, RenderError> {
     update(&mut app, Msg::Resize(size.width));
     let mut terminal = Terminal::new(TestBackend::new(size.width, size.height))?;
     terminal.draw(|frame| {
-        frame.render_stateful_widget(ActiveScreen::new(&app), frame.area(), &mut Vec::new());
+        frame.render_stateful_widget(
+            ActiveScreen::new(&app),
+            frame.area(),
+            &mut ScreenState::default(),
+        );
     })?;
     Ok(text_of(terminal.backend().buffer()))
 }

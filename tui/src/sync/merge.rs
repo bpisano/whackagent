@@ -95,6 +95,10 @@ pub struct Merge {
     /// Tasks done within [`DONE_KEPT`], each with its `done_at`.
     #[serde(default)]
     done: Vec<Task>,
+    /// Tasks the board shows done: shown only when a task file or a merge shows them too, they
+    /// give them their board fields and keep them done.
+    #[serde(default)]
+    board_done: Vec<Task>,
 }
 
 impl From<Board> for Merge {
@@ -113,7 +117,11 @@ impl Merge {
         tasks: impl IntoIterator<Item = Task>,
         fetched_at: SystemTime,
     ) {
-        let board = Board::after(self.board.as_ref(), tasks, fetched_at);
+        let (done, live): (Vec<Task>, Vec<Task>) = tasks
+            .into_iter()
+            .partition(|task| task.state == TaskState::Done);
+        self.board_done = done;
+        let board = Board::after(self.board.as_ref(), live, fetched_at);
         if let Some(previous) = &self.board {
             self.unlisted.retain(|task| board.find(&task.key).is_none());
             self.unlisted.extend(
@@ -136,21 +144,45 @@ impl Merge {
         prs: &[(TaskKey, PullRequest)],
         now: SystemTime,
     ) -> Vec<Task> {
+        let (done, board_done) = (&self.done, &self.board_done);
+        let is_done = |key: &TaskKey| {
+            done.iter().chain(board_done).any(|done| done.key == *key)
+                || prs
+                    .iter()
+                    .any(|(pr_key, pr)| pr_key == key && pr.state == PrState::Merged)
+        };
         let shown = match &self.board {
             Some(board) => {
-                note_local_changes(&mut self.pending, board, local);
+                note_local_changes(&mut self.pending, board, local, is_done);
                 note_merges(&mut self.pending, &mut self.merges, board, prs);
                 self.pending.retain(|pending| {
+                    let reopens = pending.state.is_live() && is_done(&pending.key);
                     let now = board.state_of(&pending.key);
-                    now != Some(pending.state) && now == pending.over
+                    let still_local = pending.state == TaskState::Done
+                        || local.iter().any(|listed| {
+                            listed.task.key == pending.key && listed.task.state == pending.state
+                        });
+                    !reopens && still_local && now != Some(pending.state) && now == pending.over
                 });
                 self.unlisted
                     .retain(|task| local.iter().any(|listed| listed.task.key == task.key));
-                shown(board, &self.pending, &self.unlisted, local)
+                let unlisted = &self.unlisted;
+                let board_fields = |key: &TaskKey| {
+                    board_done
+                        .iter()
+                        .chain(unlisted)
+                        .find(|task| task.key == *key)
+                };
+                shown(board, &self.pending, local, board_fields, is_done)
             }
             None => local.iter().map(|listed| listed.task.clone()).collect(),
         };
         self.keep_done(&shown, local, prs, now);
+        for done in &mut self.done {
+            if let Some(board) = self.board_done.iter().find(|task| task.key == done.key) {
+                copy_board_fields(done, board);
+            }
+        }
         shown
             .into_iter()
             .filter(|task| task.state.is_live())
@@ -197,11 +229,19 @@ impl Merge {
     }
 }
 
-/// Notes each task file changed after the board last moved its task, unless its task is already
-/// done locally.
-fn note_local_changes(pending: &mut Vec<Pending>, board: &Board, local: &[Listed]) {
+/// Notes each task file changed after the board last moved its task, unless `is_done` says its
+/// task is done.
+fn note_local_changes(
+    pending: &mut Vec<Pending>,
+    board: &Board,
+    local: &[Listed],
+    is_done: impl Fn(&TaskKey) -> bool,
+) {
     for listed in local {
         let task = &listed.task;
+        if is_done(&task.key) {
+            continue;
+        }
         let on_board = board.find(&task.key);
         let over = on_board.map(|shown| shown.task.state);
         let moved_at = on_board.map_or(board.fetched_at, |shown| shown.changed_at);
@@ -251,8 +291,14 @@ fn note_merges(
 }
 
 /// The board's tasks in their pending states, then the local tasks it doesn't list that are
-/// pending or done, with what the board last showed of them.
-fn shown(board: &Board, pending: &[Pending], unlisted: &[Task], local: &[Listed]) -> Vec<Task> {
+/// pending or done, with their `board_fields`: done when `is_done` says so.
+fn shown<'a>(
+    board: &Board,
+    pending: &[Pending],
+    local: &[Listed],
+    board_fields: impl Fn(&TaskKey) -> Option<&'a Task>,
+    is_done: impl Fn(&TaskKey) -> bool,
+) -> Vec<Task> {
     let pending_of = |key: &TaskKey| pending.iter().find(|pending| pending.key == *key);
     let local_of = |key: &TaskKey| local.iter().find(|listed| listed.task.key == *key);
     let on_board = board.tasks.iter().map(|listed| {
@@ -272,18 +318,27 @@ fn shown(board: &Board, pending: &[Pending], unlisted: &[Task], local: &[Listed]
         .iter()
         .filter(|listed| board.find(&listed.task.key).is_none())
         .filter(|listed| {
-            listed.task.state == TaskState::Done || pending_of(&listed.task.key).is_some()
+            let key = &listed.task.key;
+            listed.task.state == TaskState::Done || pending_of(key).is_some() || is_done(key)
         })
         .map(|listed| {
             let mut task = listed.task.clone();
-            if let Some(last) = unlisted.iter().find(|last| last.key == task.key) {
-                task.title.clone_from(&last.title);
-                task.size.clone_from(&last.size);
-                task.sprint.clone_from(&last.sprint);
+            if let Some(board) = board_fields(&task.key) {
+                copy_board_fields(&mut task, board);
+            }
+            if is_done(&task.key) {
+                task.state = TaskState::Done;
             }
             task
         });
     on_board.chain(local_only).collect()
+}
+
+/// The fields only the board holds: title, size, sprint.
+fn copy_board_fields(task: &mut Task, board: &Task) {
+    task.title.clone_from(&board.title);
+    task.size.clone_from(&board.size);
+    task.sprint.clone_from(&board.sprint);
 }
 
 #[cfg(test)]
@@ -381,7 +436,10 @@ mod tests {
     fn a_merge_without_date_is_done_from_when_it_is_seen() {
         let mut merge = board(TaskState::ToClose, 100);
         let shown = merge.tasks(&[], &pr(PrState::Merged, None), at(200));
-        assert_eq!(shown[0].done_at, Some(at(200)));
+        assert_eq!(
+            shown.iter().map(|task| task.done_at).collect::<Vec<_>>(),
+            vec![Some(at(200))]
+        );
     }
 
     #[test]
@@ -479,10 +537,109 @@ mod tests {
         let mut restored: Merge = serde_json::from_str(&serde_json::to_string(&merge)?)?;
         restored.board_answered([task(TaskState::Coding)], at(500));
         assert_eq!(
-            states(&restored.tasks(&local(TaskState::Coding, 50), &[], at(1_000))),
+            states(&restored.tasks(&local(TaskState::ToTest, 110), &[], at(1_000))),
             vec![TaskState::ToTest]
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_local_state_no_task_file_shows_anymore_is_dropped() -> anyhow::Result<()> {
+        let mut merge = board(TaskState::ToTest, 100);
+        merge.tasks(&local(TaskState::Todo, 110), &[], at(1_000));
+        let mut restored: Merge = serde_json::from_str(&serde_json::to_string(&merge)?)?;
+        restored.board_answered([task(TaskState::ToTest)], at(500));
+        assert_eq!(
+            states(&restored.tasks(&local(TaskState::ToTest, 90), &[], at(1_000))),
+            vec![TaskState::ToTest]
+        );
+        assert_eq!(restored.pending, Vec::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_merged_pull_request_beats_the_task_file_of_an_unlisted_task() {
+        let mut merge = Merge::from(Board::new([], at(100)));
+        let shown = merge.tasks(
+            &local(TaskState::ToClose, 110),
+            &pr(PrState::Merged, Some(105)),
+            at(1_000),
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .map(|task| (task.state, task.done_at))
+                .collect::<Vec<_>>(),
+            vec![(TaskState::Done, Some(at(105)))]
+        );
+    }
+
+    #[test]
+    fn a_merged_task_stays_done_when_its_pull_requests_are_offline() {
+        let mut merge = Merge::from(Board::new([], at(100)));
+        let file = local(TaskState::ToClose, 110);
+        merge.tasks(&file, &pr(PrState::Merged, Some(105)), at(1_000));
+        assert_eq!(
+            states(&merge.tasks(&file, &[], at(2_000))),
+            vec![TaskState::Done]
+        );
+    }
+
+    #[test]
+    fn a_newer_task_file_never_reopens_a_task_done_on_the_board() {
+        let mut merge = Merge::default();
+        merge.board_answered([task(TaskState::Done)], at(100));
+        let shown = merge.tasks(&local(TaskState::ToClose, 110), &[], at(1_000));
+        assert_eq!(states(&shown), vec![TaskState::Done]);
+    }
+
+    fn in_conventions(state: TaskState) -> Task {
+        Task {
+            sprint: Some("Conventions".to_owned()),
+            ..task(state)
+        }
+    }
+
+    fn sprints(tasks: &[Task]) -> Vec<(TaskState, Option<&str>)> {
+        tasks
+            .iter()
+            .map(|task| (task.state, task.sprint.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn a_merged_task_gets_the_sprint_the_board_shows_it_done_in() {
+        let mut merge = Merge::default();
+        merge.board_answered([in_conventions(TaskState::Done)], at(100));
+        let shown = merge.tasks(
+            &local(TaskState::ToClose, 50),
+            &pr(PrState::Merged, Some(60)),
+            at(1_000),
+        );
+        assert_eq!(
+            sprints(&shown),
+            vec![(TaskState::Done, Some("Conventions"))]
+        );
+    }
+
+    #[test]
+    fn a_task_kept_done_without_sprint_gets_it_from_the_board() {
+        let mut merge = Merge::from(Board::new([], at(100)));
+        let file = local(TaskState::ToClose, 50);
+        let merged = pr(PrState::Merged, Some(60));
+        merge.tasks(&file, &merged, at(1_000));
+        merge.board_answered([in_conventions(TaskState::Done)], at(1_100));
+        assert_eq!(
+            sprints(&merge.tasks(&file, &merged, at(1_200))),
+            vec![(TaskState::Done, Some("Conventions"))]
+        );
+    }
+
+    #[test]
+    fn a_task_done_on_the_board_alone_stays_hidden() {
+        let mut merge = Merge::default();
+        merge.board_answered([in_conventions(TaskState::Done)], at(100));
+        assert_eq!(merge.tasks(&[], &[], at(1_000)), Vec::new());
     }
 
     #[test]
@@ -504,11 +661,16 @@ mod tests {
     #[test]
     fn the_branch_comes_from_the_worktree_file() {
         let mut file = local(TaskState::Coding, 50);
-        file[0].task.branch = Some("wa/10-add-task-collection".to_owned());
+        for copy in &mut file {
+            copy.task.branch = Some("wa/10-add-task-collection".to_owned());
+        }
         let shown = board(TaskState::Coding, 100).tasks(&file, &[], at(1_000));
         assert_eq!(
-            shown[0].branch.as_deref(),
-            Some("wa/10-add-task-collection")
+            shown
+                .iter()
+                .map(|task| task.branch.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("wa/10-add-task-collection")]
         );
     }
 

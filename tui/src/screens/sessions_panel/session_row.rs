@@ -1,19 +1,24 @@
+use std::borrow::Cow;
+
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
-use super::super::state_badge;
 use crate::{
     components::{Badge, Row},
     domain::{Project, Session, SessionStatus},
+    domain_components::state_badge,
     theme::{Tone, glyphs},
 };
 
-/// One agent: its glyph, its title, its autopilot step, its project in its hue.
+/// One session: its glyph, its title, its autopilot step, its project in its hue. An agent hangs
+/// under its session on a tree guide, its project left to the session's row.
 pub(super) struct SessionRow<'a> {
     session: &'a Session,
     project: &'a Project,
+    title: Cow<'a, str>,
     step: Option<String>,
     selected: bool,
     frame: usize,
+    guide: Option<&'a str>,
 }
 
 impl<'a> SessionRow<'a> {
@@ -26,12 +31,18 @@ impl<'a> SessionRow<'a> {
         Self {
             session,
             project,
+            title: project.session_title(session),
             step: session.autopilot.map(|progress| {
                 format!("{}{}{}", progress.step(), glyphs::FRACTION, progress.total)
             }),
             selected,
             frame,
+            guide: None,
         }
+    }
+
+    pub(super) fn with_guide(self, guide: Option<&'a str>) -> Self {
+        Self { guide, ..self }
     }
 }
 
@@ -48,10 +59,14 @@ impl Widget for SessionRow<'_> {
             .iter()
             .map(|step| Badge::new(step, Tone::Dim))
             .collect();
-        let row = Row::new(icon, &self.session.title)
+        let row = Row::new(icon, &self.title)
+            .flush()
             .with_title_tone(title_tone)
-            .with_badges(&badges)
-            .with_project(self.project.name());
+            .with_badges(&badges);
+        let row = match self.guide {
+            Some(guide) => row.with_guide(guide),
+            None => row.with_project(self.project.name()),
+        };
         if self.selected {
             row.selected().render(area, buf);
         } else {

@@ -1,0 +1,10 @@
+---
+source: src/screens/conversation.rs
+assertion_line: 113
+expression: terminal.backend()
+---
+"(･ᴥ･)  whackagent  #16 Embed conversatio⌃Z quitter"
+"                                                  "
+"> Bonjour                                         "
+"  Que veux-tu faire ?█                            "
+"                                                  "

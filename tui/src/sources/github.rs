@@ -1,6 +1,9 @@
 use std::{path::Path, sync::Arc};
 
-use super::{Checkouts, Listed, Runner, SourceError, TaskSource, board_script::BoardScript};
+use super::{
+    Checkouts, Listed, Runner, SourceError, TaskSource,
+    board_script::{self, BoardScript},
+};
 
 /// Tasks of a GitHub Project board, through the plugin's `scripts/github-board`.
 #[derive(Clone)]
@@ -13,7 +16,7 @@ impl GithubSource {
     #[must_use]
     pub fn new(runner: Arc<dyn Runner>, plugin_root: &Path) -> Self {
         Self {
-            script: BoardScript::new(runner, plugin_root, "github-board"),
+            script: BoardScript::new(runner, plugin_root, board_script::GITHUB),
         }
     }
 }

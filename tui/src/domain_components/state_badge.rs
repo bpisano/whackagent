@@ -1,4 +1,4 @@
-//! The glyph each task state shows, shared by the board and the legend.
+//! The glyph each task state shows, shared by the board, the agents panel and the legend.
 
 use crate::{
     components::Badge,
@@ -6,44 +6,42 @@ use crate::{
     theme::{Tone, glyphs},
 };
 
-pub(super) const QUESTION: Badge = Badge::new(glyphs::QUESTION, Tone::Question);
-pub(super) const BLOCKED: Badge = Badge::new(glyphs::BLOCKED, Tone::Danger);
-pub(super) const PULL_REQUEST: Badge = Badge::new(glyphs::PULL_REQUEST, Tone::SuccessStrong);
-pub(super) const TO_CLOSE: Badge = Badge::new(glyphs::TO_CLOSE, Tone::WarningStrong);
-pub(super) const TO_TEST: Badge = Badge::new(glyphs::TO_TEST, Tone::SuccessStrong);
-pub(super) const RUNNING: Badge = Badge::new(glyphs::RUNNING, Tone::Running);
-pub(super) const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
-pub(super) const IDEA: Badge = Badge::new(glyphs::IDEA, Tone::Dim);
-pub(super) const DONE: Badge = Badge::new(glyphs::DONE, Tone::Dim);
-pub(super) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warning);
-pub(super) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
-pub(super) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
+pub(crate) const QUESTION: Badge = Badge::new(glyphs::QUESTION, Tone::Question);
+pub(crate) const BLOCKED: Badge = Badge::new(glyphs::BLOCKED, Tone::Danger);
+pub(crate) const PULL_REQUEST: Badge = Badge::new(glyphs::PULL_REQUEST, Tone::SuccessStrong);
+pub(crate) const TO_CLOSE: Badge = Badge::new(glyphs::TO_CLOSE, Tone::WarningStrong);
+pub(crate) const TO_TEST: Badge = Badge::new(glyphs::TO_TEST, Tone::SuccessStrong);
+pub(crate) const RUNNING: Badge = Badge::new(glyphs::RUNNING, Tone::Running);
+pub(crate) const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
+pub(crate) const IDEA: Badge = Badge::new(glyphs::IDEA, Tone::Dim);
+pub(crate) const DONE: Badge = Badge::new(glyphs::DONE, Tone::Dim);
+pub(crate) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warning);
+pub(crate) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
+pub(crate) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
 
 /// The spinner of work in progress at animation `frame`.
-pub(super) const fn running(frame: usize) -> Badge<'static> {
+pub(crate) const fn running(frame: usize) -> Badge<'static> {
     Badge::new(glyphs::spinner(frame), Tone::Running)
 }
 
 /// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
 /// pull request ready to merge, else its state.
-pub(super) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
-    if !task.state.is_live() {
-        return DONE;
-    }
+pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
+    let state = match task.state {
+        TaskState::Done | TaskState::Canceled => return DONE,
+        TaskState::Draft => IDEA,
+        TaskState::Grilling | TaskState::Coding => running(frame),
+        TaskState::Todo => READY,
+        TaskState::ToTest => TO_TEST,
+        TaskState::ToClose => TO_CLOSE,
+    };
     if let Some(mark) = &task.mark {
         return of_mark(mark);
     }
     if task.has_pr_to_merge() {
         return PULL_REQUEST;
     }
-    match task.state {
-        TaskState::Draft => IDEA,
-        TaskState::Grilling | TaskState::Coding => running(frame),
-        TaskState::Todo => READY,
-        TaskState::Done | TaskState::Canceled => DONE,
-        TaskState::ToTest => TO_TEST,
-        TaskState::ToClose => TO_CLOSE,
-    }
+    state
 }
 
 const fn of_mark(mark: &Mark) -> Badge<'static> {

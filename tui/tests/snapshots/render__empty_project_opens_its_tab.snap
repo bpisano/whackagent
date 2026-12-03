@@ -1,34 +1,34 @@
 ---
 source: tests/render.rs
-assertion_line: 25
+assertion_line: 27
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr    whackagent                                                            Agents
+  weathr    whackagent                                                          ┆  Agents
+                                                                                ┆
+ Rien en cours.                                                                 ┆  Aucun agent en cours.
+                                                                                ┆
+ n pour noter une idée                                                          ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
 
- Rien en cours.                                                                   Aucun agent en cours.
-
- n pour noter une idée
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- ↵ conversation   o historique   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection
+ ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide

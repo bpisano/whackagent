@@ -25,13 +25,27 @@ pub enum TabState {
 pub struct Tab<'a> {
     name: &'a str,
     state: TabState,
+    focused: bool,
 }
 
 impl<'a> Tab<'a> {
     /// A tab for the project `name`.
     #[must_use]
     pub const fn new(name: &'a str, state: TabState) -> Self {
-        Self { name, state }
+        Self {
+            name,
+            state,
+            focused: false,
+        }
+    }
+
+    /// Fills the open tab white: the tabs have the keys.
+    #[must_use]
+    pub const fn focused(self) -> Self {
+        Self {
+            focused: true,
+            ..self
+        }
     }
 
     /// Cells the tab takes.
@@ -45,6 +59,7 @@ impl<'a> Tab<'a> {
     pub fn into_line(self) -> Line<'a> {
         let hue = colors::project(self.name);
         let style = match self.state {
+            TabState::Open if self.focused => styles::focused_tab(),
             TabState::Open => styles::open_tab(hue),
             TabState::Busy => styles::busy_tab(hue),
             TabState::Quiet => Style::from(Tone::Dim),
@@ -97,5 +112,17 @@ mod tests {
     #[test]
     fn width_pads_the_name() {
         assert_eq!(Tab::new("weathr", TabState::Quiet).width(), 8);
+    }
+
+    #[test]
+    fn a_focused_tab_fills_white_without_growing() -> anyhow::Result<()> {
+        let tab = Tab::new("weathr", TabState::Open).focused();
+        assert_eq!(tab.width(), Tab::new("weathr", TabState::Open).width());
+        let backend = draw(tab, 8, 1)?;
+        insta::assert_snapshot!(backend);
+        for x in 0..8 {
+            assert!(styled(&backend.buffer()[(x, 0)], styles::focused_tab()));
+        }
+        Ok(())
     }
 }

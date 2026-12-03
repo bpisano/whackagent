@@ -85,49 +85,37 @@ mod tests {
     #[test]
     fn command_backspace_clears_to_start() {
         let input = press("Partager une ville", 5, KeyCode::Backspace, COMMAND);
-        assert_eq!((input.value().as_str(), input.cursor()), ("ville", 0));
+        assert_eq!((input.value(), input.cursor()), ("ville", 0));
     }
 
     #[test]
     fn control_u_clears_to_start() {
         let input = press("Partager une ville", 5, KeyCode::Char('u'), CONTROL);
-        assert_eq!((input.value().as_str(), input.cursor()), ("ville", 0));
+        assert_eq!((input.value(), input.cursor()), ("ville", 0));
     }
 
     #[test]
     fn option_backspace_deletes_the_word_before() {
         let input = press("Partager une ville", 0, KeyCode::Backspace, OPTION);
-        assert_eq!(
-            (input.value().as_str(), input.cursor()),
-            ("Partager une ", 13)
-        );
+        assert_eq!((input.value(), input.cursor()), ("Partager une ", 13));
     }
 
     #[test]
     fn control_w_deletes_the_word_before() {
         let input = press("Partager une ville", 0, KeyCode::Char('w'), CONTROL);
-        assert_eq!(
-            (input.value().as_str(), input.cursor()),
-            ("Partager une ", 13)
-        );
+        assert_eq!((input.value(), input.cursor()), ("Partager une ", 13));
     }
 
     #[test]
     fn option_delete_deletes_the_word_after() {
         let input = press("Partager une ville", 10, KeyCode::Delete, OPTION);
-        assert_eq!(
-            (input.value().as_str(), input.cursor()),
-            ("Partager ville", 8)
-        );
+        assert_eq!((input.value(), input.cursor()), ("Partager ville", 8));
     }
 
     #[test]
     fn escape_d_deletes_the_word_after() {
         let input = press("Partager une ville", 10, KeyCode::Char('d'), OPTION);
-        assert_eq!(
-            (input.value().as_str(), input.cursor()),
-            ("Partager ville", 8)
-        );
+        assert_eq!((input.value(), input.cursor()), ("Partager ville", 8));
     }
 
     #[test]
