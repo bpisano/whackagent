@@ -1,5 +1,7 @@
 ---
 # whackagent config — written by /wa-setup, edit freely.
+whackagent_version: ""         # plugin version this project is on. Written by /wa-setup and /wa-update,
+                               # never by hand. Differs from installed → TUI offers the update.
 discussion_language: fr        # language Claude talk to you in
 code_language: en              # identifiers, comments, log messages, commits
 ui_strings_language: en        # user-facing strings

@@ -1,36 +1,49 @@
 ---
 name: wa-update
-description: Brings a project up to the installed plugin version: runs pending migrations, syncs config, modules and board.
+description: Brings a project up to the installed plugin version as a task: runs pending migrations, syncs config, modules and board, stamps the version, opens the PR.
 ---
 
 # /wa-update
 
-Run after a plugin update. Migrates old formats, syncs what the plugin ships. Safe to re-run.
+Run after a plugin update, from a conversation or the TUI row. One task on its own branch: the user's checkout stays clean. Safe to re-run.
 
-Read: voice, components, tasks, git, lint, archtest, store
+Read: voice, components, tasks, git, pr, phrasing, lint, archtest, store
 
 ## Steps
 
 1. **Read config** → **tasks → Config and paths**.
-2. **Dirty tree** → say so before the plan. Never stash or move edits.
-3. **Detect migrations** — every `migrations/*.md` beside this file, version order (`0.9` < `0.12`). Its `## Detect` matches → one row from its `## Plan`.
-4. **Check sync** → **Sync**: one row per drift.
-5. **Plan** — one **Plan**: migrations first, then sync. `ok? [y/n] (or skip <n>)`.
-   - Nothing → `✅ up to date`, stop.
-6. **Apply** in plan order: migration → its `## Apply`, sync row → its **Sync** step.
-   - Failure → stop. Rows after it untouched.
-7. **Report** — the **Plan** rows, each ✅ / ❌ / skipped, then **Next**.
+2. **Versions** — installed = `version` of a `whackagent@…` entry in `~/.claude/plugins/installed_plugins.json`: `projectPath` = repo root first, else one without `projectPath`, else `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`. Stamp = config `whackagent_version`, missing = behind.
+3. **Resume** — open task titled `Update whackagent to <installed>` (**store** list) → resume it from its state, its branch. Never a second one.
+4. **Detect**, read only, from the main checkout:
+   - migrations: every `migrations/*.md` beside this file, version order (`0.9` < `0.12`). Its `## Detect` matches → one row from its `## Plan`.
+   - sync → **Sync**: one row per drift.
+   - stamp ≠ installed → row `stamp : <old> → <installed>`.
+   - Nothing → `✅ up to date (<installed>)`, stop. No task.
+5. **Task** — title `Update whackagent to <installed>`, type `refactor`, no sprint, size `quickwin`. Criteria: one per row, last `config holds whackagent_version: <installed>`.
+   - `files` → key = slug of the title (**tasks → Ids**), file written in step 6.
+   - `board` → `create`, `set-state <n> todo` (setup op, **store → Helper**), `claim <n> coding` (**store → Locks**), `develop` on `branch.base`.
+6. **Worktree** at `../.wa-worktrees/<key>` on the task branch, as **wa-autopilot** step 4. Every later step runs there.
+   - `files` → create the task there (**store**), state `coding`: the main checkout stays clean.
+7. **Plan** — echo the rows as one **Plan**, migrations first, then sync, stamp last. No `ok?`: the PR is the review.
+8. **Apply** in plan order: migration → its `## Apply` (own branch or commit there → as it says), sync row → its **Sync** step.
+   - Failure → stop, rows after it untouched. Task stays `coding`, lock held: say so.
+9. **Stamp** — `whackagent_version: <installed>` at the top of `.whackagent/config.md`, under the header comment. Key there → value replaced, the one value this skill changes.
+10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included.
+    - `board` → push, PR per **store → Rounds** then **wa-close → Board landing** 5. Body (**pr**): what changes for the team, each copied module named.
+    - `files` → **wa-close → Land**, standalone.
+    - Remove the worktree. Branch stays.
+11. **Report** — the **Plan** rows, each ✅ / ❌ / skipped, PR link, then **Next**.
 
 ## Sync
 
 Project vs this plugin version. Runs after migrations: they read keys sync would drop.
 
 1. **Config keys** vs `${CLAUDE_PLUGIN_ROOT}/templates/config.md`:
-   - In template, not config → add with default + its comment.
+   - In template, not config → add with default + its comment. `whackagent_version` → step 9.
    - In config, not template → remove, name it.
    - Key by key. Never change a value. Rest byte-for-byte.
 2. **Modules** — each `review.modules` file vs `${CLAUDE_PLUGIN_ROOT}/conventions/`:
-   - Differs → diff summary, copy on yes. Never overwrite silently.
+   - Differs → copy the plugin's, no question. Named in the PR body.
    - `wording/` differs → replace whole. Never **Project voice**, **Voice**, **Validated examples**.
    - `apple/` present: re-export (**wa-setup → First setup** 1), `diff -rq --exclude=SKILL.md` on `swiftui-*`. Differs, folder added or gone → delete `swiftui-*` (read-only), copy whole. Only `SKILL.md` differs, or no Xcode 27 → no row.
    - No `{conventions}/glossary.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md`, add to `review.modules`.
@@ -44,10 +57,10 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 
 ## Never
 
-- Never change a config value: keys added or removed only.
-- Never overwrite a user-edited module or file without diff + yes.
+- Never change a config value but the stamp: keys added or removed only.
+- Never touch the user's checkout: worktree only.
+- Never a task when nothing is pending.
 - Never run a migration whose `## Detect` doesn't match.
-- Never commit, except where a migration says so.
 - Never ask setup questions beyond a new module: that's `/wa-setup`.
 
 ## Ask
@@ -56,6 +69,7 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 
 ## Next
 
-- Changes made → `→ next: review the diff, commit`.
+- PR open → `→ next: review the PR, merge`.
+- `files`, landed or left → `→ next: /wa-close <id>`.
 - Up to date → `→ next: /wa-board`.
 - Failure → fix, re-run `/wa-update`.

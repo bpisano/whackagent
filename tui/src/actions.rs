@@ -21,12 +21,14 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, TaskKey},
+    domain::{Backend, JobId, TaskKey},
     sources::{BoardScript, RunError, Runner},
 };
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
+/// The skill that brings a project to the installed plugin version.
+const UPDATE: &str = "/wa-update";
 
 /// An action on the project checked out at `root`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,40 +70,47 @@ impl Actions {
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
-    /// failure.
+    /// failure. The background job it started, when it started a single one.
     ///
     /// # Errors
     /// [`ActionError::NoBoard`] for a board change without a script, [`ActionError::Run`] when
     /// a command fails.
-    pub fn run(&self, request: &Request) -> Result<(), ActionError> {
+    pub fn run(&self, request: &Request) -> Result<Option<JobId>, ActionError> {
         let root = request.root.as_path();
-        match &request.action {
+        let job = match &request.action {
             Action::SetSprint { tasks, sprint } => {
                 let board = self.board(request.backend)?;
                 tasks
                     .iter()
                     .try_for_each(|&task| board.set_sprint(task, sprint, root))?;
+                None
             }
             Action::Cancel { tasks, reason } => {
                 let board = self.board(request.backend)?;
                 tasks
                     .iter()
                     .try_for_each(|&task| board.cancel(task, reason, root))?;
+                None
             }
             Action::Release { task, phase } => {
                 self.board(request.backend)?
                     .release(*task, *phase, RELEASE_REASON, root)?;
+                None
             }
             Action::Autopilot(tasks) => {
-                self.launch(&format!("/wa-autopilot {}", joined(tasks)), root)?;
+                self.launch(&format!("/wa-autopilot {}", joined(tasks)), root)?
             }
-            Action::Grill(tasks) => tasks
-                .iter()
-                .try_for_each(|task| self.launch(&format!("/wa-task {task}"), root))?,
+            Action::Grill(tasks) => {
+                tasks.iter().try_for_each(|task| {
+                    self.launch(&format!("/wa-task {task}"), root).map(drop)
+                })?;
+                None
+            }
             Action::Draft(idea) => self.launch(&format!("/wa-draft {idea}"), root)?,
             Action::Close(tasks) => self.launch(&format!("/wa-close {}", joined(tasks)), root)?,
-        }
-        Ok(())
+            Action::Update => self.launch(UPDATE, root)?,
+        };
+        Ok(job)
     }
 
     fn board(&self, backend: Backend) -> Result<BoardScript, ActionError> {
@@ -110,10 +119,10 @@ impl Actions {
     }
 
     /// Starts `command` in a background session of its own, to attach it from the sessions
-    /// panel.
-    fn launch(&self, command: &str, root: &Path) -> Result<(), RunError> {
-        background::start(self.runner.as_ref(), command, root)?;
-        Ok(())
+    /// panel. Its job, when `claude --bg` named it.
+    fn launch(&self, command: &str, root: &Path) -> Result<Option<JobId>, RunError> {
+        background::start(self.runner.as_ref(), command, root)
+            .map(|printed| background::job_of(&printed))
     }
 }
 
@@ -343,6 +352,24 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             ["claude --bg /wa-close #12 @ /repo/weathr"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enter_on_the_update_row_runs_wa_update_once_in_the_background() -> anyhow::Result<()> {
+        let mut app = weathr();
+        let mut project = Project::new("/repo/weathr");
+        project.tasks = vec![task(12, "Ajouter la connexion")];
+        project.versions = Some(crate::domain::PluginVersions {
+            stamp: Some("0.41.0".to_owned()),
+            installed: Some("0.42.1".to_owned()),
+        });
+        update(&mut app, crate::app::Msg::Projects(vec![project]));
+        let requests = press(&mut app, &[KeyCode::Enter, KeyCode::Enter]);
+        assert_eq!(
+            commands(&requests)?,
+            ["claude --bg /wa-update @ /repo/weathr"]
         );
         Ok(())
     }

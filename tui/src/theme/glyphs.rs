@@ -33,6 +33,8 @@ pub const RUNNING: &str = SPINNER[0];
 pub const READY: &str = "○";
 /// Idea not yet a task.
 pub const IDEA: &str = "✎";
+/// Plugin update offered.
+pub const UPDATE: &str = "↻";
 /// Task done: no glyph, its dim title says it.
 pub const DONE: &str = " ";
 /// Conversation closed, lock kept.

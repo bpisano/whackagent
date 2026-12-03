@@ -52,7 +52,7 @@ Each command ends with the next one to run.
 | Command | What it does |
 | --- | --- |
 | `/wa-setup` | Configures the project. Run again to change settings. |
-| `/wa-update` | After a plugin update: migrates old formats, syncs config, conventions and board. |
+| `/wa-update` | After a plugin update: opens a task on its own branch that migrates old formats, syncs config, conventions and board, and stamps the version in the config. Ends on a PR. The TUI offers it when a project is behind. |
 | `/wa-board [sprint\|type]` | Shows the backlog and the next step. |
 | `/wa-pitch <pitch>` | Starts a project: grills the pitch, previews the UI, creates sprints and tasks. |
 | `/wa-draft <idea>` | Notes an idea as a task, without questions. |

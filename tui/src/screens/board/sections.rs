@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::BTreeSet, time::SystemTime};
 
 use crate::{
     app::BoardRow,
-    domain::{Project, Task, TaskState},
+    domain::{Project, Task, TaskState, UpdateOffer},
 };
 
 /// A sprint's tasks, by step.
@@ -64,9 +64,11 @@ impl<'a> Group<'a> {
     }
 }
 
-/// A project's tasks in board order: the live ones by sprint and step, then the done ones.
+/// A project's tasks in board order, after the whackagent update it is offered: the live ones by
+/// sprint and step, then the done ones.
 #[derive(Debug)]
 pub(super) struct Sections<'a> {
+    pub(super) update: Option<UpdateOffer<'a>>,
     pub(super) live: Group<'a>,
     pub(super) done: Group<'a>,
     pub(super) done_count: usize,
@@ -83,6 +85,7 @@ impl<'a> Sections<'a> {
             .sprints
             .sort_by_key(|sprint| Reverse(sprint.last_done()));
         Self {
+            update: project.update_offer(),
             live: Group::new(&live, by_step),
             done: done_group,
             done_count: done.len(),
@@ -92,7 +95,8 @@ impl<'a> Sections<'a> {
     /// The rows the cursor goes through, top to bottom: the done tasks only when `unfolded`.
     pub(super) fn rows(&self, unfolded: bool) -> Vec<BoardRow> {
         let task_row = |task: &Task| BoardRow::Task(task.key.clone());
-        let mut rows: Vec<BoardRow> = self.live.tasks().map(task_row).collect();
+        let mut rows: Vec<BoardRow> = self.update.map(|_| BoardRow::Update).into_iter().collect();
+        rows.extend(self.live.tasks().map(task_row));
         if self.done_count > 0 {
             rows.push(BoardRow::DoneSection);
             if unfolded {
@@ -102,8 +106,9 @@ impl<'a> Sections<'a> {
         rows
     }
 
-    /// Index in [`Sections::rows`] of each section's first row: each sprint, each step of the
-    /// tasks in no sprint, the done section, then its own sprints and steps when `unfolded`.
+    /// Index in [`Sections::rows`] of each section's first row: the update row, each sprint,
+    /// each step of the tasks in no sprint, the done section, then its own sprints and steps
+    /// when `unfolded`.
     pub(super) fn starts(&self, unfolded: bool) -> Vec<usize> {
         let mut starts = Vec::new();
         let mut next = 0;
@@ -121,6 +126,9 @@ impl<'a> Sections<'a> {
                 .chain(group.loose.iter().map(Vec::len))
                 .collect()
         };
+        if self.update.is_some() {
+            add(1);
+        }
         sizes(&self.live).into_iter().for_each(&mut add);
         if self.done_count > 0 {
             add(1);
@@ -198,6 +206,35 @@ mod tests {
             done_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
             ..task(number, TaskState::Done)
         }
+    }
+
+    fn behind(mut project: Project) -> Project {
+        project.versions = Some(crate::domain::PluginVersions {
+            stamp: None,
+            installed: Some("0.42.1".to_owned()),
+        });
+        project
+    }
+
+    #[test]
+    fn the_update_row_comes_first_and_is_its_own_section() {
+        let project = behind(project(vec![task(1, TaskState::Todo)]));
+        let sections = Sections::of(&project);
+        assert_eq!(sections.rows(false), [BoardRow::Update, row(1)]);
+        assert_eq!(sections.starts(false), [0, 1]);
+    }
+
+    #[test]
+    fn no_update_row_once_its_task_exists() {
+        let project = behind(project(vec![Task::new(
+            TaskKey::Number(TaskId(41)),
+            "Update whackagent to 0.42.1",
+            TaskState::Coding,
+        )]));
+        assert_eq!(
+            Sections::of(&project).rows(false),
+            [BoardRow::Task(TaskKey::Number(TaskId(41)))]
+        );
     }
 
     #[test]
