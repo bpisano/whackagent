@@ -1,0 +1,34 @@
+//! Where the data comes from: task files, boards, pull requests, git, Claude sessions.
+//! I/O only, run on worker threads, never on the UI thread.
+
+mod board_script;
+mod branches;
+mod files;
+mod git;
+mod github;
+mod plane;
+mod processes;
+mod project_config;
+mod projects;
+mod pull_requests;
+mod runner;
+mod sessions;
+mod task_source;
+#[cfg(test)]
+pub(crate) mod testing;
+mod transcript;
+mod watch;
+
+pub use branches::TaskBranches;
+pub use files::{Copies, FilesSource};
+pub use git::{Checkouts, Git, Ref, Worktree};
+pub use github::GithubSource;
+pub use plane::PlaneSource;
+pub use processes::{Processes, SystemProcesses};
+pub use project_config::{ConfigError, ProjectConfig};
+pub use projects::ProjectFinder;
+pub use pull_requests::PullRequests;
+pub use runner::{RunError, Runner, SystemRunner};
+pub use sessions::{SessionError, SessionsSource};
+pub use task_source::{Listed, SourceError, TaskSource};
+pub use watch::{Change, Watch, WatchError};

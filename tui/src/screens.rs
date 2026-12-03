@@ -2,6 +2,7 @@
 
 mod board;
 mod help;
+mod state_badge;
 
 pub use board::Board;
 pub use help::Help;

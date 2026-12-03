@@ -1,12 +1,124 @@
+use std::{fmt, time::SystemTime};
+
+use serde::{Deserialize, Serialize};
+
+use super::{PullRequest, TaskState};
+
 /// Number of a task, as in `#9`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TaskId(pub u32);
 
+impl fmt::Display for TaskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+/// What tells a task apart: its number on a board, else its slug.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum TaskKey {
+    /// A board task, or a task file that names its issue.
+    Number(TaskId),
+    /// A task file of the `files` backend, by its kebab-case slug.
+    Slug(String),
+}
+
+impl TaskKey {
+    /// The key a branch or file stem names: `wa/12-add-login` or `12-add-login` → `#12`,
+    /// `add-login` → the slug.
+    #[must_use]
+    pub fn from_stem(stem: &str) -> Self {
+        let last = stem.rsplit('/').next().unwrap_or(stem);
+        let digits = last.chars().take_while(char::is_ascii_digit).count();
+        let (number, rest) = last.split_at(digits);
+        match number.parse() {
+            Ok(number) if rest.is_empty() || rest.starts_with('-') => Self::Number(TaskId(number)),
+            _ => Self::Slug(last.to_owned()),
+        }
+    }
+}
+
 /// One unit of work: one state, one branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
-    /// Its number.
-    pub id: TaskId,
+    /// What tells it apart.
+    pub key: TaskKey,
     /// Its title, verb first.
     pub title: String,
+    /// What is left to do.
+    pub state: TaskState,
+    /// Its size, as the board names it.
+    pub size: Option<String>,
+    /// The sprint it belongs to.
+    pub sprint: Option<String>,
+    /// The branch of the worktree it is coded in.
+    pub branch: Option<String>,
+    /// The pull request of its branch.
+    pub pr: Option<PullRequest>,
+    /// Tasks whose code must land first, as their task files name them.
+    pub blockers: Vec<String>,
+    /// When it was done: its pull request's merge, else the first sign of it.
+    #[serde(default)]
+    pub done_at: Option<SystemTime>,
+}
+
+impl Task {
+    /// A task `key` titled `title` in `state`, nothing else known.
+    #[must_use]
+    pub fn new(key: TaskKey, title: impl Into<String>, state: TaskState) -> Self {
+        Self {
+            key,
+            title: title.into(),
+            state,
+            size: None,
+            sprint: None,
+            branch: None,
+            pr: None,
+            blockers: Vec::new(),
+            done_at: None,
+        }
+    }
+
+    /// Its number, when it has one.
+    #[must_use]
+    pub const fn id(&self) -> Option<TaskId> {
+        match self.key {
+            TaskKey::Number(id) => Some(id),
+            TaskKey::Slug(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_names_its_task_number() {
+        assert_eq!(
+            TaskKey::from_stem("wa/12-add-login"),
+            TaskKey::Number(TaskId(12))
+        );
+    }
+
+    #[test]
+    fn a_stem_without_number_is_a_slug() {
+        assert_eq!(
+            TaskKey::from_stem("add-login"),
+            TaskKey::Slug("add-login".to_owned())
+        );
+    }
+
+    #[test]
+    fn digits_inside_a_word_are_no_number() {
+        assert_eq!(
+            TaskKey::from_stem("2fa-login"),
+            TaskKey::Slug("2fa-login".to_owned())
+        );
+    }
+
+    #[test]
+    fn shows_its_number_with_a_hash() {
+        assert_eq!(TaskId(9).to_string(), "#9");
+    }
 }

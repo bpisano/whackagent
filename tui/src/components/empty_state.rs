@@ -8,18 +8,27 @@ use ratatui::{
 use super::{Shortcut, Toolbar};
 use crate::theme::{Tone, spacing};
 
-/// Why a place is empty, and the key that fills it.
+/// Why a place is empty or not filled yet, and the key that fills it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmptyState<'a> {
     reason: &'a str,
-    next: Shortcut<'a>,
+    next: Option<Shortcut<'a>>,
 }
 
 impl<'a> EmptyState<'a> {
-    /// Says `reason`, then offers `next`.
+    /// Says `reason`.
     #[must_use]
-    pub const fn new(reason: &'a str, next: Shortcut<'a>) -> Self {
-        Self { reason, next }
+    pub const fn new(reason: &'a str) -> Self {
+        Self { reason, next: None }
+    }
+
+    /// Offers `next` under the reason.
+    #[must_use]
+    pub const fn with_next(self, next: Shortcut<'a>) -> Self {
+        Self {
+            next: Some(next),
+            ..self
+        }
     }
 }
 
@@ -32,7 +41,9 @@ impl Widget for EmptyState<'_> {
         ])
         .areas(area);
         Span::styled(self.reason, Tone::Dim).render(reason, buf);
-        Toolbar::new(&[self.next]).render(next, buf);
+        if let Some(shortcut) = self.next {
+            Toolbar::new(&[shortcut]).render(next, buf);
+        }
     }
 }
 
@@ -43,11 +54,19 @@ mod tests {
 
     #[test]
     fn says_why_and_what_next() -> anyhow::Result<()> {
-        let empty = EmptyState::new("Rien en cours.", Shortcut::new("n", "pour noter une idée"));
+        let empty =
+            EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour noter une idée"));
         let backend = draw(empty, 22, 3)?;
         insta::assert_snapshot!(backend);
         assert!(styled(&backend.buffer()[(0, 0)], Tone::Dim));
         assert!(styled(&backend.buffer()[(0, 2)], Tone::Strong));
+        Ok(())
+    }
+
+    #[test]
+    fn says_only_why_without_a_next_key() -> anyhow::Result<()> {
+        let backend = draw(EmptyState::new("Chargement…"), 14, 3)?;
+        insta::assert_snapshot!(backend);
         Ok(())
     }
 }

@@ -1,0 +1,35 @@
+---
+source: tests/render.rs
+assertion_line: 58
+expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
+---
+(･ᴥ･)  whackagent
+
+ weathr
+
+Tâches injoignables : board hors ligne, rien en cache.
+
+r pour réessayer
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   [ ] projet

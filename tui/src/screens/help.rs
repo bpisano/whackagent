@@ -5,41 +5,33 @@ use ratatui::{
     widgets::Widget,
 };
 
+use super::state_badge;
 use crate::{
     app::Msg,
     components::{Badge, Dialog, Row, Shortcut, Toolbar},
-    theme::{Tone, glyphs, spacing},
+    theme::{glyphs, spacing},
 };
 
 const TITLE: &str = "Légende";
 
 const LEGEND: [(Badge, &str); 11] = [
-    (Badge::new(glyphs::QUESTION, Tone::Question), "question"),
-    (Badge::new(glyphs::BLOCKED, Tone::Danger), "bloquée"),
+    (state_badge::QUESTION, "question"),
+    (state_badge::BLOCKED, "bloquée"),
+    (state_badge::PULL_REQUEST, "PR à merger"),
+    (state_badge::TO_CLOSE, "à clôturer"),
+    (state_badge::TO_TEST, "à tester"),
+    (state_badge::RUNNING, "en cours"),
+    (state_badge::READY, "prête"),
+    (state_badge::IDEA, "idée"),
     (
-        Badge::new(glyphs::PULL_REQUEST, Tone::SuccessStrong),
-        "PR à merger",
-    ),
-    (
-        Badge::new(glyphs::TO_CLOSE, Tone::WarningStrong),
-        "à clôturer",
-    ),
-    (Badge::new(glyphs::TO_TEST, Tone::SuccessStrong), "à tester"),
-    (Badge::new(glyphs::RUNNING, Tone::Running), "en cours"),
-    (Badge::new(glyphs::READY, Tone::Dim), "prête"),
-    (Badge::new(glyphs::IDEA, Tone::Dim), "idée"),
-    (
-        Badge::new(glyphs::INTERRUPTED, Tone::Warning),
+        state_badge::INTERRUPTED,
         "interrompue : conversation fermée, verrou gardé",
     ),
     (
-        Badge::new(glyphs::HELD, Tone::Dim),
+        state_badge::HELD,
         "tenue par quelqu'un d'autre, ou verrou orphelin",
     ),
-    (
-        Badge::new(glyphs::UNPUSHED, Tone::Warning),
-        "travail non poussé",
-    ),
+    (state_badge::UNPUSHED, "travail non poussé"),
 ];
 
 /// The legend of state glyphs, over the board.

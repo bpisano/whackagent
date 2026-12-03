@@ -35,6 +35,8 @@ pub const INTERRUPTED: &str = "‖";
 pub const HELD: &str = "⊗";
 /// Work not pushed.
 pub const UNPUSHED: &str = "↑";
+/// Data kept from a source that failed.
+pub const STALE: &str = "!";
 /// Blocked by another task. Two columns wide: shown in badges only, never as a state glyph.
 pub const BLOCKER: &str = "⛔";
 

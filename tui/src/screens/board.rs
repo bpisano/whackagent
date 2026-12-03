@@ -5,16 +5,28 @@ use ratatui::{
     widgets::Widget,
 };
 
+mod task_list;
+
+use task_list::TaskList;
+
 use crate::{
     app::{App, Msg},
-    components::{EmptyState, NavBar, Shortcut, Tab, TabState, Toolbar},
-    theme::{glyphs, spacing},
+    components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabState, Toolbar},
+    domain::Project,
+    theme::{Tone, glyphs, spacing},
 };
 
 const TITLE: &str = "whackagent";
+const SYNC_LABEL: &str = "synchro";
 
 const EMPTY: EmptyState =
-    EmptyState::new("Rien en cours.", Shortcut::new("n", "pour noter une idée"));
+    EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour noter une idée"));
+const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
+const UNREACHABLE: EmptyState =
+    EmptyState::new("Tâches injoignables : board hors ligne, rien en cache.")
+        .with_next(Shortcut::new("r", "pour réessayer"));
+const STALE: Badge =
+    Badge::new("données en cache · r réessayer", Tone::Warning).with_symbol(glyphs::STALE);
 
 const SHORTCUTS: [Shortcut; 12] = [
     Shortcut::new(glyphs::ENTER, "conversation"),
@@ -49,9 +61,26 @@ impl<'a> Board<'a> {
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
+            KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
             _ => None,
         }
+    }
+
+    fn nav_bar(self) -> NavBar<'a> {
+        let mut nav_bar = NavBar::new(TITLE);
+        if self
+            .app
+            .open_project()
+            .is_some_and(|project| project.stale && !is_empty(project))
+        {
+            nav_bar = nav_bar.with_notice(STALE);
+        }
+        if let Some(progress) = self.app.progress() {
+            nav_bar =
+                nav_bar.with_progress(Progress::new(SYNC_LABEL, progress.done, progress.total));
+        }
+        nav_bar
     }
 
     fn tabs(self) -> Vec<Tab<'a>> {
@@ -91,7 +120,7 @@ impl Widget for Board<'_> {
         ])
         .areas(column);
 
-        NavBar::new(TITLE).render(nav, buf);
+        self.nav_bar().render(nav, buf);
         let tabs_list = self.tabs();
         let slots = Layout::horizontal(tabs_list.iter().map(|tab| Constraint::Length(tab.width())))
             .spacing(spacing::TAB_GAP)
@@ -101,9 +130,19 @@ impl Widget for Board<'_> {
             .into_iter()
             .zip(slots.iter())
             .for_each(|(tab, slot)| tab.render(*slot, buf));
-        EMPTY.render(body, buf);
+        match self.app.open_project() {
+            _ if self.app.is_loading() => LOADING.render(body, buf),
+            None => EMPTY.render(body, buf),
+            Some(project) if is_empty(project) && project.stale => UNREACHABLE.render(body, buf),
+            Some(project) if is_empty(project) => EMPTY.render(body, buf),
+            Some(project) => TaskList::new(project).render(body, buf),
+        }
         Toolbar::new(&SHORTCUTS).render(toolbar, buf);
     }
+}
+
+fn is_empty(project: &Project) -> bool {
+    project.tasks.is_empty() && project.sessions.is_empty()
 }
 
 #[cfg(test)]
@@ -120,6 +159,14 @@ mod tests {
         assert_eq!(
             press(&App::new(Vec::new()), KeyCode::Char('?')),
             Some(Msg::ShowHelp)
+        );
+    }
+
+    #[test]
+    fn r_refreshes() {
+        assert_eq!(
+            press(&App::new(Vec::new()), KeyCode::Char('r')),
+            Some(Msg::Refresh)
         );
     }
 
