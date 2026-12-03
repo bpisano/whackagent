@@ -19,7 +19,7 @@ Before writing, from the repo: `${CLAUDE_PLUGIN_ROOT}/scripts/pr-check signals <
 | ≥ 5 files, or ≥ 2 steps | parts |
 | `async` | part `When … at once` |
 | `failure` | part `If … fails` |
-| `ui` on a component | **UI bullet** |
+| `ui` on a component, or a visible behavior | **UI bullet** |
 
 Cap: 2 Overview types, 2 diagrams, 4 parts. Over → split the line, never cut.
 
@@ -55,9 +55,11 @@ Labels in `pr_language`, this order:
 
 ## UI bullet
 
-- Component alone, from **wa-screenshot** `COMPONENTS`: `| Before | After |`. New → After alone. Screens stay in `## Screenshots`.
-- One image per variant, in a row.
-- **Usage**: the call a dev writes, real parameters, one commented call per variant, ≤ 10 lines.
+A `Changes` line about a component or a behavior gets its own image, inside its fold, `<!-- shot:<id> -->` until **shots → Upload**. Screens stay in `## Screenshots`.
+
+- **Component** → cropped to it: `| Before | After |` when changed, After alone when new. One image per variant, in a row.
+  - **Usage**: the call a dev writes, real parameters, one commented call per variant, ≤ 10 lines.
+- **Behavior** → 2–3 cropped images in a row: start, action, result. Caption = what each shows.
 - Then the blocks of its other signals.
 
 ## Check
