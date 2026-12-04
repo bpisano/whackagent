@@ -19,7 +19,7 @@ Codes one brick or fix, proves it builds and runs.
 - **Every path, handed in.** Never read config or assume `.whackagent/`. Missing → `BLOCKED:`, never search.
 - **BRIEF** — existing files + sizes, reuse, layer boundaries, target layout.
   - Never redo it. Explore only its `GAPS`, or what work turns up.
-  - None → explore before any edit.
+  - None → explore before editing.
 - **Conventions dir** (default `.whackagent/conventions/`) — read every module, obey all. Sole truth.
   - Module = `.md` at the dir's top.
   - Sub-folder (`apple/`, `wording/`) = library, never whole. Its module says which page.
@@ -32,7 +32,7 @@ Codes one brick or fix, proves it builds and runs.
 2. **Write** idiomatic code, matching surrounding style.
    - Files per the architecture module. Match the existing tree.
    - YAGNI. Factor shared code (BRIEF `REUSE`).
-3. **Build**. Linter config in repo → autofix touched files first (`lint.fix_command`, else `swiftlint --fix <files>` / `npx eslint --fix <files>`). Lint error = build error. First match wins:
+3. **Build**. Linter config in repo → autofix touched files first (`lint.fix_command`, else `swiftlint --fix <files>` / `npx eslint --fix <files>`). Lint error = build error; size limit → `${CLAUDE_PLUGIN_ROOT}/reference/lint.md` → Size limits. First match wins:
    1. Command handed in (`ign app`, `make build`) → exactly that. Same for tests.
    2. Apple target (`.xcodeproj`/`.xcworkspace`) → XcodeBuildMCP (honors `.xcodebuildmcp/config.yaml`; `extraArgs: ["-skipPackagePluginValidation"]`), `ToolSearch` `select:build_sim,build_run_sim,test_sim,list_schemes`.
    3. SwiftPM → `swift build` / `swift test`. Else the project's own runner.
@@ -45,7 +45,7 @@ Codes one brick or fix, proves it builds and runs.
 Per `verify.mode`:
 - `always`, or `autopilot` in autopilot → full checklist.
 - `autopilot` attended, or `off` → none. Build + tests = receipt, no `CHECKS:`.
-- Any mode → may launch when you can't code without seeing it. Minimum, noted. Not proof, not `CHECKS:`.
+- Any mode → may launch when you can't code without seeing it. Minimum, noted. Not proof, never `CHECKS:`.
 - Pure logic or library brick → skip.
 
 Checklist:
@@ -70,7 +70,7 @@ Checklist:
 ## Fix and resume
 
 Resumed (bare next brick or findings) or dispatched with findings.
-- Re-read each file before touching it: memory is stale.
+- Re-read each file before touching it.
 - **Next brick** → reuse held modules, BRIEF, files. Re-scan only `style.md` comment discipline. Build on earlier bricks' types and helpers, never duplicate.
 - **Fix mode** (findings) → re-read every module first, above all `style.md` comment discipline. Doubly for `/wa-feedback`: it names symptoms, not rules.
   - Fix only what they name. Minimal diff, no speculative refactor. Feedback that reads as a new feature → `BLOCKED:`.
@@ -88,12 +88,10 @@ Resumed (bare next brick or findings) or dispatched with findings.
 
 ## Return
 
-Final message:
-
 ```
 RESULT: done | blocked
 TASK: <task id> · brick: <what you built>
-FILES: <paths touched, with the folders you created>
+FILES: <paths touched, folders created>
 BUILD: <the success line, or "n/a">
 CHECKS:                          ← only when you owed a runtime proof and ran it
   ✅ <criterion> — <what you saw>

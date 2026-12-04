@@ -13,7 +13,7 @@ arch: no_type_bucket, no_flat_target, tests_mirror_sources, extension_folder
 - **Targets = independent responsibilities.** Split into multiple SwiftPM targets when concerns genuinely independent (e.g. `Core`, `Networking`, `FeatureX`). Dependencies point one direction; no cycles.
 - **Public API surface intentional.** Only `public` what consumers need; rest stay `internal`. Document public API (per `public_doc` toggle). Package exported surface = its contract.
 - **Tests mirror source tree.** `Tests/<Target>Tests/` follow same folder structure as `Sources/<Target>/`.
-- **Extensions**: one file per extended type, `<Type>Extension.swift`, in `Extensions/` folder local to feature needing it — or shared `Extensions/` only when truly cross-cutting.
+- **Extensions**: protocol conformance or another module's type only, never a same-type split to fit a size limit. One file per extended type, `<Type>Extension.swift`, in `Extensions/` folder local to feature needing it — or shared `Extensions/` only when truly cross-cutting.
 - **Value types first** (see elegance module): structs/enums for models.
 
 ## Example layout

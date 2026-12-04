@@ -46,6 +46,6 @@ Each feature own folder hold all it need (coordinator/view, its `ViewModels/` tr
 - **No flat tree.** Files grouped into feature folders with sub-folders (`ViewModels/`, `Components/`, `Models/`). Pile of files at target root = finding.
 - **Group by feature, not by type.** No global `Models/`/`Services/` buckets for app features.
 - **Feature-local models** live in that feature's `Models/`. Shared domain models come from client's `DTO/` or shared package — not `Core/Domain/` folder.
-- **Extensions**: one file per extended type, `<Type>Extension.swift`, in `Utils/Extensions/`.
+- **Extensions**: protocol conformance or another module's type only, one file per extended type, `<Type>Extension.swift`, in `Utils/Extensions/`. Never a same-type split to fit a size limit.
 - **Naming non-negotiable**: `FooCoordinator`, `FooViewModel` (protocol), `UIFooViewModel` (impl), `MockFooViewModel`, `FooStore`, `FooRoute`, `FooView<ViewModel: FooViewModel>`.
 - **Layer boundaries respected**: views UI only, talk up via callbacks; business logic in stores; view-models bridge.
