@@ -39,3 +39,12 @@ One **Plan** (config, wiring, autofix commit, baseline, draft). Linter config al
 - Linter config + baseline = the project's. `/wa-update` offers new template rules, never rewrites.
 - Template rule new to a project → its violations join the baseline, as setup.
 - Each lint-backed module section carries `lint: <rule ids>`. The build proves it; the verifier skips it.
+
+## Size limits
+
+File, type or function length = a design signal: too many responsibilities in one thing. Never a line count to dodge.
+
+- Limit hit → list the type's responsibilities, move one or more out into their own types, placed per the architecture module. Receipt names each new type + its responsibility.
+- Right split changes a layer or a public API → `BLOCKED:` with the proposed split.
+- Never: an extension of the same type moved to another file with no new responsibility, a size-based split (`Foo+Part2`, `FooHelpers`).
+- Still allowed: protocol conformance extension, extension of another module's type.
