@@ -20,7 +20,7 @@ Read: voice, components, tasks, store, git
      - `get <n>` → on board as `draft`. Grill seeded with title + body.
      - Rewrite title (**voice → Titles**): `edit <n> --title`.
      - Original body → `>` quote at top of `## Context / Decisions`.
-     - Echo the rename as a **Warning**: old title → new.
+     - Rename → **Warning**: old → new.
    - `release <id>` → **Release**, nothing else.
    - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt `/wa-board <sprint>`.
    - None, or user asks to reorder → **Prioritization** only, explicit run.
@@ -33,7 +33,7 @@ Read: voice, components, tasks, store, git
 5. **Grill** — invoke **grill-me**, one **Question** at a time, down the design tree.
    - YAGNI on scope: push back on speculative.
    - Answer in the code → read it (targeted Grep/Glob).
-   - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit (by feature, nested, never flat), layer boundaries touched.
+   - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit, layer boundaries touched.
    - Builds on an unlanded task → ask or confirm from code, record (**tasks → Blockers**).
    - Quick win too: 1–2 questions.
    - Concept, screen, part or flow named → collect rows, one **Glossary rows** at grill end (**voice → Learning**).
@@ -81,7 +81,6 @@ Read: voice, components, tasks, store, git
 When to set `sprint:` (rules → **tasks → Sprints**):
 
 - User names one → assign per **tasks → Sprints**.
-- `large` task split → children share one.
 - Fits an in-flight sprint (same feature/screen) → propose as a **Question**, joining it recommended.
 - Else empty. Sprint of one = noise; `quickwin` almost never.
 - New name = body of work, not first task.
@@ -93,11 +92,12 @@ New task(s) = focus, rest of todo = context.
 
 1. **List** `todo` + `draft` with blockers (**store**).
 2. **YAGNI each** — keep · defer (push down) · cancel (`files`: `status: canceled` + why · `board`: `cancel <n> --reason`).
-3. **Split** a task too big for one feature:
-   - Children: titles per **voice → Titles**, `draft`, linked via `note:` (`board`: store id).
+3. **Split** a task too big for one feature. Proposal: per child, title + `todo` or `draft`.
+   - Children: titles per **voice → Titles**, linked via `note:` (`board`: store id).
+   - Scope settled in this grill, criteria writable now → `todo`, written like the parent (steps 6–7). Open question or never grilled → `draft`, questions in `note:`.
    - Parent → canceled or umbrella; tell the user.
    - Child building on a sibling → blocked by it.
-   - Children inherit the parent's sprint. None → name one after the body of work, set on all, say so in the split proposal. Umbrella keeps it too.
+   - Children + umbrella share the parent's sprint. None → name one (**Sprints**), say so in the proposal.
 4. **Re-size** when the picture changed.
 5. **Reorder** (**store** reorder). Order = priority, no numeric labels.
    - Blocker above what it blocks.
