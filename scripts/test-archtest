@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Proves templates/archtest per language: good fixture green, bad fixture fails every
-# rule, bad fixture + its baseline green. Run before any commit touching templates/archtest/.
+# rule, bad fixture + its baseline green, build-phase.sh under an iOS build env: an error
+# on the offending file per rule, green with the baseline. Run before any commit touching
+# templates/archtest/.
 # First run builds swift-syntax (~20 s); later runs reuse ARCHTEST_CACHE (~5 s each).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -21,7 +23,7 @@ setup() {
   cp "$T/.harmonize.yaml" "$dst/"
   tests=$dst/Architecture/Tests/ArchitectureTests
   mkdir -p "$tests"
-  cp "$T/Package.swift" "$dst/Architecture/"
+  cp "$T/Package.swift" "$T/build-phase.sh" "$dst/Architecture/"
   cp -R "$T/Support" "$T/global/." "$T/$2/." "$tests/"
   # baseline = what setup writes: the entries dictionary only
   [ -z "${3:-}" ] || perl -0pi -e 'BEGIN { local $/; open my $b, "<", shift @ARGV; $e = <$b>; chomp $e } s/= \[:\]/= $e/' \
@@ -31,6 +33,11 @@ setup() {
 }
 
 run() { swift test --package-path "$1/Architecture" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+# phase <project> → build-phase.sh as Xcode runs it for an iOS simulator build.
+phase() {
+  SDKROOT=iphonesimulator PLATFORM_NAME=iphonesimulator IPHONEOS_DEPLOYMENT_TARGET=17.0 \
+    TOOLCHAINS=com.apple.dt.toolchain.XcodeDefault /bin/sh "$1/Architecture/build-phase.sh" 2>&1
+}
 
 for kind in app package; do
   ids=$(grep -rhoE 'func `[a-z_]+`' "$T/global" "$T/$kind" | sed 's/func `//; s/`//' | sort -u)
@@ -45,9 +52,19 @@ $(echo "$out" | grep -E 'recorded an issue|error:' | head -20)"
   done
   [ "$fail" = 0 ] && echo "✅ $kind-bad fails all $(echo "$ids" | wc -l | tr -d ' ') rules"
 
+  out=$(phase "$work") && err "$kind-bad build phase green"
+  for id in $ids; do
+    echo "$out" | grep -v '/Architecture/' | grep -qE "^/[^:]+\.swift:[0-9]+:[0-9]+: error: RULE: $id .* See [a-z /-]+ → " \
+      || err "$kind-bad build phase: no error on the offending file for $id"
+  done
+  [ "$fail" = 0 ] && echo "✅ $kind-bad build phase: one error per rule, on the offending file"
+
   out=$(run "$(setup "$kind-bad" "$kind" .baselined)") && echo "✅ $kind-bad + baseline green" \
     || err "$kind-bad + baseline red:
 $(echo "$out" | grep -E 'recorded an issue|error:' | head -20)"
+  out=$(phase "$work") && echo "✅ $kind-bad + baseline build phase green" \
+    || err "$kind-bad + baseline build phase red:
+$(echo "$out" | head -20)"
 done
 
 # stale entries: one per assertion style (single collection, split across collections)
