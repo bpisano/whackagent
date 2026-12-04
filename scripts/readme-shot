@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Writes docs/tui.png, the README's screenshot of the TUI: tui/examples/demo.rs (invented
+# projects) in its own tmux server at 120x30, shot with vhs, cropped to the app.
+# Follows reference/shots-terminal.md. Needs tmux, vhs, ImageMagick.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+COLS=120
+ROWS=30
+OUT=docs/tui.png
+SOCKET=wa-readme-shot
+
+for tool in tmux vhs magick; do
+  command -v "$tool" >/dev/null || { echo "$tool missing: brew install tmux vhs imagemagick" >&2; exit 1; }
+done
+
+tmp=$(mktemp -d)
+T() { tmux -L "$SOCKET" -f /dev/null "$@"; }
+cleanup() { T kill-server 2>/dev/null || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+
+cargo build --release --example demo --manifest-path tui/Cargo.toml
+demo="$PWD/tui/target/release/examples/demo"
+
+T new-session -d -s app -x "$COLS" -y "$ROWS" "$demo"
+T set -g status off
+T set -g window-size manual
+T set -as terminal-features ',*:RGB'
+
+# Settled once two captures 300 ms apart match, spinners left out: they never stop.
+pane() { T capture-pane -p -t app | perl -CSD -pe 's/[\x{2800}-\x{28FF}]//g'; }
+deadline=$((SECONDS + 15))
+previous=""
+while :; do
+  T has-session -t app 2>/dev/null || { echo "app exited" >&2; exit 1; }
+  current=$(pane)
+  [[ -n "$current" && "$current" == "$previous" ]] && break
+  ((SECONDS < deadline)) || { echo "app never settled" >&2; exit 1; }
+  previous=$current
+  sleep 0.3
+done
+T capture-pane -p -N -t app > "$tmp/board.txt"
+
+cat > "$tmp/board.tape" <<EOF
+Output "$tmp/board.gif"
+Set FontSize 16
+Set Padding 0
+Set Width $((COLS * 11))
+Set Height $((ROWS * 22))
+Hide
+Type "stty size > $tmp/grid; tmux -L $SOCKET -f /dev/null attach -t app" Enter
+Sleep 1s
+Screenshot "$tmp/board.png"
+Show
+Sleep 200ms
+EOF
+vhs "$tmp/board.tape" >/dev/null
+
+read -r grid_rows grid_cols < "$tmp/grid"
+width=$(magick identify -format '%w' "$tmp/board.png")
+height=$(magick identify -format '%h' "$tmp/board.png")
+cw=$((width / grid_cols))
+ch=$((height / grid_rows))
+
+mkdir -p "$(dirname "$OUT")"
+magick "$tmp/board.png" -crop "$((COLS * cw))x$((ROWS * ch))+0+0" +repage "$OUT"
+echo "wrote $OUT"
