@@ -116,17 +116,19 @@ impl ProjectSync {
             stamp: config.version.clone(),
             installed: None,
         });
-        let mut project = Project::new(root);
+        let remote = config.as_ref().and_then(remote_for);
+        let (mut project, merge) = match cached {
+            Some((cached, merge)) if remote.is_some() => (cached, merge),
+            Some((cached, _)) => (cached, Merge::default()),
+            None => (Project::new(root), Merge::default()),
+        };
         if let Some(config) = &config {
             project.backend = config.backend;
         }
-        let remote = config.as_ref().and_then(remote_for);
-        let unreachable = project.backend != Backend::Files && remote.is_none();
-        let (project, merge) = match cached {
-            Some((cached, merge)) if remote.is_some() => (cached, merge),
-            Some((cached, _)) => (cached, Merge::default()),
-            None => (project, Merge::default()),
-        };
+        let unreachable = config
+            .as_ref()
+            .is_some_and(|config| config.backend != Backend::Files)
+            && remote.is_none();
         let prs = project
             .tasks
             .iter()
