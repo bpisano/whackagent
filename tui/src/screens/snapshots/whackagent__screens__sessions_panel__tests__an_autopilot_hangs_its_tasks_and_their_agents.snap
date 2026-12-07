@@ -7,6 +7,6 @@ expression: backend
 "┆  ⠋  Wa-autopilot T… 1/3 whackagent  "
 "┆  ├─ ⠋  #12 Add agents panel         "
 "┆  │  └─ ⠋  Verify #12                "
-"┆  ├─ ✓  #13 Link sessions            "
+"┆  ├─ ●  #13 Link sessions            "
 "┆  ├─ ⛔ #14 Show batch tasks         " Hidden by multi-width symbols: [(7, " ")]
 "┆  └─ ⠋  Explore the board            "

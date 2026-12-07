@@ -7,7 +7,7 @@ expression: "render::to_text(&app, TERMINAL)?"
 
   weathr                                                                        ┆  Agents
                                                                                 ┆
-     ✓  #12 Add Apple login                                                     ┆  Aucun agent en cours.
+     ●  #12 Add Apple login                                                     ┆  Aucun agent en cours.
                                                                                 ┆
      ○  #13 Show the forecast                                                   ┆
                                                                                 ┆
