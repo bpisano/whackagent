@@ -23,6 +23,8 @@ use crate::{
     theme::spacing,
 };
 
+const NO_SESSION_KNOWN: &str = "Aucune session connue";
+
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -872,6 +874,20 @@ impl App {
         }
     }
 
+    /// Opens the conversation of task `key`. No session known → a notice with the way out.
+    fn open_task(&mut self, key: TaskKey) -> Flow {
+        self.notice = None;
+        match self.target(&key) {
+            Some(SessionTarget::Unknown) => self.notice = Some(no_session_known(&key)),
+            Some(target) => {
+                self.enter_conversation(&target, SubjectKey::Task(key));
+                return Flow::Open(target);
+            }
+            None => {}
+        }
+        Flow::Continue
+    }
+
     /// Starts a conversation on no task in the open project's main checkout, and shows it.
     fn new_conversation(&mut self) -> Flow {
         self.notice = None;
@@ -1032,6 +1048,15 @@ impl App {
     }
 }
 
+/// What ↵ says on a lock held here that no known session holds: the way out.
+fn no_session_known(key: &TaskKey) -> String {
+    let task = match key {
+        TaskKey::Number(id) => id.0.to_string(),
+        TaskKey::Slug(slug) => slug.clone(),
+    };
+    format!("{NO_SESSION_KNOWN} · /wa-task release {task}")
+}
+
 /// Applies `msg` to `app`.
 pub fn update(app: &mut App, msg: Msg) -> Flow {
     match msg {
@@ -1085,13 +1110,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 return Flow::Open(target);
             }
         }
-        Msg::Open(key) => {
-            app.notice = None;
-            if let Some(target) = app.target(&key) {
-                app.enter_conversation(&target, SubjectKey::Task(key));
-                return Flow::Open(target);
-            }
-        }
+        Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => {
             app.notice = Some(why);
@@ -1679,6 +1698,22 @@ mod tests {
             Flow::Open(SessionTarget::Start {
                 cwd: PathBuf::from("/repo"),
             })
+        );
+    }
+
+    #[test]
+    fn open_on_a_lock_no_known_session_holds_opens_nothing_and_says_how_to_release() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task {
+            target: Some(SessionTarget::Unknown),
+            ..Task::new(task_14(), "Link sessions", TaskState::Coding)
+        }];
+        let mut app = App::new(vec![project]);
+        assert_eq!(update(&mut app, Msg::Open(task_14())), Flow::Continue);
+        assert_eq!(app.mode, Mode::Board);
+        assert_eq!(
+            app.notice(),
+            Some("Aucune session connue · /wa-task release 14")
         );
     }
 

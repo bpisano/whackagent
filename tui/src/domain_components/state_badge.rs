@@ -27,7 +27,8 @@ pub(crate) const fn running(frame: usize) -> Badge<'static> {
 }
 
 /// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
-/// pull request ready to merge, else its state. A lock held here spins like work in progress.
+/// pull request ready to merge, else its state. A lock held here shows its session: spinning
+/// while it works, `?` on a question, `✗` on a blocker, `‖` otherwise.
 pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     let state = match task.state {
         TaskState::Done | TaskState::Canceled => return DONE,
@@ -49,6 +50,8 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
 const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {
     match mark {
         Mark::Working => running(frame),
+        Mark::Asking => QUESTION,
+        Mark::Blocked => BLOCKED,
         Mark::Interrupted => INTERRUPTED,
         Mark::Held(_) => HELD,
         Mark::Orphan(_) => ORPHAN,
@@ -138,6 +141,22 @@ mod tests {
             )
         };
         assert_eq!(of_task(&task, 0), INTERRUPTED);
+    }
+
+    #[test]
+    fn a_lock_held_here_shows_its_session_asking_or_blocked() {
+        for (mark, badge) in [(Mark::Asking, QUESTION), (Mark::Blocked, BLOCKED)] {
+            let task = Task {
+                mark: Some(mark),
+                ..Task::new(
+                    TaskKey::Number(TaskId(75)),
+                    "Link sessions",
+                    TaskState::Coding,
+                )
+            };
+            assert_eq!(of_task(&task, 0), badge);
+            assert_eq!(of_task(&task, 1), badge);
+        }
     }
 
     #[test]

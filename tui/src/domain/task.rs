@@ -114,7 +114,7 @@ impl Task {
         }
     }
 
-    /// Whether work on it goes on: grilled or coded, or its lock held here.
+    /// Whether work on it goes on: grilled or coded, or its lock held here by a working session.
     #[must_use]
     pub fn is_in_progress(&self) -> bool {
         matches!(self.state, TaskState::Grilling | TaskState::Coding)

@@ -54,6 +54,7 @@ pub fn background_job(
             return Ok(None);
         }
         SessionTarget::Attach { job } => return Ok(Some(job.clone())),
+        SessionTarget::Unknown => return Ok(None),
         SessionTarget::Resume { session, cwd } => background::resume(runner, session, cwd),
         SessionTarget::Start { cwd } => background::start_idle(runner, cwd),
     }
