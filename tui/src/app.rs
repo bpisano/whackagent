@@ -17,8 +17,7 @@ use crate::{
     components::Edit,
     domain::{
         HiddenSessions, JobId, Launched, NextStep, Project, Selection, Session, SessionId,
-        SessionStatus,
-        SessionTarget, Tabs, Task, TaskKey,
+        SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
     theme::spacing,
 };
@@ -219,6 +218,8 @@ pub enum Msg {
     ClearSessionSelection,
     /// Fold or unfold the hidden sessions.
     ToggleRecents,
+    /// Give the keys to the agents panel, its cursor on this session.
+    FocusSession(SessionId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
@@ -815,6 +816,12 @@ impl App {
         }
     }
 
+    /// Gives the keys to the agents panel, its cursor on `id`.
+    fn focus_session(&mut self, id: SessionId) {
+        self.move_focus(Focus::Sessions);
+        self.panel_cursor = Some(PanelRow::Session(id));
+    }
+
     fn move_focus(&mut self, focus: Focus) {
         let left = self.focus();
         if focus == Focus::Projects && left != Focus::Projects {
@@ -1077,6 +1084,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ToggleSessionSelection(id) => app.toggle_session_selection(id),
         Msg::ClearSessionSelection => app.picked_sessions.clear(),
         Msg::ToggleRecents => app.recents_unfolded = !app.recents_unfolded,
+        Msg::FocusSession(id) => app.focus_session(id),
         Msg::OpenSession(id) => {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
@@ -1538,6 +1546,17 @@ mod tests {
             &mut app,
             Msg::SelectPanel(PanelRow::Session(SessionId("s2".to_owned()))),
         );
+        assert_eq!(
+            app.panel_cursor(),
+            Some(&PanelRow::Session(SessionId("s2".to_owned())))
+        );
+    }
+
+    #[test]
+    fn focus_session_gives_the_keys_to_the_panel_on_that_session() {
+        let mut app = wide();
+        update(&mut app, Msg::FocusSession(SessionId("s2".to_owned())));
+        assert_eq!(app.focus(), Focus::Sessions);
         assert_eq!(
             app.panel_cursor(),
             Some(&PanelRow::Session(SessionId("s2".to_owned())))

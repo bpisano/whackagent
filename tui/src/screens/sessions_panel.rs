@@ -115,6 +115,12 @@ impl<'a> SessionsPanel<'a> {
         PanelKey::Taken(msg)
     }
 
+    /// The session the panel lists first, none while it lists none. Hidden ones don't count.
+    #[must_use]
+    pub fn top_session(&self) -> Option<&'a SessionId> {
+        self.entries().iter().find_map(root)
+    }
+
     /// Sessions by group then project then title, each followed by the tasks of its autopilot
     /// batch then its agents no task names, a blank line between two groups. Every live session
     /// shows, idle ones last, hidden ones under the `Récents` header, alone, once unfolded.

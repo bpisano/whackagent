@@ -40,9 +40,10 @@ const STATES: [(Badge, &str); STATE_COUNT as usize] = [
     (state_badge::UNPUSHED, "non poussé"),
 ];
 
-const NAVIGATE: [Shortcut; 6] = [
+const NAVIGATE: [Shortcut; 7] = [
     Shortcut::new("↑ ↓", "ligne"),
     Shortcut::new("→", "agents"),
+    Shortcut::new("0", "agent du haut"),
     Shortcut::new("{ }", "section"),
     Shortcut::new("1-9", "projet"),
     Shortcut::new("[ ]", "projet voisin"),
@@ -345,7 +346,7 @@ mod tests {
 
     #[test]
     fn closes_up_its_sections_when_the_screen_is_short() -> anyhow::Result<()> {
-        let backend = draw(Help, 80, 31)?;
+        let backend = draw(Help, 80, 32)?;
         insta::assert_snapshot!(backend);
         Ok(())
     }
