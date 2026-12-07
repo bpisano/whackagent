@@ -4,6 +4,7 @@
 mod autopilot_batch;
 mod autopilot_progress;
 mod backend;
+mod launched;
 mod lock;
 mod next_step;
 mod plugin_versions;
@@ -20,6 +21,7 @@ mod task_state;
 pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
+pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
 pub use plugin_versions::{PluginVersions, UpdateOffer};
