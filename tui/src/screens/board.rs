@@ -70,6 +70,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('}') => self.section_near(Side::Right).map(Msg::Select),
             KeyCode::Char('{') => self.section_near(Side::Left).map(Msg::Select),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
+            KeyCode::Char('0') => self.top_session(),
             KeyCode::Right | KeyCode::Char('l') => self
                 .app
                 .shows_sessions_panel()
@@ -130,6 +131,7 @@ impl<'a> Board<'a> {
             KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
+            KeyCode::Char('0') => self.top_session(),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Esc => {
                 Some(Msg::Focus(self.app.focus_below()))
             }
@@ -138,6 +140,16 @@ impl<'a> Board<'a> {
             KeyCode::Char('q') => Some(Msg::Quit),
             _ => None,
         }
+    }
+
+    /// `0`: the keys to the agents panel, its cursor on its top session. Nothing while the
+    /// panel hides or lists no session.
+    fn top_session(&self) -> Option<Msg> {
+        self.app
+            .shows_sessions_panel()
+            .then(|| SessionsPanel::new(self.app).top_session())
+            .flatten()
+            .map(|id| Msg::FocusSession(id.clone()))
     }
 
     /// The task under the cursor, none on the done section.
