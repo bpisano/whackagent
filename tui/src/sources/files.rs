@@ -74,15 +74,28 @@ impl FilesSource {
         )
     }
 
+    /// The file of each task's copy the board shows, by the task's key.
+    ///
+    /// # Errors
+    /// [`SourceError::Read`] when the main checkout's task folder or a task file can't be read.
+    pub fn paths(&self, checkouts: &Checkouts) -> Result<HashMap<TaskKey, PathBuf>, SourceError> {
+        Ok(Listed::best_with(self.counted(checkouts)?)
+            .into_iter()
+            .map(|(listed, path)| (listed.task.key, path))
+            .collect())
+    }
+
     fn is_own_branch(&self, branch: &str, key: &TaskKey) -> bool {
         branch
             .strip_prefix(&self.prefix)
             .is_some_and(|rest| TaskKey::from_stem(rest) == *key)
     }
-}
 
-impl TaskSource for FilesSource {
-    fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
+    /// Every copy that counts, with where it sits and its file.
+    fn counted(
+        &self,
+        checkouts: &Checkouts,
+    ) -> Result<Vec<(Standing, Listed, PathBuf)>, SourceError> {
         let mut copies = Vec::new();
         for (index, (folder, branch)) in self.folders(checkouts).enumerate() {
             let files = match task_files(&folder) {
@@ -109,10 +122,20 @@ impl TaskSource for FilesSource {
                     (None, 0) => Standing::MainCheckout,
                     (None, _) => Standing::Elsewhere,
                 };
-                copies.push((standing, listed));
+                copies.push((standing, listed, path));
             }
         }
-        Ok(Listed::best(copies))
+        Ok(copies)
+    }
+}
+
+impl TaskSource for FilesSource {
+    fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
+        Ok(Listed::best(
+            self.counted(checkouts)?
+                .into_iter()
+                .map(|(standing, listed, _)| (standing, listed)),
+        ))
     }
 }
 

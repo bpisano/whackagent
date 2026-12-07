@@ -1,16 +1,16 @@
 use crate::{
     actions::Action,
     components::{Edit, TextInput},
-    domain::{LockPhase, NextStep, TaskId},
+    domain::{LockPhase, NextStep, TaskId, TaskKey},
 };
 
 /// What a text field asks the user for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
     /// The sprint to put these tasks in.
-    Sprint(Vec<TaskId>),
+    Sprint(Vec<TaskKey>),
     /// Why these tasks are canceled.
-    Cancel(Vec<TaskId>),
+    Cancel(Vec<TaskKey>),
     /// Whether to release the orphan lock of this task: a yes, nothing typed.
     Release {
         /// The task.
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn a_blank_field_asks_for_nothing() {
-        let mut field = Field::new(Purpose::Cancel(vec![TaskId(12)]));
+        let mut field = Field::new(Purpose::Cancel(vec![TaskKey::Number(TaskId(12))]));
         field.fill("  ");
         assert_eq!(field.action(), None);
     }
@@ -117,12 +117,18 @@ mod tests {
 
     #[test]
     fn a_sprint_field_moves_its_tasks() {
-        let mut field = Field::new(Purpose::Sprint(vec![TaskId(12), TaskId(13)]));
+        let mut field = Field::new(Purpose::Sprint(vec![
+            TaskKey::Number(TaskId(12)),
+            TaskKey::Slug("add-login".to_owned()),
+        ]));
         field.fill(" Login ");
         assert_eq!(
             field.action(),
             Some(Action::SetSprint {
-                tasks: vec![TaskId(12), TaskId(13)],
+                tasks: vec![
+                    TaskKey::Number(TaskId(12)),
+                    TaskKey::Slug("add-login".to_owned()),
+                ],
                 sprint: "Login".to_owned(),
             })
         );

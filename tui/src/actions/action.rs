@@ -1,19 +1,19 @@
-use crate::domain::{LockPhase, NextStep, TaskId};
+use crate::domain::{LockPhase, NextStep, TaskId, TaskKey};
 
 /// What the user asks for on tasks of the open project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Put these tasks in a sprint, on the board.
+    /// Put these tasks in a sprint, on the board or in their task files.
     SetSprint {
         /// The tasks to move.
-        tasks: Vec<TaskId>,
+        tasks: Vec<TaskKey>,
         /// The sprint they go to.
         sprint: String,
     },
-    /// Cancel these tasks, on the board.
+    /// Cancel these tasks, on the board or in their task files.
     Cancel {
         /// The tasks to cancel.
-        tasks: Vec<TaskId>,
+        tasks: Vec<TaskKey>,
         /// Why, as the user typed it.
         reason: String,
     },
@@ -31,7 +31,7 @@ pub enum Action {
 }
 
 impl Action {
-    /// Whether it changes the board, which then needs a fresh fetch.
+    /// Whether it changes task states, which then need a fresh read.
     #[must_use]
     pub fn changes_board(&self) -> bool {
         match self {

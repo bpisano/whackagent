@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 162
 expression: "render::to_text(&app, NARROW)?"
 ---
 
@@ -13,4 +12,4 @@ expression: "render::to_text(&app, NARROW)?"
      ○  #13 Show the forecast
 
 
- ↵ conversation   ⇥ close   n conversation   ? aide
+ ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide
