@@ -206,19 +206,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
             )
             .context("following the conversation's mouse")?;
         if stale_frame {
-            screen_state.links.clear();
-            let frame = terminal
-                .draw(|frame| {
-                    let screen = ActiveScreen::new(&app);
-                    let screen = match &conversation {
-                        Some(session) => screen.with_terminal(session.screen()),
-                        None => screen,
-                    };
-                    frame.render_stateful_widget(screen, frame.area(), &mut screen_state);
-                })
-                .context("drawing the frame")?;
-            hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
-                .context("printing the links")?;
+            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
             stale_frame = false;
         }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
@@ -354,6 +342,28 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             outbox.send(msg).ok();
         }
     });
+}
+
+/// Draws `app`, `conversation` attached if any, then makes its PR links clickable.
+fn draw(
+    terminal: &mut DefaultTerminal,
+    app: &App,
+    conversation: Option<&PtySession>,
+    screen_state: &mut ScreenState,
+) -> Result<()> {
+    screen_state.links.clear();
+    let frame = terminal
+        .draw(|frame| {
+            let screen = ActiveScreen::new(app);
+            let screen = match conversation {
+                Some(session) => screen.with_terminal(session.screen()),
+                None => screen,
+            };
+            frame.render_stateful_widget(screen, frame.area(), screen_state);
+        })
+        .context("drawing the frame")?;
+    hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
+        .context("printing the links")
 }
 
 /// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
