@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 20
 expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
 ---
 
@@ -31,4 +30,4 @@ expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n conversation   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

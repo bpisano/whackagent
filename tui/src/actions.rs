@@ -1,18 +1,20 @@
 //! What the user asks the TUI to do outside it: bring a session's tab to the front, or attach
 //! its background job inside the TUI, started first when none runs; or act on tasks, through a
-//! skill in a background Claude session or the plugin's board script, never a direct write. Run
-//! from the event loop on an update's result, never from a widget; actions on tasks on a worker
-//! thread.
+//! skill in a background Claude session, the plugin's board script, or a write to the task
+//! files of a project without board. Run from the event loop on an update's result, never from
+//! a widget; actions on tasks on a worker thread.
 
 mod action;
 mod background;
 mod link_job;
 mod open_session;
+mod task_files;
 mod terminal_tab;
 
 pub use action::Action;
 pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
+pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};
 pub use terminal_tab::FocusError;
 
 use std::{
@@ -21,10 +23,10 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, JobId, NextStep},
+    domain::{Backend, JobId, NextStep, TaskId, TaskKey},
     sources::{
-        BoardScript, ConfigError, PrBranches, ProjectConfig, PullRequests, RunError, Runner,
-        SourceError,
+        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PrBranches, ProjectConfig,
+        PullRequests, RunError, Runner, SourceError,
     },
 };
 
@@ -32,6 +34,10 @@ use crate::{
 const RELEASE_REASON: &str = "released from the TUI";
 /// The skill that brings a project to the installed plugin version.
 const UPDATE: &str = "/wa-update";
+/// The command that prints today's local date.
+const DATE_COMMAND: &str = "date";
+/// The format it prints it in: `YYYY-MM-DD`.
+const DATE_FORMAT: &str = "+%Y-%m-%d";
 /// How many merged pull requests a stack is followed down, past which the base is kept: a
 /// cycle of branches would loop forever.
 const STACK_DEPTH: usize = 8;
@@ -50,7 +56,7 @@ pub struct Request {
 /// An action that didn't go through.
 #[derive(Debug, thiserror::Error)]
 pub enum ActionError {
-    /// The project's board has no script: task files, or the plugin wasn't found.
+    /// The project's board has no script: the plugin wasn't found.
     #[error("script du board introuvable")]
     NoBoard,
     /// `gh` refused to merge this pull request: red checks, a conflict.
@@ -61,6 +67,9 @@ pub enum ActionError {
         /// Why, as `gh` says it.
         why: String,
     },
+    /// Task files left as they were.
+    #[error(transparent)]
+    TaskFiles(#[from] TaskFilesError),
     /// A command failed.
     #[error(transparent)]
     Run(#[from] RunError),
@@ -99,27 +108,36 @@ impl Actions {
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
-    /// failure: a pull request not merged leaves the next ones alone. The background job it
+    /// failure: a pull request not merged leaves the next ones alone. Task files are the
+    /// exception: one that can't change leaves the others going. The background job it
     /// started, when it started a single one.
     ///
     /// # Errors
     /// [`ActionError::NoBoard`] for a board change without a script, [`ActionError::Merge`]
-    /// when `gh` refuses a merge, [`ActionError::Run`] when another command fails.
+    /// when `gh` refuses a merge, [`ActionError::TaskFiles`] naming the task files left as
+    /// they were, [`ActionError::Run`] when another command fails.
     pub fn run(&self, request: &Request) -> Result<Option<JobId>, ActionError> {
         let root = request.root.as_path();
         let job = match &request.action {
             Action::SetSprint { tasks, sprint } => {
-                let board = self.board(request.backend)?;
-                tasks
-                    .iter()
-                    .try_for_each(|&task| board.set_sprint(task, sprint, root))?;
+                if request.backend.has_board() {
+                    let board = self.board(request.backend)?;
+                    numbers(tasks).try_for_each(|task| board.set_sprint(task, sprint, root))?;
+                } else {
+                    self.task_files(root)?.set_sprint(tasks, sprint)?;
+                }
                 None
             }
             Action::Cancel { tasks, reason } => {
-                let board = self.board(request.backend)?;
-                tasks
-                    .iter()
-                    .try_for_each(|&task| board.cancel(task, reason, root))?;
+                if request.backend.has_board() {
+                    let board = self.board(request.backend)?;
+                    numbers(tasks).try_for_each(|task| board.cancel(task, reason, root))?;
+                } else {
+                    let today = self
+                        .runner
+                        .run(Path::new(DATE_COMMAND), &[DATE_FORMAT], root)?;
+                    self.task_files(root)?.cancel(tasks, reason, today.trim())?;
+                }
                 None
             }
             Action::Release { task, phase } => {
@@ -194,6 +212,19 @@ impl Actions {
         Ok(())
     }
 
+    /// The task files of the `files` project at `root`, where its config puts them, read in
+    /// every checkout as its board reads them.
+    fn task_files(&self, root: &Path) -> Result<TaskFiles, ConfigError> {
+        let config = ProjectConfig::of(root)?;
+        let backlog = config.backlog_in(root);
+        // Outside git, the main checkout alone holds the task files.
+        let checkouts = Git::new(Arc::clone(&self.runner))
+            .checkouts(root)
+            .unwrap_or_else(|_| Checkouts::main_only(root.to_path_buf()));
+        let source = FilesSource::new(config.tasks, config.branch_prefix, Copies::Everywhere);
+        Ok(TaskFiles::new(source, checkouts, backlog))
+    }
+
     /// Starts `command` in a background session of its own, to attach it from the sessions
     /// panel. Its job, when `claude --bg` named it.
     fn launch(&self, command: &str, root: &Path) -> Result<Option<JobId>, RunError> {
@@ -229,9 +260,17 @@ fn live_base(
     Ok(base)
 }
 
+/// The numbers of `tasks`: the only ones a board script knows.
+fn numbers(tasks: &[TaskKey]) -> impl Iterator<Item = TaskId> + '_ {
+    tasks.iter().filter_map(|task| match task {
+        TaskKey::Number(id) => Some(*id),
+        TaskKey::Slug(_) => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
+    use std::{fmt::Write, time::SystemTime};
 
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -742,14 +781,106 @@ mod tests {
         Ok(())
     }
 
+    /// A files project in a temp folder, `add-login` and `add-logout` to do and in its backlog.
+    fn notes() -> anyhow::Result<(tempfile::TempDir, App)> {
+        let dir = tempfile::tempdir()?;
+        let tasks = dir.path().join(".whackagent/tasks");
+        std::fs::create_dir_all(&tasks)?;
+        let mut project = Project::new(dir.path());
+        let mut backlog = String::from("## Todo\n\n");
+        for slug in ["add-login", "add-logout"] {
+            std::fs::write(
+                tasks.join(format!("{slug}.md")),
+                "---\nstatus: todo\n---\n\n## Context / Decisions\n",
+            )?;
+            writeln!(backlog, "- [{slug}](tasks/{slug}.md)")?;
+            let key = TaskKey::Slug(slug.to_owned());
+            project.tasks.push(Task::new(key, slug, TaskState::Todo));
+        }
+        backlog.push_str("\n## Canceled\n");
+        std::fs::write(dir.path().join(".whackagent/BACKLOG.md"), backlog)?;
+        Ok((dir, App::new(vec![project])))
+    }
+
+    /// Runs `requests` on task files, today being 2026-12-07.
+    fn write(requests: &[Request]) -> anyhow::Result<()> {
+        let actions = Actions::new(Arc::new(FakeRunner::answering("2026-12-07\n")), None);
+        requests.iter().try_for_each(|request| {
+            actions.run(request)?;
+            Ok(())
+        })
+    }
+
+    fn read(dir: &tempfile::TempDir, path: &str) -> anyhow::Result<String> {
+        Ok(std::fs::read_to_string(dir.path().join(path))?)
+    }
+
     #[test]
-    fn task_files_offer_no_board_change() {
-        let mut project = Project::new("/repo/notes");
-        project.tasks = vec![task(12, "Ajouter la connexion")];
-        let mut app = App::new(vec![project]);
-        let requests = press(&mut app, &[KeyCode::Char('s'), KeyCode::Char('x')]);
-        assert_eq!(requests, Vec::new());
-        assert_eq!(app.field(), None);
+    fn picked_task_files_are_canceled_in_place() -> anyhow::Result<()> {
+        let (dir, mut app) = notes()?;
+        let mut keys = vec![SPACE, DOWN, SPACE, KeyCode::Char('x')];
+        keys.extend(typed("doublon"));
+        keys.push(KeyCode::Enter);
+        write(&press(&mut app, &keys))?;
+        for slug in ["add-login", "add-logout"] {
+            assert_eq!(
+                read(&dir, &format!(".whackagent/tasks/{slug}.md"))?,
+                "---\nstatus: canceled\n---\n\n## Context / Decisions\n\n- Canceled 2026-12-07 : doublon\n"
+            );
+        }
+        assert_eq!(
+            read(&dir, ".whackagent/BACKLOG.md")?,
+            "## Todo\n\n## Canceled\n\n- [add-logout](tasks/add-logout.md)\n- [add-login](tasks/add-login.md)\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn x_cancels_only_the_cursor_task_file() -> anyhow::Result<()> {
+        let (dir, mut app) = notes()?;
+        let mut keys = vec![KeyCode::Char('x')];
+        keys.extend(typed("doublon"));
+        keys.push(KeyCode::Enter);
+        write(&press(&mut app, &keys))?;
+        assert!(read(&dir, ".whackagent/tasks/add-login.md")?.contains("status: canceled"));
+        assert!(read(&dir, ".whackagent/tasks/add-logout.md")?.contains("status: todo"));
+        Ok(())
+    }
+
+    #[test]
+    fn picked_task_files_go_to_the_typed_sprint() -> anyhow::Result<()> {
+        let (dir, mut app) = notes()?;
+        let mut keys = vec![SPACE, DOWN, SPACE, KeyCode::Char('s')];
+        keys.extend(typed("Login refacto"));
+        keys.push(KeyCode::Enter);
+        write(&press(&mut app, &keys))?;
+        for slug in ["add-login", "add-logout"] {
+            assert!(
+                read(&dir, &format!(".whackagent/tasks/{slug}.md"))?
+                    .contains("sprint: Login refacto\n")
+            );
+        }
+        assert_eq!(
+            read(&dir, ".whackagent/BACKLOG.md")?,
+            "## Todo\n\n- [add-login](tasks/add-login.md) · Login refacto\n- [add-logout](tasks/add-logout.md) · Login refacto\n\n## Canceled\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_task_file_is_named_and_the_others_change() -> anyhow::Result<()> {
+        let (dir, mut app) = notes()?;
+        std::fs::remove_file(dir.path().join(".whackagent/tasks/add-login.md"))?;
+        let mut keys = vec![SPACE, DOWN, SPACE, KeyCode::Char('s')];
+        keys.extend(typed("Login"));
+        keys.push(KeyCode::Enter);
+        let error = write(&press(&mut app, &keys)).map_err(|error| error.to_string());
+        assert_eq!(
+            error,
+            Err("tâches non modifiées : add-login (fichier introuvable)".to_owned())
+        );
+        assert!(read(&dir, ".whackagent/tasks/add-logout.md")?.contains("sprint: Login\n"));
+        Ok(())
     }
 
     #[test]
@@ -777,7 +908,7 @@ mod tests {
             root: PathBuf::from("/repo/weathr"),
             backend: Backend::Github,
             action: Action::Cancel {
-                tasks: vec![TaskId(12)],
+                tasks: vec![TaskKey::Number(TaskId(12))],
                 reason: "doublon".to_owned(),
             },
         };

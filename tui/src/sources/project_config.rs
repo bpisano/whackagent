@@ -7,6 +7,7 @@ use crate::domain::{Backend, UnknownBackend};
 
 const CONFIG: &str = ".whackagent/config.md";
 const DEFAULT_TASKS: &str = ".whackagent/tasks";
+const DEFAULT_BACKLOG: &str = ".whackagent/BACKLOG.md";
 const DEFAULT_BRANCH_PREFIX: &str = "wa/";
 const VERSION_KEY: &str = "whackagent_version";
 
@@ -17,6 +18,8 @@ pub struct ProjectConfig {
     pub backend: Backend,
     /// Its task folder, relative to each checkout unless absolute.
     pub tasks: PathBuf,
+    /// Its backlog, the order of its task files, relative to the repo root unless absolute.
+    pub backlog: PathBuf,
     /// What its task branches start with: `wa/` in `wa/10-add-collection`.
     pub branch_prefix: String,
     /// The whackagent version it was last set up or updated with, none when not stamped.
@@ -63,6 +66,7 @@ impl ProjectConfig {
             .transpose()?
             .unwrap_or_default();
         let tasks = PathBuf::from(nested(text, "paths", "tasks").unwrap_or(DEFAULT_TASKS));
+        let backlog = PathBuf::from(nested(text, "paths", "backlog").unwrap_or(DEFAULT_BACKLOG));
         let branch_prefix = nested(text, "branch", "prefix")
             .unwrap_or(DEFAULT_BRANCH_PREFIX)
             .to_owned();
@@ -70,9 +74,18 @@ impl ProjectConfig {
         Ok(Self {
             backend,
             tasks,
+            backlog,
             branch_prefix,
             version,
         })
+    }
+
+    /// The config of the project at `root`, every key at its default without a config.
+    ///
+    /// # Errors
+    /// [`ConfigError`] when the file can't be read or names an unknown backend.
+    pub fn of(root: &Path) -> Result<Self, ConfigError> {
+        Self::read(root)?.map_or_else(|| Self::parse(""), Ok)
     }
 
     /// What the task branches of the project at `root` start with, `wa/` without a config.
@@ -90,6 +103,12 @@ impl ProjectConfig {
     #[must_use]
     pub fn tasks_in(&self, checkout: &Path) -> PathBuf {
         checkout.join(&self.tasks)
+    }
+
+    /// The backlog of the repo checked out at `root`.
+    #[must_use]
+    pub fn backlog_in(&self, root: &Path) -> PathBuf {
+        root.join(&self.backlog)
     }
 }
 
@@ -135,6 +154,7 @@ mod tests {
             ProjectConfig {
                 backend: Backend::Plane,
                 tasks: PathBuf::from("docs/tasks"),
+                backlog: PathBuf::from(".whackagent/BACKLOG.md"),
                 branch_prefix: "task/".to_owned(),
                 version: Some("0.41.0".to_owned()),
             }
@@ -149,6 +169,7 @@ mod tests {
             ProjectConfig {
                 backend: Backend::Files,
                 tasks: PathBuf::from(DEFAULT_TASKS),
+                backlog: PathBuf::from(DEFAULT_BACKLOG),
                 branch_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
                 version: None,
             }
@@ -175,6 +196,23 @@ mod tests {
     fn a_repo_without_config_has_none() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         assert_eq!(ProjectConfig::read(dir.path())?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_backlog_path() -> anyhow::Result<()> {
+        let config = ProjectConfig::parse("paths:\n  backlog: docs/BACKLOG.md\n")?;
+        assert_eq!(
+            config.backlog_in(Path::new("/repo")),
+            Path::new("/repo/docs/BACKLOG.md")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_repo_without_config_takes_every_default() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert_eq!(ProjectConfig::of(dir.path())?, ProjectConfig::parse("")?);
         Ok(())
     }
 }

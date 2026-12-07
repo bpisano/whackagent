@@ -14,7 +14,7 @@ expression: "render::to_text(&app, TERMINAL)?"
      │ ✗  bloquée                       →       agents              │           ┆
      │   PR à merger                   { }     section             │           ┆
      │   à clôturer                    1-9     projet              │           ┆
-     │ ✓  à tester                      [ ]     projet voisin       │           ┆
+     │ ●  à tester                      [ ]     projet voisin       │           ┆
      │ ⠋  en cours                      ( )     déplacer le projet  │           ┆
      │ ○  to do                         Sélection                   │           ┆
      │ ✎  idée                          espace  sélectionner        │           ┆
@@ -30,4 +30,4 @@ expression: "render::to_text(&app, TERMINAL)?"
      │ esc fermer                                                   │           ┆
      └──────────────────────────────────────────────────────────────┘           ┆
 
- ↵ conversation   n conversation   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

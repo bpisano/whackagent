@@ -20,8 +20,6 @@ use crate::{
 enum Slot {
     /// Always offered.
     Key(Shortcut<'static>),
-    /// Offered when the project has a board.
-    Board(Shortcut<'static>),
     /// ⇥ with what it runs on the target, offered only when it runs something.
     Next,
 }
@@ -47,14 +45,14 @@ const SHORTCUTS: [Slot; 5] = [
     Slot::Key(OPEN),
     Slot::Next,
     Slot::Key(NEW_CONVERSATION),
-    Slot::Board(SPRINT),
-    Slot::Board(CANCEL),
+    Slot::Key(SPRINT),
+    Slot::Key(CANCEL),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [Slot; 4] = [
     Slot::Next,
-    Slot::Board(SPRINT),
-    Slot::Board(CANCEL),
+    Slot::Key(SPRINT),
+    Slot::Key(CANCEL),
     Slot::Key(CLEAR_SELECTION),
 ];
 const FIELD_SHORTCUTS: [Shortcut; 2] = [
@@ -127,10 +125,6 @@ impl<'a> Footer<'a> {
     }
 
     fn shortcuts<'b>(&self, next: Option<&'b str>) -> Vec<Shortcut<'b>> {
-        let has_board = self
-            .app
-            .open_project()
-            .is_some_and(|project| project.backend.has_board());
         let on_panel = self.on_panel();
         let slots: &[Slot] = if self.picked_count().is_some() {
             &SELECTION_SHORTCUTS
@@ -141,8 +135,7 @@ impl<'a> Footer<'a> {
             .iter()
             .filter_map(|&slot| match slot {
                 Slot::Next => next.map(|label| Shortcut::new(glyphs::TAB, label)),
-                Slot::Board(CANCEL) if on_panel => Some(HIDE),
-                Slot::Board(shortcut) => has_board.then_some(shortcut),
+                Slot::Key(CANCEL) if on_panel => Some(HIDE),
                 Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
                     None => Some(UPDATE),
                     Some(UpdateProgress::Running) => None,
