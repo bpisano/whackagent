@@ -65,6 +65,12 @@ struct GhMerged {
     base_ref_name: String,
 }
 
+/// Whether a pull request merges cleanly, as `gh pr view --json mergeable` prints it.
+#[derive(Debug, Deserialize)]
+struct GhMergeable {
+    mergeable: String,
+}
+
 /// The date `gh` prints, `2026-12-02T10:30:00Z`; anything else (an unmerged pull request's zero
 /// date) leaves it unknown.
 fn merge_date(text: &str) -> Option<SystemTime> {
@@ -170,6 +176,20 @@ impl PullRequests {
         Ok(())
     }
 
+    /// Whether the pull request `pr` conflicts with its base: `CONFLICTING`, not a check still
+    /// red or a mergeability `gh` hasn't worked out yet.
+    ///
+    /// # Errors
+    /// [`SourceError`] when `gh` fails or prints something else.
+    pub fn is_conflicting(&self, pr: u32, root: &Path) -> Result<bool, SourceError> {
+        let output = self.gh(
+            &["pr", "view", &pr.to_string(), "--json", "mergeable"],
+            root,
+        )?;
+        let viewed: GhMergeable = serde_json::from_str(&output)?;
+        Ok(viewed.mergeable == "CONFLICTING")
+    }
+
     fn gh(&self, args: &[&str], root: &Path) -> Result<String, SourceError> {
         Ok(self.runner.run(Path::new(GH), args, root)?)
     }
@@ -234,6 +254,25 @@ mod tests {
         assert_eq!(
             merged_at,
             Some(humantime::parse_rfc3339("2026-12-02T10:30:00Z")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_conflicting_pull_request_conflicts() -> anyhow::Result<()> {
+        let root = Path::new("/repo");
+        let conflicting = PullRequests::new(Arc::new(FakeRunner::answering(
+            r#"{"mergeable":"CONFLICTING"}"#,
+        )));
+        let unknown = PullRequests::new(Arc::new(FakeRunner::answering(
+            r#"{"mergeable":"UNKNOWN"}"#,
+        )));
+        assert_eq!(
+            (
+                conflicting.is_conflicting(66, root)?,
+                unknown.is_conflicting(66, root)?
+            ),
+            (true, false)
         );
         Ok(())
     }
