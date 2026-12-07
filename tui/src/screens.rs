@@ -131,7 +131,7 @@ mod tests {
     use crate::{
         app::{Side, update},
         components::Link,
-        domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
+        domain::{Backend, Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -167,11 +167,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_field_opened_from_the_panel_gets_every_key() {
-        let mut app = App::new(vec![Project::new("/repo")]);
+    /// A GitHub project with task #12 to do, the sessions panel shown and focused.
+    fn panel_focused_on_github() -> App {
+        let mut project = Project::new("/repo");
+        project.backend = Backend::Github;
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(12)),
+            "Ajouter la connexion",
+            TaskState::Todo,
+        )];
+        let mut app = App::new(vec![project]);
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         update(&mut app, Msg::Focus(Focus::Sessions));
+        app
+    }
+
+    #[test]
+    fn the_field_opened_from_the_panel_gets_every_key() {
+        let mut app = panel_focused_on_github();
         let press = |app: &mut App, code: KeyCode| {
             let msg = ActiveScreen::new(app).on_key(KeyEvent::from(code));
             if let Some(msg) = msg.clone() {
@@ -179,7 +192,7 @@ mod tests {
             }
             msg
         };
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('s'));
         "hello".chars().for_each(|letter| {
             press(&mut app, KeyCode::Char(letter));
         });
@@ -219,9 +232,7 @@ mod tests {
 
     #[test]
     fn the_keys_the_panel_leaves_go_to_the_board() {
-        let mut app = App::new(vec![Project::new("/repo")]);
-        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        update(&mut app, Msg::Focus(Focus::Sessions));
+        let app = panel_focused_on_github();
         assert_eq!(
             ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char(']'))),
             Some(Msg::MoveTab(Side::Right))

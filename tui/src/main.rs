@@ -336,7 +336,8 @@ fn job_link(
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
-/// a board change asks for a fresh fetch; an update, the job it started.
+/// a board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
+/// update, the job it started.
 fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
     let actions = actions.clone();
     thread::spawn(move || {
@@ -345,12 +346,9 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
-        let report = match ran {
-            Ok(_) if request.action.changes_board() => Some(Msg::Refresh),
-            Ok(_) => None,
-            Err(error) => Some(Msg::ActionFailed(error.to_string())),
-        };
-        for msg in started.into_iter().chain(report) {
+        let failure = ran.err().map(|error| Msg::ActionFailed(error.to_string()));
+        let refresh = request.action.changes_board().then_some(Msg::Refresh);
+        for msg in started.into_iter().chain(failure).chain(refresh) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }

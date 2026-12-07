@@ -75,6 +75,17 @@ impl ProjectConfig {
         })
     }
 
+    /// What the task branches of the project at `root` start with, `wa/` without a config.
+    ///
+    /// # Errors
+    /// [`ConfigError`] when the file can't be read or names an unknown backend.
+    pub fn branch_prefix_of(root: &Path) -> Result<String, ConfigError> {
+        Ok(Self::read(root)?.map_or_else(
+            || DEFAULT_BRANCH_PREFIX.to_owned(),
+            |config| config.branch_prefix,
+        ))
+    }
+
     /// The task folder inside `checkout`.
     #[must_use]
     pub fn tasks_in(&self, checkout: &Path) -> PathBuf {

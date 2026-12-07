@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 27
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
@@ -10,7 +9,7 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
  Rien en cours.                                                                 ┆  Aucun agent en cours.
                                                                                 ┆
- n pour noter une idée                                                          ┆
+ n pour ouvrir une conversation                                                 ┆
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆
@@ -31,4 +30,4 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide
+ ↵ conversation   n conversation   espace sélection   { } section   1-9 [ ] projets   ? aide

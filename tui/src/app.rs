@@ -89,6 +89,8 @@ pub enum Subject<'a> {
     Task(&'a Task),
     /// A live session, opened from the agents panel.
     Session(&'a Session),
+    /// A new conversation in the open project, on no task.
+    New,
 }
 
 /// What a conversation was opened on, by key.
@@ -96,6 +98,7 @@ pub enum Subject<'a> {
 enum SubjectKey {
     Task(TaskKey),
     Session(SessionId),
+    New,
 }
 
 /// A background job this TUI started for a task, until the sync shows it ended.
@@ -201,6 +204,8 @@ pub enum Msg {
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
+    /// Start a new conversation in the open project, on no task, and show it.
+    NewConversation,
     /// Opening a session failed: why, in the user's words.
     OpenFailed(String),
     /// The background job running `target` is known: `claude attach <job>` next.
@@ -382,7 +387,7 @@ impl App {
     pub const fn conversation_task(&self) -> Option<&TaskKey> {
         match &self.conversation {
             Some(SubjectKey::Task(key)) => Some(key),
-            Some(SubjectKey::Session(_)) | None => None,
+            Some(SubjectKey::Session(_) | SubjectKey::New) | None => None,
         }
     }
 
@@ -556,7 +561,7 @@ impl App {
             Purpose::Sprint(_) => self
                 .open_project()?
                 .sprint_completing(field.input().value()),
-            Purpose::Cancel(_) | Purpose::Idea | Purpose::Release { .. } => None,
+            Purpose::Cancel(_) | Purpose::Release { .. } | Purpose::Next(_) => None,
         }
     }
 
@@ -588,6 +593,7 @@ impl App {
                     .find(|session| session.id == *id)
                     .map(|session| (project, Subject::Session(session)))
             }),
+            SubjectKey::New => Some((self.open_project()?, Subject::New)),
         }
     }
 
@@ -744,6 +750,19 @@ impl App {
         }
     }
 
+    /// Starts a conversation on no task in the open project's main checkout, and shows it.
+    fn new_conversation(&mut self) -> Flow {
+        self.notice = None;
+        let Some(project) = self.open_project() else {
+            return Flow::Continue;
+        };
+        let target = SessionTarget::Start {
+            cwd: project.root().to_path_buf(),
+        };
+        self.enter_conversation(&target, SubjectKey::New);
+        Flow::Open(target)
+    }
+
     /// Remembers `job` for the task `target` was opened on, and attaches it while its
     /// conversation is still on screen.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
@@ -890,6 +909,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 return Flow::Open(target);
             }
         }
+        Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => {
             app.notice = Some(why);
             app.leave_conversation();

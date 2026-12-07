@@ -21,14 +21,20 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, JobId, TaskKey},
-    sources::{BoardScript, RunError, Runner},
+    domain::{Backend, JobId, NextStep},
+    sources::{
+        BoardScript, ConfigError, PrBranches, ProjectConfig, PullRequests, RunError, Runner,
+        SourceError,
+    },
 };
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
 /// The skill that brings a project to the installed plugin version.
 const UPDATE: &str = "/wa-update";
+/// How many merged pull requests a stack is followed down, past which the base is kept: a
+/// cycle of branches would loop forever.
+const STACK_DEPTH: usize = 8;
 
 /// An action on the project checked out at `root`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,9 +53,32 @@ pub enum ActionError {
     /// The project's board has no script: task files, or the plugin wasn't found.
     #[error("script du board introuvable")]
     NoBoard,
+    /// `gh` refused to merge this pull request: red checks, a conflict.
+    #[error("PR #{pr} non mergée : {why}")]
+    Merge {
+        /// The pull request.
+        pr: u32,
+        /// Why, as `gh` says it.
+        why: String,
+    },
     /// A command failed.
     #[error(transparent)]
     Run(#[from] RunError),
+    /// The project's config can't be read.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+}
+
+impl ActionError {
+    /// The pull request `pr` left unmerged by `error`, with `gh`'s reason.
+    fn merge(pr: u32, error: SourceError) -> Self {
+        let why = match error {
+            SourceError::Run(RunError::Failed { stderr, .. }) => stderr.trim().to_owned(),
+            SourceError::Parse(error) => error.to_string(),
+            other => other.to_string(),
+        };
+        Self::Merge { pr, why }
+    }
 }
 
 /// Runs actions with real or fake processes.
@@ -70,11 +99,12 @@ impl Actions {
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
-    /// failure. The background job it started, when it started a single one.
+    /// failure: a pull request not merged leaves the next ones alone. The background job it
+    /// started, when it started a single one.
     ///
     /// # Errors
-    /// [`ActionError::NoBoard`] for a board change without a script, [`ActionError::Run`] when
-    /// a command fails.
+    /// [`ActionError::NoBoard`] for a board change without a script, [`ActionError::Merge`]
+    /// when `gh` refuses a merge, [`ActionError::Run`] when another command fails.
     pub fn run(&self, request: &Request) -> Result<Option<JobId>, ActionError> {
         let root = request.root.as_path();
         let job = match &request.action {
@@ -97,25 +127,71 @@ impl Actions {
                     .release(*task, *phase, RELEASE_REASON, root)?;
                 None
             }
-            Action::Autopilot(tasks) => {
-                self.launch(&format!("/wa-autopilot {}", joined(tasks)), root)?
-            }
-            Action::Grill(tasks) => {
-                tasks.iter().try_for_each(|task| {
-                    self.launch(&format!("/wa-task {task}"), root).map(drop)
-                })?;
-                None
-            }
-            Action::Draft(idea) => self.launch(&format!("/wa-draft {idea}"), root)?,
-            Action::Close(tasks) => self.launch(&format!("/wa-close {}", joined(tasks)), root)?,
+            Action::Next(step) => self.next(step, root)?,
             Action::Update => self.launch(UPDATE, root)?,
         };
         Ok(job)
     }
 
+    /// Starts the sessions of `step`, then merges its pull requests. The background job it
+    /// started, when it started a single one.
+    ///
+    /// # Errors
+    /// [`ActionError::Merge`] when `gh` refuses a merge, [`ActionError::Run`] when a session
+    /// doesn't start.
+    fn next(&self, step: &NextStep, root: &Path) -> Result<Option<JobId>, ActionError> {
+        let mut jobs = step
+            .launches()
+            .iter()
+            .map(|launch| self.launch(&launch.to_string(), root))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.merge_all(step.merges(), root)?;
+        Ok(if jobs.len() == 1 {
+            jobs.pop().flatten()
+        } else {
+            None
+        })
+    }
+
     fn board(&self, backend: Backend) -> Result<BoardScript, ActionError> {
         let plugin_root = self.plugin_root.as_deref().ok_or(ActionError::NoBoard)?;
         BoardScript::of(Arc::clone(&self.runner), plugin_root, backend).ok_or(ActionError::NoBoard)
+    }
+
+    /// Merges `prs` in order, each with a merge commit: a squash would break the ones stacked on
+    /// it. A PR stacked on a task branch already merged, in this run or before, still targets
+    /// it: it is moved onto the branch that one landed on first, else it would never reach it.
+    fn merge_all(&self, prs: &[u32], root: &Path) -> Result<(), ActionError> {
+        if prs.is_empty() {
+            return Ok(());
+        }
+        let prefix = ProjectConfig::branch_prefix_of(root)?;
+        let pull_requests = PullRequests::new(Arc::clone(&self.runner));
+        let mut landed: Vec<PrBranches> = Vec::with_capacity(prs.len());
+        for &pr in prs {
+            let mut branches = pull_requests
+                .branches(pr, root)
+                .map_err(|error| ActionError::merge(pr, error))?;
+            let base = live_base(
+                &pull_requests,
+                &branches.base_ref_name,
+                &prefix,
+                &landed,
+                root,
+            )
+            .map_err(|error| ActionError::merge(pr, error))?;
+            if base != branches.base_ref_name {
+                pull_requests
+                    .retarget(pr, &base, root)
+                    .map_err(|error| ActionError::merge(pr, error))?;
+                branches.base_ref_name = base;
+            }
+            pull_requests
+                .merge(pr, root)
+                .map_err(|error| ActionError::merge(pr, error))?;
+            landed.push(branches);
+        }
+        Ok(())
     }
 
     /// Starts `command` in a background session of its own, to attach it from the sessions
@@ -126,13 +202,31 @@ impl Actions {
     }
 }
 
-/// `#12,#13`.
-fn joined(tasks: &[TaskKey]) -> String {
-    tasks
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+/// Where a pull request based on `base` should land: down the stack past every task branch,
+/// starting with `prefix`, already merged, the ones of `landed` as they landed. Any other
+/// branch is where it lands: `main`, `develop` or a sprint's are merged on into others without
+/// being done with.
+fn live_base(
+    pull_requests: &PullRequests,
+    base: &str,
+    prefix: &str,
+    landed: &[PrBranches],
+    root: &Path,
+) -> Result<String, SourceError> {
+    let mut base = base.to_owned();
+    for _ in 0..STACK_DEPTH {
+        if !base.starts_with(prefix) {
+            break;
+        }
+        if let Some(below) = landed.iter().find(|below| below.head_ref_name == base) {
+            return Ok(below.base_ref_name.clone());
+        }
+        match pull_requests.merged_base(&base, root)? {
+            Some(below) => base = below,
+            None => break,
+        }
+    }
+    Ok(base)
 }
 
 #[cfg(test)]
@@ -144,7 +238,10 @@ mod tests {
     use super::*;
     use crate::{
         app::{App, Flow, update},
-        domain::{Holder, Lock, LockPhase, Mark, Project, Task, TaskId, TaskState},
+        domain::{
+            Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task, TaskId,
+            TaskKey, TaskState,
+        },
         screens::ActiveScreen,
         sources::testing::FakeRunner,
     };
@@ -183,9 +280,25 @@ mod tests {
         requests
     }
 
+    /// What `gh` prints for `command`: PR #57 from `wa/41-login` onto `main`, #58 stacked on
+    /// it, no merged PR from any branch. Every other command prints `{}`.
+    fn github(command: &str) -> String {
+        let printed = match command {
+            "gh pr view 57 --json headRefName,baseRefName" => {
+                r#"{"headRefName":"wa/41-login","baseRefName":"main"}"#
+            }
+            "gh pr view 58 --json headRefName,baseRefName" => {
+                r#"{"headRefName":"wa/42-logout","baseRefName":"wa/41-login"}"#
+            }
+            _ if command.starts_with("gh pr list") => "[]",
+            _ => "{}",
+        };
+        printed.to_owned()
+    }
+
     /// The commands `requests` run, as `program args @ cwd`.
     fn commands(requests: &[Request]) -> anyhow::Result<Vec<String>> {
-        let runner = Arc::new(FakeRunner::answering("{}"));
+        let runner = Arc::new(FakeRunner::with(|command| Ok(github(command))));
         let actions = Actions::new(runner.clone(), Some(PathBuf::from("/plugin")));
         for request in requests {
             actions.run(request)?;
@@ -287,73 +400,307 @@ mod tests {
         assert_eq!((requests, app.field()), (Vec::new(), None));
     }
 
+    /// Weathr on GitHub with `tasks`.
+    fn weathr_with(tasks: Vec<Task>) -> App {
+        let mut project = Project::new("/repo/weathr");
+        project.backend = Backend::Github;
+        project.tasks = tasks;
+        App::new(vec![project])
+    }
+
+    /// Task `number` in `state`.
+    fn in_state(number: u32, state: TaskState) -> Task {
+        Task::new(
+            TaskKey::Number(TaskId(number)),
+            "Ajouter la connexion",
+            state,
+        )
+    }
+
+    /// Task `number` to close, its PR `pr` open.
+    fn to_close(number: u32, pr: u32) -> Task {
+        Task {
+            pr: Some(PullRequest {
+                number: pr,
+                state: PrState::Open,
+                url: format!("https://github.com/acme/weathr/pull/{pr}"),
+                merged_at: None,
+            }),
+            ..in_state(number, TaskState::ToClose)
+        }
+    }
+
+    /// Task #41 to close with PR #57, and #42 stacked on it with PR #58, both picked.
+    fn stacked_pair() -> App {
+        let stacked = Task {
+            blockers: vec!["#41".to_owned()],
+            ..to_close(42, 58)
+        };
+        weathr_with(vec![to_close(41, 57), stacked])
+    }
+
     #[test]
-    fn autopilot_on_two_picked_tasks_is_one_session() -> anyhow::Result<()> {
+    fn tab_codes_the_task_to_do_under_the_cursor() -> anyhow::Result<()> {
         let mut app = weathr();
-        let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Char('a')]);
+        let requests = press(&mut app, &[DOWN, KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-autopilot #12,#13 @ /repo/weathr"]
+            ["claude --bg /wa-code #13 @ /repo/weathr"]
         );
         Ok(())
     }
 
     #[test]
-    fn without_selection_g_grills_the_cursor_task() -> anyhow::Result<()> {
-        let mut app = weathr();
-        let requests = press(&mut app, &[DOWN, KeyCode::Char('g')]);
+    fn tab_closes_a_task_to_test() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![in_state(12, TaskState::ToTest)]);
+        let requests = press(&mut app, &[KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-task #13 @ /repo/weathr"]
+            ["claude --bg /wa-close #12 @ /repo/weathr"]
         );
         Ok(())
     }
 
     #[test]
-    fn g_grills_each_picked_task_in_its_own_session() -> anyhow::Result<()> {
-        let mut app = weathr();
-        let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Char('g')]);
+    fn tab_grills_a_draft() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![in_state(12, TaskState::Draft)]);
+        let requests = press(&mut app, &[KeyCode::Tab]);
+        assert_eq!(
+            commands(&requests)?,
+            ["claude --bg /wa-task #12 @ /repo/weathr"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tab_on_a_mixed_selection_starts_each_group_without_confirm() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![
+            in_state(42, TaskState::Todo),
+            in_state(43, TaskState::Todo),
+            in_state(44, TaskState::ToTest),
+        ]);
+        let requests = press(&mut app, &[SPACE, DOWN, SPACE, DOWN, SPACE, KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
             [
-                "claude --bg /wa-task #12 @ /repo/weathr",
-                "claude --bg /wa-task #13 @ /repo/weathr",
+                "claude --bg /wa-autopilot #42,#43 @ /repo/weathr",
+                "claude --bg /wa-close #44 @ /repo/weathr",
+            ]
+        );
+        assert_eq!((app.field(), app.selection()), (None, None));
+        Ok(())
+    }
+
+    #[test]
+    fn tab_leaves_a_picked_task_in_progress_alone() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![
+            in_state(12, TaskState::Todo),
+            in_state(13, TaskState::Coding),
+        ]);
+        let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Tab]);
+        assert_eq!(
+            commands(&requests)?,
+            ["claude --bg /wa-code #12 @ /repo/weathr"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tab_does_nothing_on_a_task_in_progress() {
+        let mut app = weathr_with(vec![in_state(12, TaskState::Coding)]);
+        assert_eq!(press(&mut app, &[KeyCode::Tab]), Vec::new());
+        assert_eq!(app.field(), None);
+    }
+
+    #[test]
+    fn a_merge_waits_for_its_confirm() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![to_close(41, 57)]);
+        assert_eq!(press(&mut app, &[KeyCode::Tab, KeyCode::Esc]), Vec::new());
+        assert_eq!(app.field(), None);
+        let requests = press(&mut app, &[KeyCode::Tab, KeyCode::Enter]);
+        assert_eq!(
+            commands(&requests)?,
+            [
+                "gh pr view 57 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 57 --merge @ /repo/weathr",
+            ]
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.action.changes_board())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stacked_prs_merge_blocker_first_onto_its_base() -> anyhow::Result<()> {
+        let mut app = stacked_pair();
+        let requests = press(
+            &mut app,
+            &[SPACE, DOWN, SPACE, KeyCode::Tab, KeyCode::Enter],
+        );
+        assert_eq!(
+            commands(&requests)?,
+            [
+                "gh pr view 57 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 57 --merge @ /repo/weathr",
+                "gh pr view 58 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr edit 58 --base main @ /repo/weathr",
+                "gh pr merge 58 --merge @ /repo/weathr",
             ]
         );
         Ok(())
     }
 
     #[test]
-    fn an_idea_becomes_a_draft() -> anyhow::Result<()> {
-        let mut app = weathr();
-        let mut keys = vec![KeyCode::Char('n')];
-        keys.extend(typed("Partager une ville"));
-        keys.push(KeyCode::Enter);
-        let requests = press(&mut app, &keys);
+    fn a_pr_stacked_on_one_merged_before_lands_on_its_base() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![Task {
+            blockers: vec!["#41".to_owned()],
+            ..to_close(42, 58)
+        }]);
+        let requests = press(&mut app, &[KeyCode::Tab, KeyCode::Enter]);
+        let runner = Arc::new(FakeRunner::with(|command| {
+            Ok(if command.starts_with("gh pr list --head wa/41-login") {
+                r#"[{"baseRefName":"main"}]"#.to_owned()
+            } else {
+                github(command)
+            })
+        }));
+        let actions = Actions::new(runner.clone(), None);
+        for request in &requests {
+            actions.run(request)?;
+        }
         assert_eq!(
-            commands(&requests)?,
-            ["claude --bg /wa-draft Partager une ville @ /repo/weathr"]
+            runner.calls(),
+            [
+                "gh pr view 58 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr list --head wa/41-login --state merged --json baseRefName @ /repo/weathr",
+                "gh pr edit 58 --base main @ /repo/weathr",
+                "gh pr merge 58 --merge @ /repo/weathr",
+            ]
         );
         Ok(())
     }
 
     #[test]
-    fn c_closes_only_a_task_to_close() -> anyhow::Result<()> {
-        let mut app = weathr();
-        assert_eq!(press(&mut app, &[KeyCode::Char('c')]), Vec::new());
-        let mut project = Project::new("/repo/weathr");
-        project.tasks = vec![Task::new(
-            TaskKey::Number(TaskId(12)),
-            "Ajouter la connexion",
-            TaskState::ToClose,
-        )];
-        update(&mut app, crate::app::Msg::Projects(vec![project]));
-        let requests = press(&mut app, &[KeyCode::Char('c')]);
+    fn a_pr_onto_a_branch_not_a_task_one_stays_there() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![to_close(41, 57)]);
+        let requests = press(&mut app, &[KeyCode::Tab, KeyCode::Enter]);
+        let runner = Arc::new(FakeRunner::with(|command| {
+            Ok(if command.starts_with("gh pr list") {
+                r#"[{"baseRefName":"release"}]"#.to_owned()
+            } else {
+                github(command)
+            })
+        }));
+        let actions = Actions::new(runner.clone(), None);
+        for request in &requests {
+            actions.run(request)?;
+        }
         assert_eq!(
-            commands(&requests)?,
-            ["claude --bg /wa-close #12 @ /repo/weathr"]
+            runner.calls(),
+            [
+                "gh pr view 57 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 57 --merge @ /repo/weathr",
+            ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_refused_merge_stops_the_next_ones_and_says_why() {
+        let mut app = stacked_pair();
+        let requests = press(
+            &mut app,
+            &[SPACE, DOWN, SPACE, KeyCode::Tab, KeyCode::Enter],
+        );
+        let runner = Arc::new(FakeRunner::with(|command| {
+            if command.starts_with("gh pr merge") {
+                return Err(RunError::Failed {
+                    program: PathBuf::from("gh"),
+                    stderr: "Pull request #57 is not mergeable: the merge commit cannot be cleanly created.\n"
+                        .to_owned(),
+                });
+            }
+            Ok(github(command))
+        }));
+        let actions = Actions::new(runner.clone(), None);
+        let errors: Vec<String> = requests
+            .iter()
+            .filter_map(|request| actions.run(request).err())
+            .map(|error| error.to_string())
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                "PR #57 non mergée : Pull request #57 is not mergeable: the merge commit cannot be cleanly created."
+            ]
+        );
+        assert_eq!(
+            runner.calls(),
+            [
+                "gh pr view 57 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 57 --merge @ /repo/weathr",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refused_retarget_leaves_the_stacked_pr_unmerged() {
+        let mut app = stacked_pair();
+        let requests = press(
+            &mut app,
+            &[SPACE, DOWN, SPACE, KeyCode::Tab, KeyCode::Enter],
+        );
+        let runner = Arc::new(FakeRunner::with(|command| {
+            if command.starts_with("gh pr edit") {
+                return Err(RunError::Failed {
+                    program: PathBuf::from("gh"),
+                    stderr: "GraphQL: base branch not found\n".to_owned(),
+                });
+            }
+            Ok(github(command))
+        }));
+        let actions = Actions::new(runner.clone(), None);
+        let errors: Vec<String> = requests
+            .iter()
+            .filter_map(|request| actions.run(request).err())
+            .map(|error| error.to_string())
+            .collect();
+        assert_eq!(
+            errors,
+            ["PR #58 non mergée : GraphQL: base branch not found"]
+        );
+        assert_eq!(
+            runner.calls().last().map(String::as_str),
+            Some("gh pr edit 58 --base main @ /repo/weathr")
+        );
+    }
+
+    #[test]
+    fn the_old_step_keys_do_nothing() {
+        let mut app = weathr();
+        let keys = [KeyCode::Char('g'), KeyCode::Char('a'), KeyCode::Char('c')];
+        assert_eq!(press(&mut app, &keys), Vec::new());
+        assert_eq!(app.field(), None);
+    }
+
+    #[test]
+    fn n_opens_a_new_conversation_in_the_project() {
+        let mut app = weathr();
+        let key = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
+        let flow = ActiveScreen::new(&app)
+            .on_key(key)
+            .map(|msg| update(&mut app, msg));
+        assert_eq!(
+            flow,
+            Some(Flow::Open(crate::domain::SessionTarget::Start {
+                cwd: PathBuf::from("/repo/weathr"),
+            }))
+        );
+        assert_eq!(app.field(), None);
+        assert!(app.is_starting());
     }
 
     #[test]
@@ -406,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_command_says_why() {
+    fn a_failing_command_says_why() -> anyhow::Result<()> {
         let runner = Arc::new(FakeRunner::failing(|| RunError::Failed {
             program: PathBuf::from("claude"),
             stderr: "not logged in".to_owned(),
@@ -414,10 +761,14 @@ mod tests {
         let request = Request {
             root: PathBuf::from("/repo/weathr"),
             backend: Backend::Github,
-            action: Action::Close(vec![TaskKey::Number(TaskId(12))]),
+            action: Action::Next(
+                NextStep::of(&[in_state(12, TaskState::ToTest)], Backend::Github)
+                    .ok_or_else(|| anyhow::anyhow!("a task to test has a next step"))?,
+            ),
         };
         let error = Actions::new(runner, None).run(&request);
         assert!(matches!(error, Err(ActionError::Run(_))));
+        Ok(())
     }
 
     #[test]

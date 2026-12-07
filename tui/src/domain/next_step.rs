@@ -1,0 +1,373 @@
+use std::fmt;
+
+use super::{Backend, Task, TaskKey, TaskState};
+
+/// What the footer offers merging the pull requests as.
+const MERGE_LABEL: &str = "merger";
+
+/// A skill started in a background session of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// `/wa-task`: grill this draft.
+    Grill(TaskKey),
+    /// `/wa-code`: code this task.
+    Code(TaskKey),
+    /// `/wa-autopilot`: code these tasks, one after the other.
+    Autopilot(Vec<TaskKey>),
+    /// `/wa-close`: land these tasks, one after the other.
+    Close(Vec<TaskKey>),
+}
+
+impl Launch {
+    /// What the footer offers it as: `coder`.
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Grill(_) => "griller",
+            Self::Code(_) => "coder",
+            Self::Autopilot(_) => "autopilot",
+            Self::Close(_) => "close",
+        }
+    }
+
+    fn task_count(&self) -> usize {
+        match self {
+            Self::Grill(_) | Self::Code(_) => 1,
+            Self::Autopilot(tasks) | Self::Close(tasks) => tasks.len(),
+        }
+    }
+}
+
+impl fmt::Display for Launch {
+    /// The command the session runs: `/wa-autopilot #42,#43`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Grill(task) => write!(f, "/wa-task {task}"),
+            Self::Code(task) => write!(f, "/wa-code {task}"),
+            Self::Autopilot(tasks) => write!(f, "/wa-autopilot {}", joined(tasks)),
+            Self::Close(tasks) => write!(f, "/wa-close {}", joined(tasks)),
+        }
+    }
+}
+
+/// The next step of each task the user points at: the sessions to start, the pull requests to
+/// merge, blocker first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextStep {
+    launches: Vec<Launch>,
+    merges: Vec<u32>,
+}
+
+impl NextStep {
+    /// The next step of `tasks` kept on `backend`, none when none of them has one.
+    ///
+    /// A draft is grilled in a session of its own; one task to do is coded, several go to one
+    /// autopilot; tasks to test and to close go to one close, except on a board where a task
+    /// to close with an open pull request has it merged. Work already going on, done or
+    /// canceled is left alone.
+    #[must_use]
+    pub fn of<'a>(tasks: impl IntoIterator<Item = &'a Task>, backend: Backend) -> Option<Self> {
+        let (mut drafts, mut todo, mut close, mut merged) = (vec![], vec![], vec![], vec![]);
+        for task in tasks.into_iter().filter(|task| !task.is_in_progress()) {
+            match task.state {
+                TaskState::Draft => drafts.push(task.key.clone()),
+                TaskState::Todo => todo.push(task.key.clone()),
+                TaskState::ToClose if backend.has_board() && task.has_pr_to_merge() => {
+                    merged.push(task);
+                }
+                TaskState::ToTest | TaskState::ToClose => close.push(task.key.clone()),
+                TaskState::Grilling | TaskState::Coding | TaskState::Done | TaskState::Canceled => {
+                }
+            }
+        }
+        let mut launches: Vec<Launch> = drafts.into_iter().map(Launch::Grill).collect();
+        match todo.len() {
+            0 => {}
+            1 => launches.extend(todo.pop().map(Launch::Code)),
+            _ => launches.push(Launch::Autopilot(todo)),
+        }
+        if !close.is_empty() {
+            launches.push(Launch::Close(close));
+        }
+        let step = Self {
+            launches,
+            merges: stacked(merged),
+        };
+        (!step.launches.is_empty() || !step.merges.is_empty()).then_some(step)
+    }
+
+    /// The sessions to start.
+    #[must_use]
+    pub fn launches(&self) -> &[Launch] {
+        &self.launches
+    }
+
+    /// The pull requests to merge, in order: a stacked one after the one it builds on.
+    #[must_use]
+    pub fn merges(&self) -> &[u32] {
+        &self.merges
+    }
+
+    /// How many tasks it moves.
+    #[must_use]
+    pub fn task_count(&self) -> usize {
+        self.launches.iter().map(Launch::task_count).sum::<usize>() + self.merges.len()
+    }
+
+    /// What the footer offers it as when it is one kind of step: `coder`, `merger`. None for a
+    /// mix.
+    #[must_use]
+    pub fn label(&self) -> Option<&'static str> {
+        let mut labels = self
+            .launches
+            .iter()
+            .map(Launch::label)
+            .chain((!self.merges.is_empty()).then_some(MERGE_LABEL));
+        let first = labels.next()?;
+        labels.all(|label| label == first).then_some(first)
+    }
+}
+
+/// The pull requests of `tasks`, each after the ones its task is blocked by.
+fn stacked(mut tasks: Vec<&Task>) -> Vec<u32> {
+    let mut merges = Vec::with_capacity(tasks.len());
+    while !tasks.is_empty() {
+        let free = tasks
+            .iter()
+            .position(|task| {
+                !task
+                    .blockers
+                    .iter()
+                    .map(|blocker| blocker_key(blocker))
+                    .any(|blocker| {
+                        blocker != task.key && tasks.iter().any(|other| other.key == blocker)
+                    })
+            })
+            .unwrap_or_default();
+        let task = tasks.remove(free);
+        merges.extend(task.pr.as_ref().map(|pr| pr.number));
+    }
+    merges
+}
+
+/// The task a blocker names: `#194` or `9` → its number, else its slug.
+fn blocker_key(blocker: &str) -> TaskKey {
+    TaskKey::from_stem(blocker.trim().trim_start_matches('#'))
+}
+
+/// `#12,#13`.
+fn joined(tasks: &[TaskKey]) -> String {
+    tasks
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Mark, PrState, PullRequest, TaskId};
+
+    fn task(number: u32, state: TaskState) -> Task {
+        Task::new(
+            TaskKey::Number(TaskId(number)),
+            "Ajouter la connexion",
+            state,
+        )
+    }
+
+    fn key(number: u32) -> TaskKey {
+        TaskKey::Number(TaskId(number))
+    }
+
+    fn with_pr(task: Task, number: u32, state: PrState) -> Task {
+        Task {
+            pr: Some(PullRequest {
+                number,
+                state,
+                url: format!("https://github.com/acme/weathr/pull/{number}"),
+                merged_at: None,
+            }),
+            ..task
+        }
+    }
+
+    fn blocked_by(task: Task, blocker: &str) -> Task {
+        Task {
+            blockers: vec![blocker.to_owned()],
+            ..task
+        }
+    }
+
+    fn commands(step: &NextStep) -> Vec<String> {
+        step.launches().iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_draft_is_grilled() {
+        let step = NextStep::of(&[task(12, TaskState::Draft)], Backend::Github);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-task #12".to_owned()])
+        );
+        assert_eq!(step.and_then(|step| step.label()), Some("griller"));
+    }
+
+    #[test]
+    fn each_draft_is_grilled_in_its_own_session() {
+        let tasks = [task(12, TaskState::Draft), task(13, TaskState::Draft)];
+        let step = NextStep::of(&tasks, Backend::Files);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-task #12".to_owned(), "/wa-task #13".to_owned()])
+        );
+        assert_eq!(step.and_then(|step| step.label()), Some("griller"));
+    }
+
+    #[test]
+    fn one_task_to_do_is_coded() {
+        let step = NextStep::of(&[task(12, TaskState::Todo)], Backend::Github);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-code #12".to_owned()])
+        );
+        assert_eq!(step.and_then(|step| step.label()), Some("coder"));
+    }
+
+    #[test]
+    fn several_tasks_to_do_go_to_one_autopilot() {
+        let tasks = [task(12, TaskState::Todo), task(13, TaskState::Todo)];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-autopilot #12,#13".to_owned()])
+        );
+        assert_eq!(step.and_then(|step| step.label()), Some("autopilot"));
+    }
+
+    #[test]
+    fn tasks_to_test_go_to_one_close() {
+        let tasks = [task(12, TaskState::ToTest), task(13, TaskState::ToTest)];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-close #12,#13".to_owned()])
+        );
+        assert_eq!(step.and_then(|step| step.label()), Some("close"));
+    }
+
+    #[test]
+    fn on_a_board_a_task_to_close_has_its_open_pr_merged() {
+        let tasks = [with_pr(task(41, TaskState::ToClose), 57, PrState::Open)];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57][..]));
+        assert_eq!(step.as_ref().map(commands), Some(Vec::new()));
+        assert_eq!(step.and_then(|step| step.label()), Some("merger"));
+    }
+
+    #[test]
+    fn with_task_files_a_task_to_close_joins_the_close() {
+        let tasks = [
+            task(12, TaskState::ToTest),
+            with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
+        ];
+        let step = NextStep::of(&tasks, Backend::Files);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-close #12,#41".to_owned()])
+        );
+        assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
+    }
+
+    #[test]
+    fn on_a_board_a_task_to_close_without_open_pr_joins_the_close() {
+        let tasks = [with_pr(task(41, TaskState::ToClose), 57, PrState::Merged)];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-close #41".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_mix_starts_one_launch_per_group_and_has_no_single_label() {
+        let tasks = [
+            task(42, TaskState::Todo),
+            task(43, TaskState::Todo),
+            task(44, TaskState::ToTest),
+        ];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec![
+                "/wa-autopilot #42,#43".to_owned(),
+                "/wa-close #44".to_owned()
+            ])
+        );
+        assert_eq!(step.as_ref().map(NextStep::task_count), Some(3));
+        assert_eq!(step.and_then(|step| step.label()), None);
+    }
+
+    #[test]
+    fn work_going_on_done_or_canceled_is_left_alone() {
+        let held = Task {
+            mark: Some(Mark::Working),
+            ..task(16, TaskState::Todo)
+        };
+        let tasks = [
+            task(12, TaskState::Grilling),
+            task(13, TaskState::Coding),
+            task(14, TaskState::Done),
+            task(15, TaskState::Canceled),
+            held,
+        ];
+        assert_eq!(NextStep::of(&tasks, Backend::Github), None);
+    }
+
+    #[test]
+    fn a_skipped_task_leaves_the_others_their_step() {
+        let tasks = [task(12, TaskState::Todo), task(13, TaskState::Coding)];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(
+            step.map(|step| commands(&step)),
+            Some(vec!["/wa-code #12".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_stacked_pr_is_merged_after_the_one_it_builds_on() {
+        let tasks = [
+            blocked_by(
+                with_pr(task(42, TaskState::ToClose), 58, PrState::Open),
+                "#41",
+            ),
+            with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
+        ];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57, 58][..]));
+        assert_eq!(step.map(|step| step.task_count()), Some(2));
+    }
+
+    #[test]
+    fn a_blocker_out_of_the_merges_keeps_the_order() {
+        let tasks = [
+            blocked_by(
+                with_pr(task(42, TaskState::ToClose), 58, PrState::Open),
+                "9",
+            ),
+            with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
+        ];
+        let step = NextStep::of(&tasks, Backend::Github);
+        assert_eq!(step.as_ref().map(NextStep::merges), Some(&[58, 57][..]));
+    }
+
+    #[test]
+    fn a_blocker_names_its_task_with_or_without_hash() {
+        assert_eq!(blocker_key("#194"), key(194));
+        assert_eq!(blocker_key("9"), key(9));
+        assert_eq!(
+            blocker_key("add-login"),
+            TaskKey::Slug("add-login".to_owned())
+        );
+    }
+}
