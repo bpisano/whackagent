@@ -35,7 +35,7 @@ pub use plane::PlaneSource;
 pub use processes::{Processes, SystemProcesses};
 pub use project_config::{ConfigError, ProjectConfig};
 pub use projects::ProjectFinder;
-pub use pull_requests::PullRequests;
+pub use pull_requests::{PrBranches, PullRequests};
 pub use runner::{RunError, Runner, SystemRunner};
 pub use sessions::{SessionError, SessionsSource};
 pub use task_source::{Listed, SourceError, TaskSource};
