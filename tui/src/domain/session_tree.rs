@@ -1,3 +1,5 @@
+use std::{iter, time::SystemTime};
+
 use super::{Session, SessionStatus};
 
 /// A session and its agents at work, ranked in the agents panel as one.
@@ -26,5 +28,12 @@ impl<'a> SessionTree<'a> {
             .iter()
             .map(|agent| agent.status)
             .fold(self.root.status, Ord::min)
+    }
+
+    /// Whether a conversation of the tree moved after `at`, or can't be told.
+    pub(crate) fn moved_after(&self, at: SystemTime) -> bool {
+        iter::once(self.root)
+            .chain(self.agents.iter().copied())
+            .any(|session| session.last_active.is_none_or(|active| active > at))
     }
 }

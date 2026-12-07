@@ -1,9 +1,10 @@
-//! Plain data the screens show: projects, tasks, sessions, tabs, where ↵ on a task leads and
-//! what ⇥ runs next. No I/O, no style.
+//! Plain data the screens show: projects, tasks, sessions and the hidden ones, tabs, where ↵ on
+//! a task leads and what ⇥ runs next. No I/O, no style.
 
 mod autopilot_batch;
 mod autopilot_progress;
 mod backend;
+mod hidden_sessions;
 mod lock;
 mod next_step;
 mod plugin_versions;
@@ -21,6 +22,7 @@ mod task_state;
 pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
+pub use hidden_sessions::HiddenSessions;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
 pub use plugin_versions::{PluginVersions, UpdateOffer};
