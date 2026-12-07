@@ -15,9 +15,9 @@ use crate::{
     app::{Msg, SyncProgress},
     domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
     sources::{
-        Change, Git, GithubSource, InstalledPlugin, Listed, PlaneSource, ProjectConfig,
-        ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError, TaskSource,
-        Watch, github_stamp,
+        Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
+        ProjectConfig, ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError,
+        TaskSource, Watch, github_stamp,
     },
 };
 
@@ -206,17 +206,18 @@ impl Collector {
         }
         for root in roots {
             if !self.projects.contains_key(&root) {
-                self.track(root);
+                let config = ProjectConfig::read(&root);
+                self.track(root, config);
             }
         }
     }
 
-    fn track(&mut self, root: PathBuf) {
+    fn track(&mut self, root: PathBuf, config: Result<Option<ProjectConfig>, ConfigError>) {
         let runner = Arc::clone(&self.config.runner);
         let plugin_root = self.config.plugin_root.clone();
         let mut sync = ProjectSync::new(
             &root,
-            ProjectConfig::read(&root),
+            config,
             |config| remote_for(config.backend, runner, plugin_root.as_deref()),
             &self.git,
             self.cached.remove(&root),
@@ -225,6 +226,27 @@ impl Collector {
         sync.machine = Some(self.config.machine.clone());
         self.projects.insert(root, sync);
         self.changed = true;
+    }
+
+    /// Tracks again each project whose config couldn't be read and now can, from the tasks it
+    /// shows.
+    fn retry_configs(&mut self) {
+        let failed: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|(_, sync)| sync.config_failed())
+            .map(|(root, _)| root.clone())
+            .collect();
+        for root in failed {
+            let config = ProjectConfig::read(&root);
+            if config.is_err() {
+                continue;
+            }
+            if let Some(sync) = self.projects.remove(&root) {
+                self.cached.insert(root.clone(), (sync.project, sync.merge));
+                self.track(root, config);
+            }
+        }
     }
 
     fn refresh_checkouts(&mut self, root: &Path) {
@@ -404,6 +426,7 @@ impl Collector {
                 }
             }
             Event::Refresh => {
+                self.retry_configs();
                 self.discovered_at = None;
                 self.sessions_at = None;
                 for sync in self.projects.values_mut() {
@@ -536,6 +559,139 @@ fn remote_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        domain::{Machine, Task, TaskId},
+        sources::{
+            LinksSource,
+            testing::{AllAlive, FakeRunner},
+        },
+        sync::{Cache, Ttls},
+    };
+    use std::sync::mpsc;
+    use tempfile::TempDir;
+
+    const TASK_FILE: &str = ".whackagent/tasks/10-add-collection.md";
+
+    /// A repo outside any worktree whose board lists task #10, with its sync not started.
+    struct Repo {
+        root: PathBuf,
+        home: TempDir,
+        _dir: TempDir,
+    }
+
+    impl Repo {
+        fn new(backend: &str) -> anyhow::Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let repo = Self {
+                root: dir.path().canonicalize()?,
+                home: tempfile::tempdir()?,
+                _dir: dir,
+            };
+            repo.write_config(backend)?;
+            Ok(repo)
+        }
+
+        fn write_config(&self, backend: &str) -> anyhow::Result<()> {
+            fs::create_dir_all(self.root.join(".whackagent"))?;
+            fs::write(
+                self.root.join(".whackagent/config.md"),
+                format!("---\ntasks:\n  backend: {backend}\n"),
+            )?;
+            Ok(())
+        }
+
+        fn write_task(&self) -> anyhow::Result<()> {
+            fs::create_dir_all(self.root.join(".whackagent/tasks"))?;
+            fs::write(
+                self.root.join(TASK_FILE),
+                "---\nissue: 10\nstatus: coding\n---\n",
+            )?;
+            Ok(())
+        }
+
+        /// The sync of this repo, tracking it, with the inbox its fetches answer to.
+        fn collector(&self) -> anyhow::Result<(Collector, Receiver<Event>)> {
+            let root = self.root.clone();
+            let runner = FakeRunner::with(move |command| {
+                if command.starts_with("git rev-parse") {
+                    Ok(format!("{}/.git\n", root.display()))
+                } else if command.starts_with("git worktree") {
+                    Ok(format!(
+                        "worktree {}\nbranch refs/heads/main\n",
+                        root.display()
+                    ))
+                } else if command.contains("-board list") {
+                    Ok(
+                        r#"[{"number": 10, "title": "Add collection", "state": "coding"}]"#
+                            .to_owned(),
+                    )
+                } else {
+                    Ok("[]".to_owned())
+                }
+            });
+            let config = SyncConfig {
+                claude_home: self.home.path().join(".claude"),
+                cache: Cache::in_home(self.home.path()),
+                plugin_root: Some(PathBuf::from("/plugin")),
+                runner: Arc::new(runner),
+                processes: Arc::new(AllAlive),
+                links: LinksSource::in_home(self.home.path()),
+                machine: Machine::new("test-mbp"),
+                ttls: Ttls::default(),
+            };
+            let (out, _) = mpsc::channel();
+            let (events, inbox) = mpsc::channel();
+            let mut collector = Collector::new(config, out, events, Watch::new(|_| {})?);
+            collector.track(self.root.clone(), ProjectConfig::read(&self.root));
+            collector.reread(&self.root);
+            Ok((collector, inbox))
+        }
+    }
+
+    fn project<'a>(collector: &'a Collector, repo: &Repo) -> anyhow::Result<&'a ProjectSync> {
+        collector
+            .projects
+            .get(&repo.root)
+            .ok_or_else(|| anyhow::anyhow!("{} not tracked", repo.root.display()))
+    }
+
+    #[test]
+    fn refresh_reads_task_files_that_failed_again() -> anyhow::Result<()> {
+        let repo = Repo::new("files")?;
+        let (mut collector, _inbox) = repo.collector()?;
+        assert!(project(&collector, &repo)?.project.stale);
+        repo.write_task()?;
+        collector.handle(Event::Refresh);
+        collector.round();
+        assert!(!project(&collector, &repo)?.project.stale);
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_reads_a_fixed_config_and_fetches_its_board() -> anyhow::Result<()> {
+        let repo = Repo::new("nope")?;
+        repo.write_task()?;
+        let (mut collector, inbox) = repo.collector()?;
+        let sync = project(&collector, &repo)?;
+        assert!(sync.project.stale);
+        assert!(sync.remote.is_none());
+        repo.write_config("github")?;
+        collector.handle(Event::Refresh);
+        collector.round();
+        // The board, its pull requests and `git fetch`.
+        for _ in 0..3 {
+            collector.handle(inbox.recv_timeout(Duration::from_secs(3))?);
+        }
+        let sync = project(&collector, &repo)?;
+        assert!(sync.remote.is_some());
+        assert!(!sync.project.stale);
+        assert_eq!(sync.project.backend, Backend::Github);
+        assert_eq!(
+            sync.project.tasks.iter().map(Task::id).collect::<Vec<_>>(),
+            vec![Some(TaskId(10))]
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_ref_changes_count_inside_git() {
