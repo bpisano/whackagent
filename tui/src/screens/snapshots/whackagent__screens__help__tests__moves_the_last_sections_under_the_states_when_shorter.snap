@@ -1,0 +1,31 @@
+---
+source: src/screens/help.rs
+assertion_line: 351
+expression: backend
+---
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"    ┌──────────────────────────────────────────────────────────────┐            "
+"    │ Aide                                                         │            "
+"    │ États                            Naviguer                    │            "
+"    │ ?  question                      ↑ ↓     ligne               │            "
+"    │ ✗  bloquée                       →       agents              │            "
+"    │   PR à merger                   { }     section             │            "
+"    │   à clôturer                    1-9     projet              │            "
+"    │ ✓  à tester                      [ ]     projet voisin       │            "
+"    │ ⠋  en cours                      ( )     déplacer le projet  │            "
+"    │ ○  to do                         Sélection                   │            "
+"    │ ✎  idée                          espace  sélectionner        │            "
+"    │ ‖  interrompue                   esc     vider               │            "
+"    │ ⊗  tenue ailleurs                Actions                     │            "
+"    │ ⊗  abandonnée                    ↵       conversation        │            "
+"    │ ↑  non poussé                    ⇥       étape suivante      │            "
+"    │ Autres                           n       conversation        │            "
+"    │ r       rafraîchir               s       sprint              │            "
+"    │ q       quitter                  x       annuler             │            "
+"    │ Souris                           R       libérer             │            "
+"    │ ⌘ clic  sur un #n ouvre la PR                                │            "
+"    │ esc fermer                                                   │            "
+"    └──────────────────────────────────────────────────────────────┘            "

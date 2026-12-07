@@ -1,5 +1,6 @@
 ---
 source: tests/render.rs
+assertion_line: 193
 expression: "render::to_text(&app, Size::new(80, 24))?"
 ---
 
@@ -24,4 +25,4 @@ expression: "render::to_text(&app, Size::new(80, 24))?"
 
 
 
- ↵ conversation   ⇥ close   n conversation   espace sélection   ? aide
+ ↵ conversation   ⇥ close   n conversation   ? aide

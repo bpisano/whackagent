@@ -234,7 +234,7 @@ mod tests {
     fn the_keys_the_panel_leaves_go_to_the_board() {
         let app = panel_focused_on_github();
         assert_eq!(
-            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char(']'))),
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char(')'))),
             Some(Msg::MoveTab(Side::Right))
         );
     }

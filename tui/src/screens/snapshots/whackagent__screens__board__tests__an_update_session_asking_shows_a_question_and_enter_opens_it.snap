@@ -1,6 +1,6 @@
 ---
 source: src/screens/board.rs
-assertion_line: 1037
+assertion_line: 1069
 expression: screen
 ---
 "(･ᴥ･)  whackagent                                                               "
@@ -10,4 +10,4 @@ expression: screen
 "    ?  Mettre à jour whackagent → 0.42.1                                        "
 "                                                                                "
 "                                                                                "
-"↵ répondre   n conversation   espace sélection   { } section   ? aide           "
+"↵ répondre   n conversation   ? aide                                            "
