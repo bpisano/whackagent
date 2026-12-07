@@ -1,7 +1,7 @@
 use crate::{
     actions::Action,
     components::{Edit, TextInput},
-    domain::{LockPhase, TaskId},
+    domain::{LockPhase, NextStep, TaskId},
 };
 
 /// What a text field asks the user for.
@@ -11,8 +11,6 @@ pub enum Purpose {
     Sprint(Vec<TaskId>),
     /// Why these tasks are canceled.
     Cancel(Vec<TaskId>),
-    /// A new idea.
-    Idea,
     /// Whether to release the orphan lock of this task: a yes, nothing typed.
     Release {
         /// The task.
@@ -20,13 +18,15 @@ pub enum Purpose {
         /// The step its lock was taken for.
         phase: LockPhase,
     },
+    /// Whether to run this next step, which merges pull requests: a yes, nothing typed.
+    Next(NextStep),
 }
 
 impl Purpose {
     /// Whether it only asks for a yes, ↵, no text.
     #[must_use]
     pub const fn is_confirm(&self) -> bool {
-        matches!(self, Self::Release { .. })
+        matches!(self, Self::Release { .. } | Self::Next(_))
     }
 }
 
@@ -83,8 +83,8 @@ impl Field {
                 tasks: tasks.clone(),
                 reason: text,
             },
-            Purpose::Idea => Action::Draft(text),
             &Purpose::Release { task, phase } => Action::Release { task, phase },
+            Purpose::Next(step) => Action::Next(step.clone()),
         })
     }
 }

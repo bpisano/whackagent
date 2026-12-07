@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 85
 expression: "render::to_text(&common::proto_app(), Size::new(150, 40))?"
 ---
 
@@ -41,4 +40,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(150, 40))?"
                                                                                                     ┆
                                                                                                     ┆
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   c close   x annuler   espace sélection   { } section   1-9 [ ] projets   ? aide
+ ↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   espace sélection   { } section   1-9 [ ] projets   ? aide

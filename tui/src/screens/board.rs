@@ -18,7 +18,7 @@ use crate::{
     actions::Action,
     app::{App, BoardRow, Focus, Msg, Purpose, Side, UpdateProgress},
     components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
-    domain::{Mark, Project, Task, TaskId, TaskKey, TaskState},
+    domain::{Mark, NextStep, Project, Task, TaskId, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -26,7 +26,7 @@ const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
 
 const EMPTY: EmptyState =
-    EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour noter une idée"));
+    EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
 const UNREACHABLE: EmptyState =
     EmptyState::new("Tâches injoignables : board hors ligne, rien en cache.")
@@ -92,10 +92,14 @@ impl<'a> Board<'a> {
                 .filter(|task| task.state.is_live())
                 .map(|task| Msg::ToggleSelection(task.key.clone())),
             KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
-            KeyCode::Char('n') => self
-                .app
-                .open_project()
-                .map(|_| Msg::OpenField(Purpose::Idea)),
+            KeyCode::Tab => self.next_step().map(|step| {
+                if step.merges().is_empty() {
+                    Msg::Act(Action::Next(step))
+                } else {
+                    Msg::OpenField(Purpose::Next(step))
+                }
+            }),
+            KeyCode::Char('n') => self.app.open_project().map(|_| Msg::NewConversation),
             KeyCode::Char('s') => self
                 .board_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
@@ -103,11 +107,6 @@ impl<'a> Board<'a> {
                 .board_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
-            KeyCode::Char('a') => self
-                .targets()
-                .map(|tasks| Msg::Act(Action::Autopilot(tasks))),
-            KeyCode::Char('g') => self.targets().map(|tasks| Msg::Act(Action::Grill(tasks))),
-            KeyCode::Char('c') => self.closable().map(|tasks| Msg::Act(Action::Close(tasks))),
             _ => None,
         }
     }
@@ -161,19 +160,17 @@ impl<'a> Board<'a> {
         }
     }
 
-    /// The coded tasks among [`Self::targets`], the ones `/wa-close` lands.
-    fn closable(&self) -> Option<Vec<TaskKey>> {
+    /// What ⇥ runs on [`Self::targets`], none when none of them has a next step.
+    fn next_step(&self) -> Option<NextStep> {
         let project = self.app.open_project()?;
-        let tasks: Vec<TaskKey> = self
-            .targets()?
-            .into_iter()
-            .filter(|key| {
-                project.tasks.iter().any(|task| {
-                    task.key == *key && matches!(task.state, TaskState::ToTest | TaskState::ToClose)
-                })
-            })
-            .collect();
-        (!tasks.is_empty()).then_some(tasks)
+        let targets = self.targets()?;
+        NextStep::of(
+            project
+                .tasks
+                .iter()
+                .filter(|task| targets.contains(&task.key)),
+            project.backend,
+        )
     }
 
     /// The numbers of [`Self::targets`], none without a board script to change them.
@@ -320,7 +317,10 @@ impl StatefulWidget for Board<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let on_update =
             self.app.focus() == Focus::Board && self.row_near(0) == Some(BoardRow::Update);
-        let footer = Footer::new(self.app, self.release_purpose().is_some()).on_update(on_update);
+        let next_step = self.next_step();
+        let footer = Footer::new(self.app, self.release_purpose().is_some())
+            .on_update(on_update)
+            .with_next(next_step.as_ref());
         let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -491,7 +491,10 @@ mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{SessionTarget, TaskId, TaskKey};
+    use crate::{
+        app::update,
+        domain::{Backend, SessionTarget, TaskId, TaskKey},
+    };
     use ratatui::{backend::TestBackend, crossterm::event::KeyModifiers};
 
     fn press(app: &App, code: KeyCode) -> Option<Msg> {
@@ -770,7 +773,7 @@ mod tests {
 
     fn weathr_on_github() -> App {
         let mut project = fixture::weathr();
-        project.backend = crate::domain::Backend::Github;
+        project.backend = Backend::Github;
         App::new(vec![project])
     }
 
@@ -787,28 +790,78 @@ mod tests {
 
     fn pick(app: &mut App, numbers: &[u32]) {
         for &number in numbers {
-            crate::app::update(app, Msg::ToggleSelection(TaskKey::Number(TaskId(number))));
+            update(app, Msg::ToggleSelection(TaskKey::Number(TaskId(number))));
         }
     }
 
     #[test]
-    fn c_closes_every_picked_task_ready_to_land() {
+    fn tab_runs_the_next_step_of_the_picked_tasks() {
         let mut app = weathr_then_quiet();
         pick(&mut app, &[194, 220, 120]);
-        assert_eq!(
-            press(&app, KeyCode::Char('c')),
-            Some(Msg::Act(Action::Close(vec![
-                TaskKey::Number(TaskId(120)),
-                TaskKey::Number(TaskId(194)),
-            ])))
-        );
+        let (launched, merged): (Vec<String>, Vec<u32>) = match press(&app, KeyCode::Tab) {
+            Some(Msg::Act(Action::Next(step))) => (
+                step.launches().iter().map(ToString::to_string).collect(),
+                step.merges().to_vec(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+        assert_eq!(launched, ["/wa-close #194,#120"]);
+        assert_eq!(merged, Vec::<u32>::new());
     }
 
     #[test]
-    fn c_does_nothing_when_no_picked_task_is_coded() {
-        let mut app = weathr_then_quiet();
-        pick(&mut app, &[220, 218]);
-        assert_eq!(press(&app, KeyCode::Char('c')), None);
+    fn tab_asks_before_a_merge() {
+        let mut app = weathr_on_github();
+        pick(&mut app, &[194]);
+        assert!(matches!(
+            press(&app, KeyCode::Tab),
+            Some(Msg::OpenField(Purpose::Next(_)))
+        ));
+    }
+
+    /// The footer's last line on a screen 120 wide.
+    fn footer_line(app: &App) -> anyhow::Result<String> {
+        let screen = snapshot(app, 120, 8)?;
+        Ok((0..120).map(|x| screen.buffer()[(x, 7)].symbol()).collect())
+    }
+
+    #[test]
+    fn the_footer_names_the_next_step_of_the_cursor_task() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        for (number, label) in [
+            (194, "merger"),
+            (218, "coder"),
+            (120, "close"),
+            (125, "griller"),
+        ] {
+            update(&mut app, Msg::Select(task(number)));
+            let footer = footer_line(&app)?;
+            assert!(
+                footer.contains(&format!("{} {label}", glyphs::TAB)),
+                "{footer}"
+            );
+        }
+        update(&mut app, Msg::Select(task(220)));
+        assert!(!footer_line(&app)?.contains(glyphs::TAB));
+        assert_eq!(press(&app, KeyCode::Tab), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_mixed_selection_offers_its_next_step_with_a_count() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        pick(&mut app, &[194, 218, 120]);
+        insta::assert_snapshot!(snapshot(&app, 80, 6)?);
+        Ok(())
+    }
+
+    #[test]
+    fn the_merge_confirm_lists_the_whole_step() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        pick(&mut app, &[194, 218, 120]);
+        press_all(&mut app, &[KeyCode::Tab]);
+        insta::assert_snapshot!(snapshot(&app, 80, 10)?);
+        Ok(())
     }
 
     #[test]

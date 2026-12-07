@@ -1,0 +1,11 @@
+---
+source: src/screens/board.rs
+assertion_line: 853
+expression: "snapshot(&app, 80, 6)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"                                                                                "
+"3 sélectionnées   ⇥ suivant · 3   s sprint   x annuler   esc vider   ? aide     "

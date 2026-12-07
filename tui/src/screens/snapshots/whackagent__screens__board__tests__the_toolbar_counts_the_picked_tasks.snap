@@ -1,6 +1,6 @@
 ---
 source: src/screens/board.rs
-assertion_line: 821
+assertion_line: 903
 expression: backend
 ---
 "(･ᴥ･)  whackagent                                                               "
@@ -8,4 +8,4 @@ expression: backend
 " weathr                                                                         "
 "                                                                                "
 "                                                                                "
-"2 sélectionnées   s sprint   a autopilot   g griller   c close   ? aide         "
+"2 sélectionnées   ⇥ merger   s sprint   x annuler   esc vider   ? aide          "
