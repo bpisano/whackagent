@@ -8,7 +8,7 @@ expression: "render::to_text(&app, TERMINAL)?"
 
   weathr    Vue                                                                 ┆  Agents
                                                                                 ┆
-     ✓  #12 Add Apple login                                                     ┆  ?  Ajouter le mode sombre   weathr
+     ●  #12 Add Apple login                                                     ┆  ?  Ajouter le mode sombre   weathr
                                                                                 ┆
      ○  #13 Show the forecast                                                   ┆  ✗  Lire les vidéos HDR         Vue
                                                                                 ┆

@@ -9,7 +9,7 @@ expression: "render::to_text(&app, Size::new(80, 24))?"
   whackagent
 
  ┌─ TUI
- │   ✓  #13 Add multi-select actions
+ │   ●  #13 Add multi-select actions
  └─
 
      ▾  Terminés 4

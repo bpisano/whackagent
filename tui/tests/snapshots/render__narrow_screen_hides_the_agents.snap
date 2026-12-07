@@ -8,7 +8,7 @@ expression: "render::to_text(&app, NARROW)?"
 
   weathr    Vue
 
-     ✓  #12 Add Apple login
+     ●  #12 Add Apple login
 
      ○  #13 Show the forecast
 
