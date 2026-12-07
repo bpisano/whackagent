@@ -8,11 +8,13 @@ mod action;
 mod background;
 mod link_job;
 mod open_session;
+mod task_files;
 mod terminal_tab;
 
 pub use action::Action;
 pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
+pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};
 pub use terminal_tab::FocusError;
 
 use std::{
