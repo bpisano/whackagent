@@ -62,8 +62,10 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
-            KeyCode::Char(']') => Some(Msg::MoveTab(Side::Right)),
-            KeyCode::Char('[') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Char(']') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char('}') => self.section_near(Side::Right).map(Msg::Select),
             KeyCode::Char('{') => self.section_near(Side::Left).map(Msg::Select),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
@@ -117,15 +119,15 @@ impl<'a> Board<'a> {
         Footer::on_field_key(key)
     }
 
-    /// The message `key` asks for while the project tabs have the keys: ←/→ open the next
-    /// project, ↓ goes back to the area the keys came from.
+    /// The message `key` asks for while the project tabs have the keys: ←/→ or [/] open the next
+    /// project, (/) move it, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
         match key.code {
-            KeyCode::Right | KeyCode::Char('l') => Some(Msg::SwitchTab(Side::Right)),
-            KeyCode::Left | KeyCode::Char('h') => Some(Msg::SwitchTab(Side::Left)),
-            KeyCode::Char(']') => Some(Msg::MoveTab(Side::Right)),
-            KeyCode::Char('[') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Right | KeyCode::Char('l' | ']') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Left | KeyCode::Char('h' | '[') => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Esc => {
                 Some(Msg::Focus(self.app.focus_below()))
@@ -540,6 +542,17 @@ mod tests {
     }
 
     #[test]
+    fn the_focused_tabs_switch_with_brackets_and_move_with_parentheses() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Focus(Focus::Projects));
+        let tabs = |code| Board::new(&app).on_tabs_key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert_eq!(tabs(KeyCode::Char(']')), Some(Msg::SwitchTab(Side::Right)));
+        assert_eq!(tabs(KeyCode::Char('[')), Some(Msg::SwitchTab(Side::Left)));
+        assert_eq!(tabs(KeyCode::Char(')')), Some(Msg::MoveTab(Side::Right)));
+        assert_eq!(tabs(KeyCode::Char('(')), Some(Msg::MoveTab(Side::Left)));
+    }
+
+    #[test]
     fn the_focused_tabs_fill_the_open_tab_white_and_hide_the_cursor() -> anyhow::Result<()> {
         let mut app = weathr_then_quiet();
         crate::app::update(&mut app, Msg::Focus(Focus::Projects));
@@ -642,14 +655,27 @@ mod tests {
     }
 
     #[test]
-    fn brackets_move_the_open_tab() {
+    fn brackets_open_the_next_tab() {
         let app = weathr_then_quiet();
         assert_eq!(
             press(&app, KeyCode::Char(']')),
-            Some(Msg::MoveTab(Side::Right))
+            Some(Msg::SwitchTab(Side::Right))
         );
         assert_eq!(
             press(&app, KeyCode::Char('[')),
+            Some(Msg::SwitchTab(Side::Left))
+        );
+    }
+
+    #[test]
+    fn parentheses_move_the_open_tab() {
+        let app = weathr_then_quiet();
+        assert_eq!(
+            press(&app, KeyCode::Char(')')),
+            Some(Msg::MoveTab(Side::Right))
+        );
+        assert_eq!(
+            press(&app, KeyCode::Char('(')),
             Some(Msg::MoveTab(Side::Left))
         );
     }
