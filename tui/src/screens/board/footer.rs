@@ -26,16 +26,24 @@ enum Slot {
     Next,
 }
 
-const SPRINT: Shortcut = Shortcut::new("s", "sprint");
-const CANCEL: Shortcut = Shortcut::new("x", "annuler");
-const RELEASE: Shortcut = Shortcut::new("R", "libérer");
-const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
+/// `s`: files the targets under a sprint.
+pub(in crate::screens) const SPRINT: Shortcut = Shortcut::new("s", "sprint");
+/// `x`: cancels the targets.
+pub(in crate::screens) const CANCEL: Shortcut = Shortcut::new("x", "annuler");
+/// `R`: releases the cursor's lock.
+pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
+/// ↵: opens the cursor's conversation.
+pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
+/// `n`: starts a conversation on the open project.
+pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "conversation");
+/// `esc`: empties the selection.
+pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
 const SHORTCUTS: [Slot; 5] = [
     Slot::Key(OPEN),
     Slot::Next,
-    Slot::Key(Shortcut::new("n", "conversation")),
+    Slot::Key(NEW_CONVERSATION),
     Slot::Board(SPRINT),
     Slot::Board(CANCEL),
 ];
@@ -44,7 +52,7 @@ const SELECTION_SHORTCUTS: [Slot; 4] = [
     Slot::Next,
     Slot::Board(SPRINT),
     Slot::Board(CANCEL),
-    Slot::Key(Shortcut::new("esc", "vider")),
+    Slot::Key(CLEAR_SELECTION),
 ];
 const FIELD_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new("esc", "annuler"),

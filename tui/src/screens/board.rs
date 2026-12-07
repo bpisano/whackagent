@@ -10,6 +10,7 @@ mod sections;
 mod task_list;
 
 use footer::Footer;
+pub(super) use footer::{CANCEL, CLEAR_SELECTION, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
 use sections::Sections;
 use task_list::TaskList;
 
