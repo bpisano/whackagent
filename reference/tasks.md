@@ -1,6 +1,6 @@
 # Tasks
 
-The model every skill shares: config, paths, states, ids, sprints, types, blockers. Where tasks live → `store-<tasks.backend>.md`.
+The model every skill shares: config, paths, states, ids, sprints, types, blockers, plan. Where tasks live → `store-<tasks.backend>.md`.
 
 `board` = any backend with a remote board (`github`, `plane`). Skills say `board`, the store says how.
 
@@ -89,3 +89,12 @@ Task blocked by another = needs its code landed first.
   - `/wa-code` → **Warning**, recommend blocker first, go on only on yes
   - `/wa-autopilot` → stacks it (**git → Stacking**)
   - prioritization → blocker always above
+
+## Plan
+
+Steps of a coding round, for the TUI. `plan <verb>` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa-plan <verb>`, `<key>` per **Ids**.
+
+- Whoever splits the work writes it: one step per brick or note, none generic (build, report).
+- Split done → `plan set <key> "<step>" …`.
+- Step `i` done → `plan step <key> <i+1>`.
+- Round over (pushed, released, blocked) → `plan clear <key>`.

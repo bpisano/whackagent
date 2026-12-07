@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-plan: set writes <git-common-dir>/whackagent/plan-<key>.json with step 1
+# current, a worktree of the repo hits the same file, step advances and finishes, clear removes
+# it (missing plan included), bad usage exits 2 on stderr. Hermetic: a throwaway repo in a temp folder.
+# Run before any commit touching scripts/wa-plan.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+python3 -I - "$PWD/scripts/wa-plan" "$TMP" <<'EOF'
+import json, subprocess, sys
+from pathlib import Path
+
+helper, tmp = sys.argv[1], Path(sys.argv[2]).resolve()
+repo, tree = tmp / "repo", tmp / "tree"
+fail = False
+
+
+def sh(*argv, cwd=repo):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+
+
+def plan(*argv, cwd=repo):
+    return sh(helper, *argv, cwd=cwd)
+
+
+def check(ok, message):
+    global fail
+    if not ok:
+        print(f"❌ {message}")
+        fail = True
+
+
+repo.mkdir()
+sh("git", "init", "-q")
+sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+sh("git", "worktree", "add", "-q", str(tree), "-b", "wa/67-x")
+file = repo / ".git" / "whackagent" / "plan-67-x.json"
+read = lambda: json.loads(file.read_text())
+
+check(plan("set", "67-x", "A", "B", "C").returncode == 0, "set succeeds")
+data = read() if file.exists() else {}
+check(data.get("key") == "67-x", "set writes the key")
+check([s["title"] for s in data.get("steps", [])] == ["A", "B", "C"], "set writes 3 steps in order")
+check(not any(s["done"] for s in data.get("steps", [])) and data.get("current") == 1, "set makes step 1 current")
+check("updated" in data, "set stamps updated")
+check(not list(file.parent.glob("*.tmp")), "written atomically, no tmp left")
+
+check(plan("set", "67-x", "D", "E", cwd=tree).returncode == 0, "set from a worktree succeeds")
+check([s["title"] for s in read()["steps"]] == ["D", "E"], "worktree writes the same file")
+plan("set", "67-x", "A", "B", "C", cwd=tree)
+
+check(plan("step", "67-x", "3").returncode == 0, "step succeeds")
+data = read()
+check([s["done"] for s in data["steps"]] == [True, True, False] and data["current"] == 3, "step 3 → 1-2 done, 3 current")
+plan("step", "67-x", "4")
+data = read()
+check(all(s["done"] for s in data["steps"]) and data["current"] is None, "step past the last → all done")
+
+check(plan("clear", "67-x", cwd=tree).returncode == 0 and not file.exists(), "clear removes the plan")
+check(plan("clear", "67-x").returncode == 0, "clear on a missing plan exits 0")
+check(plan("step", "67-x", "1").returncode == 1, "step on a missing plan exits 1")
+
+for argv, why in [
+    ((), "no verb"),
+    (("set",), "no key"),
+    (("set", "67-x"), "no step"),
+    (("step", "67-x", "two"), "step not a number"),
+    (("step", "67-x", "0"), "step below 1"),
+    (("clear",), "clear without key"),
+    (("set", "../evil", "A"), "key with a path"),
+]:
+    result = plan(*argv)
+    check(result.returncode == 2 and result.stderr.strip(), f"{why} → exit 2 + stderr")
+check(not (repo / ".git" / "evil.json").exists(), "bad key writes nothing")
+
+outside = tmp / "outside"
+outside.mkdir()
+result = plan("set", "67-x", "A", cwd=outside)
+check(result.returncode == 1 and result.stderr.strip(), "outside a repo → exit 1 + stderr")
+
+sys.exit(1 if fail else 0)
+EOF
+status=$?
+[ $status -eq 0 ] && echo "✅ wa-plan writes, advances and clears the plan"
+exit $status
