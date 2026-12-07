@@ -17,14 +17,13 @@ use crate::{
     app::{App, Focus, Msg},
     components::{EmptyState, Panel, Scroll},
     domain::{
-        AgentId, BatchTask, BatchTaskState, Project, Session, SessionId, SessionStatus, Task,
+        AgentId, BatchTask, BatchTaskState, Project, Session, SessionId, SessionStatus,
+        SessionTree, Task,
     },
     theme::glyphs,
 };
 
 const TITLE: &str = "Agents";
-/// The group of idle sessions, newest first.
-const IDLE: u8 = 3;
 const EMPTY: EmptyState = EmptyState::new("Aucun agent en cours.");
 const LOADING: EmptyState = EmptyState::new("Chargement des agents…");
 
@@ -99,7 +98,7 @@ impl<'a> SessionsPanel<'a> {
     /// batch then its agents no task names, a blank line between two groups. Every live session
     /// shows, idle ones last.
     fn entries(self) -> Vec<Entry<'a>> {
-        let mut tops: Vec<(u8, &Project, &Session, Vec<&Session>)> = self
+        let mut tops: Vec<(SessionStatus, &Project, &Session, Vec<&Session>)> = self
             .app
             .projects()
             .iter()
@@ -109,24 +108,15 @@ impl<'a> SessionsPanel<'a> {
                     .iter()
                     .filter(|session| !has_parent_in(session, project))
                     .map(move |session| {
-                        let agents: Vec<&Session> = project
-                            .sessions
-                            .iter()
-                            .filter(|agent| agent.parent.as_ref() == Some(&session.id))
-                            .filter(|agent| agent.status != SessionStatus::Idle)
-                            .collect();
-                        let rank = agents
-                            .iter()
-                            .map(|agent| group(agent.status))
-                            .fold(group(session.status), u8::min);
-                        (rank, project, session, agents)
+                        let tree = SessionTree::of(session, &project.sessions);
+                        (tree.status(), project, session, tree.agents)
                     })
             })
             .collect();
         tops.sort_by_cached_key(|(rank, project, session, _)| {
             (
                 *rank,
-                Reverse((*rank == IDLE).then_some(session.last_active)),
+                Reverse((*rank == SessionStatus::Idle).then_some(session.last_active)),
                 project.name().to_lowercase(),
                 project.session_title(session).into_owned(),
             )
@@ -287,16 +277,6 @@ fn has_parent_in(session: &Session, project: &Project) -> bool {
             .iter()
             .any(|candidate| &candidate.id == parent)
     })
-}
-
-/// Questions first, then blockers, then work in progress, idle sessions last.
-const fn group(status: SessionStatus) -> u8 {
-    match status {
-        SessionStatus::Question => 0,
-        SessionStatus::Blocked => 1,
-        SessionStatus::Running => 2,
-        SessionStatus::Idle => IDLE,
-    }
 }
 
 #[cfg(test)]
