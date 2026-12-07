@@ -1,6 +1,5 @@
 ---
 source: src/screens/help.rs
-assertion_line: 351
 expression: backend
 ---
 "                                                                                "
@@ -25,7 +24,7 @@ expression: backend
 "    │ Autres                           n       conversation        │            "
 "    │ r       rafraîchir               s       sprint              │            "
 "    │ q       quitter                  x       annuler             │            "
-"    │ Souris                           R       libérer             │            "
-"    │ ⌘ clic  sur un #n ouvre la PR                                │            "
+"    │ Souris                           x       masquer             │            "
+"    │ ⌘ clic  sur un #n ouvre la PR    R       libérer             │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "

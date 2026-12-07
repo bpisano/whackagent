@@ -1,6 +1,5 @@
 ---
 source: src/screens/help.rs
-assertion_line: 237
 expression: backend
 ---
 "                                                                                "
@@ -25,6 +24,7 @@ expression: backend
 "    │                      n       conversation                    │            "
 "    │                      s       sprint                          │            "
 "    │                      x       annuler                         │            "
+"    │                      x       masquer                         │            "
 "    │                      R       libérer                         │            "
 "    │                      Autres                                  │            "
 "    │                      r       rafraîchir                      │            "
