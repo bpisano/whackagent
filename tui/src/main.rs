@@ -1,5 +1,5 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action threads, saved tabs and hidden sessions, `--render` dispatch.
+//! wiring, action threads, saved tabs and hidden sessions, `--render` and `--version` dispatch.
 
 use std::{
     env,
@@ -98,6 +98,10 @@ fn main() -> Result<()> {
             io::stdout()
                 .write_all(text.as_bytes())
                 .context("printing the screen")
+        }
+        Command::Version => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            Ok(())
         }
     }
 }
