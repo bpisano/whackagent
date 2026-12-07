@@ -346,7 +346,14 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
-        let failure = ran.err().map(|error| Msg::ActionFailed(error.to_string()));
+        let failure = ran.err().map(|error| match &request.action {
+            Action::Next(step) => Msg::StepFailed {
+                root: request.root.clone(),
+                step: step.clone(),
+                why: error.to_string(),
+            },
+            _ => Msg::ActionFailed(error.to_string()),
+        });
         let refresh = request.action.changes_board().then_some(Msg::Refresh);
         for msg in started.into_iter().chain(failure).chain(refresh) {
             // The inbox only closes once the user quits: nobody is left to tell.

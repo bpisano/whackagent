@@ -513,6 +513,17 @@ mod tests {
     }
 
     #[test]
+    fn tab_again_on_a_launched_task_launches_nothing() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![in_state(12, TaskState::Todo)]);
+        let requests = press(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
+        assert_eq!(
+            commands(&requests)?,
+            ["claude --bg /wa-code #12 @ /repo/weathr"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_merge_waits_for_its_confirm() -> anyhow::Result<()> {
         let mut app = weathr_with(vec![to_close(41, 57)]);
         assert_eq!(press(&mut app, &[KeyCode::Tab, KeyCode::Esc]), Vec::new());

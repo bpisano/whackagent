@@ -2,7 +2,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    time::Instant,
 };
 
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
@@ -15,8 +16,8 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        JobId, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task,
-        TaskKey,
+        JobId, Launched, NextStep, Project, Selection, Session, SessionId, SessionStatus,
+        SessionTarget, Tabs, Task, TaskKey,
     },
     theme::spacing,
 };
@@ -243,6 +244,15 @@ pub enum Msg {
     Act(Action),
     /// An action failed: why, in the user's words.
     ActionFailed(String),
+    /// The next `step` of the project at `root` failed: why, in the user's words.
+    StepFailed {
+        /// The project it ran on.
+        root: PathBuf,
+        /// What ⇥ ran.
+        step: NextStep,
+        /// Why, in the user's words.
+        why: String,
+    },
     /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
     /// didn't name its job.
     UpdateStarted {
@@ -312,6 +322,7 @@ pub struct App {
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
     updates: BTreeMap<PathBuf, UpdateJob>,
+    launched: BTreeMap<(PathBuf, TaskKey), Launched>,
 }
 
 impl App {
@@ -319,7 +330,7 @@ impl App {
     #[must_use]
     pub fn new(projects: Vec<Project>) -> Self {
         let mut app = Self::loading();
-        app.set_projects(projects);
+        app.set_projects(projects, Instant::now());
         app
     }
 
@@ -347,6 +358,7 @@ impl App {
             attach_failed: None,
             jobs: BTreeMap::new(),
             updates: BTreeMap::new(),
+            launched: BTreeMap::new(),
         }
     }
 
@@ -632,7 +644,9 @@ impl App {
             .find(|task| task.key == *key)
     }
 
-    fn set_projects(&mut self, mut projects: Vec<Project>) {
+    /// Takes the sync's `projects` at `now`: a task still waiting for its launch to show keeps
+    /// showing in progress.
+    fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) {
         for project in &projects {
             if !self.tab_order.iter().any(|root| root == project.root()) {
                 self.tab_order.push(project.root().to_path_buf());
@@ -674,6 +688,22 @@ impl App {
             .into_iter()
             .filter_map(|(root, job)| job.after_sync(&live, &idle).map(|job| (root, job)))
             .collect();
+        self.launched.retain(|(root, key), launched| {
+            let Some(task) = projects
+                .iter_mut()
+                .filter(|project| project.root() == root)
+                .flat_map(|project| project.tasks.iter_mut())
+                .find(|task| task.key == *key)
+            else {
+                return false;
+            };
+            if launched.is_confirmed_by(task) || launched.has_expired(now) {
+                return false;
+            }
+            launched.real = task.clone();
+            *task = launched.shown();
+            true
+        });
         self.projects = Some(projects);
         if self.open_project().is_none() {
             self.open = self
@@ -848,9 +878,65 @@ impl App {
             }
             self.updates.insert(request.root.clone(), UpdateJob::Asked);
         }
+        if let Action::Next(step) = &request.action {
+            self.launch(&request.root, step, Instant::now());
+        }
         self.clear_selection();
         self.notice = None;
         Flow::Act(request)
+    }
+
+    /// Shows the tasks `step` moves in the project at `root` in progress from `now` on, before
+    /// their agents claim them.
+    fn launch(&mut self, root: &Path, step: &NextStep, now: Instant) {
+        let Some(project) = self
+            .projects
+            .iter_mut()
+            .flatten()
+            .find(|project| project.root() == root)
+        else {
+            return;
+        };
+        for task in project.tasks.iter_mut().filter(|task| step.moves(task)) {
+            let launched = Launched::new(task.clone(), now);
+            *task = launched.shown();
+            self.launched
+                .insert((root.to_path_buf(), task.key.clone()), launched);
+        }
+    }
+
+    /// The next animation frame at `now`: a launch unconfirmed too long ends.
+    fn tick(&mut self, now: Instant) {
+        self.frame = self.frame.wrapping_add(1);
+        self.end_launches(|_, launched| launched.has_expired(now));
+    }
+
+    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were.
+    fn step_failed(&mut self, root: &Path, step: &NextStep, why: String) {
+        self.notice = Some(why);
+        self.end_launches(|launched_in, launched| {
+            launched_in == root && step.moves(&launched.real)
+        });
+    }
+
+    /// Puts back as the sync last showed them the launched tasks `ended` picks.
+    fn end_launches(&mut self, ended: impl Fn(&Path, &Launched) -> bool) {
+        let (ended, kept) = std::mem::take(&mut self.launched)
+            .into_iter()
+            .partition(|((root, _), launched)| ended(root, launched));
+        self.launched = kept;
+        for ((root, key), launched) in ended {
+            let task = self
+                .projects
+                .iter_mut()
+                .flatten()
+                .filter(|project| project.root() == root)
+                .flat_map(|project| project.tasks.iter_mut())
+                .find(|task| task.key == key);
+            if let Some(task) = task {
+                *task = launched.real;
+            }
+        }
     }
 }
 
@@ -861,7 +947,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::HideHelp => app.mode = Mode::Board,
         Msg::Refresh => return Flow::Refresh,
         Msg::Quit => return Flow::Quit,
-        Msg::Projects(projects) => app.set_projects(projects),
+        Msg::Projects(projects) => app.set_projects(projects, Instant::now()),
         Msg::Progress(progress) => {
             app.launch = match (app.launch, progress) {
                 (Launch::Syncing(_), Some(progress)) => Launch::Syncing(Some(progress)),
@@ -885,7 +971,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Select(row) => app.select(row),
         Msg::ToggleDone => app.toggle_done(),
-        Msg::Tick => app.frame = app.frame.wrapping_add(1),
+        Msg::Tick => app.tick(Instant::now()),
         Msg::Resize(width) => {
             app.width = width;
             app.focus = app.focus();
@@ -939,6 +1025,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
+        Msg::StepFailed { root, step, why } => app.step_failed(&root, &step, why),
         Msg::UpdateStarted { root, job } => match job {
             Some(job) => {
                 app.updates.insert(root, UpdateJob::Starting(job));
@@ -955,7 +1042,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 mod tests {
     use super::*;
     use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
-    use std::time::SystemTime;
+    use std::time::{Instant, SystemTime};
 
     #[test]
     fn a_done_task_is_never_picked() {
@@ -1640,5 +1727,113 @@ mod tests {
         update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
         assert_eq!(app.mode(), Mode::Board);
         assert_eq!(app.notice(), Some("claude --bg a échoué"));
+    }
+
+    /// Weathr with task #12 in `state`, the sync answered.
+    fn weathr(state: TaskState) -> Vec<Project> {
+        let mut project = Project::new("/repo/weathr");
+        project.tasks = vec![Task::new(TaskKey::Number(TaskId(12)), "Add login", state)];
+        vec![project]
+    }
+
+    /// Weathr with #12 in `state`, ⇥ run on it.
+    fn launched(state: TaskState) -> anyhow::Result<App> {
+        let mut app = App::new(weathr(state));
+        update(&mut app, Msg::Progress(None));
+        let step = NextStep::of(&weathr(state)[0].tasks, crate::domain::Backend::Github)
+            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let flow = update(&mut app, Msg::Act(Action::Next(step)));
+        assert!(matches!(flow, Flow::Act(_)));
+        Ok(app)
+    }
+
+    fn shown(app: &App) -> Option<&Task> {
+        app.open_project()?.tasks.first()
+    }
+
+    #[test]
+    fn a_launched_task_shows_in_progress_at_once() -> anyhow::Result<()> {
+        let app = launched(TaskState::Todo)?;
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Coding));
+        assert!(shown(&app).is_some_and(Task::is_in_progress));
+        assert!(app.is_animating());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_launch_puts_its_tasks_back_with_a_notice() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::ToTest)?;
+        let step = NextStep::of(
+            &weathr(TaskState::ToTest)[0].tasks,
+            crate::domain::Backend::Github,
+        )
+        .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        update(
+            &mut app,
+            Msg::StepFailed {
+                root: PathBuf::from("/repo/weathr"),
+                step,
+                why: "claude --bg a échoué".to_owned(),
+            },
+        );
+        assert_eq!(shown(&app), weathr(TaskState::ToTest)[0].tasks.first());
+        assert_eq!(app.notice(), Some("claude --bg a échoué"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_sync_before_the_claim_keeps_the_task_in_progress() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        update(&mut app, Msg::Projects(weathr(TaskState::Todo)));
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Coding));
+        assert!(shown(&app).is_some_and(Task::is_in_progress));
+        Ok(())
+    }
+
+    #[test]
+    fn the_claim_hands_the_task_to_the_sync() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        update(&mut app, Msg::Projects(weathr(TaskState::Coding)));
+        assert_eq!(shown(&app), weathr(TaskState::Coding)[0].tasks.first());
+        update(&mut app, Msg::Projects(weathr(TaskState::Todo)));
+        assert_eq!(shown(&app), weathr(TaskState::Todo)[0].tasks.first());
+        Ok(())
+    }
+
+    #[test]
+    fn a_lock_held_here_hands_the_task_to_the_sync() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::ToTest)?;
+        let mut held = weathr(TaskState::ToTest);
+        held[0].tasks[0].mark = Some(crate::domain::Mark::Working);
+        update(&mut app, Msg::Projects(held.clone()));
+        assert_eq!(shown(&app), held[0].tasks.first());
+        update(&mut app, Msg::Projects(weathr(TaskState::ToTest)));
+        assert!(!shown(&app).is_some_and(Task::is_in_progress));
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_unconfirmed_for_two_minutes_ends() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Draft)?;
+        let now = Instant::now();
+        app.tick(now);
+        assert_eq!(
+            shown(&app).map(|task| task.state),
+            Some(TaskState::Grilling)
+        );
+        let later = now + Launched::TIMEOUT;
+        app.tick(later);
+        assert_eq!(shown(&app), weathr(TaskState::Draft)[0].tasks.first());
+        app.set_projects(weathr(TaskState::Draft), later);
+        assert_eq!(shown(&app), weathr(TaskState::Draft)[0].tasks.first());
+        Ok(())
+    }
+
+    #[test]
+    fn a_sync_two_minutes_after_the_launch_ends_it() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        app.set_projects(weathr(TaskState::Todo), Instant::now() + Launched::TIMEOUT);
+        assert_eq!(shown(&app), weathr(TaskState::Todo)[0].tasks.first());
+        Ok(())
     }
 }
