@@ -167,6 +167,11 @@ impl ProjectSync {
         }
     }
 
+    /// Whether its config couldn't be read when it was tracked.
+    pub(super) const fn config_failed(&self) -> bool {
+        self.config_failed
+    }
+
     /// Re-reads the version its config is stamped with: `/wa-update` moves it. A config that
     /// can't be read keeps the last one.
     pub(super) fn read_stamp(&mut self) {
