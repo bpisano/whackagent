@@ -1,0 +1,11 @@
+---
+source: src/screens/board.rs
+assertion_line: 915
+expression: "snapshot(&app, 120, 6)?"
+---
+"(･ᴥ･)  whackagent                                                                                                       "
+"                                                                                                                        "
+" weathr    MacSnow                                                                                                      "
+"                                                                                                                        "
+"                                                                                                                        "
+"1 sélectionnée   ⇥ close   s sprint   x annuler   esc vider   ? aide                                                    "
