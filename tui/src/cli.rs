@@ -3,6 +3,7 @@
 use ratatui::layout::Size;
 
 const LIVE: &str = "--live";
+const VERSION: &str = "--version";
 
 /// What the binary was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub enum Command {
         /// Draw after one real sync, instead of without any data.
         live: bool,
     },
+    /// Print the binary's version: `--version`.
+    Version,
 }
 
 /// Arguments that don't make a command.
@@ -41,12 +44,19 @@ pub enum CliError {
 ///
 /// # Errors
 /// [`CliError::MissingSize`] or [`CliError::BadSize`] when `--render` has no valid size,
-/// [`CliError::Unknown`] for any other argument, [`CliError::Repeated`] for a flag given twice.
+/// [`CliError::Unknown`] for any other argument, `--version` followed by anything included,
+/// [`CliError::Repeated`] for a flag given twice.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, CliError> {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
         return Ok(Command::Run);
     };
+    if first == VERSION {
+        return match args.next() {
+            Some(extra) => Err(CliError::Unknown(extra)),
+            None => Ok(Command::Version),
+        };
+    }
     if first != "--render" {
         return Err(CliError::Unknown(first));
     }
@@ -173,6 +183,19 @@ mod tests {
         assert_eq!(
             parse_words(&["--render", "120"]),
             Err(CliError::BadSize("120".to_owned()))
+        );
+    }
+
+    #[test]
+    fn version_asks_for_the_version() {
+        assert_eq!(parse_words(&["--version"]), Ok(Command::Version));
+    }
+
+    #[test]
+    fn version_refuses_an_extra_argument() {
+        assert_eq!(
+            parse_words(&["--version", "extra"]),
+            Err(CliError::Unknown("extra".to_owned()))
         );
     }
 
