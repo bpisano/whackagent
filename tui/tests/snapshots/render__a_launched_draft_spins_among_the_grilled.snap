@@ -8,8 +8,8 @@ expression: "render::to_text(&app, LAUNCHED)?"
 
   weathr
 
-     ✓  #12 Add Apple login
-     ✓  #14 Add widgets
+     ●  #12 Add Apple login
+     ●  #14 Add widgets
 
      ⠋  #11 Add dark mode
 
@@ -17,4 +17,4 @@ expression: "render::to_text(&app, LAUNCHED)?"
 
 
 
- ↵ conversation   ⇥ close   n conversation   ? aide
+ ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide

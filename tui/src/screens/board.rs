@@ -10,7 +10,7 @@ mod sections;
 mod task_list;
 
 use footer::Footer;
-pub(super) use footer::{CANCEL, CLEAR_SELECTION, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
+pub(super) use footer::{CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
 use sections::Sections;
 use task_list::TaskList;
 
@@ -19,7 +19,7 @@ use crate::{
     actions::Action,
     app::{App, BoardRow, Focus, Msg, Purpose, Side, UpdateProgress},
     components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
-    domain::{Mark, NextStep, Project, Task, TaskId, TaskKey},
+    domain::{Mark, NextStep, Project, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -104,10 +104,10 @@ impl<'a> Board<'a> {
             }),
             KeyCode::Char('n') => self.app.open_project().map(|_| Msg::NewConversation),
             KeyCode::Char('s') => self
-                .board_targets()
+                .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
             KeyCode::Char('x') => self
-                .board_targets()
+                .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             _ => None,
@@ -176,20 +176,14 @@ impl<'a> Board<'a> {
         )
     }
 
-    /// The numbers of [`Self::targets`], none without a board script to change them.
-    fn board_targets(&self) -> Option<Vec<TaskId>> {
-        let has_board = self
-            .app
-            .open_project()
-            .is_some_and(|project| project.backend.has_board());
-        let tasks: Vec<TaskId> = self
-            .targets()
-            .filter(|_| has_board)?
-            .iter()
-            .filter_map(|task| match task {
-                TaskKey::Number(id) => Some(*id),
-                TaskKey::Slug(_) => None,
-            })
+    /// The [`Self::targets`] the project can change: every one in task files, only the
+    /// numbered ones on a board, whose script knows no slug.
+    fn changeable_targets(&self) -> Option<Vec<TaskKey>> {
+        let has_board = self.app.open_project()?.backend.has_board();
+        let tasks: Vec<TaskKey> = self
+            .targets()?
+            .into_iter()
+            .filter(|task| !has_board || matches!(task, TaskKey::Number(_)))
             .collect();
         (!tasks.is_empty()).then_some(tasks)
     }
@@ -496,7 +490,7 @@ mod tests {
     use super::*;
     use crate::{
         app::update,
-        domain::{Backend, SessionTarget, TaskId, TaskKey},
+        domain::{Backend, SessionTarget, TaskId, TaskKey, TaskState},
     };
     use ratatui::{backend::TestBackend, crossterm::event::KeyModifiers};
 
@@ -941,9 +935,28 @@ mod tests {
     }
 
     #[test]
-    fn task_files_leave_out_sprint_and_cancel() -> anyhow::Result<()> {
-        insta::assert_snapshot!(snapshot(&weathr_then_quiet(), 80, 6)?);
+    fn task_files_offer_sprint_and_cancel() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        insta::assert_snapshot!(snapshot(&app, 120, 6)?);
+        press_all(&mut app, &[KeyCode::Char(' ')]);
+        insta::assert_snapshot!(snapshot(&app, 120, 6)?);
         Ok(())
+    }
+
+    #[test]
+    fn s_and_x_on_task_files_take_slugs() {
+        let mut project = Project::new("/Users/me/Dev/notes");
+        let login = TaskKey::Slug("add-login".to_owned());
+        project.tasks = vec![Task::new(login.clone(), "Add login", TaskState::Todo)];
+        let app = App::new(vec![project]);
+        assert_eq!(
+            press(&app, KeyCode::Char('s')),
+            Some(Msg::OpenField(Purpose::Sprint(vec![login.clone()])))
+        );
+        assert_eq!(
+            press(&app, KeyCode::Char('x')),
+            Some(Msg::OpenField(Purpose::Cancel(vec![login])))
+        );
     }
 
     /// Weathr on GitHub, its first task's lock left by `alice-mbp` 3 days ago.

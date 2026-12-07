@@ -328,6 +328,7 @@ mod tests {
         let config = ProjectConfig {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
+            backlog: PathBuf::from("/nowhere/BACKLOG.md"),
             branch_prefix: "wa/".to_owned(),
             version: None,
         };
@@ -362,6 +363,7 @@ mod tests {
         let config = ProjectConfig {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
+            backlog: PathBuf::from("/nowhere/BACKLOG.md"),
             branch_prefix: "wa/".to_owned(),
             version: None,
         };

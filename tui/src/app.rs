@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
@@ -16,7 +16,8 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        JobId, Launched, NextStep, Project, Selection, Session, SessionId, SessionStatus,
+        HiddenSessions, JobId, Launched, NextStep, Project, Selection, Session, SessionId,
+        SessionStatus,
         SessionTarget, Tabs, Task, TaskKey,
     },
     theme::spacing,
@@ -72,6 +73,15 @@ pub enum BoardRow {
     DoneSection,
     /// The offer to update whackagent, above the sprints.
     Update,
+}
+
+/// A row the cursor of the agents panel can stand on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelRow {
+    /// A session or an agent, shown or hidden.
+    Session(SessionId),
+    /// The header of the hidden sessions.
+    Recents,
 }
 
 /// Where the open project's update stands, once asked here.
@@ -198,8 +208,17 @@ pub enum Msg {
     /// Give the keys to this area. Going to the project tabs remembers the area left, for
     /// [`App::focus_below`].
     Focus(Focus),
-    /// Put the panel cursor on this session.
-    SelectSession(SessionId),
+    /// Put the panel cursor on this row.
+    SelectPanel(PanelRow),
+    /// Hide these sessions from the agents panel, with every row under them, and empty its
+    /// selection.
+    HideSessions(Vec<SessionId>),
+    /// Add this session to the agents panel's selection, or take it out.
+    ToggleSessionSelection(SessionId),
+    /// Empty the agents panel's selection.
+    ClearSessionSelection,
+    /// Fold or unfold the hidden sessions.
+    ToggleRecents,
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
@@ -281,6 +300,8 @@ pub enum Flow {
     Refresh,
     /// Save [`App::tabs`], then draw.
     SaveTabs,
+    /// Save [`App::hidden`], then draw.
+    SaveHidden,
     /// Restore the terminal and exit.
     Quit,
     /// Take the user to a session away from the UI thread, then draw.
@@ -315,7 +336,10 @@ pub struct App {
     width: u16,
     focus: Focus,
     focus_below: Focus,
-    selected_session: Option<SessionId>,
+    panel_cursor: Option<PanelRow>,
+    picked_sessions: BTreeSet<SessionId>,
+    hidden: HiddenSessions,
+    recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     starting: Option<(SessionTarget, SubjectKey)>,
@@ -351,7 +375,10 @@ impl App {
             width: 0,
             focus: Focus::Board,
             focus_below: Focus::Board,
-            selected_session: None,
+            panel_cursor: None,
+            picked_sessions: BTreeSet::new(),
+            hidden: HiddenSessions::new(),
+            recents_unfolded: false,
             notice: None,
             conversation: None,
             starting: None,
@@ -371,6 +398,12 @@ impl App {
             open: tabs.open,
             ..self
         }
+    }
+
+    /// The same app with the sessions the user hid.
+    #[must_use]
+    pub fn with_hidden(self, hidden: HiddenSessions) -> Self {
+        Self { hidden, ..self }
     }
 
     /// Projects, in tab order.
@@ -502,10 +535,28 @@ impl App {
         }
     }
 
-    /// The session under the panel cursor, as last picked: it may have ended since.
+    /// The row under the panel cursor, as last picked: its session may have ended since.
     #[must_use]
-    pub const fn selected_session(&self) -> Option<&SessionId> {
-        self.selected_session.as_ref()
+    pub const fn panel_cursor(&self) -> Option<&PanelRow> {
+        self.panel_cursor.as_ref()
+    }
+
+    /// The sessions picked in the agents panel, empty when none is.
+    #[must_use]
+    pub const fn picked_sessions(&self) -> &BTreeSet<SessionId> {
+        &self.picked_sessions
+    }
+
+    /// The sessions the user hid from the agents panel: saved, restored at the next launch.
+    #[must_use]
+    pub const fn hidden(&self) -> &HiddenSessions {
+        &self.hidden
+    }
+
+    /// Whether the hidden sessions show, folded by default.
+    #[must_use]
+    pub const fn is_recents_unfolded(&self) -> bool {
+        self.recents_unfolded
     }
 
     /// The tabs to restore at the next launch. Once every project answered, roots no project
@@ -645,8 +696,8 @@ impl App {
     }
 
     /// Takes the sync's `projects` at `now`: a task still waiting for its launch to show keeps
-    /// showing in progress.
-    fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) {
+    /// showing in progress. [`Flow::SaveHidden`] when the hidden sessions changed with them.
+    fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) -> Flow {
         for project in &projects {
             if !self.tab_order.iter().any(|root| root == project.root()) {
                 self.tab_order.push(project.root().to_path_buf());
@@ -704,12 +755,23 @@ impl App {
             *task = launched.shown();
             true
         });
+        let listed = || projects.iter().flat_map(|project| &project.sessions);
+        let hidden_changed = self
+            .hidden
+            .after_sync(listed(), self.launch == Launch::Synced);
+        self.picked_sessions
+            .retain(|id| !self.hidden.contains(id) && listed().any(|session| session.id == *id));
         self.projects = Some(projects);
         if self.open_project().is_none() {
             self.open = self
                 .projects()
                 .first()
                 .map(|project| project.root().to_path_buf());
+        }
+        if hidden_changed {
+            Flow::SaveHidden
+        } else {
+            Flow::Continue
         }
     }
 
@@ -759,6 +821,36 @@ impl App {
             self.focus_below = left;
         }
         self.focus = self.shown(focus);
+        self.leave_panel();
+    }
+
+    /// Empties the agents panel's selection once the keys left it.
+    fn leave_panel(&mut self) {
+        if self.focus() != Focus::Sessions {
+            self.picked_sessions.clear();
+        }
+    }
+
+    /// Hides the sessions `ids` from now, and empties the agents panel's selection.
+    fn hide_sessions(&mut self, ids: &[SessionId]) -> Flow {
+        let now = SystemTime::now();
+        let listed: Vec<&Session> = self
+            .projects
+            .iter()
+            .flatten()
+            .flat_map(|project| &project.sessions)
+            .collect();
+        for session in listed.iter().filter(|session| ids.contains(&session.id)) {
+            self.hidden.hide(session, listed.iter().copied(), now);
+        }
+        self.picked_sessions.clear();
+        Flow::SaveHidden
+    }
+
+    fn toggle_session_selection(&mut self, id: SessionId) {
+        if !self.picked_sessions.remove(&id) {
+            self.picked_sessions.insert(id);
+        }
     }
 
     fn toggle_done(&mut self) {
@@ -947,7 +1039,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::HideHelp => app.mode = Mode::Board,
         Msg::Refresh => return Flow::Refresh,
         Msg::Quit => return Flow::Quit,
-        Msg::Projects(projects) => app.set_projects(projects, Instant::now()),
+        Msg::Projects(projects) => return app.set_projects(projects, Instant::now()),
         Msg::Progress(progress) => {
             app.launch = match (app.launch, progress) {
                 (Launch::Syncing(_), Some(progress)) => Launch::Syncing(Some(progress)),
@@ -976,10 +1068,15 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.width = width;
             app.focus = app.focus();
             app.focus_below = app.focus_below();
+            app.leave_panel();
             return Flow::Resize;
         }
         Msg::Focus(focus) => app.move_focus(focus),
-        Msg::SelectSession(id) => app.selected_session = Some(id),
+        Msg::SelectPanel(row) => app.panel_cursor = Some(row),
+        Msg::HideSessions(ids) => return app.hide_sessions(&ids),
+        Msg::ToggleSessionSelection(id) => app.toggle_session_selection(id),
+        Msg::ClearSessionSelection => app.picked_sessions.clear(),
+        Msg::ToggleRecents => app.recents_unfolded = !app.recents_unfolded,
         Msg::OpenSession(id) => {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
@@ -1437,8 +1534,14 @@ mod tests {
     #[test]
     fn select_session_moves_the_panel_cursor() {
         let mut app = App::new(Vec::new());
-        update(&mut app, Msg::SelectSession(SessionId("s2".to_owned())));
-        assert_eq!(app.selected_session(), Some(&SessionId("s2".to_owned())));
+        update(
+            &mut app,
+            Msg::SelectPanel(PanelRow::Session(SessionId("s2".to_owned()))),
+        );
+        assert_eq!(
+            app.panel_cursor(),
+            Some(&PanelRow::Session(SessionId("s2".to_owned())))
+        );
     }
 
     #[test]

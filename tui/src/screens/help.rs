@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Clear, Widget},
 };
 
-use super::board::{CANCEL, CLEAR_SELECTION, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
+use super::board::{CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
 use crate::{
     app::Msg,
     components::{Badge, Dialog, Row, Shortcut, Toolbar, width_of},
@@ -51,12 +51,13 @@ const NAVIGATE: [Shortcut; 6] = [
 
 const SELECT: [Shortcut; 2] = [Shortcut::new("espace", "sélectionner"), CLEAR_SELECTION];
 
-const ACTIONS: [Shortcut; 6] = [
+const ACTIONS: [Shortcut; 7] = [
     OPEN,
     Shortcut::new(glyphs::TAB, "étape suivante"),
     NEW_CONVERSATION,
     SPRINT,
     CANCEL,
+    HIDE,
     RELEASE,
 ];
 
@@ -344,7 +345,7 @@ mod tests {
 
     #[test]
     fn closes_up_its_sections_when_the_screen_is_short() -> anyhow::Result<()> {
-        let backend = draw(Help, 80, 30)?;
+        let backend = draw(Help, 80, 31)?;
         insta::assert_snapshot!(backend);
         Ok(())
     }

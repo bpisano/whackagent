@@ -44,6 +44,7 @@ created: 2026-12-07
 - Tests: app.rs units (instant spinner, failure restore + notice, sync before claim keeps spinner, `coding` sync / lock here hand off, 2 min expiry by tick and by sync), launched.rs, next_step.rs `moves`, actions.rs second Tab → no request; render snapshots: todo in Coding, draft in Grilling, to-test spin in place.
 - main merged in after #65 (toolbar slimmed): only the 3 launched snapshots' toolbar line moved.
 - Proof: lint-skills + clippy `-D warnings` + release build green; `cargo test` 592 lib + 15 render + rest green after merging main.
+- main merged in after #72 (agent hiding) and #64: `set_projects` takes `now` and returns `Flow` (hidden sessions save); 3 launched snapshots take main's toolbar line. 646 lib + 15 render tests green.
 
 ## Review
 

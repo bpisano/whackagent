@@ -20,7 +20,7 @@ expression: "render::to_text(&common::proto_app(), Size::new(120, 30))?"
  └─                                                                             ┆
                                                                                 ┆
  ┌─ Le secret                                                                   ┆
- │   ✓  #120 Ajouter l'écran secret                                   PR #121   ┆
+ │   ●  #120 Ajouter l'écran secret                                   PR #121   ┆
  │                                                                              ┆
  │   ✎  #125 Cacher l'œuf de Pâques                                             ┆
  └─                                                                             ┆

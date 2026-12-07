@@ -1,84 +1,27 @@
 //! The tabs as the user left them, saved beside the snapshot and restored at launch.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
-use crate::{
-    domain::Tabs,
-    sync::{JsonFile, JsonFileError},
-};
+use crate::{domain::Tabs, saved_file::SavedFile};
 
 const TABS: &str = ".cache/whackagent/tabs.json";
 
-/// A tabs file that could not be read or written.
-#[derive(Debug, thiserror::Error)]
-pub enum PreferencesError {
-    /// The file system refused.
-    #[error("accessing {}", .path.display())]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// Why.
-        source: io::Error,
-    },
-    /// The file holds something else than tabs, such as one from an older build.
-    #[error("reading the tabs file")]
-    Format(#[source] serde_json::Error),
-}
-
-impl From<JsonFileError> for PreferencesError {
-    fn from(error: JsonFileError) -> Self {
-        match error {
-            JsonFileError::Io { path, source } => Self::Io { path, source },
-            JsonFileError::Format(error) => Self::Format(error),
-        }
-    }
-}
-
 /// The tabs as the user left them, on disk: restored at launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Preferences {
-    file: JsonFile,
-}
+pub type Preferences = SavedFile<Tabs>;
 
 impl Preferences {
-    /// The tabs file at `path`.
-    #[must_use]
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            file: JsonFile::new(path),
-        }
-    }
-
     /// The tabs file in the user's cache folder, beside the snapshot, `home` being their home
     /// folder.
     #[must_use]
     pub fn in_home(home: &Path) -> Self {
         Self::new(home.join(TABS))
     }
-
-    /// The tabs last saved, none before the first save.
-    ///
-    /// # Errors
-    /// [`PreferencesError`] when the file can't be read or holds no tabs.
-    pub fn load(&self) -> Result<Option<Tabs>, PreferencesError> {
-        Ok(self.file.load()?)
-    }
-
-    /// Writes `tabs`, whole or not at all.
-    ///
-    /// # Errors
-    /// [`PreferencesError`] when the file can't be written.
-    pub fn save(&self, tabs: &Tabs) -> Result<(), PreferencesError> {
-        Ok(self.file.save(tabs)?)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn gives_back_what_it_saved() -> anyhow::Result<()> {

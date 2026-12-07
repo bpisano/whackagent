@@ -1,6 +1,5 @@
 ---
 source: src/screens/help.rs
-assertion_line: 202
 expression: backend
 ---
 "                                                                                "
@@ -14,7 +13,7 @@ expression: backend
 "    │ ✗  bloquée           →       agents                          │            "
 "    │   PR à merger       { }     section                         │            "
 "    │   à clôturer        1-9     projet                          │            "
-"    │ ✓  à tester          [ ]     projet voisin                   │            "
+"    │ ●  à tester          [ ]     projet voisin                   │            "
 "    │ ⠋  en cours          ( )     déplacer le projet              │            "
 "    │ ○  to do                                                     │            "
 "    │ ✎  idée              Sélection                               │            "
@@ -27,6 +26,7 @@ expression: backend
 "    │                      n       conversation                    │            "
 "    │                      s       sprint                          │            "
 "    │                      x       annuler                         │            "
+"    │                      x       masquer                         │            "
 "    │                      R       libérer                         │            "
 "    │                                                              │            "
 "    │                      Autres                                  │            "
@@ -38,7 +38,6 @@ expression: backend
 "    │                                                              │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "
-"                                                                                "
 "                                                                                "
 "                                                                                "
 "                                                                                "
