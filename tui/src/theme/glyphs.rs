@@ -82,6 +82,12 @@ pub const UNFOLDED: &str = "▾";
 pub const PROGRESS_DONE: &str = "█";
 /// Empty progress cell.
 pub const PROGRESS_LEFT: &str = "░";
+/// Plan step done, one cell of a task row's bar.
+pub const PLAN_DONE: &str = "▰";
+/// Plan step left, one cell of a task row's bar.
+pub const PLAN_LEFT: &str = "▱";
+/// Before the running plan step.
+pub const PLAN_CURRENT: &str = "▸";
 /// Between a done count and its total.
 pub const FRACTION: &str = "/";
 
