@@ -19,7 +19,8 @@ const LOCK_EXTENSION: &str = "json.lock";
 const DRAFT_EXTENSION: &str = "json.tmp";
 const LINKS_KEY: &str = "links";
 
-/// `links.json`, as `scripts/board-hook` writes it.
+/// `links.json`: the board scripts write the claim and release rows, `scripts/board-hook` adds an
+/// autopilot worker's `agent_id`.
 #[derive(Debug, Default, Deserialize)]
 struct LinksFile {
     #[serde(default)]
@@ -212,7 +213,7 @@ mod tests {
         Holder, Local, Lock, Machine, Mark, SessionTarget, Task, TaskState, resolve,
     };
 
-    /// What `scripts/board-hook` wrote: a claim, then an autopilot worker's claim.
+    /// What the board scripts wrote: a claim, then an autopilot worker's claim tagged by `scripts/board-hook`.
     const WRITTEN: &str = r#"{"links": [
         {"project": "/repo", "task": 14, "session_id": "s1", "agent_id": null,
          "phase": "coding", "event": "claim", "cwd": "/wt/14", "at": 1796000000},

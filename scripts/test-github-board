@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Proves scripts/github-board stamps the board after a write: a claim writes
 # ~/.cache/whackagent/board/<owner>-<number>.stamp, a list writes none, a stamp that can't be
-# written leaves the claim a success. Hermetic: the op itself faked, $HOME in a temp folder.
+# written leaves the claim a success. And links the Claude session: claim and release write a
+# row, outside Claude or on a taken claim none, links that can't be written leave the claim a
+# success. Hermetic: the ops faked, $HOME and $WA_LINKS_FILE in a temp folder.
 # Run before any commit touching scripts/github-board.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -23,6 +25,10 @@ cache.write_text(json.dumps({"owner": "bpisano", "project_number": 3}))
 board.cache_path = lambda: cache
 board.op_claim = lambda args: None
 board.op_list = lambda args: None
+board.op_release = lambda args: None
+links = tmp / "links.json"
+os.environ["WA_LINKS_FILE"] = str(links)
+os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 fail = False
 
 
@@ -53,9 +59,35 @@ check(not list(stamp.parent.glob("*.tmp")), "stamp written atomically, no tmp le
 blocked = tmp / "blocked"
 blocked.write_text("a file where the cache folder should be")
 check(run(blocked, "claim", "14", "coding") == 0, "unwritable stamp leaves the claim a success")
+check(not links.exists(), "claim outside Claude links nothing")
+
+
+def rows():
+    return [(r["session_id"], r["task"], r["phase"], r["event"], r["agent_id"])
+            for r in json.loads(links.read_text())["links"]]
+
+
+os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
+check(run(home, "claim", "14", "coding") == 0, "claim in Claude succeeds")
+check(run(home, "release", "14", "coding") == 0, "release in Claude succeeds")
+check(rows() == [("s1", 14, "coding", "claim", None), ("s1", 14, "coding", "release", None)],
+      "claim and release link the session")
+
+
+def taken_claim(args):
+    raise board.Failure("#15 coding already claimed", board.EXIT_TAKEN)
+
+
+board.op_claim = taken_claim
+check(run(home, "claim", "15", "coding") == board.EXIT_TAKEN, "taken claim exits 3")
+check(len(rows()) == 2, "taken claim links nothing")
+board.op_claim = lambda args: None
+
+os.environ["WA_LINKS_FILE"] = str(blocked / "links.json")
+check(run(home, "claim", "14", "coding") == 0, "unwritable links leave the claim a success")
 
 sys.exit(1 if fail else 0)
 EOF
 status=$?
-[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write"
+[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write, links the session on claim and release"
 exit $status
