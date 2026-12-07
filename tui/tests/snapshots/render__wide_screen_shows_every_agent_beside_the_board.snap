@@ -1,5 +1,6 @@
 ---
 source: tests/render.rs
+assertion_line: 155
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
@@ -30,4 +31,4 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   ⇥ close   n conversation   espace sélection   { } section   1-9 [ ] projets   ? aide
+ ↵ conversation   ⇥ close   n conversation   ? aide

@@ -32,15 +32,12 @@ const RELEASE: Shortcut = Shortcut::new("R", "libérer");
 const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
-const SHORTCUTS: [Slot; 8] = [
+const SHORTCUTS: [Slot; 5] = [
     Slot::Key(OPEN),
     Slot::Next,
     Slot::Key(Shortcut::new("n", "conversation")),
     Slot::Board(SPRINT),
     Slot::Board(CANCEL),
-    Slot::Key(Shortcut::new("espace", "sélection")),
-    Slot::Key(Shortcut::new("{ }", "section")),
-    Slot::Key(Shortcut::new("1-9 [ ]", "projets")),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [Slot; 4] = [

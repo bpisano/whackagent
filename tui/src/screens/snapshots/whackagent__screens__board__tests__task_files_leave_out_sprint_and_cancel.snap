@@ -1,6 +1,6 @@
 ---
 source: src/screens/board.rs
-assertion_line: 917
+assertion_line: 949
 expression: "snapshot(&weathr_then_quiet(), 80, 6)?"
 ---
 "(･ᴥ･)  whackagent                                                               "
@@ -8,4 +8,4 @@ expression: "snapshot(&weathr_then_quiet(), 80, 6)?"
 " weathr    MacSnow                                                              "
 "                                                                                "
 "                                                                                "
-"↵ conversation   ⇥ close   n conversation   espace sélection   ? aide           "
+"↵ conversation   ⇥ close   n conversation   ? aide                              "
