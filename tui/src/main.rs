@@ -46,7 +46,7 @@ const BOARD_SCRIPT: &str = "scripts/github-board";
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Quiet time after the first answers: the projects they rebuilt still have to land.
 const SETTLE: Duration = Duration::from_millis(500);
-/// Where `scripts/board-hook` writes the links, in tests.
+/// Where the board scripts and `scripts/board-hook` write the links, in tests.
 const LINKS_VAR: &str = "WA_LINKS_FILE";
 const CLAUDE_HOME: &str = ".claude";
 
@@ -327,7 +327,9 @@ fn job_link(
 ) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
     let cwd = match target {
         SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
-        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
+        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } | SessionTarget::Unknown => {
+            return None;
+        }
     };
     let TaskKey::Number(task) = app.conversation_task()? else {
         return None;

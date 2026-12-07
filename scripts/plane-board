@@ -29,6 +29,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import session_links
+
 STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
 DEFAULT_STATE_NAMES = {
     "draft": "Draft",
@@ -1228,10 +1231,19 @@ def parser():
     return p
 
 
+def link_session(args):
+    """Links the calling Claude session to the lock, for the TUI. Best effort: the board is written."""
+    error = session_links.record(args.number, args.phase, args.op)
+    if error:
+        note(f"plane-board: {error}")
+
+
 def main():
     args = parser().parse_args()
     try:
         args.func(args)
+        if args.op in ("claim", "release"):
+            link_session(args)
     except Failure as error:
         note(f"plane-board: {error}")
         sys.exit(error.code)

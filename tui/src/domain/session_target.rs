@@ -5,7 +5,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Holder, JobId, Machine, Running, Session, SessionId, SessionLink, Task, TaskKey};
+use super::{
+    Holder, JobId, Machine, Running, Session, SessionId, SessionLink, SessionStatus, Task, TaskKey,
+};
 
 /// A lock someone else took longer ago than this is an orphan: the board's default
 /// `WA_STALE_AFTER_HOURS`.
@@ -36,6 +38,9 @@ pub enum SessionTarget {
         /// The project's main checkout.
         cwd: PathBuf,
     },
+    /// The lock is held here but no session is known to hold it: nothing opens, the way out is
+    /// releasing the lock.
+    Unknown,
 }
 
 impl SessionTarget {
@@ -43,7 +48,7 @@ impl SessionTarget {
     #[must_use]
     pub const fn takes_terminal(&self) -> bool {
         match self {
-            Self::Focus { .. } => false,
+            Self::Focus { .. } | Self::Unknown => false,
             Self::Attach { .. } | Self::Resume { .. } | Self::Start { .. } => true,
         }
     }
@@ -52,9 +57,14 @@ impl SessionTarget {
 /// What a task's row shows beside its state, computed on each sync, never written anywhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mark {
-    /// This machine holds the lock: work goes on here, whatever its state.
+    /// This machine holds the lock and its session works, whatever the task's state.
     Working,
-    /// Its session here ended, the lock is still held.
+    /// This machine holds the lock and its session asked the user a question.
+    Asking,
+    /// This machine holds the lock and its session stopped on a blocker.
+    Blocked,
+    /// This machine holds the lock, nothing works on it: its session ended, its turn ended with
+    /// nothing asked, or no session is known.
     Interrupted,
     /// Someone else holds the lock.
     Held(Holder),
@@ -68,7 +78,8 @@ pub enum Mark {
 #[derive(Clone, Copy)]
 enum Hold<'a> {
     Free,
-    /// This machine, with the latest link of the lock's step here when the hook saw the claim.
+    /// This machine, with the latest link of the lock's step here when the board script linked
+    /// the claim.
     Here(Option<&'a SessionLink>),
     Elsewhere(&'a Holder),
 }
@@ -101,38 +112,66 @@ pub struct Resolution {
 /// Resolves `task` from what `local` knows of its project.
 ///
 /// Several sessions → the latest. An autopilot worker's link names its parent session. A lock
-/// is interrupted only when a link proves a session here held it and nothing runs where it
-/// was taken.
+/// held here shows what the session holding it does: works, asks, is blocked; ended, idle or
+/// unknown, it is interrupted and ↵ never starts a new session. Without a link, a session in the
+/// worktree the claim names holds it; the main checkout runs too many sessions to tell.
 #[must_use]
 pub fn resolve(task: &Task, local: &Local) -> Resolution {
     let latest = links_of(&task.key, local.links).max_by_key(|link| link.at);
     let hold = hold(task, local);
-    let live_at_claim = task.lock.as_ref().and_then(|lock| {
+    let in_claimed_worktree = task.lock.as_ref().and_then(|lock| {
+        let folder = lock.holder.folder()?;
+        if local.checkouts.first().map(PathBuf::as_path) == Some(folder) {
+            return None;
+        }
         local
             .sessions
             .iter()
-            .find(|session| Some(session.cwd.as_path()) == lock.holder.folder())
+            .find(|session| session.cwd.as_path() == folder)
     });
     let mark = match hold {
         Hold::Elsewhere(holder) if is_stale(holder, local.now) => {
             Some(Mark::Orphan(holder.clone()))
         }
         Hold::Elsewhere(holder) => Some(Mark::Held(holder.clone())),
-        Hold::Here(Some(link)) if link.running.is_none() && live_at_claim.is_none() => {
-            Some(Mark::Interrupted)
+        Hold::Here(link) => {
+            let status = link.map_or_else(
+                || in_claimed_worktree.map(|session| session.status),
+                |link| status_of(link, local.sessions),
+            );
+            Some(match status {
+                Some(SessionStatus::Running) => Mark::Working,
+                Some(SessionStatus::Question) => Mark::Asking,
+                Some(SessionStatus::Blocked) => Mark::Blocked,
+                Some(SessionStatus::Idle) | None => Mark::Interrupted,
+            })
         }
-        Hold::Here(_) => Some(Mark::Working),
         Hold::Free => task.unpushed.then_some(Mark::Unpushed),
     };
     let target = match (hold, latest) {
-        (Hold::Here(_), Some(link)) if link.running.is_some() => Some(target_of(link)),
-        (Hold::Here(_), _) if live_at_claim.is_some() => live_at_claim.map(Session::target),
-        (Hold::Free | Hold::Here(_), Some(link)) => Some(target_of(link)),
-        (Hold::Elsewhere(_), _) | (Hold::Free | Hold::Here(_), None) => {
-            start(task, local.checkouts)
+        (Hold::Here(Some(link)), _) | (Hold::Here(_), Some(link)) if link.running.is_some() => {
+            Some(target_of(link))
         }
+        (Hold::Here(None), _) if in_claimed_worktree.is_some() => {
+            in_claimed_worktree.map(Session::target)
+        }
+        (Hold::Free | Hold::Here(_), Some(link)) => Some(target_of(link)),
+        (Hold::Here(_), None) => Some(SessionTarget::Unknown),
+        (Hold::Elsewhere(_), _) | (Hold::Free, None) => start(task, local.checkouts),
     };
     Resolution { mark, target }
+}
+
+/// What the session of `link` does, none once it ended. Running but not seen in the sessions
+/// yet, it works.
+fn status_of(link: &SessionLink, sessions: &[Session]) -> Option<SessionStatus> {
+    link.running.as_ref()?;
+    Some(
+        sessions
+            .iter()
+            .find(|session| session.id == link.session && session.parent.is_none())
+            .map_or(SessionStatus::Running, |session| session.status),
+    )
 }
 
 fn links_of<'a, 'k>(
@@ -369,6 +408,21 @@ mod tests {
     }
 
     #[test]
+    fn a_running_lock_holder_is_focused_over_a_newer_ended_link() {
+        let links = [
+            running(link(14, "s1", LinkEvent::Claim, 90), 42),
+            link(14, "s2", LinkEvent::Open, 95),
+        ];
+        assert_eq!(
+            resolved(&mine(14), &links),
+            Resolution {
+                mark: Some(Mark::Working),
+                target: Some(SessionTarget::Focus { pid: 42 }),
+            }
+        );
+    }
+
+    #[test]
     fn a_background_session_is_attached_by_its_job_id() {
         let links = [SessionLink {
             running: Some(Running::Background {
@@ -518,15 +572,38 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_of_this_machine_without_link_is_working() {
+    fn a_claim_of_this_machine_without_link_is_interrupted_and_opens_no_new_session() {
         let claimed = claimed_by("Me-MBP:/repo", 1);
         assert_eq!(
             resolved(&claimed, &[]),
             Resolution {
-                mark: Some(Mark::Working),
-                target: Some(start_here()),
+                mark: Some(Mark::Interrupted),
+                target: Some(SessionTarget::Unknown),
             }
         );
+    }
+
+    #[test]
+    fn a_session_asking_or_blocked_in_the_claimed_worktree_shows_it() {
+        for (status, mark) in [
+            (SessionStatus::Question, Mark::Asking),
+            (SessionStatus::Blocked, Mark::Blocked),
+            (SessionStatus::Idle, Mark::Interrupted),
+        ] {
+            let there = Session {
+                pid: 9,
+                cwd: PathBuf::from("/wt/14"),
+                status,
+                ..Session::sample()
+            };
+            assert_eq!(
+                resolved_with(&claimed_by("me-mbp:/wt/14", 1), &[], &[there]),
+                Resolution {
+                    mark: Some(mark),
+                    target: Some(SessionTarget::Focus { pid: 9 }),
+                }
+            );
+        }
     }
 
     #[test]
@@ -551,8 +628,25 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_linked_session_with_another_running_at_the_claim_is_working() {
+    fn a_claim_without_link_in_the_main_checkout_is_interrupted_whatever_runs_there() {
+        let unrelated = Session {
+            id: SessionId("other".to_owned()),
+            pid: 9,
+            ..Session::sample()
+        };
+        assert_eq!(
+            resolved_with(&claimed_by("me-mbp:/repo", 1), &[], &[unrelated]),
+            Resolution {
+                mark: Some(Mark::Interrupted),
+                target: Some(SessionTarget::Unknown),
+            }
+        );
+    }
+
+    #[test]
+    fn a_dead_linked_session_with_another_running_at_the_claim_is_interrupted() {
         let there = Session {
+            id: SessionId("other".to_owned()),
             pid: 9,
             ..Session::sample()
         };
@@ -560,9 +654,79 @@ mod tests {
         assert_eq!(
             resolved_with(&mine(14), &links, &[there]),
             Resolution {
-                mark: Some(Mark::Working),
-                target: Some(SessionTarget::Focus { pid: 9 }),
+                mark: Some(Mark::Interrupted),
+                target: Some(resume("s1")),
             }
+        );
+    }
+
+    #[test]
+    fn a_dead_linked_session_with_another_running_in_the_claimed_worktree_resumes_its_own() {
+        let there = Session {
+            id: SessionId("other".to_owned()),
+            pid: 9,
+            cwd: PathBuf::from("/wt/14"),
+            ..Session::sample()
+        };
+        let links = [link(14, "s1", LinkEvent::Claim, 99)];
+        assert_eq!(
+            resolved_with(&claimed_by("me-mbp:/wt/14", 1), &links, &[there]),
+            Resolution {
+                mark: Some(Mark::Interrupted),
+                target: Some(resume("s1")),
+            }
+        );
+    }
+
+    #[test]
+    fn a_linked_session_asking_blocked_or_idle_shows_it_and_is_attached() {
+        let job = SessionId("f3da2455".to_owned()).job();
+        let links = [SessionLink {
+            running: Some(Running::Background { job: job.clone() }),
+            ..link(14, "f3da2455-d5fa", LinkEvent::Claim, 90)
+        }];
+        for (status, mark) in [
+            (SessionStatus::Blocked, Mark::Blocked),
+            (SessionStatus::Question, Mark::Asking),
+            (SessionStatus::Idle, Mark::Interrupted),
+            (SessionStatus::Running, Mark::Working),
+        ] {
+            let waiting = Session {
+                id: SessionId("f3da2455-d5fa".to_owned()),
+                status,
+                job: Some(job.clone()),
+                ..Session::sample()
+            };
+            assert_eq!(
+                resolved_with(&mine(14), &links, &[waiting]),
+                Resolution {
+                    mark: Some(mark),
+                    target: Some(SessionTarget::Attach { job: job.clone() }),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_autopilot_worker_lock_shows_its_parent_session() {
+        let links = [SessionLink {
+            agent: Some(AgentId("agent-21".to_owned())),
+            ..running(link(14, "parent", LinkEvent::Claim, 90), 42)
+        }];
+        let worker = Session {
+            id: SessionId("agent-21".to_owned()),
+            status: SessionStatus::Running,
+            parent: Some(SessionId("parent".to_owned())),
+            ..Session::sample()
+        };
+        let parent = Session {
+            id: SessionId("parent".to_owned()),
+            status: SessionStatus::Question,
+            ..Session::sample()
+        };
+        assert_eq!(
+            resolved_with(&mine(14), &links, &[worker, parent]).mark,
+            Some(Mark::Asking)
         );
     }
 
@@ -571,9 +735,10 @@ mod tests {
         let claimed = Task {
             state: TaskState::ToClose,
             unpushed: true,
-            ..claimed_by("me-mbp:/repo", 1)
+            ..mine(14)
         };
-        assert_eq!(resolved(&claimed, &[]).mark, Some(Mark::Working));
+        let links = [running(link(14, "s1", LinkEvent::Claim, 90), 42)];
+        assert_eq!(resolved(&claimed, &links).mark, Some(Mark::Working));
     }
 
     #[test]

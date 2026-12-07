@@ -146,7 +146,7 @@ fn holder_label(mark: &Mark, now: SystemTime) -> Option<String> {
     match mark {
         Mark::Held(holder) => Some(label(holder)),
         Mark::Orphan(holder) => Some(format!("{ORPHAN_LABEL} · {}", label(holder))),
-        Mark::Working | Mark::Interrupted | Mark::Unpushed => None,
+        Mark::Working | Mark::Asking | Mark::Blocked | Mark::Interrupted | Mark::Unpushed => None,
     }
 }
 

@@ -51,7 +51,8 @@ impl Transcript {
         }
     }
 
-    /// The last turn is Claude asking: an open `AskUserQuestion`, or text ending in `?`.
+    /// The last turn is Claude asking: an open `AskUserQuestion`, or a text line ending in `?`,
+    /// which whackagent's Question shape puts on its first line, before `→` and `Alt:`.
     pub(super) fn asks_user(&self) -> bool {
         let Some(last) = self
             .turns
@@ -66,9 +67,7 @@ impl Transcript {
                 .rev()
                 .any(|part| match part["type"].as_str() {
                     Some("tool_use") => part["name"] == QUESTION_TOOL,
-                    Some("text") => part["text"].as_str().is_some_and(|text| {
-                        text.trim_end_matches(['*', '_', ' ', '\n']).ends_with('?')
-                    }),
+                    Some("text") => part["text"].as_str().is_some_and(asks),
                     _ => false,
                 })
     }
@@ -193,6 +192,22 @@ pub(super) fn folder(claude_home: &Path, cwd: &Path) -> PathBuf {
     claude_home.join("projects").join(encoded)
 }
 
+/// A line of `text` ends with `?`, bold, italics and spaces after it left out. Lines inside
+/// ``` fences are code, never a question.
+fn asks(text: &str) -> bool {
+    let mut in_code = false;
+    text.lines().any(|line| {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            return false;
+        }
+        !in_code
+            && line
+                .trim_end_matches(['*', '_', ' ', '\t', '\r'])
+                .ends_with('?')
+    })
+}
+
 fn content(turn: &Value) -> &[Value] {
     turn["message"]["content"]
         .as_array()
@@ -212,6 +227,34 @@ mod tests {
     fn a_question_mark_asks_the_user() {
         let text = assistant(r#"{"type":"text","text":"On garde le cache ?"}"#);
         assert!(Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn the_question_shape_asks_the_user() {
+        let text = assistant(
+            r#"{"type":"text","text":"**Where does the token live?**\n→ **Keychain** (recommended) — survives a relaunch\n  Alt: memory only — gone on quit"}"#,
+        );
+        assert!(Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn a_question_on_the_last_line_asks_the_user() {
+        let text = assistant(r#"{"type":"text","text":"Plan ready.\n\nok?"}"#);
+        assert!(Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn a_question_mark_inside_a_line_asks_nothing() {
+        let text = assistant(r#"{"type":"text","text":"Fixed the `?` operator in parse.\nDone."}"#);
+        assert!(!Transcript::parse(&text).asks_user());
+    }
+
+    #[test]
+    fn a_question_mark_in_a_code_block_asks_nothing() {
+        let text = assistant(
+            r#"{"type":"text","text":"Voilà le filtre :\n```rust\nlet first = items.first()?\n```\nC'est en place."}"#,
+        );
+        assert!(!Transcript::parse(&text).asks_user());
     }
 
     #[test]
