@@ -1,5 +1,5 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action threads, saved tabs, `--render` dispatch.
+//! wiring, action threads, saved tabs and hidden sessions, `--render` dispatch.
 
 use std::{
     env,
@@ -24,7 +24,8 @@ use whackagent::{
     actions::{self, Action, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    hidden_sessions::HiddenSessionsFile,
     hyperlinks,
     preferences::Preferences,
     render,
@@ -54,7 +55,10 @@ fn main() -> Result<()> {
         Command::Run => {
             let home = home()?;
             let preferences = Preferences::in_home(&home);
-            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
+            let hidden = HiddenSessionsFile::in_home(&home);
+            let app = App::loading()
+                .with_tabs(saved_tabs(&preferences)?)
+                .with_hidden(saved_hidden(&hidden)?);
             let (sender, inbox) = mpsc::channel();
             let plugin_root = plugin_root();
             let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
@@ -70,6 +74,7 @@ fn main() -> Result<()> {
                 worker: &worker,
                 inbox: &inbox,
                 preferences: &preferences,
+                hidden: &hidden,
                 actions: &actions,
                 linker: &linker,
                 outbox: &sender,
@@ -159,6 +164,15 @@ fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     }
 }
 
+/// The sessions the user hid; none from a file an older build wrote.
+fn saved_hidden(file: &HiddenSessionsFile) -> Result<HiddenSessions> {
+    match file.load() {
+        Ok(hidden) => Ok(hidden.unwrap_or_default()),
+        Err(SavedFileError::Format(_)) => Ok(HiddenSessions::default()),
+        Err(error) => Err(error).context("reading the hidden sessions"),
+    }
+}
+
 /// The plugin folder: `$WHACKAGENT_ROOT`, else the first parent of this binary holding the
 /// board scripts.
 fn plugin_root() -> Option<PathBuf> {
@@ -176,6 +190,7 @@ struct LoopIo<'a> {
     worker: &'a Worker,
     inbox: &'a Receiver<Msg>,
     preferences: &'a Preferences,
+    hidden: &'a HiddenSessionsFile,
     actions: &'a Actions,
     linker: &'a JobLinker,
     /// Back into the inbox: what the action threads report.
@@ -187,6 +202,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
         worker,
         inbox,
         preferences,
+        hidden,
         actions,
         linker,
         outbox,
@@ -240,6 +256,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
                 Flow::SaveTabs => save_tabs(&mut app, preferences),
+                Flow::SaveHidden => save_hidden(&mut app, hidden),
                 Flow::Quit => return Ok(()),
                 Flow::Open(target) => start(&app, target, linker, outbox),
                 Flow::Attach(job) => {
@@ -372,6 +389,16 @@ fn save_tabs(app: &mut App, preferences: &Preferences) {
         update(
             app,
             Msg::ActionFailed(format!("onglets non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Saves the sessions `app` hides: a failure shows as a notice, the TUI keeps running.
+fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
+    if let Err(error) = file.save(app.hidden()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
         );
     }
 }
