@@ -12,22 +12,22 @@ expression: "render::to_text(&app, TERMINAL)?"
  n po│ États                            Naviguer                    │           ┆
      │ ?  question                      ↑ ↓     ligne               │           ┆
      │ ✗  bloquée                       →       agents              │           ┆
-     │   PR à merger                   { }     section             │           ┆
-     │   à clôturer                    1-9     projet              │           ┆
-     │ ●  à tester                      [ ]     projet voisin       │           ┆
-     │ ⠋  en cours                      ( )     déplacer le projet  │           ┆
-     │ ○  to do                         Sélection                   │           ┆
-     │ ✎  idée                          espace  sélectionner        │           ┆
-     │ ‖  interrompue                   esc     vider               │           ┆
-     │ ⊗  tenue ailleurs                Actions                     │           ┆
-     │ ⊗  abandonnée                    ↵       conversation        │           ┆
-     │ ↑  non poussé                    ⇥       étape suivante      │           ┆
-     │ Autres                           n       conversation        │           ┆
-     │ r       rafraîchir               s       sprint              │           ┆
-     │ q       quitter                  x       annuler             │           ┆
-     │ Souris                           x       masquer             │           ┆
-     │ ⌘ clic  sur un #n ouvre la PR    R       libérer             │           ┆
+     │   PR à merger                   0       agent du haut       │           ┆
+     │   à clôturer                    { }     section             │           ┆
+     │ ●  à tester                      1-9     projet              │           ┆
+     │ ⠋  en cours                      [ ]     projet voisin       │           ┆
+     │ ○  to do                         ( )     déplacer le projet  │           ┆
+     │ ✎  idée                          Sélection                   │           ┆
+     │ ‖  interrompue                   espace  sélectionner        │           ┆
+     │ ⊗  tenue ailleurs                esc     vider               │           ┆
+     │ ⊗  abandonnée                    Actions                     │           ┆
+     │ ↑  non poussé                    ↵       conversation        │           ┆
+     │ Autres                           ⇥       étape suivante      │           ┆
+     │ r       rafraîchir               n       conversation        │           ┆
+     │ q       quitter                  s       sprint              │           ┆
+     │ Souris                           x       annuler             │           ┆
+     │ ⌘ clic  sur un #n ouvre la PR    x       masquer             │           ┆
+     │                                  R       libérer             │           ┆
      │ esc fermer                                                   │           ┆
-     └──────────────────────────────────────────────────────────────┘           ┆
-
+     └──────────────────────────────────────────────────────────────┘
  ↵ conversation   n conversation   s sprint   x annuler   ? aide
