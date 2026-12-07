@@ -29,10 +29,12 @@ impl Launch {
         }
     }
 
-    fn task_count(&self) -> usize {
+    /// The tasks its session works on.
+    #[must_use]
+    pub fn tasks(&self) -> &[TaskKey] {
         match self {
-            Self::Grill(_) | Self::Code(_) => 1,
-            Self::Autopilot(tasks) | Self::Close(tasks) => tasks.len(),
+            Self::Grill(task) | Self::Code(task) => std::slice::from_ref(task),
+            Self::Autopilot(tasks) | Self::Close(tasks) => tasks.as_slice(),
         }
     }
 }
@@ -110,7 +112,23 @@ impl NextStep {
     /// How many tasks it moves.
     #[must_use]
     pub fn task_count(&self) -> usize {
-        self.launches.iter().map(Launch::task_count).sum::<usize>() + self.merges.len()
+        self.launches
+            .iter()
+            .map(|launch| launch.tasks().len())
+            .sum::<usize>()
+            + self.merges.len()
+    }
+
+    /// Whether it moves `task`: a session starts on it, or its pull request is merged.
+    #[must_use]
+    pub fn moves(&self, task: &Task) -> bool {
+        self.launches
+            .iter()
+            .any(|launch| launch.tasks().contains(&task.key))
+            || task
+                .pr
+                .as_ref()
+                .is_some_and(|pr| self.merges.contains(&pr.number))
     }
 
     /// What the footer offers it as when it is one kind of step: `coder`, `merger`. None for a
@@ -359,6 +377,20 @@ mod tests {
         ];
         let step = NextStep::of(&tasks, Backend::Github);
         assert_eq!(step.as_ref().map(NextStep::merges), Some(&[58, 57][..]));
+    }
+
+    #[test]
+    fn moves_the_tasks_it_starts_and_merges_only() {
+        let (draft, todo, merged, alone) = (
+            task(9, TaskState::Draft),
+            task(12, TaskState::Todo),
+            with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
+            task(13, TaskState::Todo),
+        );
+        let step = NextStep::of([&draft, &todo, &merged], Backend::Github);
+        let moved = |task: &Task| step.as_ref().is_some_and(|step| step.moves(task));
+        assert!(moved(&draft) && moved(&todo) && moved(&merged));
+        assert!(!moved(&alone));
     }
 
     #[test]
