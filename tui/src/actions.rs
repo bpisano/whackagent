@@ -8,12 +8,14 @@ mod action;
 mod background;
 mod link_job;
 mod open_session;
+mod set_aside;
 mod task_files;
 mod terminal_tab;
 
 pub use action::Action;
 pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
+pub use set_aside::SetAside;
 pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};
 pub use terminal_tab::FocusError;
 
@@ -23,12 +25,13 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, JobId, NextStep, TaskId, TaskKey},
+    domain::{Backend, JobId, Launch, NextStep, TaskId, TaskKey},
     sources::{
         BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PrBranches, ProjectConfig,
         PullRequests, RunError, Runner, SourceError,
     },
 };
+use set_aside::{Hold, listed, reason, task_of};
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
@@ -59,13 +62,13 @@ pub enum ActionError {
     /// The project's board has no script: the plugin wasn't found.
     #[error("script du board introuvable")]
     NoBoard,
-    /// `gh` refused to merge this pull request: red checks, a conflict.
-    #[error("PR #{pr} non mergée : {why}")]
-    Merge {
-        /// The pull request.
-        pr: u32,
-        /// Why, as `gh` says it.
-        why: String,
+    /// The merge pass left pull requests unmerged, the others merged.
+    #[error("{}", listed(.aside, .unlaunched.as_ref()))]
+    SetAside {
+        /// The pull requests left unmerged, in merge order.
+        aside: Vec<SetAside>,
+        /// Why the `/wa-close` resolving them didn't start, when it didn't.
+        unlaunched: Option<RunError>,
     },
     /// Task files left as they were.
     #[error(transparent)]
@@ -76,18 +79,6 @@ pub enum ActionError {
     /// The project's config can't be read.
     #[error(transparent)]
     Config(#[from] ConfigError),
-}
-
-impl ActionError {
-    /// The pull request `pr` left unmerged by `error`, with `gh`'s reason.
-    fn merge(pr: u32, error: SourceError) -> Self {
-        let why = match error {
-            SourceError::Run(RunError::Failed { stderr, .. }) => stderr.trim().to_owned(),
-            SourceError::Parse(error) => error.to_string(),
-            other => other.to_string(),
-        };
-        Self::Merge { pr, why }
-    }
 }
 
 /// Runs actions with real or fake processes.
@@ -108,14 +99,14 @@ impl Actions {
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
-    /// failure: a pull request not merged leaves the next ones alone. Task files are the
-    /// exception: one that can't change leaves the others going. The background job it
-    /// started, when it started a single one.
+    /// failure, except a pull request not merged: it is set aside with the ones stacked on it,
+    /// the others still merge. Task files are the other exception: one that can't change leaves
+    /// the others going. The background job it started, when it started a single one.
     ///
     /// # Errors
-    /// [`ActionError::NoBoard`] for a board change without a script, [`ActionError::Merge`]
-    /// when `gh` refuses a merge, [`ActionError::TaskFiles`] naming the task files left as
-    /// they were, [`ActionError::Run`] when another command fails.
+    /// [`ActionError::NoBoard`] for a board change without a script, [`ActionError::SetAside`]
+    /// when pull requests were left unmerged, [`ActionError::TaskFiles`] naming the task files
+    /// left as they were, [`ActionError::Run`] when another command fails.
     pub fn run(&self, request: &Request) -> Result<Option<JobId>, ActionError> {
         let root = request.root.as_path();
         let job = match &request.action {
@@ -155,8 +146,8 @@ impl Actions {
     /// started, when it started a single one.
     ///
     /// # Errors
-    /// [`ActionError::Merge`] when `gh` refuses a merge, [`ActionError::Run`] when a session
-    /// doesn't start.
+    /// [`ActionError::SetAside`] when pull requests were left unmerged, [`ActionError::Run`]
+    /// when a session doesn't start.
     fn next(&self, step: &NextStep, root: &Path) -> Result<Option<JobId>, ActionError> {
         let mut jobs = step
             .launches()
@@ -179,6 +170,11 @@ impl Actions {
     /// Merges `prs` in order, each with a merge commit: a squash would break the ones stacked on
     /// it. A PR stacked on a task branch already merged, in this run or before, still targets
     /// it: it is moved onto the branch that one landed on first, else it would never reach it.
+    ///
+    /// A PR `gh` refuses is set aside with every one stacked on it. One refused for a conflict
+    /// has its task, and the tasks stacked on it, sent to one `/wa-close` at the end, blocker
+    /// first; any other refusal is only reported. A PR whose branches `gh` doesn't give stops
+    /// the pass: the ones after it might be stacked on it, they are set aside unmerged.
     fn merge_all(&self, prs: &[u32], root: &Path) -> Result<(), ActionError> {
         if prs.is_empty() {
             return Ok(());
@@ -186,30 +182,86 @@ impl Actions {
         let prefix = ProjectConfig::branch_prefix_of(root)?;
         let pull_requests = PullRequests::new(Arc::clone(&self.runner));
         let mut landed: Vec<PrBranches> = Vec::with_capacity(prs.len());
-        for &pr in prs {
-            let mut branches = pull_requests
-                .branches(pr, root)
-                .map_err(|error| ActionError::merge(pr, error))?;
-            let base = live_base(
+        let mut aside: Vec<SetAside> = Vec::new();
+        for (at, &pr) in prs.iter().enumerate() {
+            let mut branches = match pull_requests.branches(pr, root) {
+                Ok(branches) => branches,
+                Err(error) => {
+                    aside.push(SetAside {
+                        pr,
+                        head: None,
+                        hold: Hold::Refused(reason(error)),
+                        close: None,
+                    });
+                    aside.extend(prs[at + 1..].iter().map(|&next| SetAside {
+                        pr: next,
+                        head: None,
+                        hold: Hold::Unreached(pr),
+                        close: None,
+                    }));
+                    break;
+                }
+            };
+            let task = task_of(&branches.head_ref_name, &prefix);
+            let head = Some(branches.head_ref_name.clone());
+            let below = aside
+                .iter()
+                .find(|below| below.head.as_ref() == Some(&branches.base_ref_name));
+            if let Some(below) = below {
+                let close = below.close.as_ref().and(task);
+                aside.push(SetAside {
+                    pr,
+                    head,
+                    hold: Hold::Stacked(below.pr),
+                    close,
+                });
+                continue;
+            }
+            let landing = live_base(
                 &pull_requests,
                 &branches.base_ref_name,
                 &prefix,
                 &landed,
                 root,
             )
-            .map_err(|error| ActionError::merge(pr, error))?;
-            if base != branches.base_ref_name {
-                pull_requests
-                    .retarget(pr, &base, root)
-                    .map_err(|error| ActionError::merge(pr, error))?;
-                branches.base_ref_name = base;
+            .and_then(|base| {
+                if base != branches.base_ref_name {
+                    pull_requests.retarget(pr, &base, root)?;
+                    branches.base_ref_name = base;
+                }
+                pull_requests.merge(pr, root)
+            });
+            match landing {
+                Ok(()) => landed.push(branches),
+                // A failed mergeability check leaves the refusal reported as `gh` gave it.
+                Err(_) if pull_requests.is_conflicting(pr, root).unwrap_or(false) => {
+                    aside.push(SetAside {
+                        pr,
+                        head,
+                        hold: Hold::Conflict,
+                        close: task,
+                    });
+                }
+                Err(error) => aside.push(SetAside {
+                    pr,
+                    head,
+                    hold: Hold::Refused(reason(error)),
+                    close: None,
+                }),
             }
-            pull_requests
-                .merge(pr, root)
-                .map_err(|error| ActionError::merge(pr, error))?;
-            landed.push(branches);
         }
-        Ok(())
+        let resolved: Vec<TaskKey> = aside.iter().filter_map(|held| held.close.clone()).collect();
+        let unlaunched = if resolved.is_empty() {
+            None
+        } else {
+            self.launch(&Launch::Close(resolved).to_string(), root)
+                .err()
+        };
+        if aside.is_empty() {
+            Ok(())
+        } else {
+            Err(ActionError::SetAside { aside, unlaunched })
+        }
     }
 
     /// The task files of the `files` project at `root`, where its config puts them, read in
@@ -320,7 +372,7 @@ mod tests {
     }
 
     /// What `gh` prints for `command`: PR #57 from `wa/41-login` onto `main`, #58 stacked on
-    /// it, no merged PR from any branch. Every other command prints `{}`.
+    /// it, no merged PR from any branch, every PR mergeable. Every other command prints `{}`.
     fn github(command: &str) -> String {
         let printed = match command {
             "gh pr view 57 --json headRefName,baseRefName" => {
@@ -330,6 +382,7 @@ mod tests {
                 r#"{"headRefName":"wa/42-logout","baseRefName":"wa/41-login"}"#
             }
             _ if command.starts_with("gh pr list") => "[]",
+            _ if command.ends_with("--json mergeable") => r#"{"mergeable":"MERGEABLE"}"#,
             _ => "{}",
         };
         printed.to_owned()
@@ -658,19 +711,131 @@ mod tests {
         Ok(())
     }
 
+    /// Tasks #41, #43, #44 to close with PRs #57, #59, #60 onto `main`, and #45 with PR #61
+    /// stacked on #43, all picked and merged. `gh` refuses to merge #59 with `refusal`, then
+    /// says it is `mergeable`; `claude` fails when `close_fails`. The errors and the commands
+    /// run.
+    fn merge_with_59_refused(
+        refusal: &'static str,
+        mergeable: &'static str,
+        close_fails: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        let stacked = Task {
+            blockers: vec!["#43".to_owned()],
+            ..to_close(45, 61)
+        };
+        let mut app = weathr_with(vec![
+            to_close(41, 57),
+            to_close(43, 59),
+            to_close(44, 60),
+            stacked,
+        ]);
+        let requests = press(
+            &mut app,
+            &[
+                SPACE,
+                DOWN,
+                SPACE,
+                DOWN,
+                SPACE,
+                DOWN,
+                SPACE,
+                KeyCode::Tab,
+                KeyCode::Enter,
+            ],
+        );
+        let runner = Arc::new(FakeRunner::with(move |command| {
+            let printed = match command {
+                _ if close_fails && command.starts_with("claude") => {
+                    return Err(RunError::Failed {
+                        program: PathBuf::from("claude"),
+                        stderr: "not logged in".to_owned(),
+                    });
+                }
+                "gh pr merge 59 --merge" => {
+                    return Err(RunError::Failed {
+                        program: PathBuf::from("gh"),
+                        stderr: format!("{refusal}\n"),
+                    });
+                }
+                "gh pr view 59 --json mergeable" => format!(r#"{{"mergeable":"{mergeable}"}}"#),
+                "gh pr view 59 --json headRefName,baseRefName" => {
+                    r#"{"headRefName":"wa/43-profile","baseRefName":"main"}"#.to_owned()
+                }
+                "gh pr view 60 --json headRefName,baseRefName" => {
+                    r#"{"headRefName":"wa/44-avatar","baseRefName":"main"}"#.to_owned()
+                }
+                "gh pr view 61 --json headRefName,baseRefName" => {
+                    r#"{"headRefName":"wa/45-cover","baseRefName":"wa/43-profile"}"#.to_owned()
+                }
+                _ => github(command),
+            };
+            Ok(printed)
+        }));
+        let actions = Actions::new(runner.clone(), None);
+        let errors = requests
+            .iter()
+            .filter_map(|request| actions.run(request).err())
+            .map(|error| error.to_string())
+            .collect();
+        (errors, runner.calls())
+    }
+
     #[test]
-    fn a_refused_merge_stops_the_next_ones_and_says_why() {
+    fn a_conflict_sets_its_pr_aside_and_sends_it_with_the_stacked_one_to_one_close() {
+        let (errors, calls) = merge_with_59_refused(
+            "GraphQL: Pull Request has merge conflicts (mergePullRequest)",
+            "CONFLICTING",
+            false,
+        );
+        assert_eq!(
+            errors,
+            ["PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45"]
+        );
+        assert_eq!(
+            calls,
+            [
+                "gh pr view 57 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 57 --merge @ /repo/weathr",
+                "gh pr view 59 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 59 --merge @ /repo/weathr",
+                "gh pr view 59 --json mergeable @ /repo/weathr",
+                "gh pr view 60 --json headRefName,baseRefName @ /repo/weathr",
+                "gh pr merge 60 --merge @ /repo/weathr",
+                "gh pr view 61 --json headRefName,baseRefName @ /repo/weathr",
+                "claude --bg /wa-close #43,#45 @ /repo/weathr",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_close_that_does_not_start_still_lists_the_prs_set_aside() {
+        let (errors, calls) = merge_with_59_refused(
+            "GraphQL: Pull Request has merge conflicts (mergePullRequest)",
+            "CONFLICTING",
+            true,
+        );
+        assert_eq!(
+            errors,
+            [
+                "PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45 · /wa-close non lancé : claude failed: not logged in"
+            ]
+        );
+        assert!(calls.contains(&"gh pr merge 60 --merge @ /repo/weathr".to_owned()));
+    }
+
+    #[test]
+    fn a_pr_without_branches_stops_the_pass() {
         let mut app = stacked_pair();
         let requests = press(
             &mut app,
             &[SPACE, DOWN, SPACE, KeyCode::Tab, KeyCode::Enter],
         );
         let runner = Arc::new(FakeRunner::with(|command| {
-            if command.starts_with("gh pr merge") {
+            if command == "gh pr view 57 --json headRefName,baseRefName" {
                 return Err(RunError::Failed {
                     program: PathBuf::from("gh"),
-                    stderr: "Pull request #57 is not mergeable: the merge commit cannot be cleanly created.\n"
-                        .to_owned(),
+                    stderr: "HTTP 502\n".to_owned(),
                 });
             }
             Ok(github(command))
@@ -683,17 +848,29 @@ mod tests {
             .collect();
         assert_eq!(
             errors,
-            [
-                "PR #57 non mergée : Pull request #57 is not mergeable: the merge commit cannot be cleanly created."
-            ]
+            ["PR #57 non mergée : HTTP 502 · PR #58 non tentée après #57"]
         );
         assert_eq!(
             runner.calls(),
+            ["gh pr view 57 --json headRefName,baseRefName @ /repo/weathr"]
+        );
+    }
+
+    #[test]
+    fn a_refusal_other_than_a_conflict_is_only_reported() {
+        let (errors, calls) = merge_with_59_refused(
+            "GraphQL: Required status check \"build\" is failing",
+            "MERGEABLE",
+            false,
+        );
+        assert_eq!(
+            errors,
             [
-                "gh pr view 57 --json headRefName,baseRefName @ /repo/weathr",
-                "gh pr merge 57 --merge @ /repo/weathr",
+                "PR #59 non mergée : GraphQL: Required status check \"build\" is failing · PR #61 empilée sur #59"
             ]
         );
+        assert!(calls.iter().all(|call| !call.starts_with("claude")));
+        assert!(calls.contains(&"gh pr merge 60 --merge @ /repo/weathr".to_owned()));
     }
 
     #[test]
@@ -724,7 +901,7 @@ mod tests {
         );
         assert_eq!(
             runner.calls().last().map(String::as_str),
-            Some("gh pr edit 58 --base main @ /repo/weathr")
+            Some("gh pr view 58 --json mergeable @ /repo/weathr")
         );
     }
 
