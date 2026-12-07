@@ -26,8 +26,9 @@ use whackagent::{
     cli::{self, Command},
     domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
     hyperlinks,
-    preferences::{Preferences, PreferencesError},
+    preferences::Preferences,
     render,
+    saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
@@ -153,7 +154,7 @@ fn links_source(home: &Path) -> LinksSource {
 fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     match preferences.load() {
         Ok(tabs) => Ok(tabs.unwrap_or_default()),
-        Err(PreferencesError::Format(_)) => Ok(Tabs::default()),
+        Err(SavedFileError::Format(_)) => Ok(Tabs::default()),
         Err(error) => Err(error).context("reading the saved tabs"),
     }
 }

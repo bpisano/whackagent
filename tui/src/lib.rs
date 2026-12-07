@@ -17,6 +17,7 @@ mod domain_components;
 pub mod hyperlinks;
 pub mod preferences;
 pub mod render;
+pub mod saved_file;
 pub mod screens;
 pub mod sources;
 pub mod sync;
