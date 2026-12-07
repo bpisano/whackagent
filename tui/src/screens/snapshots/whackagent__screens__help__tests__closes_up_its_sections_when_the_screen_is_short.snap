@@ -24,6 +24,7 @@ expression: backend
 "    │                      n       conversation                    │            "
 "    │                      s       sprint                          │            "
 "    │                      x       annuler                         │            "
+"    │                      x       masquer                         │            "
 "    │                      R       libérer                         │            "
 "    │                      Autres                                  │            "
 "    │                      r       rafraîchir                      │            "

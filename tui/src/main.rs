@@ -1,5 +1,5 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action threads, saved tabs, `--render` dispatch.
+//! wiring, action threads, saved tabs and hidden sessions, `--render` dispatch.
 
 use std::{
     env,
@@ -24,10 +24,12 @@ use whackagent::{
     actions::{self, Action, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    hidden_sessions::HiddenSessionsFile,
     hyperlinks,
-    preferences::{Preferences, PreferencesError},
+    preferences::Preferences,
     render,
+    saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
@@ -53,7 +55,10 @@ fn main() -> Result<()> {
         Command::Run => {
             let home = home()?;
             let preferences = Preferences::in_home(&home);
-            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
+            let hidden = HiddenSessionsFile::in_home(&home);
+            let app = App::loading()
+                .with_tabs(saved_tabs(&preferences)?)
+                .with_hidden(saved_hidden(&hidden)?);
             let (sender, inbox) = mpsc::channel();
             let plugin_root = plugin_root();
             let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
@@ -69,6 +74,7 @@ fn main() -> Result<()> {
                 worker: &worker,
                 inbox: &inbox,
                 preferences: &preferences,
+                hidden: &hidden,
                 actions: &actions,
                 linker: &linker,
                 outbox: &sender,
@@ -153,8 +159,17 @@ fn links_source(home: &Path) -> LinksSource {
 fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     match preferences.load() {
         Ok(tabs) => Ok(tabs.unwrap_or_default()),
-        Err(PreferencesError::Format(_)) => Ok(Tabs::default()),
+        Err(SavedFileError::Format(_)) => Ok(Tabs::default()),
         Err(error) => Err(error).context("reading the saved tabs"),
+    }
+}
+
+/// The sessions the user hid; none from a file an older build wrote.
+fn saved_hidden(file: &HiddenSessionsFile) -> Result<HiddenSessions> {
+    match file.load() {
+        Ok(hidden) => Ok(hidden.unwrap_or_default()),
+        Err(SavedFileError::Format(_)) => Ok(HiddenSessions::default()),
+        Err(error) => Err(error).context("reading the hidden sessions"),
     }
 }
 
@@ -175,6 +190,7 @@ struct LoopIo<'a> {
     worker: &'a Worker,
     inbox: &'a Receiver<Msg>,
     preferences: &'a Preferences,
+    hidden: &'a HiddenSessionsFile,
     actions: &'a Actions,
     linker: &'a JobLinker,
     /// Back into the inbox: what the action threads report.
@@ -186,6 +202,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
         worker,
         inbox,
         preferences,
+        hidden,
         actions,
         linker,
         outbox,
@@ -205,19 +222,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
             )
             .context("following the conversation's mouse")?;
         if stale_frame {
-            screen_state.links.clear();
-            let frame = terminal
-                .draw(|frame| {
-                    let screen = ActiveScreen::new(&app);
-                    let screen = match &conversation {
-                        Some(session) => screen.with_terminal(session.screen()),
-                        None => screen,
-                    };
-                    frame.render_stateful_widget(screen, frame.area(), &mut screen_state);
-                })
-                .context("drawing the frame")?;
-            hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
-                .context("printing the links")?;
+            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
             stale_frame = false;
         }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
@@ -251,6 +256,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
                 Flow::SaveTabs => save_tabs(&mut app, preferences),
+                Flow::SaveHidden => save_hidden(&mut app, hidden),
                 Flow::Quit => return Ok(()),
                 Flow::Open(target) => start(&app, target, linker, outbox),
                 Flow::Attach(job) => {
@@ -355,12 +361,44 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
     });
 }
 
+/// Draws `app`, `conversation` attached if any, then makes its PR links clickable.
+fn draw(
+    terminal: &mut DefaultTerminal,
+    app: &App,
+    conversation: Option<&PtySession>,
+    screen_state: &mut ScreenState,
+) -> Result<()> {
+    screen_state.links.clear();
+    let frame = terminal
+        .draw(|frame| {
+            let screen = ActiveScreen::new(app);
+            let screen = match conversation {
+                Some(session) => screen.with_terminal(session.screen()),
+                None => screen,
+            };
+            frame.render_stateful_widget(screen, frame.area(), screen_state);
+        })
+        .context("drawing the frame")?;
+    hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
+        .context("printing the links")
+}
+
 /// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
 fn save_tabs(app: &mut App, preferences: &Preferences) {
     if let Err(error) = preferences.save(&app.tabs()) {
         update(
             app,
             Msg::ActionFailed(format!("onglets non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Saves the sessions `app` hides: a failure shows as a notice, the TUI keeps running.
+fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
+    if let Err(error) = file.save(app.hidden()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
         );
     }
 }

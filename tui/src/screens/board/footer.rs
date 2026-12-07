@@ -9,9 +9,9 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Msg, Purpose, UpdateProgress},
+    app::{App, Focus, Msg, Purpose, UpdateProgress},
     components::{Badge, Edit, Shortcut, TextField, Toolbar},
-    domain::NextStep,
+    domain::{NextStep, Selection},
     theme::{Tone, glyphs},
 };
 
@@ -28,6 +28,9 @@ enum Slot {
 pub(in crate::screens) const SPRINT: Shortcut = Shortcut::new("s", "sprint");
 /// `x`: cancels the targets.
 pub(in crate::screens) const CANCEL: Shortcut = Shortcut::new("x", "annuler");
+/// `x` while the agents panel has the keys: hides the picked sessions, else the cursor's.
+/// Takes the place of [`CANCEL`] there.
+pub(in crate::screens) const HIDE: Shortcut = Shortcut::new("x", "masquer");
 /// `R`: releases the cursor's lock.
 pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
 /// ↵: opens the cursor's conversation.
@@ -106,8 +109,24 @@ impl<'a> Footer<'a> {
         })
     }
 
+    /// How many sessions are picked while the agents panel has the keys, else how many tasks,
+    /// none when nothing is.
+    fn picked_count(&self) -> Option<usize> {
+        let sessions = self.app.picked_sessions().len();
+        if self.on_panel() && sessions > 0 {
+            Some(sessions)
+        } else {
+            self.app.selection().map(Selection::len)
+        }
+    }
+
+    fn on_panel(&self) -> bool {
+        self.app.focus() == Focus::Sessions
+    }
+
     fn shortcuts<'b>(&self, next: Option<&'b str>) -> Vec<Shortcut<'b>> {
-        let slots: &[Slot] = if self.app.selection().is_some() {
+        let on_panel = self.on_panel();
+        let slots: &[Slot] = if self.picked_count().is_some() {
             &SELECTION_SHORTCUTS
         } else {
             &SHORTCUTS
@@ -116,6 +135,7 @@ impl<'a> Footer<'a> {
             .iter()
             .filter_map(|&slot| match slot {
                 Slot::Next => next.map(|label| Shortcut::new(glyphs::TAB, label)),
+                Slot::Key(CANCEL) if on_panel => Some(HIDE),
                 Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
                     None => Some(UPDATE),
                     Some(UpdateProgress::Running) => None,
@@ -140,10 +160,7 @@ impl Widget for Footer<'_> {
         let Some(field) = self.app.field() else {
             let next = self.next.map(next_label);
             let shortcuts = self.shortcuts(next.as_deref());
-            let picked = self
-                .app
-                .selection()
-                .map(|selection| picked(selection.len()));
+            let picked = self.picked_count().map(picked);
             let toolbar = Toolbar::new(&shortcuts).with_pinned(HELP);
             let toolbar = match &picked {
                 Some(picked) => toolbar.with_status(Badge::new(picked, Tone::Mark)),

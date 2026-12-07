@@ -8,7 +8,7 @@ use super::{AutopilotProgress, SessionTarget};
 const JOB_ID_LENGTH: usize = 8;
 
 /// Id of a Claude session, as Claude names it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub String);
 
 impl SessionId {
@@ -43,8 +43,8 @@ impl fmt::Display for JobId {
     }
 }
 
-/// What a session waits on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a session waits on, most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SessionStatus {
     /// It asked the user something.
     Question,

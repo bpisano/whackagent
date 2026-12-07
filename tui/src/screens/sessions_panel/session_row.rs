@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
 use crate::{
-    components::{Badge, Row},
+    components::{Badge, Emphasis, Row},
     domain::{Project, Session, SessionStatus},
     domain_components::state_badge,
     theme::{Tone, glyphs},
@@ -19,6 +19,7 @@ pub(super) struct SessionRow<'a> {
     selected: bool,
     frame: usize,
     guide: Option<&'a str>,
+    emphasis: Emphasis,
 }
 
 impl<'a> SessionRow<'a> {
@@ -36,6 +37,7 @@ impl<'a> SessionRow<'a> {
             selected,
             frame,
             guide: None,
+            emphasis: Emphasis::Plain,
         }
     }
 
@@ -44,6 +46,11 @@ impl<'a> SessionRow<'a> {
             guide: Some(guide),
             ..self
         }
+    }
+
+    /// Stands out, or steps back, while some sessions are picked.
+    pub(super) fn with_emphasis(self, emphasis: Emphasis) -> Self {
+        Self { emphasis, ..self }
     }
 
     /// Counts the tasks of its batch `delivered` so far, else the task in flight.
@@ -75,7 +82,8 @@ impl Widget for SessionRow<'_> {
         let row = Row::new(icon, &self.title)
             .flush()
             .with_title_tone(title_tone)
-            .with_badges(&badges);
+            .with_badges(&badges)
+            .with_emphasis(self.emphasis);
         let row = match self.guide {
             Some(guide) => row.with_guide(guide),
             None => row.with_project(self.project.name()),
