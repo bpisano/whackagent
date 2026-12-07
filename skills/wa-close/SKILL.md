@@ -63,13 +63,13 @@ Branch + draft PR exist since `/wa-code`. `close.strategy`, `close.delete_branch
 2. **Rebase if needed** — base = blocker branch if stacked (**git → Stacking**), else sprint branch if in sprint, else `branch.base`.
    - `git fetch` + `gh pr view --json mergeable,baseRefName`.
    - Behind or `CONFLICTING` → rebase task range onto `origin/<base>`, rebuild.
-   - Conflict → stop, leave rebase in progress, name files, task stays `to-close`.
+   - Conflict (**store → Rounds**): mechanical (both sides kept, build + tests green) → resolved. Design call → stop, rebase left in progress, name files, task stays `to-close`.
 3. **Split** — `commit.steps: on` → **steps → Split**.
 4. **Push** — `--force-with-lease` only after a rebase or split, own branch only. Push releases the lock.
    - Autopilot worktree → removed after push. Dirty → ask.
 5. **PR ready** — *PR text*, `gh pr edit`, `gh pr ready`. PR base unchanged.
    - No PR (pre-0.13) → `gh pr create --base <base> --assignee @me` non-draft + `link-pr <n> <pr>`.
-6. **Never wait** for a merge: next task. User merges bottom-up on GitHub; **store → Reconcile** does the rest.
+6. **Never wait** for a merge: next task. User merges bottom-up; **store → Reconcile** does the rest.
 
 Failure before push → lock held: say so. User leaves it → `release <n> coding --reason "<what failed>"`.
 
@@ -109,7 +109,7 @@ Then:
 2. **Question**: apply `close.strategy` to the sprint branch onto `close.target`; alt = keep the branch, user ships it.
    - `board` → always a PR onto `branch.base` (**store → Other**).
    - Sprint PR title + body → **pr**, `Changes` → **steps → Sprint PR**.
-3. **Only on yes.** No → branch stays, nothing lost.
+3. **Only on yes.** No → branch stays.
 4. Sprint branch merged or PR'd → `close.delete_branch` applies as for a task branch.
 5. Delete the sprint test branch, whatever the answer. Checked out → switch to sprint branch first.
 
@@ -118,7 +118,7 @@ Then:
 - Never land a task the verifier never saw, or with open findings.
 - Never close from the sprint test branch, never merge from it.
 - `board`: never `gh pr merge`, never set `done`, never close the issue, never delete the branch.
-- Never guess a conflict resolution, never `--abort` it behind the user's back.
+- Never resolve a design-call conflict, never `--abort` one unasked.
 - Never force-push except own task branch after a rebase or split. Never rewrite a shared branch.
 - Never touch a branch or sprint outside the set.
 - Never delete a branch whose work isn't elsewhere, or one with an open PR.
