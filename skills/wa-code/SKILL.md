@@ -21,11 +21,11 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
 3. **Branch** per **git → Task branch** (fork point, `board` name, echo) and **git → Sprint branch** (create or check up to date). Main checkout, never a worktree. Dirty tree → **git → Dirty tree**.
    - `board` → pull after checkout.
    - Sprint branch just created → say so.
-4. **Plan** → **Brief**.
+4. **Plan** → **Brief**, then `plan set`, one step per brick (**tasks → Plan**).
 5. **Code** — one `wa-implementer` for the whole task, bricks one at a time (parallel builds collide).
    - Brick 1 → spawn, note `agentId`. Pass task ref, BRIEF, brick + target files, `{conventions}`, test plan, `build.command` / `build.test_command` / `lint.fix_command` when set, `verify` block with `mode` stated plainly, `autopilot: false`. It never reads config.
    - Bricks 2..n → `SendMessage` the brick alone.
-   - `RESULT: done` → files + build/test/run proof in `## Implementation`.
+   - `RESULT: done` → files + build/test/run proof in `## Implementation`, `plan step`.
    - `RESULT: blocked` → ask its question (**Ask**). Dispatch nothing until answered.
 6. **Runtime proof** — `verify.mode`:
    - `always` → implementer drives the app after green build. `CHECKS:` → `## Verification`.
@@ -34,6 +34,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
 7. **Deliver** — state `to-test`.
    - `board` → round end per **store → Rounds**: file `status: to-test` + sections, commit (**git → Commits**), push, draft PR + `link-pr` on first delivery, mergeable check.
    - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`), say why.
+   - Then `plan clear`.
 8. **End on the coded branch** — before any report.
    - Sprint task → build the **git → Sprint test branch**, check it out.
    - Else → task branch; moved off it → check it back out.
