@@ -1,6 +1,6 @@
 # Components
 
-Every shape shown to the user. Labels follow **voice → Language**.
+Every shape the user sees. Labels follow **voice → Language**.
 
 ## Task ref
 
@@ -18,8 +18,7 @@ In a sentence: `#42 Add Apple login` (`files`: `3 Add Apple login`).
   - `· 🔒 <owner> <age>` — lock held; stale → `🔒⏳`
   - `· ⇡ #42` — stacked on #42 (+ `⛔ #42` while open)
   - `— <outcome>` — only in **Batch report**
-- Id: `files` → `3 ·`, `board` → store id `#42 ·`.
-- Size: 🟢 quickwin · 🟡 medium · 🔴 large.
+- Id: `files` → `3 ·`, `board` → `#42 ·`.
 
 ## Task list
 
@@ -65,7 +64,13 @@ N tasks.
 
 `⛔ blocked by #12 Add Apple login — code it first?` + `ok?`
 
-- Icon + what + consequence. `ok?` only if user decides.
+- Icon, what, consequence. `ok?` only if user decides.
+
+## Cleanup
+
+`🧹 5 branches · 2 worktrees · 1 Xcode cache · 3.1 GB freed`
+
+- Zero counts dropped.
 
 ## Plan
 
@@ -88,7 +93,7 @@ ok? [y/n]
 
 ## Progress
 
-One line mid-run: `⏳ #42 verify — round 2`.
+Mid-run: `⏳ #42 verify — round 2`.
 
 ## Findings
 
@@ -117,7 +122,7 @@ Always in a **Report**.
 
 ## Next
 
-Last line of every skill: `→ next: /wa-code 42`. One command, ≤ one alt.
+Every skill's last line: `→ next: /wa-code 42`. One command, ≤ one alt.
 
 ## Report
 
@@ -148,7 +153,7 @@ build ✅ · tests ✅ · run ✅
 
 ## Landing
 
-`/wa-close`, at the end. No fence.
+`/wa-close`, last. No fence.
 
 ```
 ✅ 2 tasks ready · **TUI** · merge in order
