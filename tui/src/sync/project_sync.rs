@@ -88,6 +88,8 @@ pub(super) struct ProjectSync {
     pub(super) machine: Option<Machine>,
     /// The whackagent version it is on and the one installed, none without a config.
     versions: Option<PluginVersions>,
+    /// The plugin folder its board script is taken from, none when no folder holds it.
+    plugin_root: Option<PathBuf>,
     branches: Option<TaskBranches>,
     config_failed: bool,
     local_error: Option<SourceError>,
@@ -100,12 +102,14 @@ pub(super) struct ProjectSync {
 }
 
 impl ProjectSync {
-    /// The project at `root` with `config`, its board picked by `remote_for`, its task branches
-    /// read through `git`, starting from the `cached` project and merge of the last snapshot.
+    /// The project at `root` with `config`, its board picked by `remote_for` among the scripts of
+    /// the plugin at `plugin_root`, its task branches read through `git`, starting from the
+    /// `cached` project and merge of the last snapshot.
     pub(super) fn new(
         root: &Path,
         config: Result<Option<ProjectConfig>, ConfigError>,
-        remote_for: impl FnOnce(&ProjectConfig) -> Option<Arc<dyn TaskSource>>,
+        plugin_root: Option<PathBuf>,
+        remote_for: impl FnOnce(Backend, &Path) -> Option<Arc<dyn TaskSource>>,
         git: &Git,
         cached: Option<(Project, Merge)>,
     ) -> Self {
@@ -115,7 +119,10 @@ impl ProjectSync {
             stamp: config.version.clone(),
             installed: None,
         });
-        let remote = config.as_ref().and_then(remote_for);
+        let remote = config
+            .as_ref()
+            .zip(plugin_root.as_deref())
+            .and_then(|(config, plugin_root)| remote_for(config.backend, plugin_root));
         let (mut project, merge) = match cached {
             Some((cached, merge)) if remote.is_some() => (cached, merge),
             Some((cached, _)) => (cached, Merge::default()),
@@ -124,16 +131,12 @@ impl ProjectSync {
         if let Some(config) = &config {
             project.backend = config.backend;
         }
-        let unreachable = config
-            .as_ref()
-            .is_some_and(|config| config.backend != Backend::Files)
-            && remote.is_none();
         let prs = project
             .tasks
             .iter()
             .filter_map(|task| Some((task.key.clone(), task.pr.clone()?)))
             .collect();
-        Self {
+        let mut sync = Self {
             project,
             checkouts: Checkouts::main_only(root.to_path_buf()),
             branches: config
@@ -147,11 +150,7 @@ impl ProjectSync {
                 FilesSource::new(config.tasks, config.branch_prefix, copies)
             }),
             remote,
-            board: if unreachable {
-                Fetch::failed()
-            } else {
-                Fetch::default()
-            },
+            board: Fetch::default(),
             pull_requests: Fetch::default(),
             git_fetch: Fetch::default(),
             merge,
@@ -159,12 +158,51 @@ impl ProjectSync {
             unpushed: Vec::new(),
             machine: None,
             versions,
+            plugin_root,
             config_failed,
             local_error: None,
             board_trouble: None,
             pull_requests_trouble: None,
             listed: None,
             prs,
+        };
+        sync.board = sync.board_fetch();
+        sync
+    }
+
+    /// The plugin folder its board script is taken from.
+    pub(super) fn plugin_root(&self) -> Option<&Path> {
+        self.plugin_root.as_deref()
+    }
+
+    /// Takes its board script from the plugin at `plugin_root`, picked by `remote_for`: its board
+    /// is fetched at the next round.
+    pub(super) fn repoint(
+        &mut self,
+        plugin_root: Option<PathBuf>,
+        remote_for: impl FnOnce(Backend, &Path) -> Option<Arc<dyn TaskSource>>,
+    ) {
+        if self.local.is_some() {
+            self.remote = plugin_root
+                .as_deref()
+                .and_then(|plugin_root| remote_for(self.project.backend, plugin_root));
+        }
+        self.plugin_root = plugin_root;
+        self.board = self.board_fetch();
+        self.board_trouble = None;
+    }
+
+    /// Whether its config asks for a board and no plugin folder holds the board scripts.
+    pub(super) fn plugin_missing(&self) -> bool {
+        self.local.is_some() && self.project.backend.has_board() && self.plugin_root.is_none()
+    }
+
+    /// A board fetch not run yet: failed for good while the plugin is missing.
+    fn board_fetch(&self) -> Fetch {
+        if self.plugin_missing() {
+            Fetch::failed()
+        } else {
+            Fetch::default()
         }
     }
 
@@ -247,6 +285,7 @@ impl ProjectSync {
     /// The worst cause of this run's failures, none while every source answers.
     fn trouble(&self) -> Option<SyncTrouble> {
         [
+            self.plugin_missing().then_some(SyncTrouble::PluginMissing),
             self.board_trouble,
             self.pull_requests_trouble,
             self.config_failed.then_some(SyncTrouble::ConfigUnreadable),
@@ -320,13 +359,17 @@ mod tests {
     };
     use std::{path::PathBuf, time::Duration};
 
-    fn github(config: &ProjectConfig) -> Option<Arc<dyn TaskSource>> {
-        (config.backend == Backend::Github).then(|| {
+    fn github(backend: Backend, _plugin_root: &Path) -> Option<Arc<dyn TaskSource>> {
+        (backend == Backend::Github).then(|| {
             Arc::new(GithubSource::new(
                 Arc::new(FakeRunner::answering("[]")),
                 Path::new("/plugin"),
             )) as Arc<dyn TaskSource>
         })
+    }
+
+    fn plugin() -> PathBuf {
+        PathBuf::from("/plugin")
     }
 
     fn git() -> Git {
@@ -365,6 +408,7 @@ mod tests {
         let mut sync = ProjectSync::new(
             Path::new("/repo"),
             Ok(Some(config)),
+            Some(plugin()),
             github,
             &git(),
             Some((cached(), merge)),
@@ -395,7 +439,14 @@ mod tests {
             branch_prefix: "wa/".to_owned(),
             version: None,
         };
-        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, &git(), None);
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(Some(config)),
+            Some(plugin()),
+            github,
+            &git(),
+            None,
+        );
         sync.listed = Some(Vec::new());
         sync.board_answered(Err(offline()));
         sync.pull_requests_answered(Err(SourceError::Run(RunError::Failed {
@@ -418,7 +469,14 @@ mod tests {
             branch_prefix: "wa/".to_owned(),
             version: None,
         };
-        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, &git(), None);
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(Some(config)),
+            Some(plugin()),
+            github,
+            &git(),
+            None,
+        );
         sync.listed = Some(Vec::new());
         sync.board_answered(Err(offline()));
         sync.rebuild(&[]);
@@ -428,10 +486,41 @@ mod tests {
     }
 
     #[test]
+    fn a_board_without_plugin_says_so_until_one_is_found() {
+        let config = ProjectConfig {
+            backend: Backend::Github,
+            tasks: PathBuf::from("/nowhere"),
+            backlog: PathBuf::from("/nowhere/BACKLOG.md"),
+            branch_prefix: "wa/".to_owned(),
+            version: None,
+        };
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(Some(config)),
+            None,
+            github,
+            &git(),
+            None,
+        );
+        sync.listed = Some(Vec::new());
+        sync.rebuild(&[]);
+        assert!(sync.plugin_missing());
+        assert!(sync.remote.is_none());
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::PluginMissing));
+        sync.repoint(Some(plugin()), github);
+        assert!(!sync.plugin_missing());
+        assert!(sync.remote.is_some());
+        assert!(sync.board.is_due(Duration::from_secs(60)));
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.trouble, None);
+    }
+
+    #[test]
     fn a_task_gets_the_pull_request_of_its_branch() {
         let mut sync = ProjectSync::new(
             Path::new("/repo"),
             Ok(None),
+            Some(plugin()),
             github,
             &git(),
             Some((cached(), Merge::default())),
@@ -449,7 +538,14 @@ mod tests {
 
     #[test]
     fn keeps_the_sessions_of_its_repo() {
-        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(None), github, &git(), None);
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(None),
+            Some(plugin()),
+            github,
+            &git(),
+            None,
+        );
         let elsewhere = Session {
             project: PathBuf::from("/other"),
             ..Session::sample()
@@ -464,6 +560,7 @@ mod tests {
         ProjectSync::new(
             Path::new("/repo"),
             Ok(None),
+            Some(plugin()),
             github,
             &git(),
             Some((project, Merge::default())),
@@ -518,6 +615,7 @@ mod tests {
         let mut sync = ProjectSync::new(
             repo.path(),
             ProjectConfig::read(repo.path()),
+            Some(plugin()),
             github,
             &git(),
             None,
@@ -540,7 +638,14 @@ mod tests {
 
     #[test]
     fn a_repo_without_config_has_no_versions() {
-        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(None), github, &git(), None);
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(None),
+            Some(plugin()),
+            github,
+            &git(),
+            None,
+        );
         sync.set_installed(Some("0.42.1"));
         sync.rebuild(&[]);
         assert_eq!(sync.project.versions, None);

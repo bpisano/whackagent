@@ -27,8 +27,8 @@ use std::{
 use crate::{
     domain::{Backend, JobId, Launch, NextStep, TaskId, TaskKey},
     sources::{
-        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PrBranches, ProjectConfig,
-        PullRequests, RunError, Runner, SourceError,
+        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PluginRoots, PrBranches,
+        ProjectConfig, PullRequests, RunError, Runner, SourceError,
     },
 };
 use set_aside::{Hold, listed, reason, task_of};
@@ -85,17 +85,14 @@ pub enum ActionError {
 #[derive(Clone)]
 pub struct Actions {
     runner: Arc<dyn Runner>,
-    plugin_root: Option<PathBuf>,
+    plugins: PluginRoots,
 }
 
 impl Actions {
-    /// Runs through `runner`, the board scripts taken from the plugin at `plugin_root`.
+    /// Runs through `runner`, each project's board script taken from its folder in `plugins`.
     #[must_use]
-    pub fn new(runner: Arc<dyn Runner>, plugin_root: Option<PathBuf>) -> Self {
-        Self {
-            runner,
-            plugin_root,
-        }
+    pub const fn new(runner: Arc<dyn Runner>, plugins: PluginRoots) -> Self {
+        Self { runner, plugins }
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
@@ -112,7 +109,7 @@ impl Actions {
         let job = match &request.action {
             Action::SetSprint { tasks, sprint } => {
                 if request.backend.has_board() {
-                    let board = self.board(request.backend)?;
+                    let board = self.board(request.backend, root)?;
                     numbers(tasks).try_for_each(|task| board.set_sprint(task, sprint, root))?;
                 } else {
                     self.task_files(root)?.set_sprint(tasks, sprint)?;
@@ -121,7 +118,7 @@ impl Actions {
             }
             Action::Cancel { tasks, reason } => {
                 if request.backend.has_board() {
-                    let board = self.board(request.backend)?;
+                    let board = self.board(request.backend, root)?;
                     numbers(tasks).try_for_each(|task| board.cancel(task, reason, root))?;
                 } else {
                     let today = self
@@ -132,7 +129,7 @@ impl Actions {
                 None
             }
             Action::Release { task, phase } => {
-                self.board(request.backend)?
+                self.board(request.backend, root)?
                     .release(*task, *phase, RELEASE_REASON, root)?;
                 None
             }
@@ -162,9 +159,11 @@ impl Actions {
         })
     }
 
-    fn board(&self, backend: Backend) -> Result<BoardScript, ActionError> {
-        let plugin_root = self.plugin_root.as_deref().ok_or(ActionError::NoBoard)?;
-        BoardScript::of(Arc::clone(&self.runner), plugin_root, backend).ok_or(ActionError::NoBoard)
+    /// The board script of the `backend` project at `root`, from its plugin folder as installed
+    /// now.
+    fn board(&self, backend: Backend, root: &Path) -> Result<BoardScript, ActionError> {
+        let plugin_root = self.plugins.root_for(root).ok_or(ActionError::NoBoard)?;
+        BoardScript::of(Arc::clone(&self.runner), &plugin_root, backend).ok_or(ActionError::NoBoard)
     }
 
     /// Merges `prs` in order, each with a merge commit: a squash would break the ones stacked on
@@ -334,8 +333,21 @@ mod tests {
             TaskKey, TaskState,
         },
         screens::ActiveScreen,
-        sources::testing::FakeRunner,
+        sources::testing::{FakeRunner, plugin_folder},
     };
+
+    /// The plugin at `/plugin` for every project.
+    fn fixed_plugin() -> PluginRoots {
+        PluginRoots::new(
+            Some(PathBuf::from("/plugin")),
+            PathBuf::from("/nowhere/.claude"),
+        )
+    }
+
+    /// No plugin folder anywhere.
+    fn no_plugin() -> PluginRoots {
+        PluginRoots::new(None, PathBuf::from("/nowhere/.claude"))
+    }
 
     fn task(number: u32, title: &str) -> Task {
         Task::new(TaskKey::Number(TaskId(number)), title, TaskState::Todo)
@@ -391,7 +403,7 @@ mod tests {
     /// The commands `requests` run, as `program args @ cwd`.
     fn commands(requests: &[Request]) -> anyhow::Result<Vec<String>> {
         let runner = Arc::new(FakeRunner::with(|command| Ok(github(command))));
-        let actions = Actions::new(runner.clone(), Some(PathBuf::from("/plugin")));
+        let actions = Actions::new(runner.clone(), fixed_plugin());
         for request in requests {
             actions.run(request)?;
         }
@@ -680,7 +692,7 @@ mod tests {
                 github(command)
             })
         }));
-        let actions = Actions::new(runner.clone(), None);
+        let actions = Actions::new(runner.clone(), no_plugin());
         for request in &requests {
             actions.run(request)?;
         }
@@ -707,7 +719,7 @@ mod tests {
                 github(command)
             })
         }));
-        let actions = Actions::new(runner.clone(), None);
+        let actions = Actions::new(runner.clone(), no_plugin());
         for request in &requests {
             actions.run(request)?;
         }
@@ -782,7 +794,7 @@ mod tests {
             };
             Ok(printed)
         }));
-        let actions = Actions::new(runner.clone(), None);
+        let actions = Actions::new(runner.clone(), no_plugin());
         let errors = requests
             .iter()
             .filter_map(|request| actions.run(request).err())
@@ -850,7 +862,7 @@ mod tests {
             }
             Ok(github(command))
         }));
-        let actions = Actions::new(runner.clone(), None);
+        let actions = Actions::new(runner.clone(), no_plugin());
         let errors: Vec<String> = requests
             .iter()
             .filter_map(|request| actions.run(request).err())
@@ -899,7 +911,7 @@ mod tests {
             }
             Ok(github(command))
         }));
-        let actions = Actions::new(runner.clone(), None);
+        let actions = Actions::new(runner.clone(), no_plugin());
         let errors: Vec<String> = requests
             .iter()
             .filter_map(|request| actions.run(request).err())
@@ -1004,7 +1016,7 @@ mod tests {
 
     /// Runs `requests` on task files, today being 2026-12-07.
     fn write(requests: &[Request]) -> anyhow::Result<()> {
-        let actions = Actions::new(Arc::new(FakeRunner::answering("2026-12-07\n")), None);
+        let actions = Actions::new(Arc::new(FakeRunner::answering("2026-12-07\n")), no_plugin());
         requests.iter().try_for_each(|request| {
             actions.run(request)?;
             Ok(())
@@ -1097,7 +1109,7 @@ mod tests {
                     .ok_or_else(|| anyhow::anyhow!("a task to test has a next step"))?,
             ),
         };
-        let error = Actions::new(runner, None).run(&request);
+        let error = Actions::new(runner, no_plugin()).run(&request);
         assert!(matches!(error, Err(ActionError::Run(_))));
         Ok(())
     }
@@ -1112,7 +1124,37 @@ mod tests {
                 reason: "doublon".to_owned(),
             },
         };
-        let error = Actions::new(Arc::new(FakeRunner::answering("{}")), None).run(&request);
+        let error = Actions::new(Arc::new(FakeRunner::answering("{}")), no_plugin()).run(&request);
         assert!(matches!(error, Err(ActionError::NoBoard)));
+    }
+
+    #[test]
+    fn a_board_change_runs_the_script_of_the_installed_plugin() -> anyhow::Result<()> {
+        let (home, plugin) = (tempfile::tempdir()?, plugin_folder()?);
+        std::fs::create_dir_all(home.path().join("plugins"))?;
+        std::fs::write(
+            home.path().join("plugins/installed_plugins.json"),
+            format!(
+                r#"{{"plugins": {{"whackagent@whackagent": [{{ "installPath": "{}", "version": "1.0.0" }}]}}}}"#,
+                plugin.path().display()
+            ),
+        )?;
+        let runner = Arc::new(FakeRunner::answering("{}"));
+        let request = Request {
+            root: PathBuf::from("/repo/weathr"),
+            backend: Backend::Github,
+            action: Action::Cancel {
+                tasks: vec![TaskKey::Number(TaskId(12))],
+                reason: "doublon".to_owned(),
+            },
+        };
+        Actions::new(
+            runner.clone(),
+            PluginRoots::new(None, home.path().to_path_buf()),
+        )
+        .run(&request)?;
+        let script = plugin.path().join("scripts/github-board");
+        assert!(runner.calls()[0].starts_with(&format!("{} cancel", script.display())));
+        Ok(())
     }
 }

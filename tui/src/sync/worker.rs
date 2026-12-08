@@ -48,7 +48,7 @@ mod tests {
     use crate::{
         domain::{Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState},
         sources::{
-            LinksSource, RunError, Runner, SystemRunner,
+            LinksSource, PluginRoots, RunError, Runner, SystemRunner,
             testing::{self, AllAlive, FakeRunner, GitRepo},
         },
         sync::{Cache, Ttls},
@@ -171,7 +171,10 @@ mod tests {
             let config = SyncConfig {
                 claude_home: self.home.path().join(".claude"),
                 cache: Cache::in_home(self.home.path()),
-                plugin_root: Some(PathBuf::from("/plugin")),
+                plugins: PluginRoots::new(
+                    Some(PathBuf::from("/plugin")),
+                    self.home.path().join(".claude"),
+                ),
                 runner: Arc::new(BoardOverGit {
                     board: Arc::clone(board),
                     prs: prs.to_owned(),
@@ -335,7 +338,10 @@ mod tests {
             let config = SyncConfig {
                 claude_home: self.home.path().join(".claude"),
                 cache: self.cache(),
-                plugin_root: Some(PathBuf::from("/plugin")),
+                plugins: PluginRoots::new(
+                    Some(PathBuf::from("/plugin")),
+                    self.home.path().join(".claude"),
+                ),
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
@@ -567,7 +573,10 @@ mod tests {
         let config = SyncConfig {
             claude_home: fixture.home.path().join(".claude"),
             cache: fixture.cache(),
-            plugin_root: Some(PathBuf::from("/plugin")),
+            plugins: PluginRoots::new(
+                Some(PathBuf::from("/plugin")),
+                fixture.home.path().join(".claude"),
+            ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),
@@ -665,7 +674,10 @@ mod tests {
         let config = SyncConfig {
             claude_home: fixture.home.path().join(".claude"),
             cache: fixture.cache(),
-            plugin_root: Some(PathBuf::from("/plugin")),
+            plugins: PluginRoots::new(
+                Some(PathBuf::from("/plugin")),
+                fixture.home.path().join(".claude"),
+            ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),
