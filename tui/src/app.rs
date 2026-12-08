@@ -18,7 +18,7 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        HiddenSessions, JobId, Launched, NextStep, Project, Selection, Session, SessionId,
+        HiddenSessions, JobId, Launched, Mark, NextStep, Project, Selection, Session, SessionId,
         SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
     theme::spacing,
@@ -495,8 +495,8 @@ impl App {
         self.frame
     }
 
-    /// Whether something on screen moves: the first sync after launch or a refresh, or a task in
-    /// progress on the open board, its lock held here included.
+    /// Whether something on screen moves: the first sync after launch or a refresh, a task in
+    /// progress on the open board, its lock held here included, or the `?` of a session waiting.
     /// Nothing does under a conversation: it redraws when Claude prints.
     #[must_use]
     pub fn is_animating(&self) -> bool {
@@ -510,13 +510,33 @@ impl App {
             || self
                 .open_project()
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
-            || (self.shows_sessions_panel()
-                && self.projects().iter().any(|project| {
-                    project
-                        .sessions
-                        .iter()
-                        .any(|session| session.status == SessionStatus::Running)
-                }))
+            || self.panel_shows(SessionStatus::Running)
+            || self.shows_a_question()
+    }
+
+    /// Whether the agents panel shows and lists a session in `status`, those folded under
+    /// `Récents` left out.
+    fn panel_shows(&self, status: SessionStatus) -> bool {
+        self.shows_sessions_panel()
+            && self.projects().iter().any(|project| {
+                project.sessions.iter().any(|session| {
+                    session.status == status
+                        && (self.recents_unfolded || !self.hidden.contains(&session.id))
+                })
+            })
+    }
+
+    /// Whether a pulsing `?` shows: a session asking in the agents panel, on a task of the open
+    /// board, or on the update row.
+    fn shows_a_question(&self) -> bool {
+        self.panel_shows(SessionStatus::Question)
+            || matches!(self.update_progress(), Some(UpdateProgress::Asking(_)))
+            || self.open_project().is_some_and(|project| {
+                project
+                    .tasks
+                    .iter()
+                    .any(|task| task.mark == Some(Mark::Asking))
+            })
     }
 
     /// Where the open project's update stands when it was asked here and is still offered: its
@@ -1677,6 +1697,51 @@ mod tests {
         assert!(!app.is_animating());
     }
 
+    #[test]
+    fn animates_while_a_task_held_here_asks() {
+        let board = |mark| {
+            let mut project = Project::new("/repo/weathr");
+            project.tasks = vec![Task {
+                mark,
+                ..Task::new(TaskKey::Number(TaskId(16)), "Add claim", TaskState::ToTest)
+            }];
+            vec![project]
+        };
+        let mut app = App::new(board(Some(Mark::Asking)));
+        update(&mut app, Msg::Progress(None));
+        assert!(app.is_animating());
+        update(&mut app, Msg::Projects(board(None)));
+        assert!(!app.is_animating());
+    }
+
+    /// A wide screen showing the agents panel with one session in `status`, the launch sync over.
+    fn panel_with(status: SessionStatus) -> App {
+        let mut project = Project::new("/repo");
+        project.sessions = vec![Session {
+            status,
+            ..Session::sample()
+        }];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Progress(None));
+        app
+    }
+
+    #[test]
+    fn animates_while_a_session_waits_for_an_answer() {
+        assert!(panel_with(SessionStatus::Question).is_animating());
+        assert!(!panel_with(SessionStatus::Idle).is_animating());
+    }
+
+    #[test]
+    fn a_waiting_session_folded_under_recents_animates_only_unfolded() {
+        let mut app = panel_with(SessionStatus::Question);
+        update(&mut app, Msg::HideSessions(vec![Session::sample().id]));
+        assert!(!app.is_animating());
+        update(&mut app, Msg::ToggleRecents);
+        assert!(app.is_animating());
+    }
+
     fn wide() -> App {
         let mut app = App::new(Vec::new());
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
@@ -1793,6 +1858,24 @@ mod tests {
             Msg::Progress(Some(SyncProgress { done: 0, total: 2 })),
         );
         update(&mut app, Msg::Open(task_14()));
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_waiting_session_never_animates_under_its_conversation() {
+        let waiting = Session {
+            status: SessionStatus::Question,
+            job: Some(SessionId("110c2922".to_owned()).job()),
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![waiting.clone()];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Progress(None));
+        assert!(app.is_animating());
+        update(&mut app, Msg::OpenSession(waiting.id));
+        assert_eq!(app.mode(), Mode::Conversation);
         assert!(!app.is_animating());
     }
 

@@ -458,6 +458,17 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_session_pulses_its_question_mark() -> anyhow::Result<()> {
+        let mut app = app();
+        assert_eq!(draw(&app)?.buffer()[(3, 2)].fg, colors::QUESTION);
+        for _ in 0..5 {
+            update(&mut app, Msg::Tick);
+        }
+        assert_eq!(draw(&app)?.buffer()[(3, 2)].fg, colors::QUESTION_DIM);
+        Ok(())
+    }
+
+    #[test]
     fn an_autopilot_shows_the_task_in_flight() -> anyhow::Result<()> {
         let backend = draw(&app())?;
         let line: String = (0..38).map(|x| backend.buffer()[(x, 7)].symbol()).collect();
