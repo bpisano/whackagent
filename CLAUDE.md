@@ -103,7 +103,7 @@ A change to what's stored in a user project → a migration, same commit.
 
 ## Release
 
-- Bump `version` in `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
+- Bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and `tui/Cargo.toml`.
 - Behavior change → update `README.md`.
 - Stored format changed → migration added (**Migrations**).
 - `templates/archtest/` changed → `scripts/test-archtest` green (good fixture green, bad fails every rule, bad + baseline green).

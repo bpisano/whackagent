@@ -6,6 +6,8 @@ use std::{
 
 use serde::Deserialize;
 
+use super::plugin_root::holds_scripts;
+
 /// Claude Code's list of installed plugins, inside its home.
 const INSTALLED: &str = "plugins/installed_plugins.json";
 /// What the whackagent entries of that list start with: `whackagent@<marketplace>`.
@@ -26,6 +28,8 @@ struct Install {
     version: String,
     #[serde(default, rename = "projectPath")]
     project: Option<PathBuf>,
+    #[serde(default, rename = "installPath")]
+    path: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -71,22 +75,34 @@ impl InstalledPlugin {
     /// the bundled one.
     #[must_use]
     pub fn version_for(&self, root: &Path) -> Option<&str> {
-        self.installs
-            .iter()
-            .find(|install| install.project.as_deref() == Some(root))
-            .or_else(|| {
-                self.installs
-                    .iter()
-                    .find(|install| install.project.is_none())
-            })
+        self.install_for(root, |_| true)
             .map(|install| install.version.as_str())
             .or(self.bundled.as_deref())
+    }
+
+    /// The plugin folder Claude runs in the project at `root`: its own install, else the user's,
+    /// only one holding the board scripts.
+    #[must_use]
+    pub fn root_for(&self, root: &Path) -> Option<&Path> {
+        self.install_for(root, |install| {
+            install.path.as_deref().is_some_and(holds_scripts)
+        })
+        .and_then(|install| install.path.as_deref())
+    }
+
+    /// The install of the project at `root` that `keep` accepts, else the user's.
+    fn install_for(&self, root: &Path, keep: impl Fn(&Install) -> bool) -> Option<&Install> {
+        let mut kept = self.installs.iter().filter(|install| keep(install));
+        kept.clone()
+            .find(|install| install.project.as_deref() == Some(root))
+            .or_else(|| kept.find(|install| install.project.is_none()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::testing::plugin_folder;
 
     const INSTALLED_TEXT: &str = r#"{
   "version": 2,
@@ -132,6 +148,61 @@ mod tests {
         )?;
         let plugin = InstalledPlugin::read(home.path(), Some(plugin_root.path()));
         assert_eq!(plugin.version_for(Path::new("/repo")), Some("0.42.1"));
+        Ok(())
+    }
+
+    /// `installed_plugins.json` in a new Claude home: weathr's install at `project`, the user's
+    /// at `user`.
+    fn installed_at(
+        project: &Path,
+        user: &Path,
+    ) -> anyhow::Result<(tempfile::TempDir, InstalledPlugin)> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("plugins"))?;
+        let text = format!(
+            r#"{{"plugins": {{"whackagent@whackagent": [
+  {{ "projectPath": "/Users/me/Dev/weathr", "installPath": "{}", "version": "0.41.0" }},
+  {{ "installPath": "{}", "version": "0.42.1" }}
+]}}}}"#,
+            project.display(),
+            user.display()
+        );
+        fs::write(home.path().join(INSTALLED), text)?;
+        let plugin = InstalledPlugin::read(home.path(), None);
+        Ok((home, plugin))
+    }
+
+    #[test]
+    fn a_project_install_path_wins_over_the_user_one() -> anyhow::Result<()> {
+        let (project, user) = (plugin_folder()?, plugin_folder()?);
+        let (_home, plugin) = installed_at(project.path(), user.path())?;
+        assert_eq!(
+            plugin.root_for(Path::new("/Users/me/Dev/weathr")),
+            Some(project.path())
+        );
+        assert_eq!(
+            plugin.root_for(Path::new("/Users/me/Dev/other")),
+            Some(user.path())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_install_path_without_scripts_is_no_root() -> anyhow::Result<()> {
+        let (project, empty) = (plugin_folder()?, tempfile::tempdir()?);
+        let (_home, plugin) = installed_at(project.path(), empty.path())?;
+        assert_eq!(plugin.root_for(Path::new("/Users/me/Dev/other")), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_install_without_scripts_falls_back_to_the_user_one() -> anyhow::Result<()> {
+        let (empty, user) = (tempfile::tempdir()?, plugin_folder()?);
+        let (_home, plugin) = installed_at(empty.path(), user.path())?;
+        assert_eq!(
+            plugin.root_for(Path::new("/Users/me/Dev/weathr")),
+            Some(user.path())
+        );
         Ok(())
     }
 

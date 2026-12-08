@@ -129,9 +129,12 @@ fn screen_area(window: Rect) -> Rect {
 mod tests {
     use super::*;
     use crate::{
-        app::{Side, update},
+        app::{PanelRow, Side, update},
         components::Link,
-        domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
+        domain::{
+            Backend, Project, Session, SessionId, SessionStatus, SessionTarget, Task, TaskId,
+            TaskKey, TaskState,
+        },
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -167,11 +170,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_field_opened_from_the_panel_gets_every_key() {
-        let mut app = App::new(vec![Project::new("/repo")]);
+    /// A GitHub project with task #12 to do, the sessions panel shown and focused.
+    fn panel_focused_on_github() -> App {
+        let mut project = Project::new("/repo");
+        project.backend = Backend::Github;
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(12)),
+            "Ajouter la connexion",
+            TaskState::Todo,
+        )];
+        let mut app = App::new(vec![project]);
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         update(&mut app, Msg::Focus(Focus::Sessions));
+        app
+    }
+
+    #[test]
+    fn the_field_opened_from_the_panel_gets_every_key() {
+        let mut app = panel_focused_on_github();
         let press = |app: &mut App, code: KeyCode| {
             let msg = ActiveScreen::new(app).on_key(KeyEvent::from(code));
             if let Some(msg) = msg.clone() {
@@ -179,7 +195,7 @@ mod tests {
             }
             msg
         };
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('s'));
         "hello".chars().for_each(|letter| {
             press(&mut app, KeyCode::Char(letter));
         });
@@ -191,6 +207,83 @@ mod tests {
             ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Enter)),
             Some(Msg::SubmitField)
         );
+    }
+
+    /// Sessions `a`, `b` and `c` running in one project, in that order in the panel, on a
+    /// terminal `width` columns wide.
+    fn three_sessions(width: u16) -> App {
+        let session = |id: &str| Session {
+            id: SessionId(id.to_owned()),
+            title: id.to_owned(),
+            status: SessionStatus::Running,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![session("c"), session("a"), session("b")];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Resize(width));
+        app
+    }
+
+    /// Presses `0` in `app` and applies what it asks.
+    fn press_zero(app: &mut App) -> Option<Msg> {
+        let msg = ActiveScreen::new(app).on_key(KeyEvent::from(KeyCode::Char('0')));
+        if let Some(msg) = msg.clone() {
+            update(app, msg);
+        }
+        msg
+    }
+
+    fn assert_on_top_session(app: &App) {
+        assert_eq!(app.focus(), Focus::Sessions);
+        assert_eq!(
+            app.panel_cursor(),
+            Some(&PanelRow::Session(SessionId("a".to_owned())))
+        );
+    }
+
+    #[test]
+    fn zero_on_the_board_focuses_the_top_agent() {
+        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH);
+        press_zero(&mut app);
+        assert_on_top_session(&app);
+    }
+
+    #[test]
+    fn zero_on_the_project_tabs_focuses_the_top_agent() {
+        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH);
+        update(&mut app, Msg::Focus(Focus::Projects));
+        press_zero(&mut app);
+        assert_on_top_session(&app);
+    }
+
+    #[test]
+    fn zero_in_the_panel_puts_the_cursor_back_on_top() {
+        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH);
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        update(
+            &mut app,
+            Msg::SelectPanel(PanelRow::Session(SessionId("c".to_owned()))),
+        );
+        press_zero(&mut app);
+        assert_on_top_session(&app);
+    }
+
+    #[test]
+    fn zero_does_nothing_while_the_panel_hides() {
+        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH - 1);
+        assert_eq!(press_zero(&mut app), None);
+        assert_eq!(app.focus(), Focus::Board);
+        assert_eq!(app.panel_cursor(), None);
+    }
+
+    #[test]
+    fn zero_does_nothing_without_a_session() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        assert_eq!(press_zero(&mut app), None);
+        assert_eq!(app.focus(), Focus::Board);
+        assert_eq!(app.panel_cursor(), None);
     }
 
     #[test]
@@ -219,11 +312,9 @@ mod tests {
 
     #[test]
     fn the_keys_the_panel_leaves_go_to_the_board() {
-        let mut app = App::new(vec![Project::new("/repo")]);
-        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        update(&mut app, Msg::Focus(Focus::Sessions));
+        let app = panel_focused_on_github();
         assert_eq!(
-            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char(']'))),
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char(')'))),
             Some(Msg::MoveTab(Side::Right))
         );
     }

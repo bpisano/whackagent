@@ -1,0 +1,24 @@
+---
+source: src/screens/help.rs
+expression: backend
+---
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"    ┌──────────────────────────────────────────────────────────────┐            "
+"    │ Aide                                                         │            "
+"    │ États                            Naviguer                    │            "
+"    │ ?  question                      ↑ ↓     ligne               │            "
+"    │ ✗  bloquée                       →       agents              │            "
+"    │   PR à merger                   0       agent du haut       │            "
+"    │   à clôturer                    { }     section             │            "
+"    │ ●  à tester                      1-9     projet              │            "
+"    │ ⠋  en cours                      [ ]     projet voisin       │            "
+"    │ ○  to do                         ( )     déplacer le projet  │            "
+"    │ ✎  idée                          Sélection                   │            "
+"    │ ‖  interrompue                   espace  sélectionner        │            "
+"    │ ⊗  tenue ailleurs                esc     vider               │            "
+"    │ …                                …                           │            "
+"    │ esc fermer                                                   │            "
+"    └──────────────────────────────────────────────────────────────┘            "

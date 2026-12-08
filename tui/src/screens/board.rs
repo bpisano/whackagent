@@ -10,6 +10,7 @@ mod sections;
 mod task_list;
 
 use footer::Footer;
+pub(super) use footer::{CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
 use sections::Sections;
 use task_list::TaskList;
 
@@ -18,7 +19,7 @@ use crate::{
     actions::Action,
     app::{App, BoardRow, Focus, Msg, Purpose, Side, UpdateProgress},
     components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
-    domain::{Mark, Project, Task, TaskId, TaskKey, TaskState},
+    domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -26,13 +27,9 @@ const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
 
 const EMPTY: EmptyState =
-    EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour noter une idée"));
+    EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
-const UNREACHABLE: EmptyState =
-    EmptyState::new("Tâches injoignables : board hors ligne, rien en cache.")
-        .with_next(Shortcut::new("r", "pour réessayer"));
-const STALE: Badge =
-    Badge::new("données en cache · r réessayer", Tone::Warning).with_symbol(glyphs::STALE);
+const RETRY: Shortcut = Shortcut::new("r", "pour réessayer");
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
 ///
@@ -62,11 +59,14 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
-            KeyCode::Char(']') => Some(Msg::MoveTab(Side::Right)),
-            KeyCode::Char('[') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Char(']') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char('}') => self.section_near(Side::Right).map(Msg::Select),
             KeyCode::Char('{') => self.section_near(Side::Left).map(Msg::Select),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
+            KeyCode::Char('0') => self.top_session(),
             KeyCode::Right | KeyCode::Char('l') => self
                 .app
                 .shows_sessions_panel()
@@ -92,22 +92,21 @@ impl<'a> Board<'a> {
                 .filter(|task| task.state.is_live())
                 .map(|task| Msg::ToggleSelection(task.key.clone())),
             KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
-            KeyCode::Char('n') => self
-                .app
-                .open_project()
-                .map(|_| Msg::OpenField(Purpose::Idea)),
+            KeyCode::Tab => self.next_step().map(|step| {
+                if step.merges().is_empty() {
+                    Msg::Act(Action::Next(step))
+                } else {
+                    Msg::OpenField(Purpose::Next(step))
+                }
+            }),
+            KeyCode::Char('n') => self.app.open_project().map(|_| Msg::NewConversation),
             KeyCode::Char('s') => self
-                .board_targets()
+                .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
             KeyCode::Char('x') => self
-                .board_targets()
+                .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
-            KeyCode::Char('a') => self
-                .targets()
-                .map(|tasks| Msg::Act(Action::Autopilot(tasks))),
-            KeyCode::Char('g') => self.targets().map(|tasks| Msg::Act(Action::Grill(tasks))),
-            KeyCode::Char('c') => self.closable().map(|tasks| Msg::Act(Action::Close(tasks))),
             _ => None,
         }
     }
@@ -118,16 +117,17 @@ impl<'a> Board<'a> {
         Footer::on_field_key(key)
     }
 
-    /// The message `key` asks for while the project tabs have the keys: ←/→ open the next
-    /// project, ↓ goes back to the area the keys came from.
+    /// The message `key` asks for while the project tabs have the keys: ←/→ or [/] open the next
+    /// project, (/) move it, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
         match key.code {
-            KeyCode::Right | KeyCode::Char('l') => Some(Msg::SwitchTab(Side::Right)),
-            KeyCode::Left | KeyCode::Char('h') => Some(Msg::SwitchTab(Side::Left)),
-            KeyCode::Char(']') => Some(Msg::MoveTab(Side::Right)),
-            KeyCode::Char('[') => Some(Msg::MoveTab(Side::Left)),
+            KeyCode::Right | KeyCode::Char('l' | ']') => Some(Msg::SwitchTab(Side::Right)),
+            KeyCode::Left | KeyCode::Char('h' | '[') => Some(Msg::SwitchTab(Side::Left)),
+            KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
+            KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
+            KeyCode::Char('0') => self.top_session(),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Esc => {
                 Some(Msg::Focus(self.app.focus_below()))
             }
@@ -136,6 +136,16 @@ impl<'a> Board<'a> {
             KeyCode::Char('q') => Some(Msg::Quit),
             _ => None,
         }
+    }
+
+    /// `0`: the keys to the agents panel, its cursor on its top session. Nothing while the
+    /// panel hides or lists no session.
+    fn top_session(&self) -> Option<Msg> {
+        self.app
+            .shows_sessions_panel()
+            .then(|| SessionsPanel::new(self.app).top_session())
+            .flatten()
+            .map(|id| Msg::FocusSession(id.clone()))
     }
 
     /// The task under the cursor, none on the done section.
@@ -161,35 +171,27 @@ impl<'a> Board<'a> {
         }
     }
 
-    /// The coded tasks among [`Self::targets`], the ones `/wa-close` lands.
-    fn closable(&self) -> Option<Vec<TaskKey>> {
+    /// What ⇥ runs on [`Self::targets`], none when none of them has a next step.
+    fn next_step(&self) -> Option<NextStep> {
         let project = self.app.open_project()?;
+        let targets = self.targets()?;
+        NextStep::of(
+            project
+                .tasks
+                .iter()
+                .filter(|task| targets.contains(&task.key)),
+            project.backend,
+        )
+    }
+
+    /// The [`Self::targets`] the project can change: every one in task files, only the
+    /// numbered ones on a board, whose script knows no slug.
+    fn changeable_targets(&self) -> Option<Vec<TaskKey>> {
+        let has_board = self.app.open_project()?.backend.has_board();
         let tasks: Vec<TaskKey> = self
             .targets()?
             .into_iter()
-            .filter(|key| {
-                project.tasks.iter().any(|task| {
-                    task.key == *key && matches!(task.state, TaskState::ToTest | TaskState::ToClose)
-                })
-            })
-            .collect();
-        (!tasks.is_empty()).then_some(tasks)
-    }
-
-    /// The numbers of [`Self::targets`], none without a board script to change them.
-    fn board_targets(&self) -> Option<Vec<TaskId>> {
-        let has_board = self
-            .app
-            .open_project()
-            .is_some_and(|project| project.backend.has_board());
-        let tasks: Vec<TaskId> = self
-            .targets()
-            .filter(|_| has_board)?
-            .iter()
-            .filter_map(|task| match task {
-                TaskKey::Number(id) => Some(*id),
-                TaskKey::Slug(_) => None,
-            })
+            .filter(|task| !has_board || matches!(task, TaskKey::Number(_)))
             .collect();
         (!tasks.is_empty()).then_some(tasks)
     }
@@ -252,12 +254,14 @@ impl<'a> Board<'a> {
 
     fn nav_bar(&self) -> NavBar<'a> {
         let mut nav_bar = NavBar::new(TITLE);
-        if self
+        if let Some(trouble) = self
             .app
             .open_project()
-            .is_some_and(|project| project.stale && !is_empty(project))
+            .filter(|project| !is_empty(project))
+            .and_then(|project| project.trouble)
         {
-            nav_bar = nav_bar.with_notice(STALE);
+            nav_bar = nav_bar
+                .with_notice(Badge::new(trouble.text(), Tone::Warning).with_symbol(glyphs::STALE));
         }
         if let Some(notice) = self.app.notice() {
             nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
@@ -320,7 +324,10 @@ impl StatefulWidget for Board<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let on_update =
             self.app.focus() == Focus::Board && self.row_near(0) == Some(BoardRow::Update);
-        let footer = Footer::new(self.app, self.release_purpose().is_some()).on_update(on_update);
+        let next_step = self.next_step();
+        let footer = Footer::new(self.app, self.release_purpose().is_some())
+            .on_update(on_update)
+            .with_next(next_step.as_ref());
         let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -342,10 +349,19 @@ impl StatefulWidget for Board<'_> {
         match self.app.open_project().zip(self.sections.as_ref()) {
             _ if self.app.is_loading() => LOADING.render(body, buf),
             None => EMPTY.render(body, buf),
-            Some((project, _)) if is_empty(project) && project.stale => {
-                UNREACHABLE.render(body, buf);
-            }
-            Some((project, _)) if is_empty(project) => EMPTY.render(body, buf),
+            Some((project, _)) if is_empty(project) => match project.trouble {
+                Some(trouble) => {
+                    let reason = troubled_reason(trouble);
+                    let empty = EmptyState::new(&reason);
+                    if trouble.can_retry() {
+                        empty.with_next(RETRY)
+                    } else {
+                        empty
+                    }
+                    .render(body, buf);
+                }
+                None => EMPTY.render(body, buf),
+            },
             Some((project, sections)) => {
                 let cursor = (self.app.focus() == Focus::Board)
                     .then(|| self.row_near(0))
@@ -383,6 +399,17 @@ fn panel_width(width: u16) -> u16 {
     u16::try_from(share)
         .unwrap_or(u16::MAX)
         .clamp(spacing::PANEL_MIN_WIDTH, spacing::PANEL_MAX_WIDTH)
+}
+
+/// Why a project shows no task: nothing cached, and its trouble with what to do when `r`
+/// can't fix it.
+fn troubled_reason(trouble: SyncTrouble) -> String {
+    let said = if trouble.can_retry() {
+        trouble.cause()
+    } else {
+        trouble.text()
+    };
+    format!("Rien en cache : {said}.")
 }
 
 fn is_empty(project: &Project) -> bool {
@@ -491,7 +518,10 @@ mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{SessionTarget, TaskId, TaskKey};
+    use crate::{
+        app::update,
+        domain::{Backend, SessionTarget, TaskId, TaskKey, TaskState},
+    };
     use ratatui::{backend::TestBackend, crossterm::event::KeyModifiers};
 
     fn press(app: &App, code: KeyCode) -> Option<Msg> {
@@ -534,6 +564,17 @@ mod tests {
         assert_eq!(tabs(KeyCode::Right), Some(Msg::SwitchTab(Side::Right)));
         assert_eq!(tabs(KeyCode::Left), Some(Msg::SwitchTab(Side::Left)));
         assert_eq!(tabs(KeyCode::Down), Some(Msg::Focus(Focus::Board)));
+    }
+
+    #[test]
+    fn the_focused_tabs_switch_with_brackets_and_move_with_parentheses() {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::Focus(Focus::Projects));
+        let tabs = |code| Board::new(&app).on_tabs_key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert_eq!(tabs(KeyCode::Char(']')), Some(Msg::SwitchTab(Side::Right)));
+        assert_eq!(tabs(KeyCode::Char('[')), Some(Msg::SwitchTab(Side::Left)));
+        assert_eq!(tabs(KeyCode::Char(')')), Some(Msg::MoveTab(Side::Right)));
+        assert_eq!(tabs(KeyCode::Char('(')), Some(Msg::MoveTab(Side::Left)));
     }
 
     #[test]
@@ -639,14 +680,27 @@ mod tests {
     }
 
     #[test]
-    fn brackets_move_the_open_tab() {
+    fn brackets_open_the_next_tab() {
         let app = weathr_then_quiet();
         assert_eq!(
             press(&app, KeyCode::Char(']')),
-            Some(Msg::MoveTab(Side::Right))
+            Some(Msg::SwitchTab(Side::Right))
         );
         assert_eq!(
             press(&app, KeyCode::Char('[')),
+            Some(Msg::SwitchTab(Side::Left))
+        );
+    }
+
+    #[test]
+    fn parentheses_move_the_open_tab() {
+        let app = weathr_then_quiet();
+        assert_eq!(
+            press(&app, KeyCode::Char(')')),
+            Some(Msg::MoveTab(Side::Right))
+        );
+        assert_eq!(
+            press(&app, KeyCode::Char('(')),
             Some(Msg::MoveTab(Side::Left))
         );
     }
@@ -770,7 +824,7 @@ mod tests {
 
     fn weathr_on_github() -> App {
         let mut project = fixture::weathr();
-        project.backend = crate::domain::Backend::Github;
+        project.backend = Backend::Github;
         App::new(vec![project])
     }
 
@@ -787,28 +841,78 @@ mod tests {
 
     fn pick(app: &mut App, numbers: &[u32]) {
         for &number in numbers {
-            crate::app::update(app, Msg::ToggleSelection(TaskKey::Number(TaskId(number))));
+            update(app, Msg::ToggleSelection(TaskKey::Number(TaskId(number))));
         }
     }
 
     #[test]
-    fn c_closes_every_picked_task_ready_to_land() {
+    fn tab_runs_the_next_step_of_the_picked_tasks() {
         let mut app = weathr_then_quiet();
         pick(&mut app, &[194, 220, 120]);
-        assert_eq!(
-            press(&app, KeyCode::Char('c')),
-            Some(Msg::Act(Action::Close(vec![
-                TaskKey::Number(TaskId(120)),
-                TaskKey::Number(TaskId(194)),
-            ])))
-        );
+        let (launched, merged): (Vec<String>, Vec<u32>) = match press(&app, KeyCode::Tab) {
+            Some(Msg::Act(Action::Next(step))) => (
+                step.launches().iter().map(ToString::to_string).collect(),
+                step.merges().to_vec(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+        assert_eq!(launched, ["/wa-close #194,#120"]);
+        assert_eq!(merged, Vec::<u32>::new());
     }
 
     #[test]
-    fn c_does_nothing_when_no_picked_task_is_coded() {
-        let mut app = weathr_then_quiet();
-        pick(&mut app, &[220, 218]);
-        assert_eq!(press(&app, KeyCode::Char('c')), None);
+    fn tab_asks_before_a_merge() {
+        let mut app = weathr_on_github();
+        pick(&mut app, &[194]);
+        assert!(matches!(
+            press(&app, KeyCode::Tab),
+            Some(Msg::OpenField(Purpose::Next(_)))
+        ));
+    }
+
+    /// The footer's last line on a screen 120 wide.
+    fn footer_line(app: &App) -> anyhow::Result<String> {
+        let screen = snapshot(app, 120, 8)?;
+        Ok((0..120).map(|x| screen.buffer()[(x, 7)].symbol()).collect())
+    }
+
+    #[test]
+    fn the_footer_names_the_next_step_of_the_cursor_task() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        for (number, label) in [
+            (194, "merger"),
+            (218, "coder"),
+            (120, "close"),
+            (125, "griller"),
+        ] {
+            update(&mut app, Msg::Select(task(number)));
+            let footer = footer_line(&app)?;
+            assert!(
+                footer.contains(&format!("{} {label}", glyphs::TAB)),
+                "{footer}"
+            );
+        }
+        update(&mut app, Msg::Select(task(220)));
+        assert!(!footer_line(&app)?.contains(glyphs::TAB));
+        assert_eq!(press(&app, KeyCode::Tab), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_mixed_selection_offers_its_next_step_with_a_count() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        pick(&mut app, &[194, 218, 120]);
+        insta::assert_snapshot!(snapshot(&app, 80, 6)?);
+        Ok(())
+    }
+
+    #[test]
+    fn the_merge_confirm_lists_the_whole_step() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        pick(&mut app, &[194, 218, 120]);
+        press_all(&mut app, &[KeyCode::Tab]);
+        insta::assert_snapshot!(snapshot(&app, 80, 10)?);
+        Ok(())
     }
 
     #[test]
@@ -861,9 +965,28 @@ mod tests {
     }
 
     #[test]
-    fn task_files_leave_out_sprint_and_cancel() -> anyhow::Result<()> {
-        insta::assert_snapshot!(snapshot(&weathr_then_quiet(), 80, 6)?);
+    fn task_files_offer_sprint_and_cancel() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        insta::assert_snapshot!(snapshot(&app, 120, 6)?);
+        press_all(&mut app, &[KeyCode::Char(' ')]);
+        insta::assert_snapshot!(snapshot(&app, 120, 6)?);
         Ok(())
+    }
+
+    #[test]
+    fn s_and_x_on_task_files_take_slugs() {
+        let mut project = Project::new("/Users/me/Dev/notes");
+        let login = TaskKey::Slug("add-login".to_owned());
+        project.tasks = vec![Task::new(login.clone(), "Add login", TaskState::Todo)];
+        let app = App::new(vec![project]);
+        assert_eq!(
+            press(&app, KeyCode::Char('s')),
+            Some(Msg::OpenField(Purpose::Sprint(vec![login.clone()])))
+        );
+        assert_eq!(
+            press(&app, KeyCode::Char('x')),
+            Some(Msg::OpenField(Purpose::Cancel(vec![login])))
+        );
     }
 
     /// Weathr on GitHub, its first task's lock left by `alice-mbp` 3 days ago.

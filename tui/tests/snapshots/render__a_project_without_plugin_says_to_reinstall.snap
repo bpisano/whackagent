@@ -1,0 +1,33 @@
+---
+source: tests/render.rs
+expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
+---
+
+ (･ᴥ･)  whackagent
+
+  weathr                                                                        ┆  Agents
+                                                                                ┆
+ Rien en cache : scripts du plugin introuvables · réinstalle whackagent.        ┆  Aucun agent en cours.
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+                                                                                ┆
+
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

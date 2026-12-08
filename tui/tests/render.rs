@@ -4,10 +4,11 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use ratatui::layout::Size;
 use whackagent::{
+    actions::Action,
     app::{App, Focus, Msg, SyncProgress, update},
     domain::{
-        AutopilotProgress, Project, Session, SessionId, SessionStatus, Task, TaskId, TaskKey,
-        TaskState, TitleSource,
+        AutopilotProgress, NextStep, Project, Session, SessionId, SessionStatus, SyncTrouble, Task,
+        TaskId, TaskKey, TaskState, TitleSource,
     },
     render,
 };
@@ -53,6 +54,55 @@ fn weathr_with_tasks() -> Project {
     project
 }
 
+/// Weathr with a draft, a task to do and two to test, ⇥ run on the tasks in `launched`.
+fn weathr_launched(launched: &[TaskState]) -> anyhow::Result<App> {
+    let mut project = Project::new("/Users/me/Dev/weathr");
+    project.tasks = [
+        (11, "Add dark mode", TaskState::Draft),
+        (12, "Add Apple login", TaskState::ToTest),
+        (13, "Show the forecast", TaskState::Todo),
+        (14, "Add widgets", TaskState::ToTest),
+    ]
+    .into_iter()
+    .map(|(number, title, state)| Task::new(TaskKey::Number(TaskId(number)), title, state))
+    .collect();
+    let step = NextStep::of(
+        project
+            .tasks
+            .iter()
+            .filter(|task| launched.contains(&task.state)),
+        project.backend,
+    )
+    .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+    let mut app = App::new(vec![project]);
+    update(&mut app, Msg::Progress(None));
+    update(&mut app, Msg::Act(Action::Next(step)));
+    Ok(app)
+}
+
+const LAUNCHED: Size = Size::new(100, 16);
+
+#[test]
+fn a_launched_task_to_do_spins_among_the_coded() -> anyhow::Result<()> {
+    let app = weathr_launched(&[TaskState::Todo])?;
+    insta::assert_snapshot!(render::to_text(&app, LAUNCHED)?);
+    Ok(())
+}
+
+#[test]
+fn a_launched_draft_spins_among_the_grilled() -> anyhow::Result<()> {
+    let app = weathr_launched(&[TaskState::Draft])?;
+    insta::assert_snapshot!(render::to_text(&app, LAUNCHED)?);
+    Ok(())
+}
+
+#[test]
+fn launched_tasks_to_test_spin_in_place() -> anyhow::Result<()> {
+    let app = weathr_launched(&[TaskState::ToTest])?;
+    insta::assert_snapshot!(render::to_text(&app, LAUNCHED)?);
+    Ok(())
+}
+
 #[test]
 fn loading_board_waits_for_the_first_projects() -> anyhow::Result<()> {
     insta::assert_snapshot!(render::to_text(&App::loading(), TERMINAL)?);
@@ -62,7 +112,15 @@ fn loading_board_waits_for_the_first_projects() -> anyhow::Result<()> {
 #[test]
 fn unreachable_project_offers_a_retry() -> anyhow::Result<()> {
     let mut project = Project::new("/Users/me/Dev/weathr");
-    project.stale = true;
+    project.trouble = Some(SyncTrouble::Offline);
+    insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL)?);
+    Ok(())
+}
+
+#[test]
+fn a_project_without_plugin_says_to_reinstall() -> anyhow::Result<()> {
+    let mut project = Project::new("/Users/me/Dev/weathr");
+    project.trouble = Some(SyncTrouble::PluginMissing);
     insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL)?);
     Ok(())
 }
@@ -70,7 +128,7 @@ fn unreachable_project_offers_a_retry() -> anyhow::Result<()> {
 #[test]
 fn stale_project_keeps_its_tasks_with_a_notice() -> anyhow::Result<()> {
     let mut project = weathr_with_tasks();
-    project.stale = true;
+    project.trouble = Some(SyncTrouble::GhLoggedOut);
     let mut app = App::new(vec![project]);
     update(
         &mut app,

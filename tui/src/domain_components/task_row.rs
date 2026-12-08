@@ -129,14 +129,13 @@ impl<'a> TaskRow<'a> {
         }
     }
 
-    /// What stands before the running step: the session stopped, asks, or works.
+    /// What stands before the running step: the session stopped, asks, is blocked, or works.
     fn marker(&self) -> Badge<'static> {
-        if self.task.mark == Some(Mark::Interrupted) {
-            state_badge::INTERRUPTED
-        } else if self.task.asking {
-            state_badge::QUESTION
-        } else {
-            CURRENT_STEP
+        match self.task.mark {
+            Some(Mark::Interrupted) => state_badge::INTERRUPTED,
+            Some(Mark::Asking) => state_badge::QUESTION,
+            Some(Mark::Blocked) => state_badge::BLOCKED,
+            _ => CURRENT_STEP,
         }
     }
 
@@ -254,7 +253,7 @@ fn holder_label(mark: &Mark, now: SystemTime) -> Option<String> {
     match mark {
         Mark::Held(holder) => Some(label(holder)),
         Mark::Orphan(holder) => Some(format!("{ORPHAN_LABEL} · {}", label(holder))),
-        Mark::Working | Mark::Interrupted | Mark::Unpushed => None,
+        Mark::Working | Mark::Asking | Mark::Blocked | Mark::Interrupted | Mark::Unpushed => None,
     }
 }
 
@@ -364,11 +363,7 @@ mod tests {
 
     #[test]
     fn a_session_asking_marks_the_running_step_with_a_question() -> anyhow::Result<()> {
-        let task = Task {
-            asking: true,
-            ..planned(Mark::Working, 4, 3)
-        };
-        let backend = draw_on(&task, true, 48)?;
+        let backend = draw_on(&planned(Mark::Asking, 4, 3), true, 48)?;
         insta::assert_snapshot!(backend);
         assert_eq!(backend.buffer()[(6, 2)].fg, crate::theme::colors::QUESTION);
         Ok(())

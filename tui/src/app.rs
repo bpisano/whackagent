@@ -2,7 +2,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    time::{Instant, SystemTime},
 };
 
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
@@ -15,11 +16,13 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        JobId, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task,
-        TaskKey,
+        HiddenSessions, JobId, Launched, NextStep, Project, Selection, Session, SessionId,
+        SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
     theme::spacing,
 };
+
+const NO_SESSION_KNOWN: &str = "Aucune session connue";
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +76,15 @@ pub enum BoardRow {
     Update,
 }
 
+/// A row the cursor of the agents panel can stand on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelRow {
+    /// A session or an agent, shown or hidden.
+    Session(SessionId),
+    /// The header of the hidden sessions.
+    Recents,
+}
+
 /// Where the open project's update stands, once asked here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateProgress<'a> {
@@ -89,6 +101,8 @@ pub enum Subject<'a> {
     Task(&'a Task),
     /// A live session, opened from the agents panel.
     Session(&'a Session),
+    /// A new conversation in the open project, on no task.
+    New,
 }
 
 /// What a conversation was opened on, by key.
@@ -96,6 +110,7 @@ pub enum Subject<'a> {
 enum SubjectKey {
     Task(TaskKey),
     Session(SessionId),
+    New,
 }
 
 /// A background job this TUI started for a task, until the sync shows it ended.
@@ -171,6 +186,8 @@ pub enum Msg {
     HideHelp,
     /// Fetch every source now.
     Refresh,
+    /// The sync took the refresh and started its fetches: the progress after it is the refresh's.
+    RefreshStarted,
     /// Leave the TUI.
     Quit,
     /// The projects as the sync sees them now: the cached snapshot first, then live data.
@@ -194,13 +211,26 @@ pub enum Msg {
     /// Give the keys to this area. Going to the project tabs remembers the area left, for
     /// [`App::focus_below`].
     Focus(Focus),
-    /// Put the panel cursor on this session.
-    SelectSession(SessionId),
+    /// Put the panel cursor on this row.
+    SelectPanel(PanelRow),
+    /// Hide these sessions from the agents panel, with every row under them, and empty its
+    /// selection.
+    HideSessions(Vec<SessionId>),
+    /// Add this session to the agents panel's selection, or take it out.
+    ToggleSessionSelection(SessionId),
+    /// Empty the agents panel's selection.
+    ClearSessionSelection,
+    /// Fold or unfold the hidden sessions.
+    ToggleRecents,
+    /// Give the keys to the agents panel, its cursor on this session.
+    FocusSession(SessionId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
+    /// Start a new conversation in the open project, on no task, and show it.
+    NewConversation,
     /// Opening a session failed: why, in the user's words.
     OpenFailed(String),
     /// The background job running `target` is known: `claude attach <job>` next.
@@ -238,6 +268,15 @@ pub enum Msg {
     Act(Action),
     /// An action failed: why, in the user's words.
     ActionFailed(String),
+    /// The next `step` of the project at `root` failed: why, in the user's words.
+    StepFailed {
+        /// The project it ran on.
+        root: PathBuf,
+        /// What ⇥ ran.
+        step: NextStep,
+        /// Why, in the user's words.
+        why: String,
+    },
     /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
     /// didn't name its job.
     UpdateStarted {
@@ -253,8 +292,16 @@ pub enum Msg {
 enum Launch {
     /// Every project not yet answered once.
     Syncing(Option<SyncProgress>),
-    /// Every project answered once: later refreshes are silent.
+    /// Every project answered once: automatic rounds are silent.
     Synced,
+}
+
+/// The progress of a refresh the user asked for, shown until every fetch answered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Refresh {
+    /// Whether the sync took it: a progress end before that is an earlier round's.
+    started: bool,
+    progress: Option<SyncProgress>,
 }
 
 /// What the event loop does after an update.
@@ -266,6 +313,8 @@ pub enum Flow {
     Refresh,
     /// Save [`App::tabs`], then draw.
     SaveTabs,
+    /// Save [`App::hidden`], then draw.
+    SaveHidden,
     /// Restore the terminal and exit.
     Quit,
     /// Take the user to a session away from the UI thread, then draw.
@@ -296,17 +345,22 @@ pub struct App {
     field: Option<Field>,
     mode: Mode,
     launch: Launch,
+    refresh: Option<Refresh>,
     frame: usize,
     width: u16,
     focus: Focus,
     focus_below: Focus,
-    selected_session: Option<SessionId>,
+    panel_cursor: Option<PanelRow>,
+    picked_sessions: BTreeSet<SessionId>,
+    hidden: HiddenSessions,
+    recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
     updates: BTreeMap<PathBuf, UpdateJob>,
+    launched: BTreeMap<(PathBuf, TaskKey), Launched>,
 }
 
 impl App {
@@ -314,7 +368,7 @@ impl App {
     #[must_use]
     pub fn new(projects: Vec<Project>) -> Self {
         let mut app = Self::loading();
-        app.set_projects(projects);
+        app.set_projects(projects, Instant::now());
         app
     }
 
@@ -331,17 +385,22 @@ impl App {
             field: None,
             mode: Mode::Board,
             launch: Launch::Syncing(None),
+            refresh: None,
             frame: 0,
             width: 0,
             focus: Focus::Board,
             focus_below: Focus::Board,
-            selected_session: None,
+            panel_cursor: None,
+            picked_sessions: BTreeSet::new(),
+            hidden: HiddenSessions::new(),
+            recents_unfolded: false,
             notice: None,
             conversation: None,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
             updates: BTreeMap::new(),
+            launched: BTreeMap::new(),
         }
     }
 
@@ -354,6 +413,12 @@ impl App {
             open: tabs.open,
             ..self
         }
+    }
+
+    /// The same app with the sessions the user hid.
+    #[must_use]
+    pub fn with_hidden(self, hidden: HiddenSessions) -> Self {
+        Self { hidden, ..self }
     }
 
     /// Projects, in tab order.
@@ -382,7 +447,7 @@ impl App {
     pub const fn conversation_task(&self) -> Option<&TaskKey> {
         match &self.conversation {
             Some(SubjectKey::Task(key)) => Some(key),
-            Some(SubjectKey::Session(_)) | None => None,
+            Some(SubjectKey::Session(_) | SubjectKey::New) | None => None,
         }
     }
 
@@ -412,8 +477,8 @@ impl App {
         self.frame
     }
 
-    /// Whether something on screen moves: the first sync after launch, or a task in progress on
-    /// the open board, its lock held here included.
+    /// Whether something on screen moves: the first sync after launch or a refresh, or a task in
+    /// progress on the open board, its lock held here included.
     /// Nothing does under a conversation: it redraws when Claude prints.
     #[must_use]
     pub fn is_animating(&self) -> bool {
@@ -421,6 +486,7 @@ impl App {
             return false;
         }
         matches!(self.launch, Launch::Syncing(_))
+            || self.refresh.is_some()
             || self.update_progress() == Some(UpdateProgress::Running)
             || self
                 .open_project()
@@ -485,10 +551,28 @@ impl App {
         }
     }
 
-    /// The session under the panel cursor, as last picked: it may have ended since.
+    /// The row under the panel cursor, as last picked: its session may have ended since.
     #[must_use]
-    pub const fn selected_session(&self) -> Option<&SessionId> {
-        self.selected_session.as_ref()
+    pub const fn panel_cursor(&self) -> Option<&PanelRow> {
+        self.panel_cursor.as_ref()
+    }
+
+    /// The sessions picked in the agents panel, empty when none is.
+    #[must_use]
+    pub const fn picked_sessions(&self) -> &BTreeSet<SessionId> {
+        &self.picked_sessions
+    }
+
+    /// The sessions the user hid from the agents panel: saved, restored at the next launch.
+    #[must_use]
+    pub const fn hidden(&self) -> &HiddenSessions {
+        &self.hidden
+    }
+
+    /// Whether the hidden sessions show, folded by default.
+    #[must_use]
+    pub const fn is_recents_unfolded(&self) -> bool {
+        self.recents_unfolded
     }
 
     /// The tabs to restore at the next launch. Once every project answered, roots no project
@@ -520,12 +604,13 @@ impl App {
         self.mode
     }
 
-    /// Slow work in flight during the first sync after launch, none after it.
+    /// Slow work in flight during the first sync after launch or a refresh the user asked for,
+    /// none during automatic ones.
     #[must_use]
-    pub const fn progress(&self) -> Option<SyncProgress> {
+    pub fn progress(&self) -> Option<SyncProgress> {
         match self.launch {
             Launch::Syncing(progress) => progress,
-            Launch::Synced => None,
+            Launch::Synced => self.refresh.and_then(|refresh| refresh.progress),
         }
     }
 
@@ -556,7 +641,7 @@ impl App {
             Purpose::Sprint(_) => self
                 .open_project()?
                 .sprint_completing(field.input().value()),
-            Purpose::Cancel(_) | Purpose::Idea | Purpose::Release { .. } => None,
+            Purpose::Cancel(_) | Purpose::Release { .. } | Purpose::Next(_) => None,
         }
     }
 
@@ -588,6 +673,7 @@ impl App {
                     .find(|session| session.id == *id)
                     .map(|session| (project, Subject::Session(session)))
             }),
+            SubjectKey::New => Some((self.open_project()?, Subject::New)),
         }
     }
 
@@ -626,7 +712,9 @@ impl App {
             .find(|task| task.key == *key)
     }
 
-    fn set_projects(&mut self, mut projects: Vec<Project>) {
+    /// Takes the sync's `projects` at `now`: a task still waiting for its launch to show keeps
+    /// showing in progress. [`Flow::SaveHidden`] when the hidden sessions changed with them.
+    fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) -> Flow {
         for project in &projects {
             if !self.tab_order.iter().any(|root| root == project.root()) {
                 self.tab_order.push(project.root().to_path_buf());
@@ -668,12 +756,39 @@ impl App {
             .into_iter()
             .filter_map(|(root, job)| job.after_sync(&live, &idle).map(|job| (root, job)))
             .collect();
+        self.launched.retain(|(root, key), launched| {
+            let Some(task) = projects
+                .iter_mut()
+                .filter(|project| project.root() == root)
+                .flat_map(|project| project.tasks.iter_mut())
+                .find(|task| task.key == *key)
+            else {
+                return false;
+            };
+            if launched.is_confirmed_by(task) || launched.has_expired(now) {
+                return false;
+            }
+            launched.real = task.clone();
+            *task = launched.shown();
+            true
+        });
+        let listed = || projects.iter().flat_map(|project| &project.sessions);
+        let hidden_changed = self
+            .hidden
+            .after_sync(listed(), self.launch == Launch::Synced);
+        self.picked_sessions
+            .retain(|id| !self.hidden.contains(id) && listed().any(|session| session.id == *id));
         self.projects = Some(projects);
         if self.open_project().is_none() {
             self.open = self
                 .projects()
                 .first()
                 .map(|project| project.root().to_path_buf());
+        }
+        if hidden_changed {
+            Flow::SaveHidden
+        } else {
+            Flow::Continue
         }
     }
 
@@ -717,12 +832,48 @@ impl App {
         }
     }
 
+    /// Gives the keys to the agents panel, its cursor on `id`.
+    fn focus_session(&mut self, id: SessionId) {
+        self.move_focus(Focus::Sessions);
+        self.panel_cursor = Some(PanelRow::Session(id));
+    }
+
     fn move_focus(&mut self, focus: Focus) {
         let left = self.focus();
         if focus == Focus::Projects && left != Focus::Projects {
             self.focus_below = left;
         }
         self.focus = self.shown(focus);
+        self.leave_panel();
+    }
+
+    /// Empties the agents panel's selection once the keys left it.
+    fn leave_panel(&mut self) {
+        if self.focus() != Focus::Sessions {
+            self.picked_sessions.clear();
+        }
+    }
+
+    /// Hides the sessions `ids` from now, and empties the agents panel's selection.
+    fn hide_sessions(&mut self, ids: &[SessionId]) -> Flow {
+        let now = SystemTime::now();
+        let listed: Vec<&Session> = self
+            .projects
+            .iter()
+            .flatten()
+            .flat_map(|project| &project.sessions)
+            .collect();
+        for session in listed.iter().filter(|session| ids.contains(&session.id)) {
+            self.hidden.hide(session, listed.iter().copied(), now);
+        }
+        self.picked_sessions.clear();
+        Flow::SaveHidden
+    }
+
+    fn toggle_session_selection(&mut self, id: SessionId) {
+        if !self.picked_sessions.remove(&id) {
+            self.picked_sessions.insert(id);
+        }
     }
 
     fn toggle_done(&mut self) {
@@ -742,6 +893,33 @@ impl App {
             self.conversation = Some(subject);
             self.attach_failed = None;
         }
+    }
+
+    /// Opens the conversation of task `key`. No session known → a notice with the way out.
+    fn open_task(&mut self, key: TaskKey) -> Flow {
+        self.notice = None;
+        match self.target(&key) {
+            Some(SessionTarget::Unknown) => self.notice = Some(no_session_known(&key)),
+            Some(target) => {
+                self.enter_conversation(&target, SubjectKey::Task(key));
+                return Flow::Open(target);
+            }
+            None => {}
+        }
+        Flow::Continue
+    }
+
+    /// Starts a conversation on no task in the open project's main checkout, and shows it.
+    fn new_conversation(&mut self) -> Flow {
+        self.notice = None;
+        let Some(project) = self.open_project() else {
+            return Flow::Continue;
+        };
+        let target = SessionTarget::Start {
+            cwd: project.root().to_path_buf(),
+        };
+        self.enter_conversation(&target, SubjectKey::New);
+        Flow::Open(target)
     }
 
     /// Remembers `job` for the task `target` was opened on, and attaches it while its
@@ -829,10 +1007,105 @@ impl App {
             }
             self.updates.insert(request.root.clone(), UpdateJob::Asked);
         }
+        if let Action::Next(step) = &request.action {
+            self.launch(&request.root, step, Instant::now());
+        }
         self.clear_selection();
         self.notice = None;
         Flow::Act(request)
     }
+
+    /// Shows the tasks `step` moves in the project at `root` in progress from `now` on, before
+    /// their agents claim them.
+    fn launch(&mut self, root: &Path, step: &NextStep, now: Instant) {
+        let Some(project) = self
+            .projects
+            .iter_mut()
+            .flatten()
+            .find(|project| project.root() == root)
+        else {
+            return;
+        };
+        for task in project.tasks.iter_mut().filter(|task| step.moves(task)) {
+            let launched = Launched::new(task.clone(), now);
+            *task = launched.shown();
+            self.launched
+                .insert((root.to_path_buf(), task.key.clone()), launched);
+        }
+    }
+
+    /// The next animation frame at `now`: a launch unconfirmed too long ends.
+    fn tick(&mut self, now: Instant) {
+        self.frame = self.frame.wrapping_add(1);
+        self.end_launches(|_, launched| launched.has_expired(now));
+    }
+
+    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were.
+    fn step_failed(&mut self, root: &Path, step: &NextStep, why: String) {
+        self.notice = Some(why);
+        self.end_launches(|launched_in, launched| {
+            launched_in == root && step.moves(&launched.real)
+        });
+    }
+
+    /// Puts back as the sync last showed them the launched tasks `ended` picks.
+    fn end_launches(&mut self, ended: impl Fn(&Path, &Launched) -> bool) {
+        let (ended, kept) = std::mem::take(&mut self.launched)
+            .into_iter()
+            .partition(|((root, _), launched)| ended(root, launched));
+        self.launched = kept;
+        for ((root, key), launched) in ended {
+            let task = self
+                .projects
+                .iter_mut()
+                .flatten()
+                .filter(|project| project.root() == root)
+                .flat_map(|project| project.tasks.iter_mut())
+                .find(|task| task.key == key);
+            if let Some(task) = task {
+                *task = launched.real;
+            }
+        }
+    }
+
+    /// Shows the progress of the refresh the user asked for, once the first sync landed.
+    fn refresh_asked(&mut self) {
+        if self.launch == Launch::Synced {
+            self.refresh = Some(Refresh::default());
+        }
+    }
+
+    fn refresh_started(&mut self) {
+        if let Some(refresh) = &mut self.refresh {
+            refresh.started = true;
+        }
+    }
+
+    /// Takes the sync's `progress`: shown during the first sync and a refresh once the sync
+    /// took it, none ending them.
+    fn progress_changed(&mut self, progress: Option<SyncProgress>) {
+        match (self.launch, &mut self.refresh) {
+            (Launch::Syncing(_), _) => {
+                self.launch =
+                    progress.map_or(Launch::Synced, |progress| Launch::Syncing(Some(progress)));
+            }
+            (Launch::Synced, Some(refresh)) => match progress {
+                Some(progress) => refresh.progress = Some(progress),
+                None if refresh.started => self.refresh = None,
+                None => {}
+            },
+            (Launch::Synced, None) => {}
+        }
+    }
+}
+
+/// What ↵ says on a lock held here that no known session holds: the way out.
+fn no_session_known(key: &TaskKey) -> String {
+    let task = match key {
+        TaskKey::Number(id) => id.0.to_string(),
+        TaskKey::Slug(slug) => slug.clone(),
+    };
+    format!("{NO_SESSION_KNOWN} · /wa-task release {task}")
 }
 
 /// Applies `msg` to `app`.
@@ -840,15 +1113,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
     match msg {
         Msg::ShowHelp => app.mode = Mode::Help,
         Msg::HideHelp => app.mode = Mode::Board,
-        Msg::Refresh => return Flow::Refresh,
-        Msg::Quit => return Flow::Quit,
-        Msg::Projects(projects) => app.set_projects(projects),
-        Msg::Progress(progress) => {
-            app.launch = match (app.launch, progress) {
-                (Launch::Syncing(_), Some(progress)) => Launch::Syncing(Some(progress)),
-                (Launch::Syncing(_), None) | (Launch::Synced, _) => Launch::Synced,
-            };
+        Msg::Refresh => {
+            app.refresh_asked();
+            return Flow::Refresh;
         }
+        Msg::RefreshStarted => app.refresh_started(),
+        Msg::Quit => return Flow::Quit,
+        Msg::Projects(projects) => return app.set_projects(projects, Instant::now()),
+        Msg::Progress(progress) => app.progress_changed(progress),
         Msg::SwitchTab(side) => {
             app.switch_tab(side);
             return Flow::SaveTabs;
@@ -866,15 +1138,21 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Select(row) => app.select(row),
         Msg::ToggleDone => app.toggle_done(),
-        Msg::Tick => app.frame = app.frame.wrapping_add(1),
+        Msg::Tick => app.tick(Instant::now()),
         Msg::Resize(width) => {
             app.width = width;
             app.focus = app.focus();
             app.focus_below = app.focus_below();
+            app.leave_panel();
             return Flow::Resize;
         }
         Msg::Focus(focus) => app.move_focus(focus),
-        Msg::SelectSession(id) => app.selected_session = Some(id),
+        Msg::SelectPanel(row) => app.panel_cursor = Some(row),
+        Msg::HideSessions(ids) => return app.hide_sessions(&ids),
+        Msg::ToggleSessionSelection(id) => app.toggle_session_selection(id),
+        Msg::ClearSessionSelection => app.picked_sessions.clear(),
+        Msg::ToggleRecents => app.recents_unfolded = !app.recents_unfolded,
+        Msg::FocusSession(id) => app.focus_session(id),
         Msg::OpenSession(id) => {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
@@ -883,13 +1161,8 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 return Flow::Open(target);
             }
         }
-        Msg::Open(key) => {
-            app.notice = None;
-            if let Some(target) = app.target(&key) {
-                app.enter_conversation(&target, SubjectKey::Task(key));
-                return Flow::Open(target);
-            }
-        }
+        Msg::Open(key) => return app.open_task(key),
+        Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => {
             app.notice = Some(why);
             app.leave_conversation();
@@ -919,6 +1192,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
+        Msg::StepFailed { root, step, why } => app.step_failed(&root, &step, why),
         Msg::UpdateStarted { root, job } => match job {
             Some(job) => {
                 app.updates.insert(root, UpdateJob::Starting(job));
@@ -935,7 +1209,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 mod tests {
     use super::*;
     use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
-    use std::time::SystemTime;
+    use std::time::{Instant, SystemTime};
 
     #[test]
     fn a_done_task_is_never_picked() {
@@ -1108,7 +1382,56 @@ mod tests {
     }
 
     #[test]
-    fn the_sync_progress_shows_at_launch_only() {
+    fn a_refresh_shows_its_progress_until_it_lands() {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(update(&mut app, Msg::Refresh), Flow::Refresh);
+        assert!(app.is_animating());
+        // An earlier automatic round ending before the sync took the refresh.
+        update(&mut app, Msg::Progress(None));
+        assert!(app.is_animating());
+        update(&mut app, Msg::RefreshStarted);
+        let progress = SyncProgress { done: 1, total: 3 };
+        update(&mut app, Msg::Progress(Some(progress)));
+        assert_eq!(app.progress(), Some(progress));
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(app.progress(), None);
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_to_fetch_ends() {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::Progress(None));
+        update(&mut app, Msg::Refresh);
+        update(&mut app, Msg::RefreshStarted);
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(app.progress(), None);
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_tab_order() {
+        let mut app = three_projects();
+        update(&mut app, Msg::Progress(None));
+        update(&mut app, Msg::MoveTab(Side::Right));
+        let order = app.tabs().order;
+        update(&mut app, Msg::Refresh);
+        update(&mut app, Msg::RefreshStarted);
+        update(
+            &mut app,
+            Msg::Projects(vec![
+                Project::new("/repo/whackagent"),
+                Project::new("/repo/weathr"),
+                Project::new("/repo/api"),
+            ]),
+        );
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(app.tabs().order, order);
+    }
+
+    #[test]
+    fn automatic_rounds_after_launch_show_no_progress() {
         let mut app = App::loading();
         update(
             &mut app,
@@ -1330,8 +1653,25 @@ mod tests {
     #[test]
     fn select_session_moves_the_panel_cursor() {
         let mut app = App::new(Vec::new());
-        update(&mut app, Msg::SelectSession(SessionId("s2".to_owned())));
-        assert_eq!(app.selected_session(), Some(&SessionId("s2".to_owned())));
+        update(
+            &mut app,
+            Msg::SelectPanel(PanelRow::Session(SessionId("s2".to_owned()))),
+        );
+        assert_eq!(
+            app.panel_cursor(),
+            Some(&PanelRow::Session(SessionId("s2".to_owned())))
+        );
+    }
+
+    #[test]
+    fn focus_session_gives_the_keys_to_the_panel_on_that_session() {
+        let mut app = wide();
+        update(&mut app, Msg::FocusSession(SessionId("s2".to_owned())));
+        assert_eq!(app.focus(), Focus::Sessions);
+        assert_eq!(
+            app.panel_cursor(),
+            Some(&PanelRow::Session(SessionId("s2".to_owned())))
+        );
     }
 
     #[test]
@@ -1469,6 +1809,22 @@ mod tests {
             Flow::Open(SessionTarget::Start {
                 cwd: PathBuf::from("/repo"),
             })
+        );
+    }
+
+    #[test]
+    fn open_on_a_lock_no_known_session_holds_opens_nothing_and_says_how_to_release() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task {
+            target: Some(SessionTarget::Unknown),
+            ..Task::new(task_14(), "Link sessions", TaskState::Coding)
+        }];
+        let mut app = App::new(vec![project]);
+        assert_eq!(update(&mut app, Msg::Open(task_14())), Flow::Continue);
+        assert_eq!(app.mode, Mode::Board);
+        assert_eq!(
+            app.notice(),
+            Some("Aucune session connue · /wa-task release 14")
         );
     }
 
@@ -1620,5 +1976,113 @@ mod tests {
         update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
         assert_eq!(app.mode(), Mode::Board);
         assert_eq!(app.notice(), Some("claude --bg a échoué"));
+    }
+
+    /// Weathr with task #12 in `state`, the sync answered.
+    fn weathr(state: TaskState) -> Vec<Project> {
+        let mut project = Project::new("/repo/weathr");
+        project.tasks = vec![Task::new(TaskKey::Number(TaskId(12)), "Add login", state)];
+        vec![project]
+    }
+
+    /// Weathr with #12 in `state`, ⇥ run on it.
+    fn launched(state: TaskState) -> anyhow::Result<App> {
+        let mut app = App::new(weathr(state));
+        update(&mut app, Msg::Progress(None));
+        let step = NextStep::of(&weathr(state)[0].tasks, crate::domain::Backend::Github)
+            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let flow = update(&mut app, Msg::Act(Action::Next(step)));
+        assert!(matches!(flow, Flow::Act(_)));
+        Ok(app)
+    }
+
+    fn shown(app: &App) -> Option<&Task> {
+        app.open_project()?.tasks.first()
+    }
+
+    #[test]
+    fn a_launched_task_shows_in_progress_at_once() -> anyhow::Result<()> {
+        let app = launched(TaskState::Todo)?;
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Coding));
+        assert!(shown(&app).is_some_and(Task::is_in_progress));
+        assert!(app.is_animating());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_launch_puts_its_tasks_back_with_a_notice() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::ToTest)?;
+        let step = NextStep::of(
+            &weathr(TaskState::ToTest)[0].tasks,
+            crate::domain::Backend::Github,
+        )
+        .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        update(
+            &mut app,
+            Msg::StepFailed {
+                root: PathBuf::from("/repo/weathr"),
+                step,
+                why: "claude --bg a échoué".to_owned(),
+            },
+        );
+        assert_eq!(shown(&app), weathr(TaskState::ToTest)[0].tasks.first());
+        assert_eq!(app.notice(), Some("claude --bg a échoué"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_sync_before_the_claim_keeps_the_task_in_progress() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        update(&mut app, Msg::Projects(weathr(TaskState::Todo)));
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Coding));
+        assert!(shown(&app).is_some_and(Task::is_in_progress));
+        Ok(())
+    }
+
+    #[test]
+    fn the_claim_hands_the_task_to_the_sync() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        update(&mut app, Msg::Projects(weathr(TaskState::Coding)));
+        assert_eq!(shown(&app), weathr(TaskState::Coding)[0].tasks.first());
+        update(&mut app, Msg::Projects(weathr(TaskState::Todo)));
+        assert_eq!(shown(&app), weathr(TaskState::Todo)[0].tasks.first());
+        Ok(())
+    }
+
+    #[test]
+    fn a_lock_held_here_hands_the_task_to_the_sync() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::ToTest)?;
+        let mut held = weathr(TaskState::ToTest);
+        held[0].tasks[0].mark = Some(crate::domain::Mark::Working);
+        update(&mut app, Msg::Projects(held.clone()));
+        assert_eq!(shown(&app), held[0].tasks.first());
+        update(&mut app, Msg::Projects(weathr(TaskState::ToTest)));
+        assert!(!shown(&app).is_some_and(Task::is_in_progress));
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_unconfirmed_for_two_minutes_ends() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Draft)?;
+        let now = Instant::now();
+        app.tick(now);
+        assert_eq!(
+            shown(&app).map(|task| task.state),
+            Some(TaskState::Grilling)
+        );
+        let later = now + Launched::TIMEOUT;
+        app.tick(later);
+        assert_eq!(shown(&app), weathr(TaskState::Draft)[0].tasks.first());
+        app.set_projects(weathr(TaskState::Draft), later);
+        assert_eq!(shown(&app), weathr(TaskState::Draft)[0].tasks.first());
+        Ok(())
+    }
+
+    #[test]
+    fn a_sync_two_minutes_after_the_launch_ends_it() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        app.set_projects(weathr(TaskState::Todo), Instant::now() + Launched::TIMEOUT);
+        assert_eq!(shown(&app), weathr(TaskState::Todo)[0].tasks.first());
+        Ok(())
     }
 }

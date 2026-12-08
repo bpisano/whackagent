@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 97
 expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
 ---
 
@@ -20,9 +19,9 @@ expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
  └─
 
  ┌─ Le secret
- │   ✓  #120 Ajouter l'écran secret                                     PR #121
+ │   ●  #120 Ajouter l'écran secret                                     PR #121
  │
  │   ✎  #125 Cacher l'œuf de Pâques
  └─
 
- ↵ conversation   n idée   g griller   a autopilot   s sprint   ? aide
+ ↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   ? aide

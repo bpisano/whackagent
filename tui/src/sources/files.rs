@@ -74,15 +74,28 @@ impl FilesSource {
         )
     }
 
+    /// The file of each task's copy the board shows, by the task's key.
+    ///
+    /// # Errors
+    /// [`SourceError::Read`] when the main checkout's task folder or a task file can't be read.
+    pub fn paths(&self, checkouts: &Checkouts) -> Result<HashMap<TaskKey, PathBuf>, SourceError> {
+        Ok(Listed::best_with(self.counted(checkouts)?)
+            .into_iter()
+            .map(|(listed, path)| (listed.task.key, path))
+            .collect())
+    }
+
     fn is_own_branch(&self, branch: &str, key: &TaskKey) -> bool {
         branch
             .strip_prefix(&self.prefix)
             .is_some_and(|rest| TaskKey::from_stem(rest) == *key)
     }
-}
 
-impl TaskSource for FilesSource {
-    fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
+    /// Every copy that counts, with where it sits and its file.
+    fn counted(
+        &self,
+        checkouts: &Checkouts,
+    ) -> Result<Vec<(Standing, Listed, PathBuf)>, SourceError> {
         let mut copies = Vec::new();
         for (index, (folder, branch)) in self.folders(checkouts).enumerate() {
             let files = match task_files(&folder) {
@@ -96,8 +109,16 @@ impl TaskSource for FilesSource {
                 }
             };
             for path in files {
-                let Some(mut listed) = read_task(&path)? else {
-                    continue;
+                let mut listed = match read_task(&path) {
+                    Ok(Some(listed)) => listed,
+                    Ok(None) => continue,
+                    // A worktree removed between listing and reading takes its files with it.
+                    Err(SourceError::Read { source, .. })
+                        if index > 0 && source.kind() == io::ErrorKind::NotFound =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
                 };
                 let own = branch.filter(|branch| self.is_own_branch(branch, &listed.task.key));
                 if own.is_none() && self.copies == Copies::OwnBranch {
@@ -109,10 +130,20 @@ impl TaskSource for FilesSource {
                     (None, 0) => Standing::MainCheckout,
                     (None, _) => Standing::Elsewhere,
                 };
-                copies.push((standing, listed));
+                copies.push((standing, listed, path));
             }
         }
-        Ok(Listed::best(copies))
+        Ok(copies)
+    }
+}
+
+impl TaskSource for FilesSource {
+    fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
+        Ok(Listed::best(
+            self.counted(checkouts)?
+                .into_iter()
+                .map(|(standing, listed, _)| (standing, listed)),
+        ))
     }
 }
 
@@ -410,6 +441,52 @@ mod tests {
                 ),
             ]
         );
+        Ok(())
+    }
+
+    /// A checkout at `root` whose task folder lists a file that is gone when read.
+    #[cfg(unix)]
+    fn vanishing_task(root: &Path) -> anyhow::Result<()> {
+        let folder = root.join(".whackagent/tasks");
+        fs::create_dir_all(&folder)?;
+        std::os::unix::fs::symlink(root.join("gone.md"), folder.join("6-add-traits.md"))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_file_gone_from_a_worktree_is_skipped() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut checkouts = sprint_checkouts(dir.path())?;
+        let gone = dir.path().join("wt-gone");
+        vanishing_task(&gone)?;
+        checkouts.worktrees.push(Worktree {
+            path: gone,
+            branch: Some("wa/6-add-traits".to_owned()),
+        });
+        let listed =
+            FilesSource::new(".whackagent/tasks", "wa/", Copies::OwnBranch).list(&checkouts)?;
+        assert_eq!(
+            states(&listed),
+            vec![(
+                TaskKey::Number(TaskId(10)),
+                TaskState::Coding,
+                Some("wa/10-add-task-collection")
+            )]
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_file_gone_from_the_main_checkout_is_an_error() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        vanishing_task(dir.path())?;
+        let checkouts = Checkouts::main_only(dir.path().to_path_buf());
+        assert!(matches!(
+            FilesSource::new(".whackagent/tasks", "wa/", Copies::Everywhere).list(&checkouts),
+            Err(SourceError::Read { .. })
+        ));
         Ok(())
     }
 

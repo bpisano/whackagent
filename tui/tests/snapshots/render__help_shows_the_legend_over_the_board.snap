@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 35
 expression: "render::to_text(&app, TERMINAL)?"
 ---
 
@@ -9,26 +8,26 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆  Agents
                                                                                 ┆
  Rien┌──────────────────────────────────────────────────────────────┐           ┆  Aucun agent en cours.
-     │ Légende                                                      │           ┆
- n po│   ?  question                                                │           ┆
-     │   ✗  bloquée                                                 │           ┆
-     │     PR à merger                                             │           ┆
-     │     à clôturer                                              │           ┆
-     │   ✓  à tester                                                │           ┆
-     │   ⠋  en cours                                                │           ┆
-     │   ○  to do                                                   │           ┆
-     │   ✎  idée                                                    │           ┆
-     │   ‖  interrompue : conversation fermée, verrou gardé         │           ┆
-     │   ⊗  tenue par quelqu'un d'autre                             │           ┆
-     │   ⊗  abandonnée : R pour libérer                             │           ┆
-     │   ↑  travail non poussé                                      │           ┆
-     │                                                              │           ┆
-     │ ⌘ clic sur un #n ouvre la PR                                 │           ┆
-     └──────────────────────────────────────────────────────────────┘           ┆
-                                                                                ┆
-                                                                                ┆
-                                                                                ┆
-                                                                                ┆
-                                                                                ┆
-
- ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide
+     │ Aide                                                         │           ┆
+ n po│ États                            Naviguer                    │           ┆
+     │ ?  question                      ↑ ↓     ligne               │           ┆
+     │ ✗  bloquée                       →       agents              │           ┆
+     │   PR à merger                   0       agent du haut       │           ┆
+     │   à clôturer                    { }     section             │           ┆
+     │ ●  à tester                      1-9     projet              │           ┆
+     │ ⠋  en cours                      [ ]     projet voisin       │           ┆
+     │ ○  to do                         ( )     déplacer le projet  │           ┆
+     │ ✎  idée                          Sélection                   │           ┆
+     │ ‖  interrompue                   espace  sélectionner        │           ┆
+     │ ⊗  tenue ailleurs                esc     vider               │           ┆
+     │ ⊗  abandonnée                    Actions                     │           ┆
+     │ ↑  non poussé                    ↵       conversation        │           ┆
+     │ Autres                           ⇥       étape suivante      │           ┆
+     │ r       rafraîchir               n       conversation        │           ┆
+     │ q       quitter                  s       sprint              │           ┆
+     │ Souris                           x       annuler             │           ┆
+     │ ⌘ clic  sur un #n ouvre la PR    x       masquer             │           ┆
+     │                                  R       libérer             │           ┆
+     │ esc fermer                                                   │           ┆
+     └──────────────────────────────────────────────────────────────┘
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

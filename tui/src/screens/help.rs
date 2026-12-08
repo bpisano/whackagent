@@ -1,20 +1,31 @@
+use std::iter;
+
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
-    widgets::Widget,
+    text::{Line, Span},
+    widgets::{Clear, Widget},
 };
 
+use super::board::{CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
 use crate::{
     app::Msg,
-    components::{Badge, Dialog, Row, Shortcut, Toolbar},
+    components::{Badge, Dialog, Row, Shortcut, Toolbar, width_of},
     domain_components::state_badge,
-    theme::{glyphs, spacing},
+    theme::{Tone, glyphs, spacing},
 };
 
-const TITLE: &str = "Légende";
+const TITLE: &str = "Aide";
 
-const LEGEND: [(Badge, &str); 12] = [
+const STATES_HEADING: &str = "États";
+
+const STATE_COUNT: u16 = 12;
+
+/// Rows of the states under their heading.
+const STATES_HEIGHT: u16 = STATE_COUNT + 1;
+
+const STATES: [(Badge, &str); STATE_COUNT as usize] = [
     (state_badge::QUESTION, "question"),
     (state_badge::BLOCKED, "bloquée"),
     (state_badge::PULL_REQUEST, "PR à merger"),
@@ -23,21 +34,52 @@ const LEGEND: [(Badge, &str); 12] = [
     (state_badge::RUNNING, "en cours"),
     (state_badge::READY, "to do"),
     (state_badge::IDEA, "idée"),
-    (
-        state_badge::INTERRUPTED,
-        "interrompue : conversation fermée, verrou gardé",
-    ),
-    (state_badge::HELD, "tenue par quelqu'un d'autre"),
-    (state_badge::ORPHAN, "abandonnée : R pour libérer"),
-    (state_badge::UNPUSHED, "travail non poussé"),
+    (state_badge::INTERRUPTED, "interrompue"),
+    (state_badge::HELD, "tenue ailleurs"),
+    (state_badge::ORPHAN, "abandonnée"),
+    (state_badge::UNPUSHED, "non poussé"),
 ];
 
-/// The legend of state glyphs, over the board.
+const NAVIGATE: [Shortcut; 7] = [
+    Shortcut::new("↑ ↓", "ligne"),
+    Shortcut::new("→", "agents"),
+    Shortcut::new("0", "agent du haut"),
+    Shortcut::new("{ }", "section"),
+    Shortcut::new("1-9", "projet"),
+    Shortcut::new("[ ]", "projet voisin"),
+    Shortcut::new("( )", "déplacer le projet"),
+];
+
+const SELECT: [Shortcut; 2] = [Shortcut::new("espace", "sélectionner"), CLEAR_SELECTION];
+
+const ACTIONS: [Shortcut; 7] = [
+    OPEN,
+    Shortcut::new(glyphs::TAB, "étape suivante"),
+    NEW_CONVERSATION,
+    SPRINT,
+    CANCEL,
+    HIDE,
+    RELEASE,
+];
+
+const OTHERS: [Shortcut; 2] = [
+    Shortcut::new("r", "rafraîchir"),
+    Shortcut::new("q", "quitter"),
+];
+
+const CLOSE: Shortcut = Shortcut::new("esc", "fermer");
+
+const MOUSE_LABEL: &str = "sur un #n ouvre la PR";
+
+/// Columns between the states and the keys.
+const COLUMN_GAP: u16 = 4;
+
+/// Every state glyph on the left, every key of the board on the right, over the board.
 #[derive(Debug, Clone, Copy)]
 pub struct Help;
 
 impl Help {
-    /// The message `key` asks for on the legend.
+    /// The message `key` asks for on the help.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
         match key.code {
@@ -50,30 +92,221 @@ impl Help {
 
 impl Widget for Help {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let mut lines: Vec<Constraint> = LEGEND.iter().map(|_| Constraint::Length(1)).collect();
-        lines.extend([
-            Constraint::Length(spacing::SECTION_GAP),
-            Constraint::Length(1),
-        ]);
-        let content_height = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-        let dialog = Dialog::area(area, content_height);
-
+        let click = click_key();
+        let mouse = [Shortcut::new(&click, MOUSE_LABEL)];
+        let sections = sections(&mouse);
+        let arrangement = Arrangement::fitting(&sections, area);
+        let dialog = Dialog::area(area, arrangement.content_height());
         Dialog::new(TITLE).render(dialog, buf);
-        let slots = Layout::vertical(lines).split(Dialog::inner(dialog));
-        LEGEND
-            .iter()
-            .zip(slots.iter())
-            .for_each(|(&(icon, label), slot)| Row::new(icon, label).render(*slot, buf));
-        let click = format!("{} clic", glyphs::COMMAND);
-        if let Some(slot) = slots.last() {
-            Toolbar::new(&[Shortcut::new(&click, "sur un #n ouvre la PR")]).render(*slot, buf);
+
+        let [columns_area, _, close] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(arrangement.gap),
+            Constraint::Length(1),
+        ])
+        .areas(Dialog::inner(dialog));
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Length(arrangement.left_width()),
+            Constraint::Length(COLUMN_GAP),
+            Constraint::Fill(1),
+        ])
+        .areas(columns_area);
+        let [states, _, under_states] = Layout::vertical([
+            Constraint::Length(STATES_HEIGHT),
+            Constraint::Length(arrangement.gap),
+            Constraint::Min(0),
+        ])
+        .areas(left);
+        let (left_height, keys_height) = (arrangement.left_height(), arrangement.keys.height());
+        render_states(states, buf);
+        arrangement.under_states.render(under_states, buf);
+        mark_cut(left, left_height, buf);
+        arrangement.keys.render(right, buf);
+        mark_cut(right, keys_height, buf);
+        Toolbar::new(&[CLOSE]).render(close, buf);
+    }
+}
+
+fn click_key() -> String {
+    format!("{} clic", glyphs::COMMAND)
+}
+
+/// Every key section of the help in reading order, the mouse one last.
+fn sections<'a>(mouse: &'a [Shortcut<'a>]) -> [(&'static str, &'a [Shortcut<'a>]); 5] {
+    [
+        ("Naviguer", &NAVIGATE),
+        ("Sélection", &SELECT),
+        ("Actions", &ACTIONS),
+        ("Autres", &OTHERS),
+        ("Souris", mouse),
+    ]
+}
+
+/// Where the key sections go: the first ones in the right column, the rest under the states,
+/// sections `gap` lines apart, the close key as far below.
+struct Arrangement<'a> {
+    keys: KeyColumn<'a>,
+    under_states: KeyColumn<'a>,
+    gap: u16,
+}
+
+impl<'a> Arrangement<'a> {
+    /// The roomiest arrangement of `sections` a dialog over `area` shows whole: sections apart,
+    /// then closed up, then the last sections moved under the states one by one. None fits: the
+    /// shortest, cut.
+    fn fitting(sections: &[(&'a str, &'a [Shortcut<'a>])], area: Rect) -> Self {
+        let candidates = || {
+            iter::once(Self::of(sections, sections.len(), spacing::SECTION_GAP)).chain(
+                (1..=sections.len())
+                    .rev()
+                    .map(|kept| Self::of(sections, kept, 0)),
+            )
+        };
+        let fits = |arrangement: &Self| {
+            let height = arrangement.content_height();
+            Dialog::area(area, height).height == Dialog::height(height)
+        };
+        candidates()
+            .find(fits)
+            .or_else(|| candidates().min_by_key(Self::height))
+            .unwrap_or_else(|| Self::of(sections, sections.len(), 0))
+    }
+
+    /// The first `kept` sections of `sections` on the right, the others under the states.
+    fn of(sections: &[(&'a str, &'a [Shortcut<'a>])], kept: usize, gap: u16) -> Self {
+        let (right, left) = sections.split_at(kept.min(sections.len()));
+        Self {
+            keys: KeyColumn::of(right, gap),
+            under_states: KeyColumn::of(left, gap),
+            gap,
         }
     }
+
+    /// Rows of the left column: the states, then the sections moved under them.
+    fn left_height(&self) -> u16 {
+        if self.under_states.lines.is_empty() {
+            STATES_HEIGHT
+        } else {
+            STATES_HEIGHT
+                .saturating_add(self.gap)
+                .saturating_add(self.under_states.height())
+        }
+    }
+
+    /// Cells of the left column: the widest state row or moved line.
+    fn left_width(&self) -> u16 {
+        states_width().max(self.under_states.width())
+    }
+
+    /// Rows of the taller column.
+    fn height(&self) -> u16 {
+        self.left_height().max(self.keys.height())
+    }
+
+    /// Rows of the whole content: the columns, then the close key.
+    fn content_height(&self) -> u16 {
+        self.height().saturating_add(self.gap).saturating_add(1)
+    }
+}
+
+/// Key sections stacked, each a dim heading over its keys, labels lined up.
+struct KeyColumn<'a> {
+    lines: Vec<Line<'a>>,
+}
+
+impl<'a> KeyColumn<'a> {
+    /// The sections of `sections`, `gap` lines apart.
+    fn of(sections: &[(&'a str, &'a [Shortcut<'a>])], gap: u16) -> Self {
+        let key_column = label_column(sections);
+        let mut lines = Vec::new();
+        for (index, &(heading, shortcuts)) in sections.iter().enumerate() {
+            if index > 0 {
+                lines.extend((0..gap).map(|_| Line::default()));
+            }
+            lines.push(heading_line(heading));
+            lines.extend(
+                shortcuts
+                    .iter()
+                    .map(|shortcut| shortcut.into_aligned_line(key_column)),
+            );
+        }
+        Self { lines }
+    }
+
+    fn height(&self) -> u16 {
+        u16::try_from(self.lines.len()).unwrap_or(u16::MAX)
+    }
+
+    fn width(&self) -> u16 {
+        self.lines.iter().map(width_of).max().unwrap_or_default()
+    }
+}
+
+impl Widget for KeyColumn<'_> {
+    /// Its lines from the top of `area`, as many as fit.
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        area.rows()
+            .zip(self.lines)
+            .for_each(|(slot, line)| line.render(slot, buf));
+    }
+}
+
+/// Cells from the start of a key to its label, for the keys of `sections` to line up.
+fn label_column(sections: &[(&str, &[Shortcut])]) -> u16 {
+    sections
+        .iter()
+        .flat_map(|(_, shortcuts)| shortcuts.iter())
+        .map(Shortcut::key_width)
+        .max()
+        .unwrap_or_default()
+        .saturating_add(spacing::ICON_GAP)
+}
+
+/// An ellipsis over the last row of `area` when its `rows` of content run past it.
+fn mark_cut(area: Rect, rows: u16, buf: &mut Buffer) {
+    if rows <= area.height || area.height == 0 {
+        return;
+    }
+    let last = Rect {
+        y: area.bottom() - 1,
+        height: 1,
+        ..area
+    };
+    Clear.render(last, buf);
+    Span::styled(glyphs::ELLIPSIS, Tone::Dim).render(last, buf);
+}
+
+fn render_states(area: Rect, buf: &mut Buffer) {
+    let mut slots = area.rows();
+    if let Some(slot) = slots.next() {
+        heading_line(STATES_HEADING).render(slot, buf);
+    }
+    slots
+        .zip(STATES)
+        .for_each(|(slot, (icon, label))| Row::new(icon, label).flush().render(slot, buf));
+}
+
+/// Cells the widest state row takes: its glyph, a gap, its label.
+fn states_width() -> u16 {
+    STATES
+        .iter()
+        .map(|&(icon, label)| {
+            icon.width()
+                .saturating_add(spacing::ICON_GAP)
+                .saturating_add(width_of(&Line::from(label)))
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+fn heading_line(heading: &str) -> Line<'_> {
+    Line::from(Span::styled(heading, Tone::Dim))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::snapshot::{draw, styled};
     use ratatui::crossterm::event::KeyModifiers;
 
     fn press(code: KeyCode) -> Option<Msg> {
@@ -93,5 +326,42 @@ mod tests {
     #[test]
     fn q_quits() {
         assert_eq!(press(KeyCode::Char('q')), Some(Msg::Quit));
+    }
+
+    #[test]
+    fn shows_the_states_left_and_every_key_right() -> anyhow::Result<()> {
+        let backend = draw(Help, 80, 40)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        let inner = Dialog::inner(Dialog::area(buffer.area, 0));
+        assert!(styled(&buffer[(inner.x, inner.y)], Tone::Dim));
+        let keys_x = inner.x + states_width() + COLUMN_GAP;
+        assert!(styled(&buffer[(keys_x, inner.y + 1)], Tone::Strong));
+        let click = click_key();
+        let mouse = [Shortcut::new(&click, MOUSE_LABEL)];
+        let labels_x = keys_x + label_column(&sections(&mouse));
+        assert!(styled(&buffer[(labels_x, inner.y + 1)], Tone::Dim));
+        Ok(())
+    }
+
+    #[test]
+    fn closes_up_its_sections_when_the_screen_is_short() -> anyhow::Result<()> {
+        let backend = draw(Help, 80, 32)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn moves_the_last_sections_under_the_states_when_shorter() -> anyhow::Result<()> {
+        let backend = draw(Help, 80, 26)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn marks_the_cut_and_keeps_the_close_key_when_nothing_fits() -> anyhow::Result<()> {
+        let backend = draw(Help, 80, 20)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
     }
 }

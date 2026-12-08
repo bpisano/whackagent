@@ -23,17 +23,27 @@ impl Listed {
     /// One copy per task, the highest ranked then the newest, in task order; on a tie, the one
     /// met first.
     pub fn best<R: Ord>(copies: impl IntoIterator<Item = (R, Self)>) -> Vec<Self> {
-        let mut best: BTreeMap<TaskKey, (R, Self)> = BTreeMap::new();
-        for (rank, copy) in copies {
+        Self::best_with(copies.into_iter().map(|(rank, copy)| (rank, copy, ())))
+            .into_iter()
+            .map(|(copy, ())| copy)
+            .collect()
+    }
+
+    /// As [`Listed::best`], each copy kept with what it came with: where it was read.
+    pub fn best_with<R: Ord, T>(copies: impl IntoIterator<Item = (R, Self, T)>) -> Vec<(Self, T)> {
+        let mut best: BTreeMap<TaskKey, (R, Self, T)> = BTreeMap::new();
+        for (rank, copy, with) in copies {
             match best.get(&copy.task.key) {
-                Some((kept_rank, kept))
+                Some((kept_rank, kept, _))
                     if (kept_rank, kept.changed_at) >= (&rank, copy.changed_at) => {}
                 _ => {
-                    best.insert(copy.task.key.clone(), (rank, copy));
+                    best.insert(copy.task.key.clone(), (rank, copy, with));
                 }
             }
         }
-        best.into_values().map(|(_, copy)| copy).collect()
+        best.into_values()
+            .map(|(_, copy, with)| (copy, with))
+            .collect()
     }
 }
 

@@ -1,0 +1,20 @@
+---
+source: tests/render.rs
+assertion_line: 102
+expression: "render::to_text(&app, LAUNCHED)?"
+---
+
+ (･ᴥ･)  whackagent
+
+  weathr
+
+     ⠋  #12 Add Apple login
+     ⠋  #14 Add widgets
+
+     ○  #13 Show the forecast
+
+     ✎  #11 Add dark mode
+
+
+
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

@@ -1,5 +1,5 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action threads, saved tabs, `--render` dispatch.
+//! wiring, action threads, saved tabs and hidden sessions, `--render` and `--version` dispatch.
 
 use std::{
     env,
@@ -24,12 +24,14 @@ use whackagent::{
     actions::{self, Action, Actions, JobLink, JobLinker, Request},
     app::{App, Flow, Msg, update},
     cli::{self, Command},
-    domain::{JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    hidden_sessions::HiddenSessionsFile,
     hyperlinks,
-    preferences::{Preferences, PreferencesError},
+    preferences::Preferences,
     render,
+    saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
+    sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, Output, PtyError, PtySession},
 };
@@ -38,13 +40,11 @@ use whackagent::{
 const FRAME: Duration = Duration::from_millis(30);
 /// Time between two frames of the animations.
 const TICK: Duration = Duration::from_millis(100);
-const PLUGIN_ROOT_VAR: &str = "WHACKAGENT_ROOT";
-const BOARD_SCRIPT: &str = "scripts/github-board";
 /// Longest wait for every project's first answer in `--render --live`.
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Quiet time after the first answers: the projects they rebuilt still have to land.
 const SETTLE: Duration = Duration::from_millis(500);
-/// Where `scripts/board-hook` writes the links, in tests.
+/// Where the board scripts and `scripts/board-hook` write the links, in tests.
 const LINKS_VAR: &str = "WA_LINKS_FILE";
 const CLAUDE_HOME: &str = ".claude";
 
@@ -53,11 +53,14 @@ fn main() -> Result<()> {
         Command::Run => {
             let home = home()?;
             let preferences = Preferences::in_home(&home);
-            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
+            let hidden = HiddenSessionsFile::in_home(&home);
+            let app = App::loading()
+                .with_tabs(saved_tabs(&preferences)?)
+                .with_hidden(saved_hidden(&hidden)?);
             let (sender, inbox) = mpsc::channel();
-            let plugin_root = plugin_root();
-            let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
-            let worker = Worker::spawn(sync_config(&home, plugin_root), sender.clone())
+            let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
+            let actions = Actions::new(Arc::new(SystemRunner), plugins.clone());
+            let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
             let linker = JobLinker::new(
                 SessionsSource::new(home.join(CLAUDE_HOME), Arc::new(SystemProcesses)),
@@ -69,6 +72,7 @@ fn main() -> Result<()> {
                 worker: &worker,
                 inbox: &inbox,
                 preferences: &preferences,
+                hidden: &hidden,
                 actions: &actions,
                 linker: &linker,
                 outbox: &sender,
@@ -93,6 +97,10 @@ fn main() -> Result<()> {
                 .write_all(text.as_bytes())
                 .context("printing the screen")
         }
+        Command::Version => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
     }
 }
 
@@ -101,8 +109,11 @@ fn main() -> Result<()> {
 fn synced_app(project: Option<&str>) -> Result<App> {
     let home = home()?;
     let (sender, inbox) = mpsc::channel();
-    let _worker =
-        Worker::spawn(sync_config(&home, plugin_root()), sender).context("starting the sync")?;
+    let _worker = Worker::spawn(
+        sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME))),
+        sender,
+    )
+    .context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
     let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
     let mut settled = false;
@@ -132,11 +143,11 @@ fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
 }
 
-fn sync_config(home: &Path, plugin_root: Option<PathBuf>) -> SyncConfig {
+fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
     SyncConfig {
         claude_home: home.join(CLAUDE_HOME),
         cache: Cache::in_home(home),
-        plugin_root,
+        plugins,
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: links_source(home),
@@ -153,21 +164,18 @@ fn links_source(home: &Path) -> LinksSource {
 fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     match preferences.load() {
         Ok(tabs) => Ok(tabs.unwrap_or_default()),
-        Err(PreferencesError::Format(_)) => Ok(Tabs::default()),
+        Err(SavedFileError::Format(_)) => Ok(Tabs::default()),
         Err(error) => Err(error).context("reading the saved tabs"),
     }
 }
 
-/// The plugin folder: `$WHACKAGENT_ROOT`, else the first parent of this binary holding the
-/// board scripts.
-fn plugin_root() -> Option<PathBuf> {
-    if let Some(root) = env::var_os(PLUGIN_ROOT_VAR) {
-        return Some(PathBuf::from(root));
+/// The sessions the user hid; none from a file an older build wrote.
+fn saved_hidden(file: &HiddenSessionsFile) -> Result<HiddenSessions> {
+    match file.load() {
+        Ok(hidden) => Ok(hidden.unwrap_or_default()),
+        Err(SavedFileError::Format(_)) => Ok(HiddenSessions::default()),
+        Err(error) => Err(error).context("reading the hidden sessions"),
     }
-    let exe = env::current_exe().ok()?.canonicalize().ok()?;
-    exe.ancestors()
-        .find(|folder| folder.join(BOARD_SCRIPT).is_file())
-        .map(Path::to_path_buf)
 }
 
 /// What the event loop talks to besides the terminal.
@@ -175,6 +183,7 @@ struct LoopIo<'a> {
     worker: &'a Worker,
     inbox: &'a Receiver<Msg>,
     preferences: &'a Preferences,
+    hidden: &'a HiddenSessionsFile,
     actions: &'a Actions,
     linker: &'a JobLinker,
     /// Back into the inbox: what the action threads report.
@@ -186,6 +195,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
         worker,
         inbox,
         preferences,
+        hidden,
         actions,
         linker,
         outbox,
@@ -205,19 +215,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
             )
             .context("following the conversation's mouse")?;
         if stale_frame {
-            screen_state.links.clear();
-            let frame = terminal
-                .draw(|frame| {
-                    let screen = ActiveScreen::new(&app);
-                    let screen = match &conversation {
-                        Some(session) => screen.with_terminal(session.screen()),
-                        None => screen,
-                    };
-                    frame.render_stateful_widget(screen, frame.area(), &mut screen_state);
-                })
-                .context("drawing the frame")?;
-            hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
-                .context("printing the links")?;
+            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
             stale_frame = false;
         }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
@@ -251,6 +249,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 Flow::Continue => {}
                 Flow::Refresh => worker.refresh(),
                 Flow::SaveTabs => save_tabs(&mut app, preferences),
+                Flow::SaveHidden => save_hidden(&mut app, hidden),
                 Flow::Quit => return Ok(()),
                 Flow::Open(target) => start(&app, target, linker, outbox),
                 Flow::Attach(job) => {
@@ -321,7 +320,9 @@ fn job_link(
 ) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
     let cwd = match target {
         SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
-        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } => return None,
+        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } | SessionTarget::Unknown => {
+            return None;
+        }
     };
     let TaskKey::Number(task) = app.conversation_task()? else {
         return None;
@@ -336,7 +337,8 @@ fn job_link(
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
-/// a board change asks for a fresh fetch; an update, the job it started.
+/// a board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
+/// update, the job it started.
 fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
     let actions = actions.clone();
     thread::spawn(move || {
@@ -345,16 +347,42 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
-        let report = match ran {
-            Ok(_) if request.action.changes_board() => Some(Msg::Refresh),
-            Ok(_) => None,
-            Err(error) => Some(Msg::ActionFailed(error.to_string())),
-        };
-        for msg in started.into_iter().chain(report) {
+        let failure = ran.err().map(|error| match &request.action {
+            Action::Next(step) => Msg::StepFailed {
+                root: request.root.clone(),
+                step: step.clone(),
+                why: error.to_string(),
+            },
+            _ => Msg::ActionFailed(error.to_string()),
+        });
+        let refresh = request.action.changes_board().then_some(Msg::Refresh);
+        for msg in started.into_iter().chain(failure).chain(refresh) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }
     });
+}
+
+/// Draws `app`, `conversation` attached if any, then makes its PR links clickable.
+fn draw(
+    terminal: &mut DefaultTerminal,
+    app: &App,
+    conversation: Option<&PtySession>,
+    screen_state: &mut ScreenState,
+) -> Result<()> {
+    screen_state.links.clear();
+    let frame = terminal
+        .draw(|frame| {
+            let screen = ActiveScreen::new(app);
+            let screen = match conversation {
+                Some(session) => screen.with_terminal(session.screen()),
+                None => screen,
+            };
+            frame.render_stateful_widget(screen, frame.area(), screen_state);
+        })
+        .context("drawing the frame")?;
+    hyperlinks::print(&mut io::stdout(), &screen_state.links, frame.buffer)
+        .context("printing the links")
 }
 
 /// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
@@ -363,6 +391,16 @@ fn save_tabs(app: &mut App, preferences: &Preferences) {
         update(
             app,
             Msg::ActionFailed(format!("onglets non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Saves the sessions `app` hides: a failure shows as a notice, the TUI keeps running.
+fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
+    if let Err(error) = file.save(app.hidden()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
         );
     }
 }

@@ -1,0 +1,15 @@
+---
+source: src/screens/board.rs
+assertion_line: 862
+expression: "snapshot(&app, 80, 10)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"                                                                                "
+"Lancer :                                                                        "
+"  /wa-code #218                                                                 "
+"  /wa-close #120                                                                "
+"Merger PR #195 ?                                                                "
+"esc annuler   ↵ valider                                                         "

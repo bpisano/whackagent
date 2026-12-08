@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use super::Cache;
 use crate::{
     domain::Machine,
-    sources::{LinksSource, Processes, Runner},
+    sources::{LinksSource, PluginRoots, Processes, Runner},
 };
 
 /// How often each source runs.
@@ -36,8 +36,8 @@ pub struct SyncConfig {
     pub claude_home: PathBuf,
     /// The snapshot shown at launch.
     pub cache: Cache,
-    /// The plugin folder holding `scripts/`, none when it can't be found: boards go stale.
-    pub plugin_root: Option<PathBuf>,
+    /// Where each project finds the plugin's `scripts/`: a project without says so.
+    pub plugins: PluginRoots,
     /// Runs `git`, `gh` and the board scripts.
     pub runner: Arc<dyn Runner>,
     /// Tells which Claude processes still run.

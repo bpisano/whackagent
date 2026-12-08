@@ -24,6 +24,9 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import session_links
+
 STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
 DEFAULT_STATE_NAMES = {
     "draft": "Draft",
@@ -1267,6 +1270,13 @@ def stamp_board(op):
         pass
 
 
+def link_session(args):
+    """Links the calling Claude session to the lock, for the TUI. Best effort, like the stamp."""
+    error = session_links.record(args.number, args.phase, args.op)
+    if error:
+        note(f"github-board: {error}")
+
+
 def main():
     args = parser().parse_args()
     try:
@@ -1277,6 +1287,8 @@ def main():
             args.func(args)
         if args.op in WRITES:
             stamp_board(args.op)
+        if args.op in ("claim", "release"):
+            link_session(args)
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)

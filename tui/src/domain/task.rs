@@ -82,9 +82,6 @@ pub struct Task {
     /// Where ↵ on it leads, computed with its mark.
     #[serde(default)]
     pub target: Option<SessionTarget>,
-    /// Its session here asks the user something.
-    #[serde(default)]
-    pub asking: bool,
     /// The plan of its coding round, while its lock is held here or interrupted.
     #[serde(default)]
     pub plan: Option<Plan>,
@@ -108,7 +105,6 @@ impl Task {
             unpushed: false,
             mark: None,
             target: None,
-            asking: false,
             plan: None,
         }
     }
@@ -122,7 +118,7 @@ impl Task {
         }
     }
 
-    /// Whether work on it goes on: grilled or coded, or its lock held here.
+    /// Whether work on it goes on: grilled or coded, or its lock held here by a working session.
     #[must_use]
     pub fn is_in_progress(&self) -> bool {
         matches!(self.state, TaskState::Grilling | TaskState::Coding)

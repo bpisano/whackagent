@@ -273,16 +273,18 @@ fn folder_name(cwd: &Path) -> String {
         .into_owned()
 }
 
-/// `waiting` or a question in the transcript → question; `BLOCKED` → blocked; `busy` → running.
+/// `waiting` or a question in the transcript → question; `BLOCKED` → blocked; `idle` or none →
+/// idle; any other status (`busy`, `shell`…) → running, so a status Claude adds later never hides
+/// a session at work.
 fn status_of(claude_status: &str, transcript: &Transcript) -> SessionStatus {
     if claude_status == "waiting" || transcript.asks_user() {
         SessionStatus::Question
     } else if transcript.says_blocked() {
         SessionStatus::Blocked
-    } else if claude_status == "busy" {
-        SessionStatus::Running
-    } else {
+    } else if matches!(claude_status, "idle" | "") {
         SessionStatus::Idle
+    } else {
+        SessionStatus::Running
     }
 }
 
@@ -535,6 +537,58 @@ mod tests {
         assert_eq!(
             statuses_after("busy", Duration::from_hours(5 * 24))?,
             vec![SessionStatus::Running]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_running_a_shell_command_runs() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("shell", Duration::from_mins(1))?,
+            vec![SessionStatus::Running]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_with_an_unknown_status_runs() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("compacting", Duration::from_mins(1))?,
+            vec![SessionStatus::Running]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_with_an_empty_status_is_idle() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("", Duration::from_mins(1))?,
+            vec![SessionStatus::Idle]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_without_a_status_field_is_idle() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("sessions"))?;
+        fs::write(
+            home.path().join("sessions/42.json"),
+            r#"{"pid": 42, "sessionId": "abc", "cwd": "/wt/10-x"}"#,
+        )?;
+        let statuses: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.status)
+            .collect();
+        assert_eq!(statuses, vec![SessionStatus::Idle]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_waiting_session_asks_a_question() -> anyhow::Result<()> {
+        assert_eq!(
+            statuses_after("waiting", Duration::from_mins(1))?,
+            vec![SessionStatus::Question]
         );
         Ok(())
     }

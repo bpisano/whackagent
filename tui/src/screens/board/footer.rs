@@ -4,52 +4,56 @@ use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
-    text::Span,
+    text::{Line, Text},
     widgets::Widget,
 };
 
 use crate::{
-    app::{App, Msg, Purpose, UpdateProgress},
+    app::{App, Focus, Msg, Purpose, UpdateProgress},
     components::{Badge, Edit, Shortcut, TextField, Toolbar},
+    domain::{NextStep, Selection},
     theme::{Tone, glyphs},
 };
 
-/// What a shortcut needs to be offered.
+/// A place in the toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Needs {
-    Nothing,
-    Board,
+enum Slot {
+    /// Always offered.
+    Key(Shortcut<'static>),
+    /// ⇥ with what it runs on the target, offered only when it runs something.
+    Next,
 }
 
-const GRILL: (Shortcut, Needs) = (Shortcut::new("g", "griller"), Needs::Nothing);
-const AUTOPILOT: (Shortcut, Needs) = (Shortcut::new("a", "autopilot"), Needs::Nothing);
-const SPRINT: (Shortcut, Needs) = (Shortcut::new("s", "sprint"), Needs::Board);
-const CLOSE: (Shortcut, Needs) = (Shortcut::new("c", "close"), Needs::Nothing);
-const CANCEL: (Shortcut, Needs) = (Shortcut::new("x", "annuler"), Needs::Board);
-const RELEASE: Shortcut = Shortcut::new("R", "libérer");
-const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
+/// `s`: files the targets under a sprint.
+pub(in crate::screens) const SPRINT: Shortcut = Shortcut::new("s", "sprint");
+/// `x`: cancels the targets.
+pub(in crate::screens) const CANCEL: Shortcut = Shortcut::new("x", "annuler");
+/// `x` while the agents panel has the keys: hides the picked sessions, else the cursor's.
+/// Takes the place of [`CANCEL`] there.
+pub(in crate::screens) const HIDE: Shortcut = Shortcut::new("x", "masquer");
+/// `R`: releases the cursor's lock.
+pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
+/// ↵: opens the cursor's conversation.
+pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
+/// `n`: starts a conversation on the open project.
+pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "conversation");
+/// `esc`: empties the selection.
+pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
-const SHORTCUTS: [(Shortcut, Needs); 10] = [
-    (OPEN, Needs::Nothing),
-    (Shortcut::new("n", "idée"), Needs::Nothing),
-    GRILL,
-    AUTOPILOT,
-    SPRINT,
-    CLOSE,
-    CANCEL,
-    (Shortcut::new("espace", "sélection"), Needs::Nothing),
-    (Shortcut::new("{ }", "section"), Needs::Nothing),
-    (Shortcut::new("1-9 [ ]", "projets"), Needs::Nothing),
+const SHORTCUTS: [Slot; 5] = [
+    Slot::Key(OPEN),
+    Slot::Next,
+    Slot::Key(NEW_CONVERSATION),
+    Slot::Key(SPRINT),
+    Slot::Key(CANCEL),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
-const SELECTION_SHORTCUTS: [(Shortcut, Needs); 6] = [
-    SPRINT,
-    AUTOPILOT,
-    GRILL,
-    CLOSE,
-    CANCEL,
-    (Shortcut::new("esc", "vider"), Needs::Nothing),
+const SELECTION_SHORTCUTS: [Slot; 4] = [
+    Slot::Next,
+    Slot::Key(SPRINT),
+    Slot::Key(CANCEL),
+    Slot::Key(CLEAR_SELECTION),
 ];
 const FIELD_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new("esc", "annuler"),
@@ -63,6 +67,7 @@ pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
     on_update: bool,
+    next: Option<&'a NextStep>,
 }
 
 impl<'a> Footer<'a> {
@@ -72,6 +77,7 @@ impl<'a> Footer<'a> {
             app,
             releasable,
             on_update: false,
+            next: None,
         }
     }
 
@@ -79,6 +85,11 @@ impl<'a> Footer<'a> {
     /// while that update runs, ↵ replying while it asks.
     pub(super) const fn on_update(self, on_update: bool) -> Self {
         Self { on_update, ..self }
+    }
+
+    /// The same footer, offering ⇥ to run `next`.
+    pub(super) const fn with_next(self, next: Option<&'a NextStep>) -> Self {
+        Self { next, ..self }
     }
 
     /// The message `key` asks for while a text field is open: every key goes to it.
@@ -91,40 +102,52 @@ impl<'a> Footer<'a> {
         }
     }
 
-    /// Lines it takes: the field and its keys, else the toolbar.
+    /// Lines it takes: the field, or every line of its confirm, and its keys, else the toolbar.
     pub(super) fn height(&self) -> u16 {
-        if self.app.field().is_some() { 2 } else { 1 }
+        self.app.field().map_or(1, |field| {
+            u16::try_from(prompt(field.purpose()).len() + 1).unwrap_or(u16::MAX)
+        })
     }
 
-    fn shortcuts(&self) -> Vec<Shortcut<'static>> {
-        let has_board = self
-            .app
-            .open_project()
-            .is_some_and(|project| project.backend.has_board());
-        let shortcuts: &[(Shortcut, Needs)] = if self.app.selection().is_some() {
+    /// How many sessions are picked while the agents panel has the keys, else how many tasks,
+    /// none when nothing is.
+    fn picked_count(&self) -> Option<usize> {
+        let sessions = self.app.picked_sessions().len();
+        if self.on_panel() && sessions > 0 {
+            Some(sessions)
+        } else {
+            self.app.selection().map(Selection::len)
+        }
+    }
+
+    fn on_panel(&self) -> bool {
+        self.app.focus() == Focus::Sessions
+    }
+
+    fn shortcuts<'b>(&self, next: Option<&'b str>) -> Vec<Shortcut<'b>> {
+        let on_panel = self.on_panel();
+        let slots: &[Slot] = if self.picked_count().is_some() {
             &SELECTION_SHORTCUTS
         } else {
             &SHORTCUTS
         };
-        let mut offered: Vec<Shortcut<'static>> = shortcuts
+        let mut offered: Vec<Shortcut<'b>> = slots
             .iter()
-            .filter(|(_, needs)| has_board || *needs == Needs::Nothing)
-            .filter_map(|&(shortcut, _)| {
-                if self.on_update && shortcut == OPEN {
-                    match self.app.update_progress() {
-                        None => Some(UPDATE),
-                        Some(UpdateProgress::Running) => None,
-                        Some(UpdateProgress::Asking(_)) => Some(REPLY),
-                    }
-                } else {
-                    Some(shortcut)
-                }
+            .filter_map(|&slot| match slot {
+                Slot::Next => next.map(|label| Shortcut::new(glyphs::TAB, label)),
+                Slot::Key(CANCEL) if on_panel => Some(HIDE),
+                Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
+                    None => Some(UPDATE),
+                    Some(UpdateProgress::Running) => None,
+                    Some(UpdateProgress::Asking(_)) => Some(REPLY),
+                },
+                Slot::Key(shortcut) => Some(shortcut),
             })
             .collect();
         if self.releasable {
             let after_cancel = offered
                 .iter()
-                .position(|&shortcut| shortcut == CANCEL.0)
+                .position(|&shortcut| shortcut == CANCEL)
                 .map_or(offered.len(), |cancel| cancel + 1);
             offered.insert(after_cancel, RELEASE);
         }
@@ -135,11 +158,9 @@ impl<'a> Footer<'a> {
 impl Widget for Footer<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let Some(field) = self.app.field() else {
-            let shortcuts = self.shortcuts();
-            let picked = self
-                .app
-                .selection()
-                .map(|selection| picked(selection.len()));
+            let next = self.next.map(next_label);
+            let shortcuts = self.shortcuts(next.as_deref());
+            let picked = self.picked_count().map(picked);
             let toolbar = Toolbar::new(&shortcuts).with_pinned(HELP);
             let toolbar = match &picked {
                 Some(picked) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
@@ -149,10 +170,16 @@ impl Widget for Footer<'_> {
             return;
         };
         let [field_area, keys] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
         Toolbar::new(&FIELD_SHORTCUTS).render(keys, buf);
+        let mut prompt = prompt(field.purpose());
         if field.purpose().is_confirm() {
-            Span::styled(label(field.purpose()), Tone::Strong).render(field_area, buf);
+            Text::from_iter(
+                prompt
+                    .into_iter()
+                    .map(|line| Line::styled(line, Tone::Strong)),
+            )
+            .render(field_area, buf);
             return;
         }
         let typed = field.input().value().chars().count();
@@ -160,7 +187,7 @@ impl Widget for Footer<'_> {
             .app
             .completion()
             .map(|sprint| sprint.chars().skip(typed).collect());
-        let label = label(field.purpose());
+        let label = prompt.swap_remove(0);
         let mut text_field = TextField::new(&label, field.input());
         if let Some(rest) = &rest {
             text_field = text_field.with_completion(rest, COMPLETE);
@@ -169,14 +196,42 @@ impl Widget for Footer<'_> {
     }
 }
 
-/// What the field asks: `Sprint`, `Libérer #12 ?`.
-fn label(purpose: &Purpose) -> Cow<'static, str> {
+/// What the field asks, one line for each: `Sprint`, `Libérer #12 ?`. A next step that also
+/// starts sessions lists them before its merges.
+fn prompt(purpose: &Purpose) -> Vec<Cow<'static, str>> {
     match purpose {
-        Purpose::Sprint(_) => Cow::Borrowed("Sprint"),
-        Purpose::Cancel(_) => Cow::Borrowed("Raison"),
-        Purpose::Idea => Cow::Borrowed("Idée"),
-        Purpose::Release { task, .. } => Cow::Owned(format!("Libérer {task} ?")),
+        Purpose::Sprint(_) => vec![Cow::Borrowed("Sprint")],
+        Purpose::Cancel(_) => vec![Cow::Borrowed("Raison")],
+        Purpose::Release { task, .. } => vec![Cow::Owned(format!("Libérer {task} ?"))],
+        Purpose::Next(step) => {
+            let merges = step
+                .merges()
+                .iter()
+                .map(|pr| format!("#{pr}"))
+                .collect::<Vec<_>>()
+                .join(" puis ");
+            let merge = Cow::Owned(format!("Merger PR {merges} ?"));
+            if step.launches().is_empty() {
+                return vec![merge];
+            }
+            std::iter::once(Cow::Borrowed("Lancer :"))
+                .chain(
+                    step.launches()
+                        .iter()
+                        .map(|launch| Cow::Owned(format!("  {launch}"))),
+                )
+                .chain(std::iter::once(merge))
+                .collect()
+        }
     }
+}
+
+/// What ⇥ offers: `coder`, `suivant · 3` for a mix.
+fn next_label(step: &NextStep) -> Cow<'static, str> {
+    step.label().map_or_else(
+        || Cow::Owned(format!("suivant · {}", step.task_count())),
+        Cow::Borrowed,
+    )
 }
 
 /// `1 sélectionnée`, `3 sélectionnées`.

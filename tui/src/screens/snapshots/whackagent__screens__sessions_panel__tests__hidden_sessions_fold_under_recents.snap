@@ -1,0 +1,13 @@
+---
+source: src/screens/sessions_panel.rs
+expression: backend
+---
+"┆  Agents                             "
+"┆                                     "
+"┆  ⠋  /wa-code #9                Vue  "
+"┆  ⠋  autopilot 1.9       2/3 weathr  "
+"┆                                     "
+"┆  ○  Nettoyer le cache       weathr  "
+"┆                                     "
+"┆  ▸  Récents 2                       "
+"┆                                     "

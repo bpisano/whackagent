@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 20
 expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
 ---
 
@@ -10,7 +9,7 @@ expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
                                                                                 ┆
  Rien en cours.                                                                 ┆  Aucun agent en cours.
                                                                                 ┆
- n pour noter une idée                                                          ┆
+ n pour ouvrir une conversation                                                 ┆
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆
@@ -31,4 +30,4 @@ expression: "render::to_text(&App::new(Vec::new()), TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

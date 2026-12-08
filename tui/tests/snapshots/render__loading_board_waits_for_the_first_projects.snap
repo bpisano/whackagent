@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 58
 expression: "render::to_text(&App::loading(), TERMINAL)?"
 ---
 
@@ -31,4 +30,4 @@ expression: "render::to_text(&App::loading(), TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n idée   g griller   a autopilot   c close   espace sélection   { } section   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   ? aide

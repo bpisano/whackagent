@@ -42,7 +42,7 @@ fn gap(cells: u16) -> Span<'static> {
 }
 
 /// Width of a line in cells, saturated to what a terminal can hold.
-fn width_of(line: &Line) -> u16 {
+pub(crate) fn width_of(line: &Line) -> u16 {
     u16::try_from(line.width()).unwrap_or(u16::MAX)
 }
 

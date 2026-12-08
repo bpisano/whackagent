@@ -14,6 +14,7 @@ use crate::{
 
 const DETACH: Shortcut = Shortcut::new(glyphs::CONTROL_Z, "quitter");
 const STARTING: &str = "démarrage de la session…";
+const NEW: &str = "nouvelle conversation";
 
 /// A task's conversation: the nav bar, then its `claude attach` screen.
 #[derive(Clone, Copy)]
@@ -66,6 +67,7 @@ impl Widget for Conversation<'_> {
         let subtitle = conversation.map(|(_, subject)| match subject {
             Subject::Task(task) => format!("{} {}", task.key, task.title),
             Subject::Session(session) => session.title.clone(),
+            Subject::New => NEW.to_owned(),
         });
         let mut nav_bar = NavBar::in_project(title).with_shortcut(DETACH);
         if let Some(subtitle) = &subtitle {

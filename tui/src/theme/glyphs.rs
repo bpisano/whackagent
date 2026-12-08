@@ -24,7 +24,7 @@ pub const PULL_REQUEST: &str = "\u{f418}";
 /// Task to close (Nerd Font).
 pub const TO_CLOSE: &str = "\u{f407}";
 /// Task to test.
-pub const TO_TEST: &str = "✓";
+pub const TO_TEST: &str = "●";
 /// Frames of the spinner, one per tick.
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// Task in progress, first frame of the spinner.
