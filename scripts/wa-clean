@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""whackagent cleanup: frees git and disk from finished tasks, no AI.
+
+  wa-clean [run]   deletes what is already on GitHub or rebuildable, writes clean.json.
+  wa-clean shown   prints clean.json, then zeroes its removed totals: /wa-board shows them once.
+
+Run by scripts/board-hook in the background, after `gh pr merge` and at session start, on
+`tasks.backend: github | plane` only. One run at a time per repo: a second one exits at once.
+
+Dead task branch `<prefix><n>-…`: card `done` and tip in a merged PR head, or card `canceled`
+and tip in `origin/<branch>`. Dead test branch: every task merged into it settled, no own
+commit missing from `origin/<base>`. Worktrees: only `../.wa-worktrees/*`, with their branch
+or `split-<key>` of a settled task. Xcode DerivedData of a removed worktree goes too.
+Never deleted: remote branches (`fetch --prune` only), branches outside the plugin prefixes,
+the checked-out branch, a dirty worktree, unpushed commits. Those are kept and listed.
+
+Report: <git-common-dir>/whackagent/clean.json. Never raises: an error lands in it.
+"""
+
+import datetime as dt
+import fcntl
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import session_links
+
+git = session_links.git
+SETTLED = {"done", "canceled"}
+TOTALS = ("branches", "worktrees", "derived_data", "bytes")
+
+
+def config_value(text, block, key, default):
+    """`<block>.<key>` from config.md's frontmatter: two-level YAML, read by hand (stdlib only)."""
+    match = re.search(rf"^{block}:\s*(?:#.*)?\n((?:[ \t]+.*\n|[ \t]*#.*\n|\n)*)", text, re.M)
+    found = match and re.search(rf"^[ \t]+{key}:[ \t]*(\"[^\"]*\"|'[^']*'|[^\s#]*)", match.group(1), re.M)
+    return found.group(1).strip("\"'") if found else default
+
+
+class Repo:
+    def __init__(self, cwd):
+        self.cwd = os.path.realpath(cwd)
+        self.main = session_links.main_checkout(cwd)  # git runs here: never the worktree it may remove
+        text = (Path(self.main) / ".whackagent" / "config.md").read_text()
+        self.backend = config_value(text, "tasks", "backend", "files")
+        self.prefix = config_value(text, "branch", "prefix", "wa/")
+        self.sprint_prefix = config_value(text, "branch", "sprint_prefix", "sprint/")
+        base = config_value(text, "branch", "base", "current")
+        if base in ("current", ""):
+            head = git(self.main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+            base = head.removeprefix("origin/") if head else "main"
+        self.base = base
+        self.wa_worktrees = Path(self.main).parent / ".wa-worktrees"
+
+    def ok(self, *args):
+        return subprocess.run(["git", *args], cwd=self.main, capture_output=True).returncode == 0
+
+    def ancestor(self, commit, of):
+        return self.ok("merge-base", "--is-ancestor", commit, of)
+
+    def lines(self, *args):
+        return (git(self.main, *args) or "").splitlines()
+
+
+class Cleanup:
+    def __init__(self, repo):
+        self.repo = repo
+        self.kept = []
+        self.removed = dict.fromkeys(TOTALS, 0)
+        self.errors = []
+
+    def keep(self, item, why, command=None):
+        self.kept.append({"item": item, "why": why, "command": command})
+
+    def fail(self, error):
+        self.errors.append(f"{type(error).__name__}: {error}")
+
+    def states(self):
+        proc = subprocess.run(
+            [str(HERE / f"{self.repo.backend}-board"), "list", "--all"],
+            cwd=self.repo.main, capture_output=True, text=True, timeout=120,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"board list failed: {(proc.stderr.strip().splitlines() or ['?'])[-1]}")
+        return {row["number"]: row.get("state") for row in json.loads(proc.stdout) if "number" in row}
+
+    def merged_heads(self, branch):
+        proc = subprocess.run(
+            ["gh", "pr", "list", "--state", "merged", "--head", branch, "--json", "headRefOid", "--limit", "20"],
+            cwd=self.repo.main, capture_output=True, text=True, timeout=60,
+        )
+        if proc.returncode != 0:
+            return None
+        return [pr["headRefOid"] for pr in json.loads(proc.stdout)]
+
+    def task_branch_dead(self, branch, state):
+        """None: still in use, say nothing. True: dead. A string: settled, kept for that reason."""
+        tip = git(self.repo.main, "rev-parse", f"refs/heads/{branch}")
+        if state == "done":
+            heads = self.merged_heads(branch)
+            if heads is None:
+                return "merged, PR check failed"
+            for head in heads:
+                if not self.repo.ok("cat-file", "-e", head):
+                    self.repo.ok("fetch", "--quiet", "origin", head)
+            if any(self.repo.ancestor(tip, h) for h in heads):
+                return True
+            return "merged, has commits not on GitHub"
+        if state == "canceled":
+            remote = f"refs/remotes/origin/{branch}"
+            if self.repo.ok("rev-parse", "--verify", "-q", remote) and self.repo.ancestor(tip, remote):
+                return True
+            return "canceled, has commits not on GitHub"
+        return None
+
+    def test_branch_dead(self, branch, states):
+        repo, base = self.repo, f"refs/remotes/origin/{self.repo.base}"
+        if not repo.ok("rev-parse", "--verify", "-q", base):
+            return f"origin/{repo.base} missing, not checked"
+        span = f"{base}..refs/heads/{branch}"
+        merged = set()
+        for subject in repo.lines("log", "--merges", "--format=%s", span):
+            merged |= {int(n) for n in re.findall(rf"{re.escape(repo.prefix)}(\d+)-", subject)}
+        if any(states.get(n) not in SETTLED for n in merged):
+            return None
+        own = set(repo.lines("log", "--first-parent", "--no-merges", "--format=%H", span))
+        missing = {line[2:] for line in repo.lines("cherry", base, f"refs/heads/{branch}") if line.startswith("+")}
+        return True if not own & missing else f"tasks done, has commits not in origin/{repo.base}"
+
+    def worktrees(self):
+        """(path, branch) of every worktree; branch None when detached."""
+        found, path = [], None
+        for line in self.repo.lines("worktree", "list", "--porcelain"):
+            if line.startswith("worktree "):
+                path = line[len("worktree "):]
+                found.append([path, None])
+            elif line.startswith("branch ") and found:
+                found[-1][1] = line[len("branch "):].removeprefix("refs/heads/")
+        return [tuple(w) for w in found]
+
+    def run(self):
+        repo = self.repo
+        if not repo.ok("fetch", "--prune", "--quiet", "origin"):
+            self.errors.append("git fetch --prune failed")
+        states = self.states()
+        task = re.compile(rf"^{re.escape(repo.prefix)}(\d+)-")
+        tests = [re.compile(rf"^{re.escape(repo.prefix)}autopilot-.*-test$")]
+        if repo.sprint_prefix:
+            tests.append(re.compile(rf"^{re.escape(repo.sprint_prefix)}.*-test$"))
+
+        dead = {}
+        for branch in repo.lines("for-each-ref", "refs/heads", "--format=%(refname:short)"):
+            match = task.match(branch)
+            if match:
+                state = states.get(int(match.group(1)))
+                verdict, label = self.task_branch_dead(branch, state), "merged" if state == "done" else state
+            elif any(t.match(branch) for t in tests):
+                verdict, label = self.test_branch_dead(branch, states), "tasks done"
+            else:
+                continue
+            if verdict is True:
+                dead[branch] = label
+            elif verdict:
+                self.keep(branch, verdict)
+
+        checked_out = {}
+        for path, branch in self.worktrees():
+            inside = Path(path).parent == repo.wa_worktrees
+            split = re.match(r"split-(\d+)-", Path(path).name)
+            split_state = split and states.get(int(split.group(1)))
+            label = dead.get(branch) or (split_state if split_state in SETTLED else None)
+            if inside and label:
+                if not self.remove_worktree(path, label):
+                    checked_out[branch] = path
+            elif branch:
+                checked_out[branch] = path
+        repo.ok("worktree", "prune")
+
+        for branch in sorted(dead):
+            where = checked_out.get(branch)
+            if where is None:
+                if repo.ok("branch", "-D", branch):
+                    self.removed["branches"] += 1
+                else:
+                    self.errors.append(f"git branch -D {branch} failed")
+            elif Path(where).parent != repo.wa_worktrees:
+                command = f"git switch {repo.base}" if where == repo.main else f"git -C {where} switch {repo.base}"
+                self.keep(branch, f"{dead[branch]}, you're on it", command)
+
+        self.clean_derived_data()
+
+    def remove_worktree(self, path, label):
+        name = f".wa-worktrees/{Path(path).name}"
+        if (self.repo.cwd + "/").startswith(os.path.realpath(path) + "/"):
+            self.keep(name, f"{label}, your session is in it", f"git worktree remove {path}")
+            return False
+        if git(path, "status", "--porcelain"):
+            self.keep(name, f"{label}, has uncommitted changes", f"git -C {path} status")
+            return False
+        size = disk_usage(path)
+        if not self.repo.ok("worktree", "remove", path):
+            self.errors.append(f"git worktree remove {name} failed")
+            return False
+        self.removed["worktrees"] += 1
+        self.removed["bytes"] += size
+        return True
+
+    def clean_derived_data(self):
+        base = derived_data_base()
+        if not base.is_dir():
+            return
+        roots = {str(self.repo.wa_worktrees) + "/", os.path.realpath(self.repo.wa_worktrees) + "/"}
+        for folder in base.iterdir():
+            try:
+                with open(folder / "info.plist", "rb") as plist:
+                    workspace = plistlib.load(plist).get("WorkspacePath") or ""
+            except (OSError, plistlib.InvalidFileException, ValueError):
+                continue
+            if any(workspace.startswith(r) for r in roots) and not os.path.exists(workspace):
+                size = disk_usage(folder)
+                shutil.rmtree(folder, ignore_errors=True)
+                if folder.exists():
+                    self.errors.append(f"Xcode cache {folder.name} not deleted")
+                    continue
+                self.removed["derived_data"] += 1
+                self.removed["bytes"] += size
+
+
+def derived_data_base():
+    if os.environ.get("WA_DERIVED_DATA"):
+        return Path(os.environ["WA_DERIVED_DATA"])
+    try:
+        custom = subprocess.run(
+            ["defaults", "read", "com.apple.dt.Xcode", "IDECustomDerivedDataLocation"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        custom = None
+    if custom and custom.returncode == 0 and custom.stdout.strip():
+        return Path(custom.stdout.strip()).expanduser()
+    return Path.home() / "Library" / "Developer" / "Xcode" / "DerivedData"
+
+
+def disk_usage(path):
+    total = 0
+    for folder, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(folder, name)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def human(size):
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1000 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit in ("B", "KB") else f"{size:.1f} {unit}"
+        size /= 1000
+
+
+def edit_report(state_dir, change):
+    """Read-change-write clean.json under its own lock: `shown` may land mid-run."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / "clean.json"
+    with open(state_dir / "clean.json.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        data.setdefault("removed", {})
+        data["removed"] = {k: data["removed"].get(k, 0) for k in TOTALS}
+        data.setdefault("kept", [])
+        result = change(data)
+        draft = path.with_name("clean.json.tmp")
+        draft.write_text(json.dumps(data, indent=1))
+        os.replace(draft, path)
+        return result
+
+
+def report_dir(root):
+    """<git-common-dir>/whackagent, shared by every worktree; None outside a repo."""
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common) / "whackagent" if common else None
+
+
+def save_run(state_dir, cleanup):
+    def write(data):
+        for key in TOTALS:
+            data["removed"][key] += cleanup.removed[key]
+        data["kept"] = cleanup.kept
+        data["error"] = "; ".join(cleanup.errors) or None
+        data["at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+    edit_report(state_dir, write)
+
+
+def clean(root):
+    state_dir = report_dir(root)
+    if state_dir is None:
+        return
+    try:
+        repo = Repo(root)
+    except Exception as error:  # broken config.md: the report says why
+        cleanup = Cleanup(None)
+        cleanup.fail(error)
+        save_run(state_dir, cleanup)
+        return
+    if repo.backend not in ("github", "plane"):
+        return
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with open(state_dir / "clean.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        cleanup = Cleanup(repo)
+        try:
+            cleanup.run()
+        except Exception as error:  # fails open: the report says why
+            cleanup.fail(error)
+        save_run(state_dir, cleanup)
+
+
+def shown(root):
+    state_dir = report_dir(root)
+    if state_dir is None:
+        return
+    if not (state_dir / "clean.json").exists():
+        print(json.dumps({"removed": None, "kept": [], "error": None}))
+        return
+
+    def take(data):
+        removed = data["removed"] if any(data["removed"].values()) else None
+        if removed:
+            removed = {**removed, "freed": human(removed["bytes"]) if removed["bytes"] else None}
+        data["removed"] = dict.fromkeys(TOTALS, 0)
+        return {"removed": removed, "kept": data["kept"], "error": data.get("error")}
+
+    print(json.dumps(edit_report(state_dir, take), indent=1, ensure_ascii=False))
+
+
+def main():
+    verb = sys.argv[1] if len(sys.argv) > 1 else "run"
+    root = git(os.getcwd(), "rev-parse", "--show-toplevel")
+    if not root:
+        return
+    if verb == "shown":
+        shown(root)
+    elif verb == "run":
+        clean(root)
+    else:
+        sys.exit("usage: wa-clean [run | shown]")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:  # never breaks the hook that spawned it
+        pass

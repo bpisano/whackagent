@@ -2,8 +2,10 @@
 """whackagent Claude Code hook — keeps the board in line, no GitHub Actions.
 
   board-hook post-tool   PostToolUse on Bash: after `git push` / `gh pr merge|close`, reconciles
-                         the ticket of that branch or PR, synchronously (1–2 s).
-  board-hook session     SessionStart: reconciles every open card, in the background.
+                         the ticket of that branch or PR, synchronously (1–2 s). After
+                         `gh pr merge`, starts scripts/wa-clean in the background.
+  board-hook session     SessionStart: reconciles every open card and runs scripts/wa-clean,
+                         both in the background.
   board-hook clear-end   SessionEnd on /clear: notes the session id the cwd leaves.
   board-hook clear-start SessionStart on /clear: the new session id takes over its tasks.
 
@@ -92,6 +94,15 @@ def run(root, kind, args):
         log.write_text(f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {error}\n")
     elif log.exists():
         log.unlink()
+
+
+def detach(root, *command):
+    """Starts a run the hook never waits for: it outlives the hook, its output goes nowhere."""
+    subprocess.Popen(
+        list(command), cwd=root,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def failed(event):
@@ -211,14 +222,14 @@ def main():
         args = targets(command, session_links.git(root, "branch", "--show-current"))
         if args:
             run(root, kind, args)
+        match = PR.search(command)
+        if match and match.group(1) == "merge":
+            detach(root, str(HERE / "wa-clean"))
     elif mode == "session":
         root = session_links.git(cwd, "rev-parse", "--show-toplevel")
         if root and backend(root):
-            subprocess.Popen(
-                [sys.executable, __file__, "sweep", root],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            detach(root, sys.executable, __file__, "sweep", root)
+            detach(root, str(HERE / "wa-clean"))
     elif mode == "clear-end":
         clear_ended(event, cwd)
     elif mode == "clear-start":
