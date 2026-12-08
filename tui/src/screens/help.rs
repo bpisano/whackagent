@@ -1,4 +1,4 @@
-use std::iter;
+use std::{cmp::Reverse, iter};
 
 use ratatui::{
     buffer::Buffer,
@@ -8,7 +8,9 @@ use ratatui::{
     widgets::{Clear, Widget},
 };
 
-use super::board::{CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
+use super::board::{
+    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, RELEASE, SPRINT,
+};
 use crate::{
     app::Msg,
     components::{Badge, Dialog, Row, Shortcut, Toolbar, width_of},
@@ -52,15 +54,7 @@ const NAVIGATE: [Shortcut; 7] = [
 
 const SELECT: [Shortcut; 2] = [Shortcut::new("espace", "sélectionner"), CLEAR_SELECTION];
 
-const ACTIONS: [Shortcut; 7] = [
-    OPEN,
-    Shortcut::new(glyphs::TAB, "étape suivante"),
-    NEW_CONVERSATION,
-    SPRINT,
-    CANCEL,
-    HIDE,
-    RELEASE,
-];
+const INSTALL_LABEL: &str = "nouvelle version";
 
 const OTHERS: [Shortcut; 2] = [
     Shortcut::new("r", "rafraîchir"),
@@ -92,9 +86,11 @@ impl Help {
 
 impl Widget for Help {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let install = INSTALL_KEY.to_string();
+        let actions = actions(&install);
         let click = click_key();
         let mouse = [Shortcut::new(&click, MOUSE_LABEL)];
-        let sections = sections(&mouse);
+        let sections = sections(&actions, &mouse);
         let arrangement = Arrangement::fitting(&sections, area);
         let dialog = Dialog::area(area, arrangement.content_height());
         Dialog::new(TITLE).render(dialog, buf);
@@ -127,23 +123,40 @@ impl Widget for Help {
     }
 }
 
+/// The action keys, `install` last.
+fn actions(install: &str) -> [Shortcut<'_>; 8] {
+    [
+        OPEN,
+        Shortcut::new(glyphs::TAB, "étape suivante"),
+        NEW_CONVERSATION,
+        SPRINT,
+        CANCEL,
+        HIDE,
+        RELEASE,
+        Shortcut::new(install, INSTALL_LABEL),
+    ]
+}
+
 fn click_key() -> String {
     format!("{} clic", glyphs::COMMAND)
 }
 
-/// Every key section of the help in reading order, the mouse one last.
-fn sections<'a>(mouse: &'a [Shortcut<'a>]) -> [(&'static str, &'a [Shortcut<'a>]); 5] {
+/// Every key section of the help in reading order, `actions` third, `mouse` last.
+fn sections<'a>(
+    actions: &'a [Shortcut<'a>],
+    mouse: &'a [Shortcut<'a>],
+) -> [(&'static str, &'a [Shortcut<'a>]); 5] {
     [
         ("Naviguer", &NAVIGATE),
         ("Sélection", &SELECT),
-        ("Actions", &ACTIONS),
+        ("Actions", actions),
         ("Autres", &OTHERS),
         ("Souris", mouse),
     ]
 }
 
-/// Where the key sections go: the first ones in the right column, the rest under the states,
-/// sections `gap` lines apart, the close key as far below.
+/// Where the key sections go: some in the right column, the others under the states, each
+/// column in reading order, sections `gap` lines apart, the close key as far below.
 struct Arrangement<'a> {
     keys: KeyColumn<'a>,
     under_states: KeyColumn<'a>,
@@ -152,15 +165,12 @@ struct Arrangement<'a> {
 
 impl<'a> Arrangement<'a> {
     /// The roomiest arrangement of `sections` a dialog over `area` shows whole: sections apart,
-    /// then closed up, then the last sections moved under the states one by one. None fits: the
-    /// shortest, cut.
+    /// then closed up, then the fewest sections moved under the states, the last ones first.
+    /// None fits: the shortest, cut.
     fn fitting(sections: &[(&'a str, &'a [Shortcut<'a>])], area: Rect) -> Self {
         let candidates = || {
-            iter::once(Self::of(sections, sections.len(), spacing::SECTION_GAP)).chain(
-                (1..=sections.len())
-                    .rev()
-                    .map(|kept| Self::of(sections, kept, 0)),
-            )
+            iter::once(Self::of(sections, 0, spacing::SECTION_GAP))
+                .chain(moves(sections.len()).map(|moved| Self::of(sections, moved, 0)))
         };
         let fits = |arrangement: &Self| {
             let height = arrangement.content_height();
@@ -169,15 +179,23 @@ impl<'a> Arrangement<'a> {
         candidates()
             .find(fits)
             .or_else(|| candidates().min_by_key(Self::height))
-            .unwrap_or_else(|| Self::of(sections, sections.len(), 0))
+            .unwrap_or_else(|| Self::of(sections, 0, 0))
     }
 
-    /// The first `kept` sections of `sections` on the right, the others under the states.
-    fn of(sections: &[(&'a str, &'a [Shortcut<'a>])], kept: usize, gap: u16) -> Self {
-        let (right, left) = sections.split_at(kept.min(sections.len()));
+    /// The sections of `sections` whose bit is set in `moved` under the states, the others on
+    /// the right.
+    fn of(sections: &[(&'a str, &'a [Shortcut<'a>])], moved: u32, gap: u16) -> Self {
+        let (left, right): (Vec<_>, Vec<_>) = sections
+            .iter()
+            .enumerate()
+            .partition(|&(index, _)| moved & (1 << index) != 0);
+        let column = |picked: Vec<(usize, &(&'a str, &'a [Shortcut<'a>]))>| {
+            let picked: Vec<_> = picked.into_iter().map(|(_, &section)| section).collect();
+            KeyColumn::of(&picked, gap)
+        };
         Self {
-            keys: KeyColumn::of(right, gap),
-            under_states: KeyColumn::of(left, gap),
+            keys: column(right),
+            under_states: column(left),
             gap,
         }
     }
@@ -207,6 +225,15 @@ impl<'a> Arrangement<'a> {
     fn content_height(&self) -> u16 {
         self.height().saturating_add(self.gap).saturating_add(1)
     }
+}
+
+/// Every set of the `count` sections to move under the states, bit `i` for section `i`: fewest
+/// first, then the ones moving the last sections. Never all: the right column keeps one.
+fn moves(count: usize) -> impl Iterator<Item = u32> {
+    let all = (1u32 << count) - 1;
+    let mut moves: Vec<u32> = (0..all).collect();
+    moves.sort_by_key(|&moved| (moved.count_ones(), Reverse(moved)));
+    moves.into_iter()
 }
 
 /// Key sections stacked, each a dim heading over its keys, labels lined up.
@@ -339,7 +366,8 @@ mod tests {
         assert!(styled(&buffer[(keys_x, inner.y + 1)], Tone::Strong));
         let click = click_key();
         let mouse = [Shortcut::new(&click, MOUSE_LABEL)];
-        let labels_x = keys_x + label_column(&sections(&mouse));
+        let install = INSTALL_KEY.to_string();
+        let labels_x = keys_x + label_column(&sections(&actions(&install), &mouse));
         assert!(styled(&buffer[(labels_x, inner.y + 1)], Tone::Dim));
         Ok(())
     }
@@ -352,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn moves_the_last_sections_under_the_states_when_shorter() -> anyhow::Result<()> {
+    fn moves_the_fewest_sections_under_the_states_when_shorter() -> anyhow::Result<()> {
         let backend = draw(Help, 80, 26)?;
         insta::assert_snapshot!(backend);
         Ok(())
