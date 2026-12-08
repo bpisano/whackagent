@@ -90,7 +90,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
   - TypeScript / generic: `<lang>.md` alone.
   - Apple (Q10 yes): export's `swiftui-*` folders only → `{conventions}/apple/`, `apple.md` beside modules. Delete the export. Never export into `{conventions}/`. Commit `apple/`: worktrees see committed files only.
   - Wording (UI): `wording.md` + whole `wording/`. Fill **Project voice** (`languages` source first = `ui_strings_language`, `person`, `base`, `audience`). **Voice**: 2–3 sentences from scan, keep `<!-- to review -->`. **Validated examples** empty.
-  - Glossary (all): `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md` → `{conventions}/glossary.md`. **Concepts**: one column per UI language, source first; no UI → `en`. No UI → drop **Screens**, **Parts**, **Flows**. Scan rows as one **Glossary rows** (recommend keep). Nothing found → tables empty.
+  - Glossary (all): `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md` → `{conventions}/glossary.md`. **Concepts**: one column per UI language, source first; no UI → `en`. No UI → drop **Screens**, **Parts**, **Flows**. Scan rows written (**voice → Learning**). Nothing found → tables empty.
   - PR: `${CLAUDE_PLUGIN_ROOT}/templates/pr.md` → `{conventions}/pr.md`, unless `.github/pull_request_template.md` exists. Not in `review.modules`.
   - `review.modules` = exactly what was copied, `wording.md` + `glossary.md` included.
 - **Lint** (`tool` ≠ `none`) → **lint → Setup**, after modules: `public_doc` is set.

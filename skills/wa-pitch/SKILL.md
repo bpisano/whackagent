@@ -27,7 +27,7 @@ Read: voice, components, tasks, store
    - User cuts short → your picks, under `## Open guesses`.
 4. **Preview** → **UI preview**. UI project: never skipped. Else silently skipped.
 5. **Write the pitch page** → **Pitch page**. Link in `{wiki}/index.md`: `- [[pitch]] — what we build, for whom, v1 scope`.
-6. **Seed glossary** — one **Glossary rows**: grill's core concepts → **Concepts**, `## Screens` → **Screens**, `## Core loop` → **Flows**. Add on yes. Use only those terms after.
+6. **Seed glossary** — one **Glossary rows**: grill's core concepts → **Concepts**, `## Screens` → **Screens**, `## Core loop` → **Flows**. Written at once (**voice → Learning**). Use only those terms after.
 7. **Split** → **Split**. Show the plan as one **Task list**, sprint by sprint, no ids.
    - One yes for all. Edits → apply, show again.
 8. **Create tasks** — each `draft`, per **store → create**, plan order = priority.

@@ -27,7 +27,7 @@ Read: voice, components, tasks, git
    - Create every page a task's `wiki:` flagged missing.
    - Narrative (why + shape), never a code dump.
    - Glossary terms only (**voice → Glossary**). `Never` word in a page → replace.
-3. **Glossary** — one **Glossary rows** batch (**voice → Learning**):
+3. **Glossary** — rows written, shown at end (**voice → Learning**):
    - Term recurring in pages, not in glossary → `+` row.
    - Page that details a glossary entry → `~` its `Means` + `→ [[page]]`.
 4. **Compress** — only if `compress_wiki: true`:
