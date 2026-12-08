@@ -18,6 +18,8 @@ pub enum Tone {
     Link,
     /// Waits for an answer.
     Question,
+    /// Waits for an answer, at the given step of its pulse.
+    QuestionPulse(usize),
     /// Failed or blocked.
     Danger,
     /// Ready or finished well.
@@ -44,6 +46,9 @@ impl From<Tone> for Style {
             Tone::Faint => style.fg(colors::FAINT),
             Tone::Link => style.fg(colors::LINK).add_modifier(Modifier::UNDERLINED),
             Tone::Question => style.fg(colors::QUESTION).add_modifier(Modifier::BOLD),
+            Tone::QuestionPulse(step) => style
+                .fg(colors::question_pulse(step))
+                .add_modifier(Modifier::BOLD),
             Tone::Danger => style.fg(colors::DANGER).add_modifier(Modifier::BOLD),
             Tone::Success => style.fg(colors::SUCCESS),
             Tone::SuccessStrong => style.fg(colors::SUCCESS).add_modifier(Modifier::BOLD),

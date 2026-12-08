@@ -1139,6 +1139,34 @@ mod tests {
     }
 
     #[test]
+    fn an_update_session_asking_pulses_its_question_mark() -> anyhow::Result<()> {
+        let (mut app, _) = weathr_updating(crate::domain::SessionStatus::Question);
+        let mark = |app: &App| -> anyhow::Result<_> {
+            let screen = snapshot(app, 80, 8)?;
+            let cell = &screen.buffer()[(4, 4)];
+            Ok((cell.symbol().to_owned(), cell.fg))
+        };
+        assert_eq!(
+            mark(&app)?,
+            (
+                crate::theme::glyphs::QUESTION.to_owned(),
+                crate::theme::colors::QUESTION
+            )
+        );
+        for _ in 0..5 {
+            crate::app::update(&mut app, Msg::Tick);
+        }
+        assert_eq!(
+            mark(&app)?,
+            (
+                crate::theme::glyphs::QUESTION.to_owned(),
+                crate::theme::colors::QUESTION_DIM
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_blocked_update_session_shows_a_question_too() {
         let (app, _) = weathr_updating(crate::domain::SessionStatus::Blocked);
         let session = crate::domain::Session::sample().id;

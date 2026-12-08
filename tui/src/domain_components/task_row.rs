@@ -160,7 +160,7 @@ impl<'a> TaskRow<'a> {
     fn marker(&self) -> Badge<'static> {
         match self.task.mark {
             Some(Mark::Interrupted) => state_badge::INTERRUPTED,
-            Some(Mark::Asking) => state_badge::QUESTION,
+            Some(Mark::Asking) => state_badge::question(self.frame),
             Some(Mark::Blocked) => state_badge::BLOCKED,
             _ => CURRENT_STEP,
         }
@@ -350,6 +350,15 @@ mod tests {
     }
 
     fn draw_on(task: &Task, selected: bool, width: u16) -> anyhow::Result<TestBackend> {
+        draw_at(task, selected, width, 0)
+    }
+
+    fn draw_at(
+        task: &Task,
+        selected: bool,
+        width: u16,
+        animation: usize,
+    ) -> anyhow::Result<TestBackend> {
         let height = TaskRow::height(task, selected);
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| {
@@ -358,7 +367,7 @@ mod tests {
                 Columns::of(std::iter::once(task)),
                 selected,
                 Emphasis::Plain,
-                0,
+                animation,
             );
             frame.render_stateful_widget(row, frame.area(), &mut Vec::new());
         })?;
@@ -414,6 +423,20 @@ mod tests {
         let backend = draw_on(&planned(Mark::Asking, 4, 3), true, 48)?;
         insta::assert_snapshot!(backend);
         assert_eq!(backend.buffer()[(6, 2)].fg, crate::theme::colors::QUESTION);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_asking_pulses_its_question_marks_together() -> anyhow::Result<()> {
+        let backend = draw_at(&planned(Mark::Asking, 4, 3), true, 48, 5)?;
+        let marks: Vec<_> = backend
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.symbol() == glyphs::QUESTION)
+            .map(|cell| cell.fg)
+            .collect();
+        assert_eq!(marks, [crate::theme::colors::QUESTION_DIM; 2]);
         Ok(())
     }
 
