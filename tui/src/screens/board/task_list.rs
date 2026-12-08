@@ -99,6 +99,15 @@ impl<'a> TaskList<'a> {
         Self { selection, ..self }
     }
 
+    /// The same list, the tasks keyed in `unfolded_plans` showing their done steps too.
+    #[must_use]
+    pub fn with_unfolded_plans(self, unfolded_plans: Option<&'a BTreeSet<TaskKey>>) -> Self {
+        Self {
+            unfolded_plans: unfolded_plans.unwrap_or(&FOLDED),
+            ..self
+        }
+    }
+
     /// The same list, its update row showing where that update stands.
     #[must_use]
     pub const fn with_update_progress(self, update_progress: Option<UpdateProgress<'a>>) -> Self {
@@ -582,6 +591,31 @@ mod tests {
         assert!(lines.iter().all(|line| !line.contains("/3")));
         assert_eq!(column("#57 ", "PR"), column("#55 ", "PR"));
         assert!(lines.iter().any(|line| line.contains("#60 ")));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfolded_plan_keeps_the_selection_on_its_title_line() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![planned(16), numbered(12, None)];
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(16)));
+        let unfolded = BTreeSet::from([TaskKey::Number(TaskId(16))]);
+        let mut terminal = Terminal::new(TestBackend::new(34, 5))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                TaskList::new(&project, &Sections::of(&project), Some(&cursor), false, 0)
+                    .with_unfolded_plans(Some(&unfolded)),
+                frame.area(),
+                &mut ScreenState::default(),
+            );
+        })?;
+        let backend = terminal.backend();
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(2, 1)].bg, crate::theme::colors::SELECTION);
+        for y in [0, 2, 3, 4] {
+            assert_ne!(buffer[(2, y)].bg, crate::theme::colors::SELECTION);
+        }
         Ok(())
     }
 

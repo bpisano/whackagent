@@ -24,6 +24,7 @@ expression: backend
 "    │                      Actions                                 │            "
 "    │                      ↵       conversation                    │            "
 "    │                      ⇥       étape suivante                  │            "
+"    │                      o       plan                            │            "
 "    │                      n       conversation                    │            "
 "    │                      s       sprint                          │            "
 "    │                      x       annuler                         │            "
@@ -40,5 +41,4 @@ expression: backend
 "    │                                                              │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "
-"                                                                                "
 "                                                                                "

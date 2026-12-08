@@ -10,7 +10,9 @@ mod sections;
 mod task_list;
 
 use footer::Footer;
-pub(super) use footer::{CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, RELEASE, SPRINT};
+pub(super) use footer::{
+    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PLAN, RELEASE, SPRINT,
+};
 use sections::Sections;
 use task_list::TaskList;
 
@@ -95,6 +97,10 @@ impl<'a> Board<'a> {
                 .filter(|task| task.state.is_live())
                 .map(|task| Msg::ToggleSelection(task.key.clone())),
             KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
+            KeyCode::Char('o') => self
+                .cursor_task()
+                .filter(|task| task.plan.is_some())
+                .map(|task| Msg::TogglePlan(task.key.clone())),
             KeyCode::Tab => self.next_step().map(|step| {
                 if step.merges().is_empty() {
                     Msg::Act(Action::Next(step))
@@ -346,7 +352,11 @@ impl StatefulWidget for Board<'_> {
         let next_step = self.next_step();
         let footer = Footer::new(self.app, self.release_purpose().is_some())
             .on_update(on_update)
-            .with_next(next_step.as_ref());
+            .with_next(next_step.as_ref())
+            .with_plan(
+                self.app.focus() == Focus::Board
+                    && self.cursor_task().is_some_and(|task| task.plan.is_some()),
+            );
         let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -397,6 +407,7 @@ impl StatefulWidget for Board<'_> {
                     self.app.frame(),
                 )
                 .with_selection(self.app.selection())
+                .with_unfolded_plans(self.app.unfolded_plans())
                 .with_update_progress(self.app.update_progress())
                 .render(body, buf, state);
             }
@@ -897,6 +908,74 @@ mod tests {
     fn footer_line(app: &App) -> anyhow::Result<String> {
         let screen = snapshot(app, 120, 8)?;
         Ok((0..120).map(|x| screen.buffer()[(x, 7)].symbol()).collect())
+    }
+
+    /// weathr, task 218 working on a plan of 4 steps, the first done.
+    fn weathr_with_a_plan() -> App {
+        let mut project = fixture::weathr();
+        if let Some(task) = project.tasks.iter_mut().find(|task| task.key == TASK_218) {
+            task.mark = Some(Mark::Working);
+            task.plan = Some(crate::domain::Plan {
+                steps: (1..=4)
+                    .map(|place| crate::domain::PlanStep {
+                        title: format!("Plan step {place}"),
+                        done: place == 1,
+                    })
+                    .collect(),
+                current: Some(1),
+            });
+        }
+        App::new(vec![project])
+    }
+
+    const TASK_218: TaskKey = TaskKey::Number(TaskId(218));
+
+    /// Lines of the board 120 wide naming a step of the plan.
+    fn step_lines(app: &App) -> anyhow::Result<usize> {
+        let screen = snapshot(app, 120, 40)?;
+        let buffer = screen.buffer();
+        Ok((0..40)
+            .map(|y| {
+                (0..120)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .filter(|line| line.contains("Plan step"))
+            .count())
+    }
+
+    #[test]
+    fn o_unfolds_the_cursor_plan_then_folds_it() -> anyhow::Result<()> {
+        let mut app = weathr_with_a_plan();
+        update(&mut app, Msg::Select(task(218)));
+        assert_eq!(
+            press(&app, KeyCode::Char('o')),
+            Some(Msg::TogglePlan(TASK_218))
+        );
+        assert_eq!(step_lines(&app)?, 3);
+        press_all(&mut app, &[KeyCode::Char('o')]);
+        assert_eq!(step_lines(&app)?, 4);
+        press_all(&mut app, &[KeyCode::Char('o')]);
+        assert_eq!(step_lines(&app)?, 3);
+        assert_eq!(app.unfolded_plans(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn o_on_a_row_without_plan_does_nothing() {
+        let mut app = weathr_with_a_plan();
+        update(&mut app, Msg::Select(task(220)));
+        assert_eq!(press(&app, KeyCode::Char('o')), None);
+    }
+
+    #[test]
+    fn the_footer_offers_o_only_on_a_planned_row() -> anyhow::Result<()> {
+        let mut app = weathr_with_a_plan();
+        update(&mut app, Msg::Select(task(218)));
+        assert!(footer_line(&app)?.contains("o plan"));
+        update(&mut app, Msg::Select(task(220)));
+        assert!(!footer_line(&app)?.contains("o plan"));
+        Ok(())
     }
 
     #[test]
