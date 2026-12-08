@@ -28,7 +28,7 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
    - Files whose last step this is → `git checkout <HEAD> -- <paths>` (renames: `git rm` old path too).
    - Files changed again later → write the intermediate version by hand: final code minus what later steps bring. Never code absent from `<HEAD>`.
    - Commit per **steps → Message**. Author → **git → Commits**.
-   - Build in the worktree: `build.command` set → run it. Apple target → XcodeBuildMCP `build_sim`, `projectPath` = the worktree's project (`ToolSearch` `select:build_sim,list_schemes`). Else language default. Red → **Merge**.
+   - Build in the worktree: `build.command` set → run it. Apple target → XcodeBuildMCP `build_sim`, `projectPath` = the worktree's project, `extraArgs` per **build → Xcode cache** (`ToolSearch` `select:build_sim,list_schemes`). Else language default. Red → **Merge**.
 5. **Docs commit** per **steps → Docs commit**.
 6. **Verify** — `git diff <HEAD> wa-split/<key>` empty. Not empty → `FALLBACK: tree differs (<files>)`.
 7. **Clean** — remove the worktree, keep branch `wa-split/<key>`. `FALLBACK` → delete the branch too.

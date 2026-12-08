@@ -71,6 +71,14 @@ Put your own rules in `.whackagent/conventions/project.md`, one `##` section per
 
 </details>
 
+<details><summary>Faster builds in worktrees</summary>
+
+`/wa-autopilot`, `/wa-update` and the PR screenshots build in separate git worktrees, which normally start from scratch. List your heavy build outputs under `worktree.share` in the config: each new worktree gets a copy from your main checkout. On a Mac it's an APFS clone, so it's instant and takes no extra disk. `/wa-setup` and `/wa-update` suggest the ignored folders over 100 MB.
+
+Xcode builds the plugin runs itself also share Xcode's compilation cache, so a second worktree reuses what the first one compiled. If you set your own `build.command`, only `worktree.share` applies.
+
+</details>
+
 <details><summary>Settings</summary>
 
 They all live in `.whackagent/config.md`, with a comment on each line. Or just run `/wa-setup` again and answer its questions.
