@@ -6,6 +6,9 @@ How it works fold, or checks a PR body against them. Stdlib only.
 
   pr-check signals <base-branch> [--steps] | --diff <file>
   pr-check check <body.md> <base-branch> [--steps] | --diff <file>
+  pr-check words <file>
+
+words: banned words and `→` chains only (release notes, any prose file).
 
 --steps: one report per commit (build steps, reference/steps.md); check wants one Changes
 line per code commit, in order, starting with the commit subject minus its prefix.
@@ -14,7 +17,7 @@ line per code commit, in order, starting with the commit subject minus its prefi
 newest of local / origin is diffed. origin/x or a sha is used as given, not refreshed.
 Generated files (header comment, or linguist-generated in .gitattributes) are skipped.
 
-Exit 0 ok · 1 body misses something (check) · 2 usage.
+Exit 0 ok · 1 body misses something (check) or a wording miss (words) · 2 usage.
 Rules: reference/how-it-works.md → Signals, reference/pr.md → To test, reference/voice.md → Tics.
 """
 import re
@@ -37,7 +40,7 @@ REMOTE = "origin"
 
 
 def usage():
-    print("usage: pr-check signals <base> [--steps]|--diff <file> · pr-check check <body.md> <base> [--steps]|--diff <file>", file=sys.stderr)
+    print("usage: pr-check signals <base> [--steps]|--diff <file> · pr-check check <body.md> <base> [--steps]|--diff <file> · pr-check words <file>", file=sys.stderr)
     sys.exit(2)
 
 
@@ -459,9 +462,23 @@ def step_commits(ref):
     return out
 
 
+def words(path):
+    """Wording check of one prose file: ❌ per miss, exit 1; clean → ✅, exit 0."""
+    miss = wording(open(path).read(), "notes")
+    for m in miss:
+        print(f"❌ {m}")
+    if not miss:
+        print("✅ wording clean")
+    return 1 if miss else 0
+
+
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ("signals", "check"):
+    if len(argv) < 2 or argv[0] not in ("signals", "check", "words"):
         usage()
+    if argv[0] == "words":
+        if len(argv) != 2:
+            usage()
+        return words(argv[1])
     verb, rest = argv[0], [a for a in argv[1:] if a != "--steps"]
     steps_mode = "--steps" in argv
     body = None
