@@ -92,8 +92,8 @@ fn reads_mouse(screen: &vt100::Screen) -> bool {
 
 /// The bytes a terminal sends the program on `screen` for `event`, its screen drawn at `area`:
 /// none outside `area`, for an event its mode doesn't report, or a cell its encoding can't say.
-/// The left button never goes out: the program doesn't select on drag, so the user selects
-/// with the outer terminal's own selection (⌥-drag in iTerm2).
+/// A left drag goes out too: the program selects on it and copies on release, while ⌥-drag
+/// still selects with the outer terminal's own selection.
 pub(super) fn bytes_of(event: MouseEvent, area: Rect, screen: &vt100::Screen) -> Option<Vec<u8>> {
     let at = Position::new(event.column, event.row);
     if !area.contains(at) {
@@ -134,7 +134,7 @@ pub(super) fn bytes_of(event: MouseEvent, area: Rect, screen: &vt100::Screen) ->
     }
 }
 
-/// The report for `kind`, none when `mode` doesn't ask for it or `kind` is the left button.
+/// The report for `kind`, none when `mode` doesn't ask for it.
 fn report(kind: MouseEventKind, mode: MouseProtocolMode) -> Option<Report> {
     let (wheels, releases, drags, moves) = match mode {
         MouseProtocolMode::None => return None,
@@ -144,9 +144,6 @@ fn report(kind: MouseEventKind, mode: MouseProtocolMode) -> Option<Report> {
         MouseProtocolMode::AnyMotion => (true, true, true, true),
     };
     let (code, release) = match kind {
-        MouseEventKind::Down(MouseButton::Left)
-        | MouseEventKind::Up(MouseButton::Left)
-        | MouseEventKind::Drag(MouseButton::Left) => return None,
         MouseEventKind::Down(button) => (button_code(button), false),
         MouseEventKind::Up(button) if releases => (button_code(button), true),
         MouseEventKind::Drag(button) if drags => (button_code(button) + MOTION, false),
@@ -300,15 +297,18 @@ mod tests {
     }
 
     #[test]
-    fn the_left_button_never_goes_out_but_the_wheel_does() {
+    fn a_left_drag_goes_out_as_sgr_and_the_wheel_too() {
         let parser = screen(b"\x1b[?1002h\x1b[?1006h");
-        let left = [
-            MouseEventKind::Down(MouseButton::Left),
-            MouseEventKind::Drag(MouseButton::Left),
-            MouseEventKind::Up(MouseButton::Left),
+        let left: [(MouseEventKind, &[u8]); 3] = [
+            (MouseEventKind::Down(MouseButton::Left), b"\x1b[<0;5;2M"),
+            (MouseEventKind::Drag(MouseButton::Left), b"\x1b[<32;5;2M"),
+            (MouseEventKind::Up(MouseButton::Left), b"\x1b[<0;5;2m"),
         ];
-        for kind in left {
-            assert_eq!(bytes_of(event(kind, 4, 3), AREA, parser.screen()), None);
+        for (kind, expected) in left {
+            assert_eq!(
+                bytes_of(event(kind, 4, 3), AREA, parser.screen()),
+                Some(expected.to_vec())
+            );
         }
         let up = event(MouseEventKind::ScrollUp, 4, 3);
         assert_eq!(
