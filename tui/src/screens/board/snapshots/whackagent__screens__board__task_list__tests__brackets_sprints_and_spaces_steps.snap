@@ -1,20 +1,16 @@
 ---
 source: src/screens/board/task_list.rs
-assertion_line: 275
 expression: backend
 ---
 "┌─ 1.9                                                          "
-"│     #194 Ajouter les badges de jours de visite        PR #195"
-"│                                                               "
+"│ 1   #194 Ajouter les badges de jours de visite        PR #195"
 "│   ⠋  #219 Afficher la pluie heure par heure                   "
 "│   ⠋  #220 Corriger le fond de la météo la nuit                "
-"│                                                               "
-"│   ○  #218 Agrandir le feu d'artifice                   ⛔ #194" Hidden by multi-width symbols: [(58, " ")]
+"│ 2 ○  #218 Agrandir le feu d'artifice                    ⇡ #194"
 "└─                                                              "
 "                                                                "
 "┌─ Le secret                                                    "
 "│   ●  #120 Ajouter l'écran secret                       PR #121"
-"│                                                               "
 "│   ✎  #125 Cacher l'œuf de Pâques                              "
 "└─                                                              "
 "                                                                "
@@ -25,3 +21,6 @@ expression: backend
 "    ✎  #233 Partager une ville                                  "
 "                                                                "
 "    ▸  Terminés 4                                               "
+"                                                                "
+"                                                                "
+"                                                                "

@@ -2,6 +2,7 @@
 //! tasks they are linked to.
 //! I/O only, run on worker threads, never on the UI thread.
 
+mod backlog;
 mod board_script;
 mod board_stamp;
 mod branches;
@@ -26,6 +27,8 @@ pub(crate) mod testing;
 mod transcript;
 mod watch;
 
+pub use backlog::Backlog;
+pub(crate) use backlog::{is_item, link_end, link_target};
 pub(crate) use board_script::BoardScript;
 pub use board_stamp::github_stamp;
 pub use branches::TaskBranches;

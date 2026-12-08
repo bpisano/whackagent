@@ -1,0 +1,7 @@
+---
+source: src/screens/board/task_list.rs
+expression: backend
+---
+"    ●  #12 Add login              "
+"                                  "
+"    ○  #13 Add logout        ⇡ #12"

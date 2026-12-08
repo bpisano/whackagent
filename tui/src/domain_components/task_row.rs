@@ -5,13 +5,14 @@ use std::time::{Duration, SystemTime};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
 
 use super::state_badge;
 use crate::{
     components::{Badge, Emphasis, Link, PlacedLink, Row},
-    domain::{Holder, Mark, Plan, Task},
+    domain::{Blockers, Holder, Mark, Plan, Task},
     theme::{Tone, glyphs, spacing, styles},
 };
 
@@ -34,8 +35,8 @@ impl Columns {
     pub(crate) fn of<'a>(tasks: impl Iterator<Item = &'a Task>) -> Self {
         tasks.fold(Self::default(), |columns, task| Self {
             reference: task
-                .id()
-                .map_or(0, |id| id.to_string().len())
+                .reference()
+                .map_or(0, |reference| reference.len())
                 .max(columns.reference),
             pr: task
                 .pr
@@ -47,12 +48,16 @@ impl Columns {
     }
 }
 
-/// One task: its glyph, number, title, blockers, who else holds it, its plan's bar, and its PR
-/// as a link. A done task fades out. Selected, its plan's last step done and running one show
-/// under it.
+/// One task: its step, glyph, number, title, blockers, who else holds it, its plan's bar, and
+/// its PR as a link. A done or blocked task fades out. Selected, its plan's last step done and
+/// running one show under it.
 pub(crate) struct TaskRow<'a> {
     task: &'a Task,
+    step: Option<String>,
     reference: Option<String>,
+    blocked: bool,
+    pending: Option<String>,
+    delivered: Option<String>,
     holder: Option<String>,
     plan_cells: Option<String>,
     plan_count: Option<String>,
@@ -75,9 +80,13 @@ impl<'a> TaskRow<'a> {
         let pr_width = pr_number.as_ref().map_or(0, String::len);
         Self {
             task,
+            step: None,
             reference: task
-                .id()
-                .map(|id| format!("{:>width$}", id.to_string(), width = columns.reference)),
+                .reference()
+                .map(|reference| format!("{reference:>width$}", width = columns.reference)),
+            blocked: false,
+            pending: None,
+            delivered: None,
             holder: task
                 .state
                 .is_live()
@@ -101,6 +110,24 @@ impl<'a> TaskRow<'a> {
             emphasis,
             frame,
         }
+    }
+
+    /// The same row showing `blockers`: `⛔ #46 #47` for the ones it waits on, `⇡ #41` for
+    /// the delivered ones. Its title fades while one holds it back.
+    pub(crate) fn with_blockers(self, blockers: &Blockers) -> Self {
+        let joined = |labels: &[String]| (!labels.is_empty()).then(|| labels.join(" "));
+        Self {
+            blocked: blockers.is_blocked(),
+            pending: joined(&blockers.pending),
+            delivered: joined(&blockers.delivered),
+            ..self
+        }
+    }
+
+    /// The same row with `step`, such as `2`, in the indent before its glyph: a 2-digit one
+    /// fills it, so the glyph never moves.
+    pub(crate) fn with_step(self, step: Option<String>) -> Self {
+        Self { step, ..self }
     }
 
     /// Lines the row of `task` takes: one, and while `selected` one per plan step it shows.
@@ -173,12 +200,18 @@ impl StatefulWidget for TaskRow<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
         let link = self.link();
-        let mut badges: Vec<Badge> = self
-            .task
-            .blockers
-            .iter()
-            .map(|blocker| Badge::new(blocker, Tone::Dim).with_symbol(glyphs::BLOCKER))
+        let blockers: Vec<Badge> = self
+            .pending
+            .as_deref()
+            .map(|pending| Badge::new(pending, Tone::Dim).with_symbol(glyphs::BLOCKER))
+            .into_iter()
+            .chain(
+                self.delivered
+                    .as_deref()
+                    .map(|delivered| Badge::new(delivered, Tone::Dim).with_symbol(glyphs::STACKED)),
+            )
             .collect();
+        let mut badges: Vec<Badge> = Vec::new();
         badges.extend(
             self.holder
                 .as_deref()
@@ -199,14 +232,16 @@ impl StatefulWidget for TaskRow<'_> {
             state_badge::of_task(self.task, self.frame),
             &self.task.title,
         )
-        .with_badges(&badges);
+        .with_spare_badges(&blockers)
+        .with_badges(&badges)
+        .flush();
         if let Some(reference) = &self.reference {
             row = row.with_reference(reference);
         }
         if let Some(link) = link {
             row = row.with_link(link);
         }
-        if self.is_done() {
+        if self.is_done() || self.blocked {
             row = row.with_title_tone(Tone::Dim);
         }
         if self.selected {
@@ -215,7 +250,20 @@ impl StatefulWidget for TaskRow<'_> {
         row = row.with_emphasis(self.emphasis);
         let [head, steps] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        StatefulWidget::render(row, head, buf, links);
+        let [gutter, body] =
+            Layout::horizontal([Constraint::Length(spacing::ROW_INDENT), Constraint::Fill(1)])
+                .areas(head);
+        if let Some(step) = &self.step {
+            Line::from(Span::styled(step.as_str(), Tone::Dim)).render(gutter, buf);
+        }
+        match self.emphasis {
+            Emphasis::Muted => buf.set_style(gutter, styles::MUTED_ROW),
+            Emphasis::Plain | Emphasis::Marked => {}
+        }
+        if self.selected {
+            buf.set_style(gutter, styles::SELECTED_ROW);
+        }
+        StatefulWidget::render(row, body, buf, links);
         if self.selected
             && let Some(plan) = &self.task.plan
         {

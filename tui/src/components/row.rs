@@ -34,6 +34,7 @@ pub struct Row<'a> {
     title: &'a str,
     title_tone: Tone,
     crossed_out: bool,
+    spare_badges: &'a [Badge<'a>],
     badges: &'a [Badge<'a>],
     link: Option<Link<'a>>,
     project: Option<&'a str>,
@@ -53,6 +54,7 @@ impl<'a> Row<'a> {
             title,
             title_tone: Tone::Normal,
             crossed_out: false,
+            spare_badges: &[],
             badges: &[],
             link: None,
             project: None,
@@ -98,6 +100,16 @@ impl<'a> Row<'a> {
     pub const fn crossed_out(self) -> Self {
         Self {
             crossed_out: true,
+            ..self
+        }
+    }
+
+    /// Shows `spare_badges` before the badges, each only while the whole title still fits:
+    /// they drop, the first ones first, before the title gets cut.
+    #[must_use]
+    pub const fn with_spare_badges(self, spare_badges: &'a [Badge<'a>]) -> Self {
+        Self {
+            spare_badges,
             ..self
         }
     }
@@ -157,9 +169,10 @@ impl<'a> Row<'a> {
         lead
     }
 
-    fn trailing(&self) -> Line<'a> {
+    /// `spare_badges`, then the badges, the link and the project name.
+    fn trailing(&self, spare_badges: &[Badge<'a>]) -> Line<'a> {
         let mut trailing = Line::default();
-        for badge in self.badges {
+        for badge in spare_badges.iter().chain(self.badges) {
             trailing.spans.push(gap(spacing::WORD_GAP));
             trailing.spans.extend(badge.into_line().spans);
         }
@@ -183,7 +196,15 @@ impl StatefulWidget for Row<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, links: &mut Self::State) {
         let lead = self.lead();
-        let trailing = self.trailing();
+        let title_width = u16::try_from(self.title.width()).unwrap_or(u16::MAX);
+        let room = area
+            .width
+            .saturating_sub(width_of(&lead))
+            .saturating_sub(title_width);
+        let trailing = (0..self.spare_badges.len())
+            .map(|cut| self.trailing(&self.spare_badges[cut..]))
+            .find(|trailing| width_of(trailing) <= room)
+            .unwrap_or_else(|| self.trailing(&[]));
         let [lead_area, title_area, trailing_area] = Layout::horizontal([
             Constraint::Length(width_of(&lead)),
             Constraint::Fill(1),
@@ -281,6 +302,22 @@ mod tests {
         let badges = [BLOCKER];
         let row = Row::new(READY, "Add conversation and task collection")
             .with_reference("#10")
+            .with_badges(&badges);
+        let backend = draw(row, 30, 1)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn drops_spare_badges_before_cutting_the_title() -> anyhow::Result<()> {
+        let spare = [
+            Badge::new("#46 #47", Tone::Dim).with_symbol(glyphs::BLOCKER),
+            Badge::new("#41", Tone::Dim).with_symbol(glyphs::STACKED),
+        ];
+        let badges = [Badge::new("2/3", Tone::Dim)];
+        let row = Row::new(READY, "Add conversation")
+            .with_reference("#10")
+            .with_spare_badges(&spare)
             .with_badges(&badges);
         let backend = draw(row, 30, 1)?;
         insta::assert_snapshot!(backend);

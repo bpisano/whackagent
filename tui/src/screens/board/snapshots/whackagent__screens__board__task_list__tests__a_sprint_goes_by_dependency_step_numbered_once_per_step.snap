@@ -1,0 +1,14 @@
+---
+source: src/screens/board/task_list.rs
+expression: backend
+---
+"┌─ Circuits                                                     "
+"│ 1 ○  #41 Circuit custom                                       "
+"│ 2 ○  #42 Circuit classique                              ⛔ #41" Hidden by multi-width symbols: [(59, " ")]
+"│   ○  #43 Créer une séance                               ⛔ #41" Hidden by multi-width symbols: [(59, " ")]
+"│   ○  #44 Réordonner la séance                           ⛔ #41" Hidden by multi-width symbols: [(59, " ")]
+"│ 3 ○  #45 Sheet du circuit                       ⛔ #42 #43 #44" Hidden by multi-width symbols: [(51, " ")]
+"│ 4 ○  #46 Menu d'un exo                                  ⛔ #45" Hidden by multi-width symbols: [(59, " ")]
+"│   ○  #47 Sheet d'un exo                                 ⛔ #45" Hidden by multi-width symbols: [(59, " ")]
+"│ 5 ○  #48 Réordonner les exos                        ⛔ #46 #47" Hidden by multi-width symbols: [(55, " ")]
+"└─                                                              "

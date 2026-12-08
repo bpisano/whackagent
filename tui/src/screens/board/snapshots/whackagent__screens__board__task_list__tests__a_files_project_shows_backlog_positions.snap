@@ -1,0 +1,6 @@
+---
+source: src/screens/board/task_list.rs
+expression: backend
+---
+"    ○  1 Add login            ⛔ 3" Hidden by multi-width symbols: [(31, " ")]
+"    ○  3 Add login                "

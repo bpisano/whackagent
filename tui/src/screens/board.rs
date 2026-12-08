@@ -959,7 +959,7 @@ mod tests {
         );
         let (buffer, _) = draw(&app, 80, 24)?;
         assert_eq!(buffer[(4, 5)].fg, crate::theme::colors::DIM);
-        assert_eq!(buffer[(4, 7)].fg, crate::theme::colors::RUNNING);
+        assert_eq!(buffer[(4, 6)].fg, crate::theme::colors::RUNNING);
         press_all(&mut app, &[KeyCode::Esc]);
         let (buffer, _) = draw(&app, 80, 24)?;
         assert_eq!(buffer[(4, 5)].fg, crate::theme::colors::SUCCESS);

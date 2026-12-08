@@ -9,19 +9,19 @@ expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
 
  ┌─ 1.9
  │     #194 Ajouter les badges de jours de visite                      PR #195
- │
+ │   ○  #218 Agrandir le feu d'artifice
  │   ⠋  #219 Afficher la pluie heure par heure
  │   ⠋  #220 Corriger le fond de la météo la nuit
  │   ⠋  #221 Ajouter le mode sombre au widget
  │   ⠋  #222 Ajouter l'alerte canicule
- │
- │   ○  #218 Agrandir le feu d'artifice
  └─
 
  ┌─ Le secret
  │   ●  #120 Ajouter l'écran secret                                     PR #121
- │
  │   ✎  #125 Cacher l'œuf de Pâques
  └─
+
+       #230 Mettre à jour les icônes                                   PR #231
+
 
  ↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   ? aide

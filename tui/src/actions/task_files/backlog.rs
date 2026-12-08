@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use super::lines::Lines;
+use crate::sources::{is_item, link_end, link_target};
 
 const CANCELED: &str = "## Canceled";
 const SPRINT_MARK: &str = "·";
@@ -60,7 +61,7 @@ pub(super) fn with_canceled(text: &str, stem: &str) -> Option<String> {
 fn line_of(lines: &Lines, stem: &str) -> Option<usize> {
     let file = format!("{stem}.md");
     lines.position(|line| {
-        line.trim_start().starts_with("- [")
+        is_item(line)
             && link_target(line)
                 .and_then(|target| Path::new(target).file_name())
                 .is_some_and(|name| *name == *file)
@@ -69,25 +70,13 @@ fn line_of(lines: &Lines, stem: &str) -> Option<usize> {
 
 /// The sprint of the list item `line`: `Login` in `- [Add login](tasks/add-login.md) · Login`.
 fn sprint_of(line: &str) -> Option<&str> {
-    if !line.trim_start().starts_with("- [") {
+    if !is_item(line) {
         return None;
     }
     line[link_end(line)?..]
         .trim()
         .strip_prefix(SPRINT_MARK)
         .map(str::trim)
-}
-
-/// Where `line`'s link ends, past its `)`.
-fn link_end(line: &str) -> Option<usize> {
-    let open = line.find("](")? + 2;
-    Some(open + line[open..].find(')')? + 1)
-}
-
-/// What `line`'s link points at: `tasks/add-login.md` in `- [Add login](tasks/add-login.md)`.
-fn link_target(line: &str) -> Option<&str> {
-    let open = line.find("](")? + 2;
-    Some(&line[open..link_end(line)? - 1])
 }
 
 #[cfg(test)]
