@@ -3,6 +3,7 @@
 //! sessions, `--render` and `--version` dispatch.
 
 use std::{
+    collections::VecDeque,
     env,
     fmt::Display,
     io::{self, Write},
@@ -20,12 +21,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
-    crossterm::event::{self, Event, KeyEventKind},
+    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind},
     layout::{Position, Rect, Size},
 };
 use whackagent::{
     actions::{self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request},
-    app::{App, Flow, Msg, ReleaseMsg, update},
+    app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
     hidden_sessions::HiddenSessionsFile,
@@ -36,11 +37,13 @@ use whackagent::{
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
-    terminal::{MouseCapture, Output, PtyError, PtySession},
+    terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
 const FRAME: Duration = Duration::from_millis(30);
+/// Longest wait for a key while a conversation runs: what it prints is drawn this soon.
+const OUTPUT_WAIT: Duration = Duration::from_millis(4);
 /// Time between two frames of the animations.
 const TICK: Duration = Duration::from_millis(100);
 /// Longest wait for every project's first answer in `--render --live`.
@@ -71,7 +74,7 @@ fn main() -> Result<()> {
                 links_source(&home),
             );
             let mut terminal = ratatui::init();
-            release_mouse_on_panic();
+            restore_modes_on_panic();
             let loop_io = LoopIo {
                 worker: &worker,
                 inbox: &inbox,
@@ -82,15 +85,18 @@ fn main() -> Result<()> {
                 linker: &linker,
                 outbox: &sender,
             };
-            let result = run(&mut terminal, app, &loop_io);
-            let released = MouseCapture::release(&mut io::stdout());
+            let result = OuterModes::ask(&mut io::stdout())
+                .context("asking the terminal's modes")
+                .and_then(|()| run(&mut terminal, app, &loop_io));
+            let restored = restore_modes(&mut io::stdout());
             ratatui::restore();
-            match result? {
-                Exit::Quit => released.context("releasing the mouse"),
-                Exit::Relaunch => {
-                    released.context("releasing the mouse")?;
-                    relaunch()
-                }
+            let exit = result.and_then(|exit| {
+                restored.context("restoring the terminal's modes")?;
+                Ok(exit)
+            })?;
+            match exit {
+                Exit::Quit => Ok(()),
+                Exit::Relaunch => relaunch(),
             }
         }
         Command::Render {
@@ -103,7 +109,7 @@ fn main() -> Result<()> {
             } else {
                 App::new(project.map(Project::new).into_iter().collect())
             };
-            let text = render::to_text(&app, size).context("rendering the screen")?;
+            let text = render::to_text(&app, size);
             io::stdout()
                 .write_all(text.as_bytes())
                 .context("printing the screen")
@@ -229,16 +235,6 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
     let mut screen_state = ScreenState::default();
     let mut mouse = MouseCapture::default();
     loop {
-        mouse
-            .follow(
-                &mut io::stdout(),
-                conversation.as_ref().map(PtySession::screen),
-            )
-            .context("following the conversation's mouse")?;
-        if stale_frame {
-            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
-            stale_frame = false;
-        }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
         if app.is_animating() && last_tick.elapsed() >= TICK {
             msgs.push(Msg::Tick);
@@ -251,59 +247,110 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
             Some(Err(error)) => fail(&mut app, &mut conversation, error),
         }
-        if event::poll(FRAME).context("waiting for a key")? {
-            match event::read().context("reading a key")? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    msgs.extend(ActiveScreen::new(&app).on_key(key));
-                }
-                Event::Key(_) => {}
-                Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
-                Event::Mouse(event) => msgs.push(Msg::Mouse(event)),
-                Event::FocusGained | Event::FocusLost | Event::Paste(_) => {
-                    stale_frame = true;
-                }
-            }
+        mouse
+            .follow(
+                &mut io::stdout(),
+                conversation.as_ref().map(PtySession::screen),
+            )
+            .context("following the conversation's mouse")?;
+        if stale_frame {
+            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
+            stale_frame = false;
         }
-        for msg in msgs {
-            stale_frame |= !matches!(msg, Msg::Mouse(_));
-            match update(&mut app, msg) {
-                Flow::Continue => {}
-                Flow::Refresh => worker.refresh(),
-                Flow::SaveTabs => save_tabs(&mut app, preferences),
-                Flow::SaveHidden => save_hidden(&mut app, hidden),
-                Flow::Quit => return Ok(Exit::Quit),
-                Flow::Relaunch => return Ok(Exit::Relaunch),
-                Flow::Open(target) => start(&app, target, linker, outbox),
-                Flow::Attach(job) => {
-                    let size = conversation_size(terminal)?;
-                    match actions::attach(&job, size) {
-                        Ok(session) => conversation = Some(session),
-                        Err(error) => fail(&mut app, &mut conversation, error),
+        let wait = conversation.as_ref().map_or(FRAME, |_| OUTPUT_WAIT);
+        let mut ready = event::poll(wait).context("waiting for a key")?;
+        // Keys a paste outside the conversation stands for, typed one by one as before pastes
+        // came as one event.
+        let mut typed: VecDeque<KeyEvent> = VecDeque::new();
+        // Every pending event is taken this turn, each read against the app its predecessors
+        // left: a key typed right after one that opens the conversation goes to it.
+        loop {
+            for msg in msgs.drain(..) {
+                stale_frame |= !matches!(msg, Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_));
+                match update(&mut app, msg) {
+                    Flow::Continue => {}
+                    Flow::Refresh => worker.refresh(),
+                    Flow::SaveTabs => save_tabs(&mut app, preferences),
+                    Flow::SaveHidden => save_hidden(&mut app, hidden),
+                    Flow::Quit => return Ok(Exit::Quit),
+                    Flow::Relaunch => return Ok(Exit::Relaunch),
+                    Flow::Open(target) => start(&app, target, linker, outbox),
+                    Flow::Attach(job) => {
+                        let size = conversation_size(terminal)?;
+                        match actions::attach(&job, size) {
+                            Ok(session) => conversation = Some(session),
+                            Err(error) => fail(&mut app, &mut conversation, error),
+                        }
                     }
-                }
-                Flow::Resize => {
-                    let size = conversation_size(terminal)?;
-                    drive(&mut app, &mut conversation, |session| session.resize(size));
-                }
-                Flow::Input(key) => {
-                    drive(&mut app, &mut conversation, |session| session.press(key));
-                }
-                Flow::Mouse(event) => {
-                    let area = conversation_area(terminal)?;
-                    drive(&mut app, &mut conversation, |session| {
-                        session.point(event, area)
-                    });
-                }
-                Flow::Act(request) => act(actions, request, (*outbox).clone()),
-                Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
-                Flow::Detach => {
-                    if let Some(Err(error)) = conversation.take().map(PtySession::close) {
-                        update(&mut app, Msg::OpenFailed(error.to_string()));
+                    Flow::Resize => {
+                        let size = conversation_size(terminal)?;
+                        drive(&mut app, &mut conversation, |session| session.resize(size));
+                    }
+                    Flow::Input(key) => {
+                        drive(&mut app, &mut conversation, |session| session.press(key));
+                    }
+                    Flow::Paste(text) => {
+                        drive(&mut app, &mut conversation, |session| session.paste(&text));
+                    }
+                    Flow::Mouse(event) => {
+                        let area = conversation_area(terminal)?;
+                        drive(&mut app, &mut conversation, |session| {
+                            session.point(event, area)
+                        });
+                    }
+                    Flow::Act(request) => act(actions, request, (*outbox).clone()),
+                    Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
+                    Flow::Detach => {
+                        if let Some(Err(error)) = conversation.take().map(PtySession::close) {
+                            update(&mut app, Msg::OpenFailed(error.to_string()));
+                        }
                     }
                 }
             }
+            if !ready {
+                break;
+            }
+            let event = match typed.pop_front() {
+                Some(key) => Event::Key(key),
+                None => event::read().context("reading a key")?,
+            };
+            stale_frame |= read_event(event, &app, &mut msgs, &mut typed);
+            ready = !typed.is_empty() || event::poll(Duration::ZERO).context("waiting for a key")?;
         }
     }
+}
+
+/// Adds to `msgs` what `event` asks of `app`, to `typed` the keys a paste outside the
+/// conversation stands for. Whether the frame must be drawn again for it.
+fn read_event(
+    event: Event,
+    app: &App,
+    msgs: &mut Vec<Msg>,
+    typed: &mut VecDeque<KeyEvent>,
+) -> bool {
+    match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press => {
+            msgs.extend(ActiveScreen::new(app).on_key(key));
+        }
+        Event::Key(_) => {}
+        Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
+        Event::Mouse(event) => msgs.push(Msg::Mouse(event)),
+        Event::Paste(text) if app.mode() == Mode::Conversation => msgs.push(Msg::Paste(text)),
+        Event::Paste(text) => typed.extend(typed_keys(&text)),
+        Event::FocusGained | Event::FocusLost => return true,
+    }
+    false
+}
+
+/// The keys a terminal types for `text` when it can't paste it as one event.
+fn typed_keys(text: &str) -> impl Iterator<Item = KeyEvent> + '_ {
+    text.chars().map(|letter| {
+        KeyEvent::from(match letter {
+            '\r' | '\n' => KeyCode::Enter,
+            '\t' => KeyCode::Tab,
+            letter => KeyCode::Char(letter),
+        })
+    })
 }
 
 /// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
@@ -484,13 +531,19 @@ fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Displa
     *conversation = None;
 }
 
-/// Turns the mouse capture off before the panic is told, like `ratatui::init` restores the
-/// screen.
-fn release_mouse_on_panic() {
+/// Gives the terminal back the modes the TUI changed: the mouse capture and [`OuterModes`].
+fn restore_modes(out: &mut impl Write) -> io::Result<()> {
+    let released = MouseCapture::release(out);
+    OuterModes::restore(out).and(released)
+}
+
+/// Restores the terminal's modes before the panic is told, like `ratatui::init` restores the
+/// screen: still in the alternate screen, where the keyboard modes were asked.
+fn restore_modes_on_panic() {
     let told = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         // Stdout may be gone mid-panic, and ratatui's hook comes next: nobody to tell.
-        MouseCapture::release(&mut io::stdout()).ok();
+        restore_modes(&mut io::stdout()).ok();
         told(panic);
     }));
 }

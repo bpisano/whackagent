@@ -10,22 +10,31 @@ const LINE_END: u8 = 0x05;
 const CLEAR_TO_START: u8 = 0x15;
 /// Control turns a char of `@`..`_` (or its lowercase) into its low five bits.
 const CONTROL_MASK: u8 = 0x1f;
+/// Opens a bracketed paste.
+const PASTE_START: &str = "\x1b[200~";
+/// Closes a bracketed paste.
+const PASTE_END: &str = "\x1b[201~";
 
 /// The bytes a terminal sends for `key`, none for a key it can't send. `application_cursor`:
 /// the program asked arrows as `ESC O A` rather than `ESC [ A`.
 ///
 /// macOS shortcuts go out as the readline keys a terminal sends for them, like the TUI's text
-/// field reads them: `⌘←→` `^A` / `^E`, `⌘⌫` `^U`, `⌥←→` `ESC b` / `ESC f`.
+/// field reads them: `⌘←→` `^A` / `^E`, `⌘⌫` `^U`, `⌥←→` `ESC b` / `ESC f`. `⇧↵` goes as
+/// `⌥↵`, the new line a terminal without the kitty keyboard protocol can send. A `⌘` letter,
+/// told only under that protocol, is the outer terminal's shortcut: it types nothing.
 pub(super) fn bytes_of(key: KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
     let command = key.modifiers.contains(KeyModifiers::SUPER);
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    let new_line = key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT);
     let option = key.modifiers.contains(KeyModifiers::ALT);
     let bytes = match key.code {
+        KeyCode::Enter if new_line => return Some(vec![ESC, b'\r']),
         KeyCode::Left if command => vec![LINE_START],
         KeyCode::Right if command => vec![LINE_END],
         KeyCode::Backspace if command => vec![CLEAR_TO_START],
         KeyCode::Left if option => vec![ESC, b'b'],
         KeyCode::Right if option => vec![ESC, b'f'],
+        KeyCode::Char(_) if command => return None,
         KeyCode::Char(letter) if control => vec![control_byte(letter)?],
         KeyCode::Char(letter) => letter.to_string().into_bytes(),
         KeyCode::Enter => vec![b'\r'],
@@ -53,6 +62,17 @@ pub(super) fn bytes_of(key: KeyEvent, application_cursor: bool) -> Option<Vec<u8
     } else {
         bytes
     })
+}
+
+/// The bytes a terminal sends for `text` pasted: between paste marks when the program asked
+/// for them (`bracketed`), so it gets the text as one paste, raw otherwise. An end mark inside
+/// `text` would close the paste early: it is dropped.
+pub(super) fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
+    if bracketed {
+        format!("{PASTE_START}{}{PASTE_END}", text.replace(PASTE_END, "")).into_bytes()
+    } else {
+        text.as_bytes().to_vec()
+    }
 }
 
 /// `^C` for `c`; `^@` for space, `DEL` for `?`.
@@ -119,6 +139,40 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_goes_as_option_enter() {
+        assert_eq!(
+            press(KeyCode::Enter, KeyModifiers::SHIFT),
+            Some(vec![ESC, b'\r'])
+        );
+    }
+
+    #[test]
+    fn shift_option_enter_goes_as_option_enter() {
+        assert_eq!(
+            press(KeyCode::Enter, KeyModifiers::SHIFT | KeyModifiers::ALT),
+            Some(vec![ESC, b'\r'])
+        );
+    }
+
+    #[test]
+    fn a_paste_goes_between_marks_when_the_program_asked_for_them() {
+        assert_eq!(pasted("a\rb", true), b"\x1b[200~a\rb\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn a_paste_goes_raw_when_the_program_asked_no_marks() {
+        assert_eq!(pasted("/tmp/capture.png", false), b"/tmp/capture.png".to_vec());
+    }
+
+    #[test]
+    fn an_end_mark_inside_a_paste_is_dropped() {
+        assert_eq!(
+            pasted("a\x1b[201~b", true),
+            b"\x1b[200~ab\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
     fn backspace_goes_as_delete() {
         assert_eq!(
             press(KeyCode::Backspace, KeyModifiers::NONE),
@@ -179,6 +233,11 @@ mod tests {
             press(KeyCode::Backspace, KeyModifiers::SUPER),
             Some(vec![CLEAR_TO_START])
         );
+    }
+
+    #[test]
+    fn a_command_letter_types_nothing() {
+        assert_eq!(press(KeyCode::Char('c'), KeyModifiers::SUPER), None);
     }
 
     #[test]

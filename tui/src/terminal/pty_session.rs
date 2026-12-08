@@ -117,6 +117,15 @@ impl PtySession {
         self.send(&bytes)
     }
 
+    /// Sends `text` to the program as one paste, as a terminal would.
+    ///
+    /// # Errors
+    /// [`PtyError::Io`] when the program can't get it.
+    pub fn paste(&mut self, text: &str) -> Result<(), PtyError> {
+        let bytes = keys::pasted(text, self.screen().bracketed_paste());
+        self.send(&bytes)
+    }
+
     /// Sends `event` to the program as a terminal would, its screen drawn at `area`: nothing
     /// unless the program asked for the mouse.
     ///
@@ -138,7 +147,7 @@ impl PtySession {
             return Ok(());
         }
         self.master.resize(pty_size(size)).map_err(PtyError::Pty)?;
-        self.parser.set_size(size.height, size.width);
+        self.parser.screen_mut().set_size(size.height, size.width);
         Ok(())
     }
 
@@ -250,6 +259,14 @@ mod tests {
         let mut session = sh("read line; echo reçu:$line; sleep 5")?;
         type_text(&mut session, "salut")?;
         assert!(wait_for(&mut session, "reçu:salut"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_paste_reaches_the_program_at_once() -> anyhow::Result<()> {
+        let mut session = sh("read line; echo reçu:$line; sleep 5")?;
+        session.paste("collé\r")?;
+        assert!(wait_for(&mut session, "reçu:collé"));
         Ok(())
     }
 

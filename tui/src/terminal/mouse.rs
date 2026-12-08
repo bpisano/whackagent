@@ -92,6 +92,8 @@ fn reads_mouse(screen: &vt100::Screen) -> bool {
 
 /// The bytes a terminal sends the program on `screen` for `event`, its screen drawn at `area`:
 /// none outside `area`, for an event its mode doesn't report, or a cell its encoding can't say.
+/// The left button never goes out: the program doesn't select on drag, so the user selects
+/// with the outer terminal's own selection (⌥-drag in iTerm2).
 pub(super) fn bytes_of(event: MouseEvent, area: Rect, screen: &vt100::Screen) -> Option<Vec<u8>> {
     let at = Position::new(event.column, event.row);
     if !area.contains(at) {
@@ -132,7 +134,7 @@ pub(super) fn bytes_of(event: MouseEvent, area: Rect, screen: &vt100::Screen) ->
     }
 }
 
-/// The report for `kind`, none when `mode` doesn't ask for it.
+/// The report for `kind`, none when `mode` doesn't ask for it or `kind` is the left button.
 fn report(kind: MouseEventKind, mode: MouseProtocolMode) -> Option<Report> {
     let (wheels, releases, drags, moves) = match mode {
         MouseProtocolMode::None => return None,
@@ -142,6 +144,9 @@ fn report(kind: MouseEventKind, mode: MouseProtocolMode) -> Option<Report> {
         MouseProtocolMode::AnyMotion => (true, true, true, true),
     };
     let (code, release) = match kind {
+        MouseEventKind::Down(MouseButton::Left)
+        | MouseEventKind::Up(MouseButton::Left)
+        | MouseEventKind::Drag(MouseButton::Left) => return None,
         MouseEventKind::Down(button) => (button_code(button), false),
         MouseEventKind::Up(button) if releases => (button_code(button), true),
         MouseEventKind::Drag(button) if drags => (button_code(button) + MOTION, false),
@@ -237,12 +242,12 @@ mod tests {
 
     #[test]
     fn a_release_ends_in_m_in_sgr_and_is_button_3_by_default() {
-        let release = event(MouseEventKind::Up(MouseButton::Left), 4, 3);
+        let release = event(MouseEventKind::Up(MouseButton::Right), 4, 3);
         let sgr = screen(b"\x1b[?1000h\x1b[?1006h");
         let default = screen(b"\x1b[?1000h");
         assert_eq!(
             bytes_of(release, AREA, sgr.screen()),
-            Some(b"\x1b[<0;5;2m".to_vec())
+            Some(b"\x1b[<2;5;2m".to_vec())
         );
         assert_eq!(
             bytes_of(release, AREA, default.screen()),
@@ -267,7 +272,7 @@ mod tests {
     fn a_release_keeps_its_modifiers_in_the_default_encodings() {
         let release = MouseEvent {
             modifiers: KeyModifiers::SHIFT,
-            ..event(MouseEventKind::Up(MouseButton::Left), 4, 3)
+            ..event(MouseEventKind::Up(MouseButton::Middle), 4, 3)
         };
         let default = screen(b"\x1b[?1000h");
         let utf8 = screen(b"\x1b[?1000h\x1b[?1005h");
@@ -284,14 +289,32 @@ mod tests {
         let parser = screen(b"\x1b[?9h");
         let click = MouseEvent {
             modifiers: KeyModifiers::CONTROL,
-            ..event(MouseEventKind::Down(MouseButton::Left), 4, 3)
+            ..event(MouseEventKind::Down(MouseButton::Middle), 4, 3)
         };
         let up = event(MouseEventKind::ScrollUp, 4, 3);
         assert_eq!(
             bytes_of(click, AREA, parser.screen()),
-            Some(vec![0x1b, b'[', b'M', 32, 32 + 5, 32 + 2])
+            Some(vec![0x1b, b'[', b'M', 32 + 1, 32 + 5, 32 + 2])
         );
         assert_eq!(bytes_of(up, AREA, parser.screen()), None);
+    }
+
+    #[test]
+    fn the_left_button_never_goes_out_but_the_wheel_does() {
+        let parser = screen(b"\x1b[?1002h\x1b[?1006h");
+        let left = [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ];
+        for kind in left {
+            assert_eq!(bytes_of(event(kind, 4, 3), AREA, parser.screen()), None);
+        }
+        let up = event(MouseEventKind::ScrollUp, 4, 3);
+        assert_eq!(
+            bytes_of(up, AREA, parser.screen()),
+            Some(b"\x1b[<64;5;2M".to_vec())
+        );
     }
 
     #[test]
