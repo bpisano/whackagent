@@ -5,11 +5,11 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use super::Merge;
+use super::{Merge, trouble::trouble_of};
 use crate::{
     domain::{
         Backend, Local, Machine, PluginVersions, Project, PullRequest, Session, SessionLink,
-        TaskKey, resolve,
+        SyncTrouble, TaskKey, resolve,
     },
     sources::{
         Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig, SourceError,
@@ -39,7 +39,7 @@ pub(super) struct Fetch {
 }
 
 impl Fetch {
-    /// A fetch that can't answer, its project stale until one does.
+    /// A fetch that can't answer.
     fn failed() -> Self {
         Self {
             state: FetchState::Failed,
@@ -51,11 +51,6 @@ impl Fetch {
     pub(super) fn is_due(&self, ttl: Duration) -> bool {
         matches!(self.state, FetchState::Idle | FetchState::Failed)
             && self.last.is_none_or(|last| last.elapsed() >= ttl)
-    }
-
-    /// Whether the last fetch failed.
-    const fn has_failed(&self) -> bool {
-        matches!(self.state, FetchState::Failed | FetchState::Retrying)
     }
 
     pub(super) fn start(&mut self) {
@@ -96,6 +91,10 @@ pub(super) struct ProjectSync {
     branches: Option<TaskBranches>,
     config_failed: bool,
     local_error: Option<SourceError>,
+    /// Why the last board fetch of this run failed, none once one answers.
+    board_trouble: Option<SyncTrouble>,
+    /// Why the last `gh pr list` of this run failed, none once one answers.
+    pull_requests_trouble: Option<SyncTrouble>,
     listed: Option<Vec<Listed>>,
     prs: Vec<(TaskKey, PullRequest)>,
 }
@@ -162,6 +161,8 @@ impl ProjectSync {
             versions,
             config_failed,
             local_error: None,
+            board_trouble: None,
+            pull_requests_trouble: None,
             listed: None,
             prs,
         }
@@ -213,26 +214,49 @@ impl ProjectSync {
         }
     }
 
-    /// Takes the board's answer; a failure keeps the last tasks and marks the project stale.
+    /// Takes the board's answer; a failure keeps the last tasks and names its cause.
     pub(super) fn board_answered(&mut self, answer: Result<Vec<Listed>, SourceError>) {
         self.board.finish(answer.is_err());
-        if let Ok(listed) = answer {
-            self.merge.board_answered(
-                listed.into_iter().map(|listed| listed.task),
-                SystemTime::now(),
-            );
+        match answer {
+            Ok(listed) => {
+                self.board_trouble = None;
+                self.merge.board_answered(
+                    listed.into_iter().map(|listed| listed.task),
+                    SystemTime::now(),
+                );
+            }
+            Err(error) => self.board_trouble = Some(trouble_of(&error)),
         }
     }
 
-    /// Takes `gh`'s answer; a failure keeps the last pull requests and marks the project stale.
+    /// Takes `gh`'s answer; a failure keeps the last pull requests and names its cause.
     pub(super) fn pull_requests_answered(
         &mut self,
         answer: Result<Vec<(TaskKey, PullRequest)>, SourceError>,
     ) {
         self.pull_requests.finish(answer.is_err());
-        if let Ok(prs) = answer {
-            self.prs = prs;
+        match answer {
+            Ok(prs) => {
+                self.pull_requests_trouble = None;
+                self.prs = prs;
+            }
+            Err(error) => self.pull_requests_trouble = Some(trouble_of(&error)),
         }
+    }
+
+    /// The worst cause of this run's failures, none while every source answers.
+    fn trouble(&self) -> Option<SyncTrouble> {
+        [
+            self.board_trouble,
+            self.pull_requests_trouble,
+            self.config_failed.then_some(SyncTrouble::ConfigUnreadable),
+            self.local_error
+                .is_some()
+                .then_some(SyncTrouble::TasksUnreadable),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Builds the project from what is known, with its `sessions`. True when it changed.
@@ -279,10 +303,7 @@ impl ProjectSync {
             task.mark = resolution.mark;
             task.target = resolution.target;
         }
-        project.stale = self.config_failed
-            || self.local_error.is_some()
-            || self.board.has_failed()
-            || self.pull_requests.has_failed();
+        project.trouble = self.trouble();
         let changed = project != self.project;
         self.project = project;
         changed
@@ -326,12 +347,12 @@ mod tests {
     fn offline() -> SourceError {
         SourceError::Run(RunError::Failed {
             program: PathBuf::from("gh"),
-            stderr: "offline".to_owned(),
+            stderr: "error connecting to api.github.com".to_owned(),
         })
     }
 
     #[test]
-    fn an_offline_board_keeps_the_cached_tasks_and_goes_stale() {
+    fn an_offline_board_keeps_the_cached_tasks_and_says_so() {
         let config = ProjectConfig {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
@@ -362,11 +383,34 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, cached().tasks);
-        assert!(sync.project.stale);
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::Offline));
     }
 
     #[test]
-    fn a_board_answer_clears_the_stale_mark() {
+    fn the_worst_failure_names_the_trouble() {
+        let config = ProjectConfig {
+            backend: Backend::Github,
+            tasks: PathBuf::from("/nowhere"),
+            backlog: PathBuf::from("/nowhere/BACKLOG.md"),
+            branch_prefix: "wa/".to_owned(),
+            version: None,
+        };
+        let mut sync = ProjectSync::new(Path::new("/repo"), Ok(Some(config)), github, &git(), None);
+        sync.listed = Some(Vec::new());
+        sync.board_answered(Err(offline()));
+        sync.pull_requests_answered(Err(SourceError::Run(RunError::Failed {
+            program: PathBuf::from("gh"),
+            stderr: "To get started with GitHub CLI, please run:  gh auth login".to_owned(),
+        })));
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::GhLoggedOut));
+        sync.pull_requests_answered(Ok(Vec::new()));
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::Offline));
+    }
+
+    #[test]
+    fn a_board_answer_clears_the_trouble() {
         let config = ProjectConfig {
             backend: Backend::Github,
             tasks: PathBuf::from("/nowhere"),
@@ -380,7 +424,7 @@ mod tests {
         sync.rebuild(&[]);
         sync.board_answered(Ok(Vec::new()));
         sync.rebuild(&[]);
-        assert!(!sync.project.stale);
+        assert_eq!(sync.project.trouble, None);
     }
 
     #[test]

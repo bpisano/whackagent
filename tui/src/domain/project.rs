@@ -6,8 +6,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Backend, PluginVersions, Session, SessionLink, SessionStatus, Task, TaskState, TitleSource,
-    UpdateOffer,
+    Backend, PluginVersions, Session, SessionLink, SessionStatus, SyncTrouble, Task, TaskState,
+    TitleSource, UpdateOffer,
 };
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
@@ -24,8 +24,10 @@ pub struct Project {
     /// Sessions of this machine that took or gave back the lock of one of its tasks.
     #[serde(default)]
     pub links: Vec<SessionLink>,
-    /// A source failed on its last run: the tasks shown are the last ones it gave.
-    pub stale: bool,
+    /// Why a source of this run failed, the worst cause: the tasks shown are the last ones it
+    /// gave. Never saved: a snapshot's failure says nothing about this run.
+    #[serde(skip)]
+    pub trouble: Option<SyncTrouble>,
     /// The whackagent version it is on and the one installed, none without a whackagent config.
     #[serde(default)]
     pub versions: Option<PluginVersions>,
@@ -47,7 +49,7 @@ impl Project {
             tasks: Vec::new(),
             sessions: Vec::new(),
             links: Vec::new(),
-            stale: false,
+            trouble: None,
             versions: None,
         }
     }
@@ -120,6 +122,18 @@ impl Project {
 mod tests {
     use super::*;
     use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
+
+    #[test]
+    fn a_snapshot_never_keeps_the_trouble() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo/weathr");
+        project.trouble = Some(SyncTrouble::Offline);
+        let saved = serde_json::to_string(&project)?;
+        assert!(!saved.contains("trouble"), "{saved}");
+        let old = saved.replacen('{', r#"{"stale":true,"#, 1);
+        let loaded: Project = serde_json::from_str(&old)?;
+        assert_eq!(loaded.trouble, None);
+        Ok(())
+    }
 
     fn untitled(id: &str) -> Session {
         Session {

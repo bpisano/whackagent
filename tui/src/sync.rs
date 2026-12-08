@@ -7,6 +7,7 @@ mod config;
 mod json_file;
 mod merge;
 mod project_sync;
+mod trouble;
 mod worker;
 
 pub use cache::{Cache, CacheError, Snapshot};

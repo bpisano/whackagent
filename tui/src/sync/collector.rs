@@ -560,7 +560,7 @@ fn remote_for(
 mod tests {
     use super::*;
     use crate::{
-        domain::{Machine, Task, TaskId},
+        domain::{Machine, SyncTrouble, Task, TaskId},
         sources::{
             LinksSource,
             testing::{AllAlive, FakeRunner},
@@ -659,11 +659,14 @@ mod tests {
     fn refresh_reads_task_files_that_failed_again() -> anyhow::Result<()> {
         let repo = Repo::new("files")?;
         let (mut collector, _inbox) = repo.collector()?;
-        assert!(project(&collector, &repo)?.project.stale);
+        assert_eq!(
+            project(&collector, &repo)?.project.trouble,
+            Some(SyncTrouble::TasksUnreadable)
+        );
         repo.write_task()?;
         collector.handle(Event::Refresh);
         collector.round();
-        assert!(!project(&collector, &repo)?.project.stale);
+        assert_eq!(project(&collector, &repo)?.project.trouble, None);
         Ok(())
     }
 
@@ -673,7 +676,7 @@ mod tests {
         repo.write_task()?;
         let (mut collector, inbox) = repo.collector()?;
         let sync = project(&collector, &repo)?;
-        assert!(sync.project.stale);
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::ConfigUnreadable));
         assert!(sync.remote.is_none());
         repo.write_config("github")?;
         collector.handle(Event::Refresh);
@@ -684,7 +687,7 @@ mod tests {
         }
         let sync = project(&collector, &repo)?;
         assert!(sync.remote.is_some());
-        assert!(!sync.project.stale);
+        assert_eq!(sync.project.trouble, None);
         assert_eq!(sync.project.backend, Backend::Github);
         assert_eq!(
             sync.project.tasks.iter().map(Task::id).collect::<Vec<_>>(),

@@ -7,7 +7,7 @@ expression: "render::to_text(&App::new(vec![project]), TERMINAL)?"
 
   weathr                                                                        ┆  Agents
                                                                                 ┆
- Tâches injoignables : board hors ligne, rien en cache.                         ┆  Aucun agent en cours.
+ Rien en cache : hors ligne.                                                    ┆  Aucun agent en cours.
                                                                                 ┆
  r pour réessayer                                                               ┆
                                                                                 ┆
