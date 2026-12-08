@@ -11,7 +11,7 @@ use super::{
 use crate::{
     app::{BoardRow, UpdateProgress},
     components::{Badge, Emphasis, PlacedLink, Row, SprintBracket, Viewport},
-    domain::{Project, Selection, Task, UpdateOffer},
+    domain::{Blockers, Project, Selection, Task, UpdateOffer},
     domain_components::{Columns, TaskRow, state_badge},
     theme::{Tone, glyphs, spacing},
 };
@@ -42,6 +42,7 @@ impl Block<'_> {
 ///
 /// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 pub struct TaskList<'a> {
+    tasks: &'a [Task],
     sections: &'a Sections<'a>,
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
@@ -63,6 +64,7 @@ impl<'a> TaskList<'a> {
         frame: usize,
     ) -> Self {
         Self {
+            tasks: &project.tasks,
             sections,
             cursor,
             selection: None,
@@ -127,13 +129,16 @@ impl StatefulWidget for TaskList<'_> {
             .iter()
             .map(|block| block.height(self.cursor))
             .fold(gaps, u16::saturating_add);
-        let mut page = Page::new(
-            Viewport::page(area, height),
-            self.cursor,
-            self.selection,
-            self.frame,
-            self.columns,
-        );
+        let mut page = Page {
+            buffer: Viewport::page(area, height),
+            links: Vec::new(),
+            tasks: self.tasks,
+            cursor: self.cursor,
+            selection: self.selection,
+            cursor_line: None,
+            frame: self.frame,
+            columns: self.columns,
+        };
         let slots = Layout::vertical(
             blocks
                 .iter()
@@ -153,6 +158,7 @@ impl StatefulWidget for TaskList<'_> {
 struct Page<'a> {
     buffer: Buffer,
     links: Vec<PlacedLink>,
+    tasks: &'a [Task],
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
     cursor_line: Option<u16>,
@@ -160,25 +166,7 @@ struct Page<'a> {
     columns: Columns,
 }
 
-impl<'a> Page<'a> {
-    fn new(
-        buffer: Buffer,
-        cursor: Option<&'a BoardRow>,
-        selection: Option<&'a Selection>,
-        frame: usize,
-        columns: Columns,
-    ) -> Self {
-        Self {
-            buffer,
-            links: Vec::new(),
-            cursor,
-            selection,
-            cursor_line: None,
-            frame,
-            columns,
-        }
-    }
-
+impl Page<'_> {
     fn emphasis(&self, task: &Task) -> Emphasis {
         match self.selection {
             None => Emphasis::Plain,
@@ -262,6 +250,7 @@ impl<'a> Page<'a> {
                 self.emphasis(task),
                 self.frame,
             )
+            .with_blockers(&Blockers::of(task, self.tasks))
             .render(*row, &mut self.buffer, &mut self.links);
         }
     }
@@ -320,7 +309,10 @@ fn count(lines: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{super::fixture, *};
-    use crate::domain::{TaskId, TaskKey};
+    use crate::{
+        components::snapshot::styled,
+        domain::{TaskId, TaskKey, TaskState},
+    };
     use ratatui::{Terminal, backend::TestBackend, layout::Position};
 
     fn draw(
@@ -511,6 +503,154 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(4, 0)].fg, crate::theme::colors::WARNING);
         assert_eq!(buffer[(2, 0)].bg, crate::theme::colors::SELECTION);
+        Ok(())
+    }
+
+    /// Each line of `backend` as it reads, the cell a wide symbol hides left out.
+    fn lines(backend: &TestBackend) -> Vec<String> {
+        let buffer = backend.buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                let mut hidden = 0;
+                let mut line = String::new();
+                for x in 0..buffer.area.width {
+                    let symbol = buffer[(x, y)].symbol();
+                    if hidden > 0 {
+                        hidden -= 1;
+                        continue;
+                    }
+                    hidden = unicode_width::UnicodeWidthStr::width(symbol).saturating_sub(1);
+                    line.push_str(symbol);
+                }
+                line
+            })
+            .collect()
+    }
+
+    fn sprint_task(number: u32, title: &str, state: TaskState, blockers: &[u32]) -> Task {
+        Task {
+            sprint: Some("Circuits".to_owned()),
+            blockers: blockers.iter().map(|number| format!("#{number}")).collect(),
+            ..Task::new(TaskKey::Number(TaskId(number)), title, state)
+        }
+    }
+
+    fn circuits(states: [TaskState; 8]) -> Project {
+        let [
+            custom,
+            classique,
+            creer,
+            seance,
+            sheet,
+            menu,
+            sheet_exo,
+            exos,
+        ] = states;
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            sprint_task(48, "Réordonner les exos", exos, &[46, 47]),
+            sprint_task(45, "Sheet du circuit", sheet, &[42, 43, 44]),
+            sprint_task(47, "Sheet d'un exo", sheet_exo, &[45]),
+            sprint_task(41, "Circuit custom", custom, &[]),
+            sprint_task(43, "Créer une séance", creer, &[41]),
+            sprint_task(46, "Menu d'un exo", menu, &[45]),
+            sprint_task(42, "Circuit classique", classique, &[41]),
+            sprint_task(44, "Réordonner la séance", seance, &[41]),
+        ];
+        project
+    }
+
+    #[test]
+    fn badges_name_open_blockers_by_number_and_dim_blocked_titles() -> anyhow::Result<()> {
+        let mut states = [TaskState::Todo; 8];
+        states[0] = TaskState::Done;
+        states[1] = TaskState::ToTest;
+        let project = circuits(states);
+        let (backend, _) = draw(&project, None, false, 64, 10)?;
+        let lines = lines(&backend);
+        let buffer = backend.buffer();
+        let row_of = |number: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(number))
+                .and_then(|row| u16::try_from(row).ok())
+                .unwrap_or_default()
+        };
+        let classique = row_of("#42 ");
+        assert!(!lines[usize::from(classique)].contains('⛔'));
+        let seance = row_of("#44 ");
+        assert!(!styled(&buffer[(12, seance)], Tone::Dim));
+        let sheet = row_of("#45 ");
+        assert!(lines[usize::from(sheet)].contains("⛔ #43 #44"));
+        assert!(lines[usize::from(sheet)].trim_end().ends_with("⇡ #42"));
+        assert!(styled(&buffer[(12, sheet)], Tone::Dim));
+        Ok(())
+    }
+
+    #[test]
+    fn the_title_stays_whole_beside_three_blockers_at_80_columns() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            Task {
+                sprint: Some("Circuits".to_owned()),
+                blockers: ["#146", "#147", "#148"].map(str::to_owned).into(),
+                ..Task::new(
+                    TaskKey::Number(TaskId(149)),
+                    "Réordonner les exercices du circuit",
+                    TaskState::Todo,
+                )
+            },
+            Task::new(TaskKey::Number(TaskId(146)), "Menu", TaskState::Todo),
+            Task::new(TaskKey::Number(TaskId(147)), "Sheet", TaskState::Todo),
+            Task::new(TaskKey::Number(TaskId(148)), "Liste", TaskState::Todo),
+        ];
+        let board_width = 80 - 2 * spacing::SCREEN_MARGIN;
+        let (backend, _) = draw(&project, None, false, board_width, 9)?;
+        let row = &lines(&backend)[1];
+        assert!(
+            row.contains("Réordonner les exercices du circuit "),
+            "{row}"
+        );
+        assert!(row.trim_end().ends_with("#146 #147 #148"), "{row}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_files_project_shows_backlog_positions() -> anyhow::Result<()> {
+        let listed = |slug: &str, index: usize, blockers: &[&str]| Task {
+            display_index: Some(index),
+            blockers: blockers.iter().map(|&blocker| blocker.to_owned()).collect(),
+            ..Task::new(TaskKey::Slug(slug.to_owned()), "Add login", TaskState::Todo)
+        };
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            listed("add-login", 3, &[]),
+            listed("add-apple-login", 1, &["add-login"]),
+        ];
+        let (backend, _) = draw(&project, None, false, 34, 2)?;
+        insta::assert_snapshot!(backend);
+        let lines = lines(&backend);
+        assert!(lines[0].contains(" 1 Add login"));
+        assert!(lines[0].trim_end().ends_with("⛔ 3"));
+        Ok(())
+    }
+
+    #[test]
+    fn tasks_in_no_sprint_still_go_by_state() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            Task {
+                blockers: vec!["#12".to_owned()],
+                ..Task::new(TaskKey::Number(TaskId(13)), "Add logout", TaskState::Todo)
+            },
+            Task::new(TaskKey::Number(TaskId(12)), "Add login", TaskState::ToTest),
+        ];
+        let (backend, _) = draw(&project, None, false, 34, 3)?;
+        insta::assert_snapshot!(backend);
+        let lines = lines(&backend);
+        assert!(lines[0].contains("#12"));
+        assert_eq!(lines[1].trim(), "");
+        assert!(lines[2].trim_end().ends_with("⇡ #12"));
         Ok(())
     }
 

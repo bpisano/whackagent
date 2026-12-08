@@ -1,6 +1,5 @@
 ---
 source: src/screens/board/task_list.rs
-assertion_line: 275
 expression: backend
 ---
 "┌─ 1.9                                                          "
@@ -9,7 +8,7 @@ expression: backend
 "│   ⠋  #219 Afficher la pluie heure par heure                   "
 "│   ⠋  #220 Corriger le fond de la météo la nuit                "
 "│                                                               "
-"│   ○  #218 Agrandir le feu d'artifice                   ⛔ #194" Hidden by multi-width symbols: [(58, " ")]
+"│   ○  #218 Agrandir le feu d'artifice                    ⇡ #194"
 "└─                                                              "
 "                                                                "
 "┌─ Le secret                                                    "

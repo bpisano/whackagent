@@ -4,6 +4,7 @@
 mod autopilot_batch;
 mod autopilot_progress;
 mod backend;
+mod blockers;
 mod hidden_sessions;
 mod launched;
 mod lock;
@@ -27,6 +28,7 @@ mod version;
 pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
+pub use blockers::Blockers;
 pub use hidden_sessions::HiddenSessions;
 pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};

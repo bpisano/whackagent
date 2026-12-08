@@ -48,6 +48,8 @@ pub const STALE: &str = "!";
 /// Blocked by another task, or an autopilot's task blocked. Two columns wide: a row closes the
 /// gap after it.
 pub const BLOCKER: &str = "⛔";
+/// Blocker delivered: the task stacks on its branch.
+pub const STACKED: &str = "⇡";
 
 /// Top of a sprint bracket, before its name.
 pub const SPRINT_TOP: &str = "┌─";
