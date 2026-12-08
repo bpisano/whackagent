@@ -30,7 +30,3 @@ match_surrounding_style: true
 ## Build proof
 
 Implementer must show project build and tests pass before report done.
-
-## UI
-
-- Show an element only when it carries information. Nothing to say → nothing drawn, no placeholder, no constant column (`1.` alone, empty badge, `0` count).
