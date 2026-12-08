@@ -101,7 +101,9 @@ mod tests {
         );
         assert_eq!(
             runner.calls(),
-            ["claude --bg --resume 110c2922-255f-49cb-9c75-8b2407466e53 @ /wt/14"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} --resume 110c2922-255f-49cb-9c75-8b2407466e53 @ /wt/14"#
+            ]
         );
         Ok(())
     }
@@ -116,7 +118,10 @@ mod tests {
             background_job(&target, &runner)?,
             Some(SessionId("46d122f0".to_owned()).job())
         );
-        assert_eq!(runner.calls(), ["claude --bg @ /repo"]);
+        assert_eq!(
+            runner.calls(),
+            [r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} @ /repo"#]
+        );
         Ok(())
     }
 

@@ -19,7 +19,7 @@ use crate::{
     actions::Action,
     app::{App, BoardRow, Focus, Msg, Purpose, Side, UpdateProgress},
     components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
-    domain::{Mark, NextStep, Project, Task, TaskKey},
+    domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -29,11 +29,7 @@ const SYNC_LABEL: &str = "synchro";
 const EMPTY: EmptyState =
     EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
-const UNREACHABLE: EmptyState =
-    EmptyState::new("Tâches injoignables : board hors ligne, rien en cache.")
-        .with_next(Shortcut::new("r", "pour réessayer"));
-const STALE: Badge =
-    Badge::new("données en cache · r réessayer", Tone::Warning).with_symbol(glyphs::STALE);
+const RETRY: Shortcut = Shortcut::new("r", "pour réessayer");
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
 ///
@@ -258,12 +254,14 @@ impl<'a> Board<'a> {
 
     fn nav_bar(&self) -> NavBar<'a> {
         let mut nav_bar = NavBar::new(TITLE);
-        if self
+        if let Some(trouble) = self
             .app
             .open_project()
-            .is_some_and(|project| project.stale && !is_empty(project))
+            .filter(|project| !is_empty(project))
+            .and_then(|project| project.trouble)
         {
-            nav_bar = nav_bar.with_notice(STALE);
+            nav_bar = nav_bar
+                .with_notice(Badge::new(trouble.text(), Tone::Warning).with_symbol(glyphs::STALE));
         }
         if let Some(notice) = self.app.notice() {
             nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
@@ -351,10 +349,19 @@ impl StatefulWidget for Board<'_> {
         match self.app.open_project().zip(self.sections.as_ref()) {
             _ if self.app.is_loading() => LOADING.render(body, buf),
             None => EMPTY.render(body, buf),
-            Some((project, _)) if is_empty(project) && project.stale => {
-                UNREACHABLE.render(body, buf);
-            }
-            Some((project, _)) if is_empty(project) => EMPTY.render(body, buf),
+            Some((project, _)) if is_empty(project) => match project.trouble {
+                Some(trouble) => {
+                    let reason = troubled_reason(trouble);
+                    let empty = EmptyState::new(&reason);
+                    if trouble.can_retry() {
+                        empty.with_next(RETRY)
+                    } else {
+                        empty
+                    }
+                    .render(body, buf);
+                }
+                None => EMPTY.render(body, buf),
+            },
             Some((project, sections)) => {
                 let cursor = (self.app.focus() == Focus::Board)
                     .then(|| self.row_near(0))
@@ -392,6 +399,17 @@ fn panel_width(width: u16) -> u16 {
     u16::try_from(share)
         .unwrap_or(u16::MAX)
         .clamp(spacing::PANEL_MIN_WIDTH, spacing::PANEL_MAX_WIDTH)
+}
+
+/// Why a project shows no task: nothing cached, and its trouble with what to do when `r`
+/// can't fix it.
+fn troubled_reason(trouble: SyncTrouble) -> String {
+    let said = if trouble.can_retry() {
+        trouble.cause()
+    } else {
+        trouble.text()
+    };
+    format!("Rien en cache : {said}.")
 }
 
 fn is_empty(project: &Project) -> bool {

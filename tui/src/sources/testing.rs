@@ -65,6 +65,14 @@ impl Runner for FakeRunner {
     }
 }
 
+/// A plugin folder holding the board scripts, in a temporary folder.
+pub fn plugin_folder() -> anyhow::Result<TempDir> {
+    let folder = tempfile::tempdir()?;
+    fs::create_dir_all(folder.path().join("scripts"))?;
+    fs::write(folder.path().join("scripts/github-board"), "")?;
+    Ok(folder)
+}
+
 /// Every process is alive.
 pub struct AllAlive;
 

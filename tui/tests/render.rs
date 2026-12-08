@@ -7,8 +7,8 @@ use whackagent::{
     actions::Action,
     app::{App, Focus, Msg, SyncProgress, update},
     domain::{
-        AutopilotProgress, NextStep, Project, Session, SessionId, SessionStatus, Task, TaskId,
-        TaskKey, TaskState, TitleSource,
+        AutopilotProgress, NextStep, Project, Session, SessionId, SessionStatus, SyncTrouble, Task,
+        TaskId, TaskKey, TaskState, TitleSource,
     },
     render,
 };
@@ -112,7 +112,15 @@ fn loading_board_waits_for_the_first_projects() -> anyhow::Result<()> {
 #[test]
 fn unreachable_project_offers_a_retry() -> anyhow::Result<()> {
     let mut project = Project::new("/Users/me/Dev/weathr");
-    project.stale = true;
+    project.trouble = Some(SyncTrouble::Offline);
+    insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL)?);
+    Ok(())
+}
+
+#[test]
+fn a_project_without_plugin_says_to_reinstall() -> anyhow::Result<()> {
+    let mut project = Project::new("/Users/me/Dev/weathr");
+    project.trouble = Some(SyncTrouble::PluginMissing);
     insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL)?);
     Ok(())
 }
@@ -120,7 +128,7 @@ fn unreachable_project_offers_a_retry() -> anyhow::Result<()> {
 #[test]
 fn stale_project_keeps_its_tasks_with_a_notice() -> anyhow::Result<()> {
     let mut project = weathr_with_tasks();
-    project.stale = true;
+    project.trouble = Some(SyncTrouble::GhLoggedOut);
     let mut app = App::new(vec![project]);
     update(
         &mut app,

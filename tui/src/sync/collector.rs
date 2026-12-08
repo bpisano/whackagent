@@ -63,6 +63,8 @@ pub(super) struct Collector {
     /// Projects whose board was stamped, with when their board is fetched.
     stamped: BTreeMap<PathBuf, Instant>,
     progress: SyncProgress,
+    /// Whether the user asked for a refresh the next round runs.
+    refreshing: bool,
     discovered_at: Option<Instant>,
     sessions_at: Option<Instant>,
     changed: bool,
@@ -98,6 +100,7 @@ impl Collector {
             links: BTreeMap::new(),
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
+            refreshing: false,
             discovered_at: None,
             sessions_at: None,
             changed: false,
@@ -169,11 +172,11 @@ impl Collector {
         if self.discovered_at.is_none_or(|at| at.elapsed() >= ttls.git) {
             self.discovered_at = Some(Instant::now());
             self.roots.clear();
+            self.installed = self.config.plugins.installed();
             self.discover();
-            self.installed =
-                InstalledPlugin::read(&self.config.claude_home, self.config.plugin_root.as_deref());
             let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
             for root in roots {
+                self.repoint(&root);
                 if let Some(sync) = self.projects.get_mut(&root) {
                     sync.set_installed(self.installed.version_for(&root));
                 }
@@ -190,6 +193,11 @@ impl Collector {
             self.read_links();
         }
         self.start_fetches();
+        if std::mem::take(&mut self.refreshing) {
+            // The UI shows the progress after this, until it ends: with nothing to fetch, now.
+            self.out.send(Msg::RefreshStarted).ok();
+            self.send_progress();
+        }
     }
 
     fn discover(&mut self) {
@@ -214,17 +222,34 @@ impl Collector {
 
     fn track(&mut self, root: PathBuf, config: Result<Option<ProjectConfig>, ConfigError>) {
         let runner = Arc::clone(&self.config.runner);
-        let plugin_root = self.config.plugin_root.clone();
         let mut sync = ProjectSync::new(
             &root,
             config,
-            |config| remote_for(config.backend, runner, plugin_root.as_deref()),
+            self.config.plugins.root_in(&self.installed, &root),
+            |backend, plugin_root| remote_for(backend, runner, plugin_root),
             &self.git,
             self.cached.remove(&root),
         );
         sync.links = self.links.get(&root).cloned().unwrap_or_default();
         sync.machine = Some(self.config.machine.clone());
         self.projects.insert(root, sync);
+        self.changed = true;
+    }
+
+    /// Takes the board script of the project at `root` from its plugin folder among the installs
+    /// read last: a plugin update moves it.
+    fn repoint(&mut self, root: &Path) {
+        let plugin_root = self.config.plugins.root_in(&self.installed, root);
+        let Some(sync) = self.projects.get_mut(root) else {
+            return;
+        };
+        if sync.plugin_root() == plugin_root.as_deref() {
+            return;
+        }
+        let runner = Arc::clone(&self.config.runner);
+        sync.repoint(plugin_root, |backend, plugin_root| {
+            remote_for(backend, runner, plugin_root)
+        });
         self.changed = true;
     }
 
@@ -426,6 +451,7 @@ impl Collector {
                 }
             }
             Event::Refresh => {
+                self.refreshing = true;
                 self.retry_configs();
                 self.discovered_at = None;
                 self.sessions_at = None;
@@ -542,13 +568,13 @@ fn resolve_root(roots: &mut HashMap<PathBuf, PathBuf>, git: &Git, cwd: &Path) ->
         .clone()
 }
 
-/// The board source `backend` asks for, none for task files alone or without the plugin's scripts.
+/// The board source `backend` asks for, through the scripts of the plugin at `plugin_root`; none
+/// for task files alone.
 fn remote_for(
     backend: Backend,
     runner: Arc<dyn Runner>,
-    plugin_root: Option<&Path>,
+    plugin_root: &Path,
 ) -> Option<Arc<dyn TaskSource>> {
-    let plugin_root = plugin_root?;
     match backend {
         Backend::Files => None,
         Backend::Github => Some(Arc::new(GithubSource::new(runner, plugin_root))),
@@ -560,10 +586,10 @@ fn remote_for(
 mod tests {
     use super::*;
     use crate::{
-        domain::{Machine, Task, TaskId},
+        domain::{Machine, SyncTrouble, Task, TaskId},
         sources::{
-            LinksSource,
-            testing::{AllAlive, FakeRunner},
+            LinksSource, PluginRoots,
+            testing::{AllAlive, FakeRunner, plugin_folder},
         },
         sync::{Cache, Ttls},
     };
@@ -609,10 +635,10 @@ mod tests {
             Ok(())
         }
 
-        /// The sync of this repo, tracking it, with the inbox its fetches answer to.
-        fn collector(&self) -> anyhow::Result<(Collector, Receiver<Event>)> {
+        /// A runner answering for this repo, its board listing task #10.
+        fn runner(&self) -> FakeRunner {
             let root = self.root.clone();
-            let runner = FakeRunner::with(move |command| {
+            FakeRunner::with(move |command| {
                 if command.starts_with("git rev-parse") {
                     Ok(format!("{}/.git\n", root.display()))
                 } else if command.starts_with("git worktree") {
@@ -628,23 +654,57 @@ mod tests {
                 } else {
                     Ok("[]".to_owned())
                 }
-            });
+            })
+        }
+
+        fn claude_home(&self) -> PathBuf {
+            self.home.path().join(".claude")
+        }
+
+        /// The sync of this repo, tracking it, with the inbox its fetches answer to.
+        fn collector(&self) -> anyhow::Result<(Collector, Receiver<Event>)> {
+            let plugins = PluginRoots::new(Some(PathBuf::from("/plugin")), self.claude_home());
+            let (collector, inbox, _) = self.collector_with(plugins, Arc::new(self.runner()))?;
+            Ok((collector, inbox))
+        }
+
+        /// The sync of this repo with `plugins` and `runner`, tracking it, with the inbox its
+        /// fetches answer to and what it sends the UI.
+        fn collector_with(
+            &self,
+            plugins: PluginRoots,
+            runner: Arc<FakeRunner>,
+        ) -> anyhow::Result<(Collector, Receiver<Event>, Receiver<Msg>)> {
             let config = SyncConfig {
-                claude_home: self.home.path().join(".claude"),
+                claude_home: self.claude_home(),
                 cache: Cache::in_home(self.home.path()),
-                plugin_root: Some(PathBuf::from("/plugin")),
-                runner: Arc::new(runner),
+                plugins,
+                runner,
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls: Ttls::default(),
             };
-            let (out, _) = mpsc::channel();
+            let (out, msgs) = mpsc::channel();
             let (events, inbox) = mpsc::channel();
             let mut collector = Collector::new(config, out, events, Watch::new(|_| {})?);
+            collector.installed = collector.config.plugins.installed();
             collector.track(self.root.clone(), ProjectConfig::read(&self.root));
             collector.reread(&self.root);
-            Ok((collector, inbox))
+            Ok((collector, inbox, msgs))
+        }
+
+        /// Lists the user's whackagent install at `path` in Claude's home.
+        fn install_at(&self, path: &Path) -> anyhow::Result<()> {
+            fs::create_dir_all(self.claude_home().join("plugins"))?;
+            fs::write(
+                self.claude_home().join("plugins/installed_plugins.json"),
+                format!(
+                    r#"{{"plugins": {{"whackagent@whackagent": [{{ "installPath": "{}", "version": "1.0.0" }}]}}}}"#,
+                    path.display()
+                ),
+            )?;
+            Ok(())
         }
     }
 
@@ -659,11 +719,14 @@ mod tests {
     fn refresh_reads_task_files_that_failed_again() -> anyhow::Result<()> {
         let repo = Repo::new("files")?;
         let (mut collector, _inbox) = repo.collector()?;
-        assert!(project(&collector, &repo)?.project.stale);
+        assert_eq!(
+            project(&collector, &repo)?.project.trouble,
+            Some(SyncTrouble::TasksUnreadable)
+        );
         repo.write_task()?;
         collector.handle(Event::Refresh);
         collector.round();
-        assert!(!project(&collector, &repo)?.project.stale);
+        assert_eq!(project(&collector, &repo)?.project.trouble, None);
         Ok(())
     }
 
@@ -673,7 +736,7 @@ mod tests {
         repo.write_task()?;
         let (mut collector, inbox) = repo.collector()?;
         let sync = project(&collector, &repo)?;
-        assert!(sync.project.stale);
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::ConfigUnreadable));
         assert!(sync.remote.is_none());
         repo.write_config("github")?;
         collector.handle(Event::Refresh);
@@ -684,12 +747,100 @@ mod tests {
         }
         let sync = project(&collector, &repo)?;
         assert!(sync.remote.is_some());
-        assert!(!sync.project.stale);
+        assert_eq!(sync.project.trouble, None);
         assert_eq!(sync.project.backend, Backend::Github);
         assert_eq!(
             sync.project.tasks.iter().map(Task::id).collect::<Vec<_>>(),
             vec![Some(TaskId(10))]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_plugin_update_moves_the_board_script_at_the_next_discovery() -> anyhow::Result<()> {
+        let repo = Repo::new("github")?;
+        repo.write_task()?;
+        let (old, new) = (plugin_folder()?, plugin_folder()?);
+        repo.install_at(old.path())?;
+        let runner = Arc::new(repo.runner());
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, inbox, _) = repo.collector_with(plugins, Arc::clone(&runner))?;
+        assert_eq!(project(&collector, &repo)?.plugin_root(), Some(old.path()));
+        repo.install_at(new.path())?;
+        collector.discovered_at = None;
+        collector.round();
+        // The board, its pull requests and `git fetch`.
+        for _ in 0..3 {
+            collector.handle(inbox.recv_timeout(Duration::from_secs(3))?);
+        }
+        let sync = project(&collector, &repo)?;
+        assert_eq!(sync.plugin_root(), Some(new.path()));
+        assert_eq!(sync.project.trouble, None);
+        let listed = format!("{} list", new.path().join("scripts/github-board").display());
+        assert!(runner.calls().iter().any(|call| call.starts_with(&listed)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_board_without_installed_plugin_says_so() -> anyhow::Result<()> {
+        let repo = Repo::new("github")?;
+        let empty = tempfile::tempdir()?;
+        repo.install_at(empty.path())?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (collector, _inbox, _) = repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        let sync = project(&collector, &repo)?;
+        assert!(sync.plugin_missing());
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::PluginMissing));
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_to_fetch_still_ends_its_progress() -> anyhow::Result<()> {
+        // No config read: no board, no pull requests.
+        let repo = Repo::new("nope")?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, _inbox, msgs) =
+            repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        collector.round();
+        while msgs.try_recv().is_ok() {}
+        collector.handle(Event::Refresh);
+        collector.round();
+        let sent: Vec<Msg> = msgs
+            .try_iter()
+            .filter(|msg| matches!(msg, Msg::RefreshStarted | Msg::Progress(_)))
+            .collect();
+        assert_eq!(sent, vec![Msg::RefreshStarted, Msg::Progress(None)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_ends_its_progress_once_its_fetches_answer() -> anyhow::Result<()> {
+        let repo = Repo::new("github")?;
+        repo.write_task()?;
+        let plugin = plugin_folder()?;
+        repo.install_at(plugin.path())?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, inbox, msgs) = repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        collector.handle(Event::Refresh);
+        collector.round();
+        let started: Vec<Msg> = msgs
+            .try_iter()
+            .filter(|msg| matches!(msg, Msg::RefreshStarted | Msg::Progress(_)))
+            .collect();
+        assert_eq!(
+            started.get(started.len().saturating_sub(2)),
+            Some(&Msg::RefreshStarted)
+        );
+        assert!(matches!(started.last(), Some(Msg::Progress(Some(_)))));
+        // The board, its pull requests and `git fetch`.
+        for _ in 0..3 {
+            collector.handle(inbox.recv_timeout(Duration::from_secs(3))?);
+        }
+        let ended: Vec<Msg> = msgs
+            .try_iter()
+            .filter(|msg| matches!(msg, Msg::Progress(_)))
+            .collect();
+        assert_eq!(ended.last(), Some(&Msg::Progress(None)));
         Ok(())
     }
 

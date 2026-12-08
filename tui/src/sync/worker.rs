@@ -46,9 +46,9 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Backend, Machine, Project, PullRequest, TaskId, TaskKey, TaskState},
+        domain::{Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState},
         sources::{
-            LinksSource, RunError, Runner, SystemRunner,
+            LinksSource, PluginRoots, RunError, Runner, SystemRunner,
             testing::{self, AllAlive, FakeRunner, GitRepo},
         },
         sync::{Cache, Ttls},
@@ -171,7 +171,10 @@ mod tests {
             let config = SyncConfig {
                 claude_home: self.home.path().join(".claude"),
                 cache: Cache::in_home(self.home.path()),
-                plugin_root: Some(PathBuf::from("/plugin")),
+                plugins: PluginRoots::new(
+                    Some(PathBuf::from("/plugin")),
+                    self.home.path().join(".claude"),
+                ),
                 runner: Arc::new(BoardOverGit {
                     board: Arc::clone(board),
                     prs: prs.to_owned(),
@@ -335,7 +338,10 @@ mod tests {
             let config = SyncConfig {
                 claude_home: self.home.path().join(".claude"),
                 cache: self.cache(),
-                plugin_root: Some(PathBuf::from("/plugin")),
+                plugins: PluginRoots::new(
+                    Some(PathBuf::from("/plugin")),
+                    self.home.path().join(".claude"),
+                ),
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
@@ -387,12 +393,46 @@ mod tests {
     fn sends_the_cached_snapshot_first() -> anyhow::Result<()> {
         let fixture = Fixture::new("files")?;
         let mut cached = Project::new("/cached/weathr");
-        cached.stale = true;
+        cached.trouble = Some(SyncTrouble::Offline);
         fixture
             .cache()
             .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
         let (_worker, inbox) = fixture.start(FakeRunner::answering("[]"), ttls(LONG, LONG))?;
+        cached.trouble = None;
         assert_eq!(inbox.recv_timeout(WAIT)?, Msg::Projects(vec![cached]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_snapshot_saved_stale_shows_no_trouble_while_sources_answer() -> anyhow::Result<()> {
+        let fixture = Fixture::new("github")?;
+        let mut cached = Project::new(&fixture.repo);
+        cached.backend = Backend::Github;
+        fixture
+            .cache()
+            .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
+        let path = fixture.home.path().join(".cache/whackagent/snapshot.json");
+        let saved = fs::read_to_string(&path)?.replace(r#""backend""#, r#""stale":true,"backend""#);
+        fs::write(&path, saved)?;
+        let board = Arc::new(Mutex::new(Ok(board_json("coding"))));
+        let (_worker, inbox) = fixture.start(fixture.runner(board), ttls(LONG, LONG))?;
+        let deadline = Instant::now() + WAIT;
+        let mut answered = false;
+        while !answered {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Msg::Projects(projects) = inbox.recv_timeout(left)? {
+                assert!(
+                    projects.iter().all(|project| project.trouble.is_none()),
+                    "{projects:?}"
+                );
+                answered = state_of(&projects) == Some(TaskState::Coding);
+            }
+        }
+        while let Ok(msg) = inbox.recv_timeout(QUIET) {
+            if let Msg::Projects(projects) = msg {
+                assert!(projects.iter().all(|project| project.trouble.is_none()));
+            }
+        }
         Ok(())
     }
 
@@ -495,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offline_board_keeps_its_tasks_and_goes_stale() -> anyhow::Result<()> {
+    fn an_offline_board_keeps_its_tasks_and_says_so() -> anyhow::Result<()> {
         let fixture = Fixture::new("github")?;
         let mut cached = Project::new(&fixture.repo);
         cached.backend = Backend::Github;
@@ -512,7 +552,9 @@ mod tests {
         )));
         let (_worker, inbox) = fixture.start(fixture.runner(offline), ttls(LONG, LONG))?;
         let projects = wait_for(&inbox, |projects| {
-            projects.iter().any(|project| project.stale)
+            projects
+                .iter()
+                .any(|project| project.trouble == Some(SyncTrouble::Offline))
         })?;
         let titles: Vec<&str> = projects
             .iter()
@@ -531,7 +573,10 @@ mod tests {
         let config = SyncConfig {
             claude_home: fixture.home.path().join(".claude"),
             cache: fixture.cache(),
-            plugin_root: Some(PathBuf::from("/plugin")),
+            plugins: PluginRoots::new(
+                Some(PathBuf::from("/plugin")),
+                fixture.home.path().join(".claude"),
+            ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),
@@ -629,7 +674,10 @@ mod tests {
         let config = SyncConfig {
             claude_home: fixture.home.path().join(".claude"),
             cache: fixture.cache(),
-            plugin_root: Some(PathBuf::from("/plugin")),
+            plugins: PluginRoots::new(
+                Some(PathBuf::from("/plugin")),
+                fixture.home.path().join(".claude"),
+            ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),

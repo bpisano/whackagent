@@ -31,7 +31,7 @@ use whackagent::{
     render,
     saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{LinksSource, SessionsSource, SystemProcesses, SystemRunner},
+    sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, Output, PtyError, PtySession},
 };
@@ -40,8 +40,6 @@ use whackagent::{
 const FRAME: Duration = Duration::from_millis(30);
 /// Time between two frames of the animations.
 const TICK: Duration = Duration::from_millis(100);
-const PLUGIN_ROOT_VAR: &str = "WHACKAGENT_ROOT";
-const BOARD_SCRIPT: &str = "scripts/github-board";
 /// Longest wait for every project's first answer in `--render --live`.
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Quiet time after the first answers: the projects they rebuilt still have to land.
@@ -60,9 +58,9 @@ fn main() -> Result<()> {
                 .with_tabs(saved_tabs(&preferences)?)
                 .with_hidden(saved_hidden(&hidden)?);
             let (sender, inbox) = mpsc::channel();
-            let plugin_root = plugin_root();
-            let actions = Actions::new(Arc::new(SystemRunner), plugin_root.clone());
-            let worker = Worker::spawn(sync_config(&home, plugin_root), sender.clone())
+            let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
+            let actions = Actions::new(Arc::new(SystemRunner), plugins.clone());
+            let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
             let linker = JobLinker::new(
                 SessionsSource::new(home.join(CLAUDE_HOME), Arc::new(SystemProcesses)),
@@ -111,8 +109,11 @@ fn main() -> Result<()> {
 fn synced_app(project: Option<&str>) -> Result<App> {
     let home = home()?;
     let (sender, inbox) = mpsc::channel();
-    let _worker =
-        Worker::spawn(sync_config(&home, plugin_root()), sender).context("starting the sync")?;
+    let _worker = Worker::spawn(
+        sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME))),
+        sender,
+    )
+    .context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
     let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
     let mut settled = false;
@@ -142,11 +143,11 @@ fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
 }
 
-fn sync_config(home: &Path, plugin_root: Option<PathBuf>) -> SyncConfig {
+fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
     SyncConfig {
         claude_home: home.join(CLAUDE_HOME),
         cache: Cache::in_home(home),
-        plugin_root,
+        plugins,
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: links_source(home),
@@ -175,18 +176,6 @@ fn saved_hidden(file: &HiddenSessionsFile) -> Result<HiddenSessions> {
         Err(SavedFileError::Format(_)) => Ok(HiddenSessions::default()),
         Err(error) => Err(error).context("reading the hidden sessions"),
     }
-}
-
-/// The plugin folder: `$WHACKAGENT_ROOT`, else the first parent of this binary holding the
-/// board scripts.
-fn plugin_root() -> Option<PathBuf> {
-    if let Some(root) = env::var_os(PLUGIN_ROOT_VAR) {
-        return Some(PathBuf::from(root));
-    }
-    let exe = env::current_exe().ok()?.canonicalize().ok()?;
-    exe.ancestors()
-        .find(|folder| folder.join(BOARD_SCRIPT).is_file())
-        .map(Path::to_path_buf)
 }
 
 /// What the event loop talks to besides the terminal.
