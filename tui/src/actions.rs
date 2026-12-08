@@ -537,7 +537,9 @@ mod tests {
         let requests = press(&mut app, &[DOWN, KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-code #13 @ /repo/weathr"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #13 @ /repo/weathr"#
+            ]
         );
         Ok(())
     }
@@ -548,7 +550,9 @@ mod tests {
         let requests = press(&mut app, &[KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-close #12 @ /repo/weathr"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-close #12 @ /repo/weathr"#
+            ]
         );
         Ok(())
     }
@@ -559,7 +563,9 @@ mod tests {
         let requests = press(&mut app, &[KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-task #12 @ /repo/weathr"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo/weathr"#
+            ]
         );
         Ok(())
     }
@@ -575,8 +581,8 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                "claude --bg /wa-autopilot #42,#43 @ /repo/weathr",
-                "claude --bg /wa-close #44 @ /repo/weathr",
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #42,#43 @ /repo/weathr"#,
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-close #44 @ /repo/weathr"#,
             ]
         );
         assert_eq!((app.field(), app.selection()), (None, None));
@@ -592,7 +598,9 @@ mod tests {
         let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-code #12 @ /repo/weathr"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #12 @ /repo/weathr"#
+            ]
         );
         Ok(())
     }
@@ -610,7 +618,9 @@ mod tests {
         let requests = press(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-code #12 @ /repo/weathr"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #12 @ /repo/weathr"#
+            ]
         );
         Ok(())
     }
@@ -803,7 +813,7 @@ mod tests {
                 "gh pr view 60 --json headRefName,baseRefName @ /repo/weathr",
                 "gh pr merge 60 --merge @ /repo/weathr",
                 "gh pr view 61 --json headRefName,baseRefName @ /repo/weathr",
-                "claude --bg /wa-close #43,#45 @ /repo/weathr",
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-close #43,#45 @ /repo/weathr"#,
             ]
         );
     }
@@ -943,7 +953,9 @@ mod tests {
         let requests = press(&mut app, &[KeyCode::Enter, KeyCode::Enter]);
         assert_eq!(
             commands(&requests)?,
-            ["claude --bg /wa-update @ /repo/weathr"]
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-update @ /repo/weathr"#
+            ]
         );
         Ok(())
     }

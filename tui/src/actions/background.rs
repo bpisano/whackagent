@@ -8,6 +8,10 @@ use crate::{
 /// The Claude command line.
 pub(super) const CLAUDE: &str = "claude";
 const BACKGROUND: &str = "--bg";
+const SETTINGS: &str = "--settings";
+/// Lets a background session edit the main checkout: whackagent skills isolate code in their
+/// own worktrees, and a `files` project keeps its task files in the main checkout alone.
+const NO_BG_ISOLATION: &str = r#"{"worktree":{"bgIsolation":"none"}}"#;
 /// `claude --bg` prints the command that opens the job: `claude attach <job>`.
 const ATTACH_HINT: &str = "claude attach ";
 
@@ -42,7 +46,7 @@ pub(super) fn job_of(printed: &str) -> Option<JobId> {
 }
 
 fn run(runner: &dyn Runner, args: &[&str], cwd: &Path) -> Result<String, RunError> {
-    let args: Vec<&str> = [BACKGROUND]
+    let args: Vec<&str> = [BACKGROUND, SETTINGS, NO_BG_ISOLATION]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
@@ -52,6 +56,7 @@ fn run(runner: &dyn Runner, args: &[&str], cwd: &Path) -> Result<String, RunErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::testing::FakeRunner;
 
     /// What `claude --bg "hi"` printed with Claude Code 2.1.334.
     const STARTED: &str = "backgrounded · c0fb7be2
@@ -67,6 +72,25 @@ mod tests {
             job_of(STARTED),
             Some(SessionId("c0fb7be2".to_owned()).job())
         );
+    }
+
+    #[test]
+    fn every_background_start_lifts_the_isolation() -> anyhow::Result<()> {
+        let runner = FakeRunner::answering(STARTED);
+        let cwd = Path::new("/repo");
+        start(&runner, "/wa-task", cwd)?;
+        start_idle(&runner, cwd)?;
+        resume(&runner, &SessionId("s1".to_owned()), cwd)?;
+        let settings = format!("claude --bg --settings {NO_BG_ISOLATION}");
+        assert_eq!(
+            runner.calls(),
+            [
+                format!("{settings} /wa-task @ /repo"),
+                format!("{settings} @ /repo"),
+                format!("{settings} --resume s1 @ /repo"),
+            ]
+        );
+        Ok(())
     }
 
     #[test]
