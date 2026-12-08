@@ -8,7 +8,7 @@
 - **Also** = words people say for it. Understand them, never write them.
 - **Code** = its name in source. New type, file, variable for it → that name. Existing code named otherwise → never rename unasked.
 - **Means** = one line, ≤ 12 words. Detail → `→ [[wiki page]]`.
-- **Missing term** → propose the row, add on yes. Never coin a second word for a listed thing.
+- **Missing term** → add the row, show it. Never coin a second word for a listed thing.
 - Short: what users see or the team argues about. Not a dictionary.
 - Review: UI string with a `Never` word → `correctness`. New type or variable off `Code`, or a `Never` word in code → `style`.
 
