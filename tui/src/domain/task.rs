@@ -36,6 +36,12 @@ impl TaskKey {
             _ => Self::Slug(last.to_owned()),
         }
     }
+
+    /// The key a `blocked_by` entry names: `#194` or `9` → its number, else its slug.
+    #[must_use]
+    pub fn from_blocker(blocker: &str) -> Self {
+        Self::from_stem(blocker.trim().trim_start_matches('#'))
+    }
 }
 
 impl fmt::Display for TaskKey {
@@ -171,6 +177,16 @@ mod tests {
         assert_eq!(
             TaskKey::from_stem("2fa-login"),
             TaskKey::Slug("2fa-login".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_blocker_names_its_task_with_or_without_hash() {
+        assert_eq!(TaskKey::from_blocker("#194"), TaskKey::Number(TaskId(194)));
+        assert_eq!(TaskKey::from_blocker("9"), TaskKey::Number(TaskId(9)));
+        assert_eq!(
+            TaskKey::from_blocker("add-login"),
+            TaskKey::Slug("add-login".to_owned())
         );
     }
 

@@ -155,7 +155,7 @@ fn stacked(mut tasks: Vec<&Task>) -> Vec<u32> {
                 !task
                     .blockers
                     .iter()
-                    .map(|blocker| blocker_key(blocker))
+                    .map(|blocker| TaskKey::from_blocker(blocker))
                     .any(|blocker| {
                         blocker != task.key && tasks.iter().any(|other| other.key == blocker)
                     })
@@ -165,11 +165,6 @@ fn stacked(mut tasks: Vec<&Task>) -> Vec<u32> {
         merges.extend(task.pr.as_ref().map(|pr| pr.number));
     }
     merges
-}
-
-/// The task a blocker names: `#194` or `9` → its number, else its slug.
-fn blocker_key(blocker: &str) -> TaskKey {
-    TaskKey::from_stem(blocker.trim().trim_start_matches('#'))
 }
 
 /// `#12,#13`.
@@ -192,10 +187,6 @@ mod tests {
             "Ajouter la connexion",
             state,
         )
-    }
-
-    fn key(number: u32) -> TaskKey {
-        TaskKey::Number(TaskId(number))
     }
 
     fn with_pr(task: Task, number: u32, state: PrState) -> Task {
@@ -391,15 +382,5 @@ mod tests {
         let moved = |task: &Task| step.as_ref().is_some_and(|step| step.moves(task));
         assert!(moved(&draft) && moved(&todo) && moved(&merged));
         assert!(!moved(&alone));
-    }
-
-    #[test]
-    fn a_blocker_names_its_task_with_or_without_hash() {
-        assert_eq!(blocker_key("#194"), key(194));
-        assert_eq!(blocker_key("9"), key(9));
-        assert_eq!(
-            blocker_key("add-login"),
-            TaskKey::Slug("add-login".to_owned())
-        );
     }
 }
