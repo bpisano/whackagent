@@ -91,6 +91,9 @@ pub struct Task {
     /// The plan of its coding round, while its lock is held here or interrupted.
     #[serde(default)]
     pub plan: Option<Plan>,
+    /// Its position in the backlog, from 1: what a `files` project shows it by.
+    #[serde(default)]
+    pub display_index: Option<usize>,
 }
 
 impl Task {
@@ -112,6 +115,7 @@ impl Task {
             mark: None,
             target: None,
             plan: None,
+            display_index: None,
         }
     }
 
@@ -122,6 +126,15 @@ impl Task {
             TaskKey::Number(id) => Some(id),
             TaskKey::Slug(_) => None,
         }
+    }
+
+    /// What its number column shows: `3`, its backlog position on a `files` project, else
+    /// `#12`, its number. None for a task file the backlog doesn't link.
+    #[must_use]
+    pub fn reference(&self) -> Option<String> {
+        self.display_index
+            .map(|index| index.to_string())
+            .or_else(|| self.id().map(|id| id.to_string()))
     }
 
     /// Whether work on it goes on: grilled or coded, or its lock held here by a working session.
@@ -187,6 +200,30 @@ mod tests {
         assert_eq!(
             TaskKey::from_blocker("add-login"),
             TaskKey::Slug("add-login".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_task_shows_its_backlog_position_else_its_number() {
+        let numbered = Task::new(TaskKey::Number(TaskId(12)), "Add login", TaskState::Todo);
+        assert_eq!(numbered.reference().as_deref(), Some("#12"));
+        let listed = Task {
+            display_index: Some(3),
+            ..Task::new(
+                TaskKey::Slug("add-login".to_owned()),
+                "Add login",
+                TaskState::Todo,
+            )
+        };
+        assert_eq!(listed.reference().as_deref(), Some("3"));
+        assert_eq!(
+            Task::new(
+                TaskKey::Slug("add-login".to_owned()),
+                "Add login",
+                TaskState::Todo
+            )
+            .reference(),
+            None
         );
     }
 

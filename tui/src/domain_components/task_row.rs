@@ -34,8 +34,8 @@ impl Columns {
     pub(crate) fn of<'a>(tasks: impl Iterator<Item = &'a Task>) -> Self {
         tasks.fold(Self::default(), |columns, task| Self {
             reference: task
-                .id()
-                .map_or(0, |id| id.to_string().len())
+                .reference()
+                .map_or(0, |reference| reference.len())
                 .max(columns.reference),
             pr: task
                 .pr
@@ -76,8 +76,8 @@ impl<'a> TaskRow<'a> {
         Self {
             task,
             reference: task
-                .id()
-                .map(|id| format!("{:>width$}", id.to_string(), width = columns.reference)),
+                .reference()
+                .map(|reference| format!("{reference:>width$}", width = columns.reference)),
             holder: task
                 .state
                 .is_live()

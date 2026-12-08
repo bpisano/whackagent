@@ -27,6 +27,7 @@ pub(crate) mod testing;
 mod transcript;
 mod watch;
 
+pub use backlog::Backlog;
 pub(crate) use backlog::{is_item, link_end, link_target};
 pub(crate) use board_script::BoardScript;
 pub use board_stamp::github_stamp;
