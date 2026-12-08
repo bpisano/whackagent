@@ -2,8 +2,11 @@ use std::{cmp::Reverse, collections::BTreeSet, time::SystemTime};
 
 use crate::{
     app::BoardRow,
-    domain::{Project, Task, TaskState, UpdateOffer},
+    domain::{Project, Task, TaskState, UpdateOffer, sprint_steps},
 };
+
+/// Puts tasks in steps, the first one first.
+type Order = for<'t> fn(Vec<&'t Task>) -> Vec<Vec<&'t Task>>;
 
 /// A sprint's tasks, by step.
 #[derive(Debug)]
@@ -30,7 +33,8 @@ pub(super) struct Group<'a> {
 }
 
 impl<'a> Group<'a> {
-    fn new(tasks: &[&'a Task], order: fn(Vec<&'a Task>) -> Vec<Vec<&'a Task>>) -> Self {
+    /// `tasks` by sprint, each sprint's in steps by `sprint_order`, the others' by `loose_order`.
+    fn new(tasks: &[&'a Task], sprint_order: Order, loose_order: Order) -> Self {
         let names: BTreeSet<&str> = tasks
             .iter()
             .filter_map(|task| task.sprint.as_deref())
@@ -47,10 +51,10 @@ impl<'a> Group<'a> {
                 .into_iter()
                 .map(|name| Sprint {
                     name,
-                    steps: order(in_sprint(Some(name))),
+                    steps: sprint_order(in_sprint(Some(name))),
                 })
                 .collect(),
-            loose: order(in_sprint(None)),
+            loose: loose_order(in_sprint(None)),
         }
     }
 
@@ -75,18 +79,18 @@ pub(super) struct Sections<'a> {
 }
 
 impl<'a> Sections<'a> {
-    /// The tasks of `project`, whatever order they come in: live sprints by name, done sprints
-    /// by their last done task.
+    /// The tasks of `project`, whatever order they come in: live sprints by name, their tasks by
+    /// dependency step, done sprints by their last done task.
     pub(super) fn of(project: &'a Project) -> Self {
         let (live, done): (Vec<&Task>, Vec<&Task>) =
             project.tasks.iter().partition(|task| task.state.is_live());
-        let mut done_group = Group::new(&done, newest_first);
+        let mut done_group = Group::new(&done, newest_first, newest_first);
         done_group
             .sprints
             .sort_by_key(|sprint| Reverse(sprint.last_done()));
         Self {
             update: project.update_offer(),
-            live: Group::new(&live, by_step),
+            live: Group::new(&live, sprint_steps, by_step),
             done: done_group,
             done_count: done.len(),
         }
@@ -250,6 +254,31 @@ mod tests {
             [1, 2]
         );
         assert_eq!(sections.rows(false), [row(2), row(1), row(3)]);
+    }
+
+    #[test]
+    fn a_sprint_goes_by_dependency_step_whatever_the_states() {
+        let in_sprint = |number: u32, state: TaskState, blockers: &[&str]| Task {
+            sprint: Some("Circuits".to_owned()),
+            blockers: blockers.iter().map(|&blocker| blocker.to_owned()).collect(),
+            ..task(number, state)
+        };
+        let project = project(vec![
+            in_sprint(1, TaskState::Todo, &["#3"]),
+            in_sprint(2, TaskState::ToTest, &[]),
+            in_sprint(3, TaskState::Coding, &["#2"]),
+            in_sprint(4, TaskState::Todo, &[]),
+        ]);
+        let sections = Sections::of(&project);
+        assert_eq!(
+            sections.live.sprints[0]
+                .steps
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            [2, 1, 1]
+        );
+        assert_eq!(sections.rows(false), [row(2), row(4), row(3), row(1)]);
     }
 
     #[test]

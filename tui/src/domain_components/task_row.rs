@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
 
@@ -47,11 +48,12 @@ impl Columns {
     }
 }
 
-/// One task: its glyph, number, title, blockers, who else holds it, its plan's bar, and its PR
-/// as a link. A done or blocked task fades out. Selected, its plan's last step done and
+/// One task: its step, glyph, number, title, blockers, who else holds it, its plan's bar, and
+/// its PR as a link. A done or blocked task fades out. Selected, its plan's last step done and
 /// running one show under it.
 pub(crate) struct TaskRow<'a> {
     task: &'a Task,
+    step: Option<String>,
     reference: Option<String>,
     blocked: bool,
     pending: Option<String>,
@@ -78,6 +80,7 @@ impl<'a> TaskRow<'a> {
         let pr_width = pr_number.as_ref().map_or(0, String::len);
         Self {
             task,
+            step: None,
             reference: task
                 .reference()
                 .map(|reference| format!("{reference:>width$}", width = columns.reference)),
@@ -119,6 +122,12 @@ impl<'a> TaskRow<'a> {
             delivered: joined(&blockers.delivered),
             ..self
         }
+    }
+
+    /// The same row with `step`, such as `2`, in the indent before its glyph: a 2-digit one
+    /// fills it, so the glyph never moves.
+    pub(crate) fn with_step(self, step: Option<String>) -> Self {
+        Self { step, ..self }
     }
 
     /// Lines the row of `task` takes: one, and while `selected` one per plan step it shows.
@@ -224,7 +233,8 @@ impl StatefulWidget for TaskRow<'_> {
             &self.task.title,
         )
         .with_spare_badges(&blockers)
-        .with_badges(&badges);
+        .with_badges(&badges)
+        .flush();
         if let Some(reference) = &self.reference {
             row = row.with_reference(reference);
         }
@@ -240,7 +250,20 @@ impl StatefulWidget for TaskRow<'_> {
         row = row.with_emphasis(self.emphasis);
         let [head, steps] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        StatefulWidget::render(row, head, buf, links);
+        let [gutter, body] =
+            Layout::horizontal([Constraint::Length(spacing::ROW_INDENT), Constraint::Fill(1)])
+                .areas(head);
+        if let Some(step) = &self.step {
+            Line::from(Span::styled(step.as_str(), Tone::Dim)).render(gutter, buf);
+        }
+        match self.emphasis {
+            Emphasis::Muted => buf.set_style(gutter, styles::MUTED_ROW),
+            Emphasis::Plain | Emphasis::Marked => {}
+        }
+        if self.selected {
+            buf.set_style(gutter, styles::SELECTED_ROW);
+        }
+        StatefulWidget::render(row, body, buf, links);
         if self.selected
             && let Some(plan) = &self.task.plan
         {

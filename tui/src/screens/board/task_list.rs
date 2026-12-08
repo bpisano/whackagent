@@ -21,16 +21,27 @@ const DONE_TITLE: &str = "Terminés";
 /// One block of the list, a blank line between two.
 enum Block<'a> {
     Update(UpdateOffer<'a>, Option<UpdateProgress<'a>>),
-    Sprint(&'a Sprint<'a>),
+    /// A sprint, its steps numbered while `numbered`.
+    Sprint {
+        sprint: &'a Sprint<'a>,
+        numbered: bool,
+    },
     Loose(&'a [Vec<&'a Task>]),
-    DoneHeader { count: usize, unfolded: bool },
+    DoneHeader {
+        count: usize,
+        unfolded: bool,
+    },
 }
 
 impl Block<'_> {
     /// Lines it takes, the row under `cursor` unfolding its plan.
     fn height(&self, cursor: Option<&BoardRow>) -> u16 {
         match self {
-            Self::Sprint(sprint) => steps_height(&sprint.steps, cursor).saturating_add(2),
+            Self::Sprint { sprint, .. } => sprint
+                .steps
+                .iter()
+                .map(|step| tasks_height(step, cursor))
+                .fold(2, u16::saturating_add),
             Self::Loose(steps) => steps_height(steps, cursor),
             Self::Update(..) | Self::DoneHeader { .. } => 1,
         }
@@ -38,7 +49,9 @@ impl Block<'_> {
 }
 
 /// A project's tasks by sprint and step, the done ones folded under a section at the bottom,
-/// the cursor's row kept on screen. While some tasks are picked, the other rows go secondary.
+/// the cursor's row kept on screen. A live sprint numbers its steps, back to back; the tasks in
+/// no sprint go a blank line between steps. While some tasks are picked, the other rows go
+/// secondary.
 ///
 /// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 pub struct TaskList<'a> {
@@ -97,22 +110,26 @@ impl<'a> TaskList<'a> {
             .map(|offer| Block::Update(offer, self.update_progress))
             .into_iter()
             .collect();
-        blocks.extend(group_blocks(&self.sections.live));
+        blocks.extend(group_blocks(&self.sections.live, true));
         if self.sections.done_count > 0 {
             blocks.push(Block::DoneHeader {
                 count: self.sections.done_count,
                 unfolded: self.unfolded,
             });
             if self.unfolded {
-                blocks.extend(group_blocks(&self.sections.done));
+                blocks.extend(group_blocks(&self.sections.done, false));
             }
         }
         blocks
     }
 }
 
-fn group_blocks<'a>(group: &'a Group<'a>) -> Vec<Block<'a>> {
-    let mut blocks: Vec<Block> = group.sprints.iter().map(Block::Sprint).collect();
+fn group_blocks<'a>(group: &'a Group<'a>, numbered: bool) -> Vec<Block<'a>> {
+    let mut blocks: Vec<Block> = group
+        .sprints
+        .iter()
+        .map(|sprint| Block::Sprint { sprint, numbered })
+        .collect();
     if !group.loose.is_empty() {
         blocks.push(Block::Loose(&group.loose));
     }
@@ -198,9 +215,9 @@ impl Page<'_> {
                 }
                 StatefulWidget::render(row, inset(area), &mut self.buffer, &mut self.links);
             }
-            Block::Sprint(sprint) => {
+            Block::Sprint { sprint, numbered } => {
                 SprintBracket::new(sprint.name).render(area, &mut self.buffer);
-                self.draw_steps(&sprint.steps, SprintBracket::inner(area));
+                self.draw_sprint(&sprint.steps, *numbered, SprintBracket::inner(area));
             }
             Block::Loose(steps) => self.draw_steps(steps, inset(area)),
             Block::DoneHeader { count, unfolded } => {
@@ -230,19 +247,37 @@ impl Page<'_> {
         .flex(Flex::Start)
         .split(area);
         for (step, slot) in steps.iter().zip(slots.iter()) {
-            self.draw_tasks(step, *slot);
+            let rows: Vec<(&Task, Option<String>)> =
+                step.iter().map(|task| (*task, None)).collect();
+            self.draw_tasks(&rows, *slot);
         }
     }
 
-    fn draw_tasks(&mut self, tasks: &[&Task], area: Rect) {
-        let rows = Layout::vertical(
-            tasks
-                .iter()
-                .map(|task| Constraint::Length(TaskRow::height(task, is_on(self.cursor, task)))),
-        )
-        .split(area);
-        for (task, row) in tasks.iter().zip(rows.iter()) {
-            let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), row.y);
+    /// `steps` back to back, `2` before the first task of each while `numbered` and there is
+    /// more than one step.
+    fn draw_sprint(&mut self, steps: &[Vec<&Task>], numbered: bool, area: Rect) {
+        let numbered = numbered && steps.len() > 1;
+        let rows: Vec<(&Task, Option<String>)> = steps
+            .iter()
+            .enumerate()
+            .flat_map(|(place, step)| {
+                step.iter().enumerate().map(move |(row, task)| {
+                    (*task, (numbered && row == 0).then(|| step_label(place + 1)))
+                })
+            })
+            .collect();
+        self.draw_tasks(&rows, area);
+    }
+
+    /// `rows` one under the other, each task's step label in its indent.
+    fn draw_tasks(&mut self, rows: &[(&Task, Option<String>)], area: Rect) {
+        let slots =
+            Layout::vertical(rows.iter().map(|(task, _)| {
+                Constraint::Length(TaskRow::height(task, is_on(self.cursor, task)))
+            }))
+            .split(area);
+        for ((task, step), slot) in rows.iter().zip(slots.iter()) {
+            let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), slot.y);
             TaskRow::new(
                 task,
                 self.columns,
@@ -251,7 +286,8 @@ impl Page<'_> {
                 self.frame,
             )
             .with_blockers(&Blockers::of(task, self.tasks))
-            .render(*row, &mut self.buffer, &mut self.links);
+            .with_step(step.clone())
+            .render(*slot, &mut self.buffer, &mut self.links);
         }
     }
 
@@ -281,6 +317,11 @@ fn inset(area: Rect) -> Rect {
         Layout::horizontal([Constraint::Length(spacing::RAIL_WIDTH), Constraint::Fill(1)])
             .areas(area);
     inset
+}
+
+/// `2`: the label of the step at 1-based `place`.
+fn step_label(place: usize) -> String {
+    place.to_string()
 }
 
 fn steps_height(steps: &[Vec<&Task>], cursor: Option<&BoardRow>) -> u16 {
@@ -352,7 +393,7 @@ mod tests {
         insta::assert_snapshot!(backend);
         let buffer = backend.buffer();
         assert_eq!(buffer[(4, 1)].fg, crate::theme::colors::SUCCESS);
-        assert_eq!(buffer[(12, 21)].fg, crate::theme::colors::DIM);
+        assert_eq!(buffer[(12, 18)].fg, crate::theme::colors::DIM);
         Ok(())
     }
 
@@ -362,8 +403,8 @@ mod tests {
         let cursor = BoardRow::Task(TaskKey::Number(TaskId(232)));
         let (backend, _) = draw(&project, Some(&cursor), false, 64, 25)?;
         let buffer = backend.buffer();
-        assert_eq!(buffer[(2, 17)].bg, crate::theme::colors::SELECTION);
-        assert_eq!(buffer[(63, 17)].bg, crate::theme::colors::SELECTION);
+        assert_eq!(buffer[(2, 14)].bg, crate::theme::colors::SELECTION);
+        assert_eq!(buffer[(63, 14)].bg, crate::theme::colors::SELECTION);
         Ok(())
     }
 
@@ -558,6 +599,97 @@ mod tests {
             sprint_task(44, "Réordonner la séance", seance, &[41]),
         ];
         project
+    }
+
+    #[test]
+    fn a_sprint_goes_by_dependency_step_numbered_once_per_step() -> anyhow::Result<()> {
+        let project = circuits([TaskState::Todo; 8]);
+        let (backend, _) = draw(&project, None, false, 64, 10)?;
+        insta::assert_snapshot!(backend);
+        let lines = lines(&backend);
+        let numbered: Vec<String> = lines[1..9]
+            .iter()
+            .map(|line| line.chars().skip(2).take(2).collect())
+            .collect();
+        assert_eq!(numbered, ["1 ", "2 ", "  ", "  ", "3 ", "4 ", "  ", "5 "]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sprint_without_blockers_shows_no_step_number() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            sprint_task(86, "Add web server command", TaskState::Todo, &[]),
+            sprint_task(87, "Add web board view", TaskState::Todo, &[]),
+        ];
+        project.tasks.push(Task::new(
+            TaskKey::Number(TaskId(90)),
+            "Add web login",
+            TaskState::Todo,
+        ));
+        let (backend, _) = draw(&project, None, false, 64, 8)?;
+        let lines = lines(&backend);
+        let row_of = |number: &str| {
+            lines
+                .iter()
+                .find(|line| line.contains(number))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let loose = row_of("#90 ");
+        for number in ["#86 ", "#87 "] {
+            let row = row_of(number);
+            let gutter: String = row.chars().skip(2).take(2).collect();
+            assert_eq!(gutter, "  ", "{row}");
+            let column = |line: &str| line.chars().position(|symbol| symbol == '#');
+            assert_eq!(column(&row), column(&loose), "{row}\n{loose}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_two_digit_step_fills_the_indent_and_leaves_the_glyph_in_place() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = (1..=10)
+            .map(|number| {
+                let blockers: Vec<u32> = (number > 1).then_some(number - 1).into_iter().collect();
+                sprint_task(number, "Step", TaskState::Todo, &blockers)
+            })
+            .collect();
+        let (backend, _) = draw(&project, None, false, 64, 13)?;
+        let lines = lines(&backend);
+        let first = lines
+            .iter()
+            .find(|line| line.contains(" #1 "))
+            .cloned()
+            .unwrap_or_default();
+        let tenth = lines
+            .iter()
+            .find(|line| line.contains("#10 "))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(first.chars().skip(2).take(2).collect::<String>(), "1 ");
+        assert_eq!(tenth.chars().skip(2).take(2).collect::<String>(), "10");
+        let glyph = |line: &str| line.chars().nth(4).filter(|symbol| *symbol != ' ');
+        assert!(glyph(&first).is_some(), "{first}");
+        assert_eq!(glyph(&first), glyph(&tenth), "{first}\n{tenth}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_sprint_mixing_states_keeps_its_order_without_gaps() -> anyhow::Result<()> {
+        let mut states = [TaskState::Todo; 8];
+        states[0] = TaskState::ToTest;
+        states[1] = TaskState::Coding;
+        let project = circuits(states);
+        let (backend, _) = draw(&project, None, false, 64, 10)?;
+        let lines = lines(&backend);
+        let order: Vec<&str> = ["#41", "#42", "#43", "#44", "#45", "#46", "#47", "#48"].into();
+        for (line, number) in lines[1..9].iter().zip(order) {
+            assert!(line.contains(number), "{line} misses {number}");
+        }
+        assert!(lines[9].starts_with("└─"));
+        Ok(())
     }
 
     #[test]
