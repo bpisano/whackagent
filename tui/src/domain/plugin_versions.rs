@@ -1,8 +1,6 @@
-use std::cmp::Ordering;
-
 use serde::{Deserialize, Serialize};
 
-use super::{Task, TaskState};
+use super::{Task, TaskState, version::is_older};
 
 /// The whackagent version a project was last set up or updated with, and the one installed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,19 +44,6 @@ fn update_title(version: &str) -> String {
     format!("Update whackagent to {version}")
 }
 
-/// Whether `stamp` comes before `installed`: number by number, else as different strings.
-fn is_older(stamp: &str, installed: &str) -> bool {
-    match (numbers(stamp), numbers(installed)) {
-        (Some(stamp), Some(installed)) => stamp.cmp(&installed) == Ordering::Less,
-        _ => stamp != installed,
-    }
-}
-
-/// `0.42.1` → `[0, 42, 1]`, none when a part is no number.
-fn numbers(version: &str) -> Option<Vec<u64>> {
-    version.split('.').map(|part| part.parse().ok()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,15 +54,6 @@ mod tests {
             stamp: stamp.map(str::to_owned),
             installed: Some(installed.to_owned()),
         }
-    }
-
-    #[test]
-    fn compares_versions_number_by_number() {
-        assert!(is_older("0.9.0", "0.12.0"));
-        assert!(is_older("0.41.0", "0.42.1"));
-        assert!(!is_older("0.42.1", "0.42.1"));
-        assert!(!is_older("0.43.0", "0.42.1"));
-        assert!(is_older("dev", "0.42.1"));
     }
 
     #[test]

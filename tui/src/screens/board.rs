@@ -16,8 +16,8 @@ use task_list::TaskList;
 
 use super::{ScreenState, SessionsPanel};
 use crate::{
-    actions::Action,
-    app::{App, BoardRow, Focus, Msg, Purpose, Side, UpdateProgress},
+    actions::{Action, INSTALL_STEPS},
+    app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
     components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
     domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
@@ -25,6 +25,9 @@ use crate::{
 
 const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
+const INSTALL_LABEL: &str = "Mise à jour";
+/// The key installing a newer release, shown in its offer.
+pub(super) const INSTALL_KEY: char = 'u';
 
 const EMPTY: EmptyState =
     EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
@@ -107,6 +110,7 @@ impl<'a> Board<'a> {
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
+            KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
         }
     }
@@ -134,8 +138,16 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
+            KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
         }
+    }
+
+    /// Installs the newer release, when there is one.
+    fn install_release(&self) -> Option<Msg> {
+        self.app
+            .new_release()
+            .map(|_| Msg::Release(ReleaseMsg::Install))
     }
 
     /// `0`: the keys to the agents panel, its cursor on its top session. Nothing while the
@@ -252,8 +264,12 @@ impl<'a> Board<'a> {
         )
     }
 
-    fn nav_bar(&self) -> NavBar<'a> {
+    /// The nav bar, offering a newer release with `offer`.
+    fn nav_bar<'b>(&'b self, offer: Option<&'b str>) -> NavBar<'b> {
         let mut nav_bar = NavBar::new(TITLE);
+        if let Some(offer) = offer {
+            nav_bar = nav_bar.with_offer(Badge::new(offer, Tone::Success));
+        }
         if let Some(trouble) = self
             .app
             .open_project()
@@ -266,11 +282,14 @@ impl<'a> Board<'a> {
         if let Some(notice) = self.app.notice() {
             nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
         }
-        if let Some(progress) = self.app.progress() {
-            nav_bar = nav_bar.with_progress(
-                Progress::new(SYNC_LABEL, progress.done, progress.total)
-                    .with_spinner(glyphs::spinner(self.app.frame())),
-            );
+        let progress = match (self.app.install_step(), self.app.progress()) {
+            (Some(step), _) => Some(Progress::new(INSTALL_LABEL, step, INSTALL_STEPS)),
+            (None, Some(sync)) => Some(Progress::new(SYNC_LABEL, sync.done, sync.total)),
+            (None, None) => None,
+        };
+        if let Some(progress) = progress {
+            nav_bar =
+                nav_bar.with_progress(progress.with_spinner(glyphs::spinner(self.app.frame())));
         }
         nav_bar
     }
@@ -344,7 +363,11 @@ impl StatefulWidget for Board<'_> {
         ])
         .areas(column);
 
-        self.nav_bar().render(nav, buf);
+        let offer = self
+            .app
+            .new_release()
+            .map(|tag| format!("{tag} disponible · {INSTALL_KEY} installer"));
+        self.nav_bar(offer.as_deref()).render(nav, buf);
         TabBar::new(&self.tabs(), self.app.open()).render(tabs, buf, &mut state.tabs);
         match self.app.open_project().zip(self.sections.as_ref()) {
             _ if self.app.is_loading() => LOADING.render(body, buf),
@@ -1163,6 +1186,59 @@ mod tests {
         let toolbar = snapshot(&app, 80, 8)?;
         let footer: String = (0..80).map(|x| toolbar.buffer()[(x, 7)].symbol()).collect();
         assert!(footer.contains("conversation"));
+        Ok(())
+    }
+
+    /// Weathr, the first sync over, whackagent `v1.1.0` out.
+    fn weathr_with_a_release() -> App {
+        let mut app = App::new(vec![fixture::weathr()]);
+        update(&mut app, Msg::Progress(None));
+        update(
+            &mut app,
+            Msg::Release(ReleaseMsg::Found("v1.1.0".to_owned())),
+        );
+        app
+    }
+
+    #[test]
+    fn a_newer_release_shows_its_offer_and_u_installs_it() -> anyhow::Result<()> {
+        let app = weathr_with_a_release();
+        assert_eq!(
+            press(&app, KeyCode::Char('u')),
+            Some(Msg::Release(ReleaseMsg::Install))
+        );
+        insta::assert_snapshot!(snapshot(&app, 80, 6)?);
+        Ok(())
+    }
+
+    #[test]
+    fn no_newer_release_shows_no_offer_and_u_does_nothing() -> anyhow::Result<()> {
+        let mut app = App::new(vec![fixture::weathr()]);
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(press(&app, KeyCode::Char('u')), None);
+        insta::assert_snapshot!(snapshot(&app, 80, 6)?);
+        Ok(())
+    }
+
+    #[test]
+    fn the_install_shows_its_step_in_place_of_the_sync() -> anyhow::Result<()> {
+        let mut app = weathr_with_a_release();
+        update(&mut app, Msg::Release(ReleaseMsg::Install));
+        update(&mut app, Msg::Release(ReleaseMsg::Step(2)));
+        update(&mut app, Msg::Refresh);
+        update(&mut app, Msg::RefreshStarted);
+        update(
+            &mut app,
+            Msg::Progress(Some(crate::app::SyncProgress { done: 1, total: 4 })),
+        );
+        assert!(matches!(press(&app, KeyCode::Down), Some(Msg::Select(_))));
+        let backend = snapshot(&app, 100, 6)?;
+        insta::assert_snapshot!(backend);
+        let nav: String = (0..100)
+            .map(|x| backend.buffer()[(x, 0)].symbol())
+            .collect();
+        assert!(nav.contains("Mise à jour") && nav.contains("2/3"));
+        assert!(!nav.contains(SYNC_LABEL));
         Ok(())
     }
 

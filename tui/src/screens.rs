@@ -13,7 +13,7 @@ pub use sessions_panel::{PanelKey, SessionsPanel};
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Margin, Position, Rect, Size},
+    layout::{Constraint, Layout, Margin, Position, Rect, Size},
     widgets::{StatefulWidget, Widget},
 };
 
@@ -113,11 +113,17 @@ impl StatefulWidget for ActiveScreen<'_> {
         match self.app.mode() {
             Mode::Board | Mode::Conversation => {}
             Mode::Help => {
-                Help.render(area, buf);
+                Help.render(above_toolbar(area), buf);
                 state.links.clear();
             }
         }
     }
+}
+
+/// `area` but its last row, where the board's toolbar stays in sight.
+fn above_toolbar(area: Rect) -> Rect {
+    let [above, _] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+    above
 }
 
 /// The window inside its margin.

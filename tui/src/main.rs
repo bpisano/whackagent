@@ -1,11 +1,14 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action threads, saved tabs and hidden sessions, `--render` and `--version` dispatch.
+//! wiring, action and install threads, the relaunch after an install, saved tabs and hidden
+//! sessions, `--render` and `--version` dispatch.
 
 use std::{
     env,
     fmt::Display,
     io::{self, Write},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
+    process,
     sync::{
         Arc,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -21,8 +24,8 @@ use ratatui::{
     layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, Action, Actions, JobLink, JobLinker, Request},
-    app::{App, Flow, Msg, update},
+    actions::{self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request},
+    app::{App, Flow, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
     hidden_sessions::HiddenSessionsFile,
@@ -60,6 +63,7 @@ fn main() -> Result<()> {
             let (sender, inbox) = mpsc::channel();
             let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
             let actions = Actions::new(Arc::new(SystemRunner), plugins.clone());
+            let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
             let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
             let linker = JobLinker::new(
@@ -74,13 +78,20 @@ fn main() -> Result<()> {
                 preferences: &preferences,
                 hidden: &hidden,
                 actions: &actions,
+                installer: &installer,
                 linker: &linker,
                 outbox: &sender,
             };
             let result = run(&mut terminal, app, &loop_io);
             let released = MouseCapture::release(&mut io::stdout());
             ratatui::restore();
-            result.and(released.context("releasing the mouse"))
+            match result? {
+                Exit::Quit => released.context("releasing the mouse"),
+                Exit::Relaunch => {
+                    released.context("releasing the mouse")?;
+                    relaunch()
+                }
+            }
         }
         Command::Render {
             size,
@@ -185,18 +196,28 @@ struct LoopIo<'a> {
     preferences: &'a Preferences,
     hidden: &'a HiddenSessionsFile,
     actions: &'a Actions,
+    installer: &'a ReleaseInstaller,
     linker: &'a JobLinker,
     /// Back into the inbox: what the action threads report.
     outbox: &'a Sender<Msg>,
 }
 
-fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> {
+/// How the event loop ended.
+enum Exit {
+    /// The user quit.
+    Quit,
+    /// A newer release was installed: the TUI starts again on it.
+    Relaunch,
+}
+
+fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit> {
     let LoopIo {
         worker,
         inbox,
         preferences,
         hidden,
         actions,
+        installer,
         linker,
         outbox,
     } = io;
@@ -250,7 +271,8 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                 Flow::Refresh => worker.refresh(),
                 Flow::SaveTabs => save_tabs(&mut app, preferences),
                 Flow::SaveHidden => save_hidden(&mut app, hidden),
-                Flow::Quit => return Ok(()),
+                Flow::Quit => return Ok(Exit::Quit),
+                Flow::Relaunch => return Ok(Exit::Relaunch),
                 Flow::Open(target) => start(&app, target, linker, outbox),
                 Flow::Attach(job) => {
                     let size = conversation_size(terminal)?;
@@ -273,6 +295,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<()> 
                     });
                 }
                 Flow::Act(request) => act(actions, request, (*outbox).clone()),
+                Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
                 Flow::Detach => {
                     if let Some(Err(error)) = conversation.take().map(PtySession::close) {
                         update(&mut app, Msg::OpenFailed(error.to_string()));
@@ -361,6 +384,45 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             outbox.send(msg).ok();
         }
     });
+}
+
+/// Installs the release tagged `tag` on its own thread, never blocking a frame: each step comes
+/// back as [`ReleaseMsg::Step`], the end as [`ReleaseMsg::Installed`] or [`ReleaseMsg::Failed`].
+fn install(installer: &ReleaseInstaller, tag: String, outbox: Sender<Msg>) {
+    let installer = installer.clone();
+    thread::spawn(move || {
+        // The inbox only closes once the user quits: nobody is left to tell.
+        let ran = installer.install(&tag, |step| {
+            outbox.send(Msg::Release(ReleaseMsg::Step(step))).ok();
+        });
+        let end = ran.map_or_else(
+            |error| Msg::Release(ReleaseMsg::Failed(error.to_string())),
+            |()| Msg::Release(ReleaseMsg::Installed),
+        );
+        outbox.send(end).ok();
+    });
+}
+
+/// Replaces this process with the TUI just installed, with the same arguments, once the
+/// terminal is restored. Returns only when it can't.
+fn relaunch() -> Result<()> {
+    let exe = env::current_exe().context("finding the TUI")?;
+    let error = process::Command::new(installed_path(exe))
+        .args(env::args_os().skip(1))
+        .exec();
+    Err(error).context("relaunching the TUI")
+}
+
+/// Where the install put the TUI that ran from `exe`. Linux names a replaced binary
+/// `<path> (deleted)`, and the new one sits at `<path>`.
+fn installed_path(exe: PathBuf) -> PathBuf {
+    match exe
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+    {
+        Some(path) => PathBuf::from(path),
+        None => exe,
+    }
 }
 
 /// Draws `app`, `conversation` attached if any, then makes its PR links clickable.

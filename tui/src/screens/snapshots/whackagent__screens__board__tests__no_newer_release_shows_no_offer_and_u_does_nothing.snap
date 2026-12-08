@@ -1,0 +1,10 @@
+---
+source: src/screens/board.rs
+expression: "snapshot(&app, 80, 6)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"                                                                                "
+"↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide       "

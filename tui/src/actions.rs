@@ -1,11 +1,13 @@
 //! What the user asks the TUI to do outside it: bring a session's tab to the front, or attach
 //! its background job inside the TUI, started first when none runs; or act on tasks, through a
 //! skill in a background Claude session, the plugin's board script, or a write to the task
-//! files of a project without board. Run from the event loop on an update's result, never from
-//! a widget; actions on tasks on a worker thread.
+//! files of a project without board; or install a newer whackagent release. Run from the event
+//! loop on an update's result, never from a widget; actions on tasks and the install on a worker
+//! thread.
 
 mod action;
 mod background;
+mod install_release;
 mod link_job;
 mod open_session;
 mod set_aside;
@@ -13,6 +15,7 @@ mod task_files;
 mod terminal_tab;
 
 pub use action::Action;
+pub use install_release::{INSTALL_STEPS, InstallError, InstallStep, ReleaseInstaller};
 pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
 pub use set_aside::SetAside;

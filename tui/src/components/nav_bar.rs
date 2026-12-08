@@ -9,12 +9,14 @@ use ratatui::{
 use super::{Badge, Progress, Shortcut, gap, width_of};
 use crate::theme::{Tone, colors, glyphs, spacing, styles};
 
-/// Top line: logo, title and subtitle left; a notice, the running sync and a shortcut right.
+/// Top line: logo, title and subtitle left; an offer, a notice, the running sync and a shortcut
+/// right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavBar<'a> {
     title: &'a str,
     title_style: Style,
     subtitle: Option<&'a str>,
+    offer: Option<Badge<'a>>,
     notice: Option<Badge<'a>>,
     progress: Option<Progress<'a>>,
     shortcut: Option<Shortcut<'a>>,
@@ -28,6 +30,7 @@ impl<'a> NavBar<'a> {
             title,
             title_style: Tone::Strong.into(),
             subtitle: None,
+            offer: None,
             notice: None,
             progress: None,
             shortcut: None,
@@ -61,6 +64,15 @@ impl<'a> NavBar<'a> {
         }
     }
 
+    /// Shows `offer` first on the right, such as a release to install.
+    #[must_use]
+    pub const fn with_offer(self, offer: Badge<'a>) -> Self {
+        Self {
+            offer: Some(offer),
+            ..self
+        }
+    }
+
     /// Shows `notice` left of the progress, such as data kept from a failed source.
     #[must_use]
     pub const fn with_notice(self, notice: Badge<'a>) -> Self {
@@ -83,9 +95,10 @@ impl<'a> NavBar<'a> {
 impl NavBar<'_> {
     fn right(&self) -> Line<'_> {
         let parts: Vec<Line> = self
-            .notice
-            .map(Badge::into_line)
+            .offer
             .into_iter()
+            .chain(self.notice)
+            .map(Badge::into_line)
             .chain(self.progress.map(Progress::into_line))
             .chain(self.shortcut.map(Shortcut::into_line))
             .collect();
@@ -149,6 +162,18 @@ mod tests {
         let backend = draw(nav_bar, 60, 1)?;
         insta::assert_snapshot!(backend);
         assert!(styled(&backend.buffer()[(24, 0)], Tone::Warning));
+        Ok(())
+    }
+
+    #[test]
+    fn puts_the_offer_left_of_the_notice() -> anyhow::Result<()> {
+        let nav_bar = NavBar::new("whackagent")
+            .with_offer(Badge::new("v1.1.0 disponible · u installer", Tone::Success))
+            .with_notice(Badge::new("en cache", Tone::Warning));
+        let backend = draw(nav_bar, 60, 1)?;
+        insta::assert_snapshot!(backend);
+        assert!(styled(&backend.buffer()[(18, 0)], Tone::Success));
+        assert!(styled(&backend.buffer()[(52, 0)], Tone::Warning));
         Ok(())
     }
 

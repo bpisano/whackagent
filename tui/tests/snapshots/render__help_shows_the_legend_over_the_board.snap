@@ -9,25 +9,25 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
  Rien┌──────────────────────────────────────────────────────────────┐           ┆  Aucun agent en cours.
      │ Aide                                                         │           ┆
- n po│ États                            Naviguer                    │           ┆
-     │ ?  question                      ↑ ↓     ligne               │           ┆
-     │ ✗  bloquée                       →       agents              │           ┆
-     │   PR à merger                   0       agent du haut       │           ┆
-     │   à clôturer                    { }     section             │           ┆
-     │ ●  à tester                      1-9     projet              │           ┆
-     │ ⠋  en cours                      [ ]     projet voisin       │           ┆
-     │ ○  to do                         ( )     déplacer le projet  │           ┆
-     │ ✎  idée                          Sélection                   │           ┆
-     │ ‖  interrompue                   espace  sélectionner        │           ┆
-     │ ⊗  tenue ailleurs                esc     vider               │           ┆
-     │ ⊗  abandonnée                    Actions                     │           ┆
-     │ ↑  non poussé                    ↵       conversation        │           ┆
-     │ Autres                           ⇥       étape suivante      │           ┆
-     │ r       rafraîchir               n       conversation        │           ┆
-     │ q       quitter                  s       sprint              │           ┆
-     │ Souris                           x       annuler             │           ┆
-     │ ⌘ clic  sur un #n ouvre la PR    x       masquer             │           ┆
-     │                                  R       libérer             │           ┆
+ n po│ États                   Naviguer                             │           ┆
+     │ ?  question             ↑ ↓     ligne                        │           ┆
+     │ ✗  bloquée              →       agents                       │           ┆
+     │   PR à merger          0       agent du haut                │           ┆
+     │   à clôturer           { }     section                      │           ┆
+     │ ●  à tester             1-9     projet                       │           ┆
+     │ ⠋  en cours             [ ]     projet voisin                │           ┆
+     │ ○  to do                ( )     déplacer le projet           │           ┆
+     │ ✎  idée                 Actions                              │           ┆
+     │ ‖  interrompue          ↵       conversation                 │           ┆
+     │ ⊗  tenue ailleurs       ⇥       étape suivante               │           ┆
+     │ ⊗  abandonnée           n       conversation                 │           ┆
+     │ ↑  non poussé           s       sprint                       │           ┆
+     │ Sélection               x       annuler                      │           ┆
+     │ espace  sélectionner    x       masquer                      │           ┆
+     │ esc     vider           R       libérer                      │           ┆
+     │ Autres                  u       nouvelle version             │           ┆
+     │ r       rafraîchir      Souris                               │           ┆
+     │ q       quitter         ⌘ clic  sur un #n ouvre la PR        │           ┆
      │ esc fermer                                                   │           ┆
      └──────────────────────────────────────────────────────────────┘
  ↵ conversation   n conversation   s sprint   x annuler   ? aide
