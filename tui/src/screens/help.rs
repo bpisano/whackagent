@@ -373,6 +373,15 @@ mod tests {
     }
 
     #[test]
+    fn the_legend_question_mark_stays_fixed() -> anyhow::Result<()> {
+        let backend = draw(Help, 80, 40)?;
+        assert!(backend.buffer().content().iter().any(|cell| {
+            cell.symbol() == glyphs::QUESTION && cell.fg == crate::theme::colors::QUESTION
+        }));
+        Ok(())
+    }
+
+    #[test]
     fn closes_up_its_sections_when_the_screen_is_short() -> anyhow::Result<()> {
         let backend = draw(Help, 80, 32)?;
         insta::assert_snapshot!(backend);

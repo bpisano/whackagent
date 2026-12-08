@@ -207,7 +207,7 @@ impl Page<'_> {
                 let badge = match progress {
                     None => Badge::new(glyphs::UPDATE, Tone::Warning),
                     Some(UpdateProgress::Running) => state_badge::running(self.frame),
-                    Some(UpdateProgress::Asking(_)) => state_badge::QUESTION,
+                    Some(UpdateProgress::Asking(_)) => state_badge::question(self.frame),
                 };
                 let mut row = Row::new(badge, &label);
                 if self.is_cursor(&BoardRow::Update, area.y) {

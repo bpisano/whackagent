@@ -62,7 +62,7 @@ impl<'a> SessionRow<'a> {
 impl Widget for SessionRow<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let (icon, title_tone) = match self.session.status {
-            SessionStatus::Question => (state_badge::QUESTION, Tone::Normal),
+            SessionStatus::Question => (state_badge::question(self.frame), Tone::Normal),
             SessionStatus::Blocked => (state_badge::BLOCKED, Tone::Normal),
             SessionStatus::Running => (state_badge::running(self.frame), Tone::Dim),
             SessionStatus::Idle => (state_badge::READY, Tone::Dim),
