@@ -68,14 +68,14 @@ Never, in User or Human text:
 
 ## Learning
 
-Glossary and wording grow from the user. Proposed (**components → Glossary rows**), written on yes only.
+Glossary rows: written at once, one **components → Glossary rows** at skill end. `remove X` drops a `+`, reverts a `~`. Wording: on yes.
 
 - **New thing** named (concept, screen, part, flow) → `+` row.
 - **Other word, 2nd time** this session for a listed term → one **Question**: rename (recommended: their word; old term → `Never`) or add to `Also`.
   - Rename → UI strings and code untouched, offer `/wa-draft`.
 - **Term used for something else** → `~` its `Means`.
-- **String rewritten** by the user → `wording.md` **Validated examples**: `before → after · <situation>`. Max 12, 2 per situation, full → drop the oldest.
-- **Same tone fix, 2nd time**, or 3 examples one way → one ❌/✅ example in **Tics** (new row, or a 4th example on its row).
+- **String rewritten** by the user → `wording.md` **Validated examples**: `before → after · <situation>`. Max 12, 2 per situation, oldest dropped.
+- **Same tone fix, 2nd time**, or 3 examples one way → one ❌/✅ example in **Tics** (new row, or 4th on its row).
 - Refused → never asked again.
 - No `{conventions}` → apply for this session, write nothing.
 

@@ -82,10 +82,9 @@ ok? [y/n]
 ```
 + Screen · Login screen — email + password · `LoginView`
 ~ Concept · Inbox → Boîte de réception (Never: Inbox)
-ok?
 ```
 
-- `+` add, `~` change. One `ok?` a batch.
+- `+` add, `~` change. Written, shown at skill end.
 
 ## Progress
 
