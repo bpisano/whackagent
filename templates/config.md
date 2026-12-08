@@ -172,6 +172,14 @@ autopilot:
   on_blocker: skip-and-log     # never invent; freeze task, move on
                                # autopilot ALWAYS branch per task, whatever branch.per_task say
 
+worktree:                      # worktrees the plugin builds in: /wa-autopilot, /wa-update, base of
+                               # before/after screenshots, commit split at /wa-close
+  share: []                    # gitignored build outputs, relative to repo root, e.g. [cli/.run/maplibre].
+                               # Cloned from the main checkout after each worktree add (APFS clone:
+                               # instant, no extra disk until a file changes): no rebuild from scratch.
+                               # Missing in main checkout → skipped; already in worktree → kept.
+                               # /wa-setup and /wa-update propose ignored folders over 100 MB.
+
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages to save re-read tokens
                                # (at /wa-setup and after every /wa-wiki update; .original backups removed)

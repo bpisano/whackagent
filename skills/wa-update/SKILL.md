@@ -7,7 +7,7 @@ description: Brings a project up to the installed plugin version as a task: runs
 
 Run after a plugin update, from a conversation or the TUI row. One task on its own branch: the user's checkout stays clean. Safe to re-run.
 
-Read: voice, components, tasks, git, pr, phrasing, lint, archtest, store
+Read: voice, components, tasks, git, pr, phrasing, lint, archtest, build, store
 
 ## Steps
 
@@ -39,7 +39,7 @@ Read: voice, components, tasks, git, pr, phrasing, lint, archtest, store
 Project vs this plugin version. Runs after migrations: they read keys sync would drop.
 
 1. **Config keys** vs `${CLAUDE_PLUGIN_ROOT}/templates/config.md`:
-   - In template, not config → add with default + its comment. `whackagent_version` → step 9.
+   - In template, not config → add with default + its comment. `whackagent_version` → step 9. `worktree.share` → **build → Detect**.
    - In config, not template → remove, name it.
    - Key by key. Never change a value. Rest byte-for-byte.
 2. **Modules** — each `review.modules` file vs `${CLAUDE_PLUGIN_ROOT}/conventions/`:
@@ -66,7 +66,7 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 - Never touch the user's checkout: worktree only.
 - Never a task when nothing is pending.
 - Never run a migration whose `## Detect` doesn't match.
-- Never ask setup questions beyond a new module: that's `/wa-setup`.
+- Never ask setup questions beyond a new module or `worktree.share`: that's `/wa-setup`.
 - Never rewrite `project.md`: Sync only creates it or appends moved sections.
 
 ## Ask
