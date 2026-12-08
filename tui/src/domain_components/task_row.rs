@@ -8,11 +8,12 @@ use ratatui::{
     text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::state_badge;
 use crate::{
     components::{Badge, Emphasis, Link, PlacedLink, Row},
-    domain::{Blockers, Holder, Mark, Plan, Task},
+    domain::{Blockers, Holder, Mark, Plan, PlanStep, Task},
     theme::{Tone, glyphs, spacing, styles},
 };
 
@@ -21,7 +22,19 @@ const ORPHAN_LABEL: &str = "abandonnée";
 const MINUTE: Duration = Duration::from_mins(1);
 const HOUR: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
-const CURRENT_STEP: Badge = Badge::new(glyphs::PLAN_CURRENT, Tone::Running);
+const CURRENT_STEP: Badge = Badge::new(glyphs::PLAN_CURRENT, Tone::Normal);
+/// Holds the marker's cell on a step not running, so every step title lines up.
+const UNMARKED: Badge = Badge::new(" ", Tone::Dim);
+/// Cells a state glyph or a step marker takes.
+const GLYPH_WIDTH: u16 = 1;
+
+/// Where a step of a plan stands against the running one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Done,
+    Current,
+    Upcoming,
+}
 
 /// Widths of the number and PR number columns, so titles and PR labels line up across rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,8 +62,8 @@ impl Columns {
 }
 
 /// One task: its step, glyph, number, title, blockers, who else holds it, its plan's bar, and
-/// its PR as a link. A done or blocked task fades out. Selected, its plan's last step done and
-/// running one show under it.
+/// its PR as a link. A done or blocked task fades out. Its plan's running and upcoming steps
+/// hang under it, the done ones too while unfolded.
 pub(crate) struct TaskRow<'a> {
     task: &'a Task,
     step: Option<String>,
@@ -64,6 +77,7 @@ pub(crate) struct TaskRow<'a> {
     pr_number: Option<String>,
     pr_label: String,
     selected: bool,
+    unfolded: bool,
     emphasis: Emphasis,
     frame: usize,
 }
@@ -107,6 +121,7 @@ impl<'a> TaskRow<'a> {
             ),
             pr_number,
             selected,
+            unfolded: false,
             emphasis,
             frame,
         }
@@ -130,12 +145,18 @@ impl<'a> TaskRow<'a> {
         Self { step, ..self }
     }
 
-    /// Lines the row of `task` takes: one, and while `selected` one per plan step it shows.
-    pub(crate) fn height(task: &Task, selected: bool) -> u16 {
-        let steps = task.plan.as_ref().filter(|_| selected).map_or(0, |plan| {
-            u16::from(plan.last_done().is_some()) + u16::from(plan.current_step().is_some())
-        });
-        1 + steps
+    /// The same row showing the done steps of its plan too while `unfolded`.
+    pub(crate) fn with_unfolded_plan(self, unfolded: bool) -> Self {
+        Self { unfolded, ..self }
+    }
+
+    /// Lines the row of `task` takes: one, then one per plan step it shows while `unfolded` or not.
+    pub(crate) fn height(task: &Task, unfolded: bool) -> u16 {
+        let steps = task
+            .plan
+            .as_ref()
+            .map_or(0, |plan| shown_steps(plan, unfolded).count());
+        1 + u16::try_from(steps).unwrap_or(u16::MAX)
     }
 
     fn is_done(&self) -> bool {
@@ -166,31 +187,45 @@ impl<'a> TaskRow<'a> {
         }
     }
 
-    /// The last step done of `plan`, dim and crossed out, then its running one after the marker:
-    /// titles under the task's title.
+    /// The steps `plan` shows, each on a faint tree guide: done ones dim and crossed out, the
+    /// running one after its marker, upcoming ones dim. Titles start under the task's title.
     fn render_steps(&self, plan: &Plan, area: Rect, buf: &mut Buffer) {
-        let lead = self.reference.as_ref().map_or(0, |reference| {
-            u16::try_from(reference.len())
+        let reference = self.reference.as_ref().map_or(0, |reference| {
+            u16::try_from(reference.width())
                 .unwrap_or(u16::MAX)
                 .saturating_add(spacing::WORD_GAP)
         });
+        let title_column = spacing::ROW_INDENT + GLYPH_WIDTH + spacing::ICON_GAP + reference;
+        let guide = u16::try_from(glyphs::TREE_BRANCH.width()).unwrap_or(u16::MAX);
+        let step_lead = guide + spacing::WORD_GAP + GLYPH_WIDTH + spacing::WORD_GAP;
         let [_, area] = Layout::horizontal([
-            Constraint::Length(spacing::ROW_INDENT.saturating_add(lead)),
+            Constraint::Length(title_column.saturating_sub(step_lead)),
             Constraint::Fill(1),
         ])
         .areas(area);
-        let done = plan.last_done().map(|step| {
-            Row::new(state_badge::DONE, &step.title)
-                .with_title_tone(Tone::Dim)
-                .crossed_out()
-        });
-        let current = plan
-            .current_step()
-            .map(|step| Row::new(self.marker(), &step.title));
-        let rows: Vec<Row> = done.into_iter().chain(current).collect();
-        let lines = Layout::vertical(rows.iter().map(|_| Constraint::Length(1))).split(area);
-        for (row, line) in rows.into_iter().zip(lines.iter()) {
-            Widget::render(row.flush().with_emphasis(self.emphasis), *line, buf);
+        let steps: Vec<(&PlanStep, Stage)> = shown_steps(plan, self.unfolded).collect();
+        let lines = Layout::vertical(steps.iter().map(|_| Constraint::Length(1))).split(area);
+        for (place, ((step, stage), line)) in steps.iter().zip(lines.iter()).enumerate() {
+            let guide = if place + 1 == steps.len() {
+                glyphs::TREE_LAST
+            } else {
+                glyphs::TREE_BRANCH
+            };
+            let row = match stage {
+                Stage::Done => Row::new(UNMARKED, &step.title)
+                    .with_title_tone(Tone::Dim)
+                    .crossed_out(),
+                Stage::Current => Row::new(self.marker(), &step.title),
+                Stage::Upcoming => Row::new(UNMARKED, &step.title).with_title_tone(Tone::Dim),
+            };
+            Widget::render(
+                row.with_guide(guide)
+                    .tight()
+                    .flush()
+                    .with_emphasis(self.emphasis),
+                *line,
+                buf,
+            );
         }
     }
 }
@@ -264,13 +299,20 @@ impl StatefulWidget for TaskRow<'_> {
             buf.set_style(gutter, styles::SELECTED_ROW);
         }
         StatefulWidget::render(row, body, buf, links);
-        if self.selected
-            && let Some(plan) = &self.task.plan
-        {
+        if let Some(plan) = &self.task.plan {
             self.render_steps(plan, steps, buf);
-            buf.set_style(steps, styles::SELECTED_ROW);
         }
     }
+}
+
+/// The steps `plan` shows: the running one and the ones after it, the done ones first while
+/// `unfolded`. A plan all done shows its steps only unfolded.
+fn shown_steps(plan: &Plan, unfolded: bool) -> impl Iterator<Item = (&PlanStep, Stage)> {
+    plan.done()
+        .filter(move |_| unfolded)
+        .map(|step| (step, Stage::Done))
+        .chain(plan.current_step().map(|step| (step, Stage::Current)))
+        .chain(plan.upcoming().iter().map(|step| (step, Stage::Upcoming)))
 }
 
 /// `▰▰▱▱`: one cell per step of `plan`, filled when done. None past ten steps.
@@ -322,7 +364,8 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
-    use crate::domain::{PlanStep, PrState, PullRequest, TaskId, TaskKey, TaskState};
+    use crate::components::snapshot::styled;
+    use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
     use ratatui::style::Modifier;
 
     fn claimed(ago: Duration) -> Holder {
@@ -346,21 +389,21 @@ mod tests {
     }
 
     fn draw(task: &Task) -> anyhow::Result<TestBackend> {
-        draw_on(task, false, 48)
+        draw_on(task, false, false)
     }
 
-    fn draw_on(task: &Task, selected: bool, width: u16) -> anyhow::Result<TestBackend> {
-        draw_at(task, selected, width, 0)
+    fn draw_on(task: &Task, selected: bool, unfolded: bool) -> anyhow::Result<TestBackend> {
+        draw_at(task, selected, unfolded, 0)
     }
 
     fn draw_at(
         task: &Task,
         selected: bool,
-        width: u16,
+        unfolded: bool,
         animation: usize,
     ) -> anyhow::Result<TestBackend> {
-        let height = TaskRow::height(task, selected);
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+        let height = TaskRow::height(task, unfolded);
+        let mut terminal = Terminal::new(TestBackend::new(48, height))?;
         terminal.draw(|frame| {
             let row = TaskRow::new(
                 task,
@@ -368,7 +411,8 @@ mod tests {
                 selected,
                 Emphasis::Plain,
                 animation,
-            );
+            )
+            .with_unfolded_plan(unfolded);
             frame.render_stateful_widget(row, frame.area(), &mut Vec::new());
         })?;
         Ok(terminal.backend().clone())
@@ -398,37 +442,84 @@ mod tests {
 
     #[test]
     fn a_running_plan_shows_its_bar_before_the_pr() -> anyhow::Result<()> {
-        let backend = draw_on(&planned(Mark::Working, 4, 3), false, 48)?;
+        let backend = draw_on(&planned(Mark::Working, 4, 3), false, false)?;
         insta::assert_snapshot!(backend);
         assert!(line(&backend, 0).contains("▰▰▱▱ 3/4 PR #31"));
         Ok(())
     }
 
     #[test]
-    fn a_selected_running_plan_shows_the_last_step_done_then_the_running_one() -> anyhow::Result<()>
-    {
-        let backend = draw_on(&planned(Mark::Working, 4, 3), true, 48)?;
+    fn a_folded_plan_shows_the_running_step_then_the_upcoming_ones() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Working, 4, 2), false, false)?;
         insta::assert_snapshot!(backend);
         let buffer = backend.buffer();
+        assert_eq!(buffer.area.height, 4);
+        assert_eq!(buffer[(7, 1)].symbol(), glyphs::PLAN_CURRENT);
+        assert!(styled(&buffer[(7, 1)], Tone::Normal));
+        assert!(styled(&buffer[(9, 1)], Tone::Normal));
+        assert!(styled(&buffer[(9, 2)], Tone::Dim));
+        assert!(styled(&buffer[(9, 3)], Tone::Dim));
+        assert!(!line(&backend, 1).contains("Step 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfolded_plan_shows_its_done_steps_crossed_out_first() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Working, 4, 2), false, true)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer.area.height, 5);
+        assert!(line(&backend, 1).contains("Step 1"));
         assert!(buffer[(9, 1)].modifier.contains(Modifier::CROSSED_OUT));
-        assert_eq!(buffer[(9, 1)].fg, crate::theme::colors::DIM);
-        assert_eq!(buffer[(6, 2)].symbol(), glyphs::PLAN_CURRENT);
-        assert_eq!(buffer[(6, 2)].fg, crate::theme::colors::RUNNING);
-        assert_eq!(buffer[(0, 2)].bg, crate::theme::colors::SELECTION);
+        assert!(styled(&buffer[(9, 1)], Tone::Dim));
+        assert_eq!(buffer[(7, 2)].symbol(), glyphs::PLAN_CURRENT);
+        Ok(())
+    }
+
+    #[test]
+    fn steps_hang_on_a_faint_tree_their_titles_under_the_task_title() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Working, 3, 1), false, false)?;
+        let buffer = backend.buffer();
+        let column = |y: u16, text: &str| {
+            let line = line(&backend, y);
+            line.find(text).map(|byte| line[..byte].chars().count())
+        };
+        assert_eq!(column(0, "Add login"), Some(9));
+        for y in 1..=3 {
+            assert_eq!(column(y, "Step"), Some(9));
+        }
+        assert_eq!(buffer[(4, 1)].symbol(), "├");
+        assert_eq!(buffer[(4, 2)].symbol(), "├");
+        assert_eq!(buffer[(4, 3)].symbol(), "└");
+        assert!(styled(&buffer[(4, 1)], Tone::Faint));
+        assert!(styled(&buffer[(5, 3)], Tone::Faint));
+        Ok(())
+    }
+
+    #[test]
+    fn a_selected_row_fills_its_title_line_only() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Working, 4, 3), true, false)?;
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(0, 0)].bg, crate::theme::colors::SELECTION);
+        assert_eq!(buffer[(47, 0)].bg, crate::theme::colors::SELECTION);
+        for y in 1..buffer.area.height {
+            assert!((0..48).all(|x| buffer[(x, y)].bg != crate::theme::colors::SELECTION));
+        }
         Ok(())
     }
 
     #[test]
     fn a_session_asking_marks_the_running_step_with_a_question() -> anyhow::Result<()> {
-        let backend = draw_on(&planned(Mark::Asking, 4, 3), true, 48)?;
+        let backend = draw_on(&planned(Mark::Asking, 4, 3), false, false)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(6, 2)].fg, crate::theme::colors::QUESTION);
+        assert_eq!(backend.buffer()[(7, 1)].symbol(), glyphs::QUESTION);
+        assert_eq!(backend.buffer()[(7, 1)].fg, crate::theme::colors::QUESTION);
         Ok(())
     }
 
     #[test]
     fn a_session_asking_pulses_its_question_marks_together() -> anyhow::Result<()> {
-        let backend = draw_at(&planned(Mark::Asking, 4, 3), true, 48, 5)?;
+        let backend = draw_at(&planned(Mark::Asking, 4, 3), true, false, 5)?;
         let marks: Vec<_> = backend
             .buffer()
             .content()
@@ -442,15 +533,16 @@ mod tests {
 
     #[test]
     fn an_interrupted_plan_stays_where_it_stopped() -> anyhow::Result<()> {
-        let backend = draw_on(&planned(Mark::Interrupted, 4, 3), true, 48)?;
+        let backend = draw_on(&planned(Mark::Interrupted, 4, 3), false, false)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(6, 2)].symbol(), glyphs::INTERRUPTED);
+        assert_eq!(backend.buffer()[(7, 1)].symbol(), glyphs::INTERRUPTED);
+        assert_eq!(backend.buffer()[(7, 1)].fg, crate::theme::colors::WARNING);
         Ok(())
     }
 
     #[test]
     fn past_ten_steps_the_bar_is_a_count() -> anyhow::Result<()> {
-        let backend = draw_on(&planned(Mark::Working, 12, 7), false, 48)?;
+        let backend = draw_on(&planned(Mark::Working, 12, 7), false, false)?;
         insta::assert_snapshot!(backend);
         let row = line(&backend, 0);
         assert!(row.contains("7/12 PR"));
@@ -459,11 +551,22 @@ mod tests {
     }
 
     #[test]
-    fn a_row_without_plan_takes_one_line_selected_or_not() {
+    fn a_row_takes_one_line_per_step_it_shows() {
         let task = task_with(Mark::Working);
         assert_eq!(TaskRow::height(&task, true), 1);
-        assert_eq!(TaskRow::height(&planned(Mark::Working, 4, 3), false), 1);
-        assert_eq!(TaskRow::height(&planned(Mark::Working, 4, 1), true), 2);
+        assert_eq!(TaskRow::height(&planned(Mark::Working, 4, 3), false), 3);
+        assert_eq!(TaskRow::height(&planned(Mark::Working, 4, 3), true), 5);
+    }
+
+    #[test]
+    fn a_plan_all_done_shows_its_steps_only_unfolded() {
+        let mut task = planned(Mark::Working, 3, 3);
+        if let Some(plan) = &mut task.plan {
+            plan.steps.iter_mut().for_each(|step| step.done = true);
+            plan.current = None;
+        }
+        assert_eq!(TaskRow::height(&task, false), 1);
+        assert_eq!(TaskRow::height(&task, true), 4);
     }
 
     #[test]
