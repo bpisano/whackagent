@@ -389,7 +389,7 @@ fn job_link(
     target: &SessionTarget,
 ) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
     let cwd = match target {
-        SessionTarget::Start { cwd } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
+        SessionTarget::Start { cwd, .. } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
         SessionTarget::Focus { .. } | SessionTarget::Attach { .. } | SessionTarget::Unknown => {
             return None;
         }

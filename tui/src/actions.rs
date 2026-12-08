@@ -573,15 +573,59 @@ mod tests {
     }
 
     #[test]
-    fn tab_grills_a_draft() -> anyhow::Result<()> {
+    fn tab_on_a_draft_opens_its_grill() -> anyhow::Result<()> {
         let mut app = weathr_with(vec![in_state(12, TaskState::Draft)]);
-        let requests = press(&mut app, &[KeyCode::Tab]);
+        let key = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        let flow = ActiveScreen::new(&app)
+            .on_key(key)
+            .map(|msg| update(&mut app, msg));
+        let Some(Flow::Open(target)) = flow else {
+            anyhow::bail!("⇥ opened nothing: {flow:?}");
+        };
+        let runner = FakeRunner::answering("claude attach 46d122f0\n");
+        background_job(&target, &runner)?;
         assert_eq!(
-            commands(&requests)?,
+            runner.calls(),
             [
                 r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo/weathr"#
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tab_on_picked_drafts_grills_each_in_the_background() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![
+            in_state(12, TaskState::Draft),
+            in_state(13, TaskState::Draft),
+        ]);
+        let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Tab]);
+        assert_eq!(
+            commands(&requests)?,
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo/weathr"#,
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #13 @ /repo/weathr"#,
+            ]
+        );
+        assert_eq!(app.mode(), crate::app::Mode::Board);
+        Ok(())
+    }
+
+    #[test]
+    fn tab_on_a_draft_picked_with_a_task_to_do_runs_both_in_the_background() -> anyhow::Result<()> {
+        let mut app = weathr_with(vec![
+            in_state(12, TaskState::Draft),
+            in_state(13, TaskState::Todo),
+        ]);
+        let requests = press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Tab]);
+        assert_eq!(
+            commands(&requests)?,
+            [
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo/weathr"#,
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #13 @ /repo/weathr"#,
+            ]
+        );
+        assert_eq!(app.mode(), crate::app::Mode::Board);
         Ok(())
     }
 
@@ -949,6 +993,7 @@ mod tests {
             flow,
             Some(Flow::Open(crate::domain::SessionTarget::Start {
                 cwd: PathBuf::from("/repo/weathr"),
+                prompt: None,
             }))
         );
         assert_eq!(app.field(), None);

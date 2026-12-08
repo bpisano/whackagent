@@ -666,6 +666,7 @@ mod tests {
     fn enter_opens_the_session_of_the_task_never_the_pr() {
         let start = SessionTarget::Start {
             cwd: "/Users/me/Dev/weathr".into(),
+            prompt: None,
         };
         let mut weathr = fixture::weathr();
         for task in &mut weathr.tasks {
