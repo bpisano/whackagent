@@ -65,7 +65,9 @@ Put related tasks in a sprint and `/wa-autopilot` codes them while you do someth
 
 <details><summary>Your rules</summary>
 
-Setup copies coding and architecture conventions into `.whackagent/conventions/`. They're yours, change them as you like. Claude follows them when it codes, and the review checks them before the code lands.
+Setup copies coding and architecture conventions into `.whackagent/conventions/`. Claude follows them when it codes, and the review checks them before the code lands.
+
+Put your own rules in `.whackagent/conventions/project.md`, one `##` section per topic. They win over the base modules, and `/wa-update` never rewrites this file. A section you added to a base module moves there on the next `/wa-update`, then the module is refreshed. `/wa-feedback` writes the rules it learns there too.
 
 </details>
 
