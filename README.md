@@ -63,6 +63,16 @@ Put related tasks in a sprint and `/wa-autopilot` codes them while you do someth
 
 </details>
 
+<details><summary>Cleanup</summary>
+
+On a GitHub or Plane board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and `.wa-worktrees` of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
+
+It never deletes a remote branch, a branch you named yourself, the branch you're on, a worktree with uncommitted changes or commits you haven't pushed. Those stay, and `/wa-board` lists each one with the command to run. It also shows once how much space was freed.
+
+To delete merged branches on GitHub too, turn on "Automatically delete head branches" in the repo settings.
+
+</details>
+
 <details><summary>Your rules</summary>
 
 Setup copies coding and architecture conventions into `.whackagent/conventions/`. Claude follows them when it codes, and the review checks them before the code lands.

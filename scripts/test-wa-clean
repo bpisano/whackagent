@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-clean deletes only what is on GitHub or rebuildable: task branches (done,
+# canceled, extra commit, checked out, todo), autopilot test branches, user branches, split worktrees,
+# .wa-worktrees (clean, dirty), .claude/worktrees, Xcode DerivedData, files backend, the lock,
+# `shown`, and scripts/board-hook running it in the background.
+# Hermetic: temp repo + bare origin, fake github-board and gh, $WA_DERIVED_DATA in a temp
+# folder. Run before any commit touching scripts/wa-clean or scripts/board-hook.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+err() { echo "❌ $1"; fail=1; }
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export WA_DERIVED_DATA="$TMP/dd" WA_LINKS_FILE="$TMP/links.json"
+unset CLAUDE_CODE_SESSION_ID
+
+# Scripts copied beside a fake board: states from $TMP/states.json, `list` slowed by $TMP/slow.
+S="$TMP/scripts"
+mkdir -p "$S" "$TMP/bin" "$TMP/prs"
+cp scripts/wa-clean scripts/board-hook scripts/session_links.py "$S/"
+cat > "$S/github-board" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = list ] || exit 0
+[ -e "$TMP/slow" ] && sleep 3
+cat "$TMP/states.json"
+EOF
+# gh pr list --state merged --head <branch> …: heads from $TMP/prs/<branch, / as _>
+cat > "$TMP/bin/gh" <<EOF
+#!/usr/bin/env bash
+f="$TMP/prs/\$(echo "\$6" | tr / _)"
+[ -e "\$f" ] && echo "[{\"headRefOid\": \"\$(cat "\$f")\"}]" || echo "[]"
+EOF
+chmod +x "$S/github-board" "$TMP/bin/gh"
+export PATH="$TMP/bin:$PATH"
+
+git init -q --bare -b main "$TMP/origin.git"
+P="$TMP/proj"
+R="$P/repo"
+WT="$P/.wa-worktrees"
+git clone -q "$TMP/origin.git" "$R" 2>/dev/null
+config() {
+  mkdir -p "$1/.whackagent"
+  printf -- '---\ntasks:\n  backend: %s\nbranch:\n  prefix: "wa/"\n  base: main\n  sprint_prefix: "sprint/"\n---\n' "$2" > "$1/.whackagent/config.md"
+}
+config "$R" github
+g() { git -C "$R" "$@"; }
+commit() { echo "$2" > "$R/$2"; g add "$2"; g commit -q -m "$3"; }
+g checkout -q -b main
+commit "$R" base "init"
+g push -q -u origin main 2>/dev/null
+
+# task <branch>: branch off main, one commit, pushed
+task() { g checkout -q -b "$1" main; commit "$R" "$(echo "$1" | tr / _)" "work on $1"; g push -q origin "$1" 2>/dev/null; }
+merged() { g rev-parse "$1" > "$TMP/prs/$(echo "$1" | tr / _)"; }
+squash() { g checkout -q main; commit "$R" "squash-$(echo "$1" | tr / _)" "$1 squashed"; g push -q origin main 2>/dev/null; g push -q origin --delete "$1" 2>/dev/null; }
+
+for b in wa/115-done wa/116-extra wa/117-on wa/118-wt wa/121-dirty wa/122-claude; do task "$b"; merged "$b"; done
+task wa/119-canceled
+task wa/120-todo
+g push -q origin --delete wa/120-todo 2>/dev/null
+g checkout -q wa/116-extra && commit "$R" extra "extra local work"
+for b in wa/115-done wa/116-extra wa/117-on wa/118-wt wa/121-dirty wa/122-claude; do squash "$b"; done
+
+# Autopilot test branches: both merge #115 and #119; the second one has a fix(#115) of its own.
+for d in 01 02; do
+  g checkout -q -b "wa/autopilot-2026-12-$d-test" origin/main
+  g merge -q --no-ff --no-edit wa/115-done wa/119-canceled >/dev/null
+done
+commit "$R" fix "fix(#115): spacing"
+g checkout -q -b try-maplibre main && commit "$R" maplibre "try maplibre"
+g checkout -q main && g merge -q --ff-only try-maplibre && g push -q origin main 2>/dev/null
+
+g worktree add -q "$WT/118-wt" wa/118-wt
+g worktree add -q "$WT/121-dirty" wa/121-dirty
+echo wip > "$WT/121-dirty/wip.txt"
+mkdir "$WT/121-dirty/App.xcodeproj"
+g worktree add -q "$R/.claude/worktrees/foo" wa/122-claude
+echo ".claude/" >> "$R/.git/info/exclude"
+g checkout -q wa/117-on
+
+cat > "$TMP/states.json" <<'EOF'
+[{"number": 115, "state": "done"}, {"number": 116, "state": "done"}, {"number": 117, "state": "done"},
+ {"number": 118, "state": "done"}, {"number": 119, "state": "canceled"}, {"number": 120, "state": "todo"},
+ {"number": 121, "state": "done"}, {"number": 122, "state": "done"}]
+EOF
+
+# DerivedData: a removed worktree's, an existing worktree's, another project's missing path.
+dd() {
+  mkdir -p "$TMP/dd/$1"
+  head -c 200000 /dev/zero > "$TMP/dd/$1/blob"
+  python3 -c 'import plistlib,sys; plistlib.dump({"WorkspacePath": sys.argv[2]}, open(sys.argv[1], "wb"))' "$TMP/dd/$1/info.plist" "$2"
+}
+dd App-removed "$WT/118-wt/App.xcodeproj"
+dd App-dirty "$WT/121-dirty/App.xcodeproj"
+dd Other-gone "$TMP/elsewhere/App.xcodeproj"
+
+has() { g show-ref -q --verify "refs/heads/$1"; }
+report="$R/.git/whackagent/clean.json"
+kept() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join("%(item)s | %(why)s | %(command)s" % k for k in d["kept"]))' "$report"; }
+
+# Two runs at once: the one finding the lock taken exits, writes nothing.
+mkdir -p "$R/.git/whackagent"
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(3)' "$R/.git/whackagent/clean.lock" &
+sleep 0.5
+(cd "$R" && "$S/wa-clean")
+[ -e "$report" ] && err "lock taken: second run wrote clean.json"
+has wa/115-done || err "lock taken: second run deleted a branch"
+wait
+[ "$fail" = 0 ] && echo "✅ second run exits on the lock"
+
+(cd "$R" && "$S/wa-clean")
+[ -e "$report" ] || err "no clean.json"
+list=$(kept)
+
+has wa/115-done && err "done, tip = PR head: branch kept"
+[ "$fail" = 0 ] && echo "✅ done branch deleted"
+
+has wa/116-extra || err "done + extra commit: branch deleted"
+echo "$list" | grep -q "^wa/116-extra | merged, has commits not on GitHub" || err "extra commit: not listed ($list)"
+[ "$fail" = 0 ] && echo "✅ extra commit kept, listed"
+
+has wa/117-on || err "checked out: branch deleted"
+[ "$(g branch --show-current)" = wa/117-on ] || err "checked out: checkout switched"
+echo "$list" | grep -q "^wa/117-on | merged, you're on it | git switch main$" || err "checked out: not listed ($list)"
+[ "$fail" = 0 ] && echo "✅ checked-out branch kept, git switch main"
+
+has wa/119-canceled && err "canceled, pushed: branch kept"
+git -C "$TMP/origin.git" show-ref -q --verify refs/heads/wa/119-canceled || err "canceled: origin branch deleted"
+[ "$fail" = 0 ] && echo "✅ canceled branch deleted, origin kept"
+
+has wa/120-todo || err "todo + gone: branch deleted"
+echo "$list" | grep -q "wa/120" && err "todo listed"
+[ "$fail" = 0 ] && echo "✅ todo branch kept"
+
+has wa/autopilot-2026-12-01-test && err "test branch, tasks settled: kept"
+has wa/autopilot-2026-12-02-test || err "test branch with fix(#n): deleted"
+echo "$list" | grep -q "^wa/autopilot-2026-12-02-test | tasks done, has commits not in origin/main" || err "fix(#n): not listed ($list)"
+[ "$fail" = 0 ] && echo "✅ test branch deleted, kept with fix(#n)"
+
+has try-maplibre || err "user branch deleted"
+[ "$fail" = 0 ] && echo "✅ user branch untouched"
+
+[ -d "$WT/118-wt" ] && err "clean worktree of a done task kept"
+has wa/118-wt && err "removed worktree's branch kept"
+[ -e "$WT/121-dirty/wip.txt" ] || err "dirty worktree removed"
+has wa/121-dirty || err "dirty worktree's branch deleted"
+echo "$list" | grep -q "^.wa-worktrees/121-dirty | merged, has uncommitted changes" || err "dirty worktree: not listed ($list)"
+[ "$fail" = 0 ] && echo "✅ clean worktree removed, dirty kept"
+
+[ -d "$R/.claude/worktrees/foo" ] || err ".claude/worktrees removed"
+has wa/122-claude || err ".claude worktree's branch deleted"
+[ "$fail" = 0 ] && echo "✅ .claude/worktrees untouched"
+
+[ -d "$TMP/dd/App-removed" ] && err "DerivedData of removed worktree kept"
+[ -d "$TMP/dd/App-dirty" ] || err "DerivedData of a live worktree deleted"
+[ -d "$TMP/dd/Other-gone" ] || err "DerivedData outside .wa-worktrees deleted"
+[ "$fail" = 0 ] && echo "✅ DerivedData of removed worktree only"
+
+# shown: totals once, then zeroed; kept items every time.
+first=$(cd "$R" && "$S/wa-clean" shown)
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+r = d["removed"]
+assert r["branches"] == 4 and r["worktrees"] == 1 and r["derived_data"] == 1, r
+assert r["bytes"] >= 200000 and r["freed"].endswith("KB"), r
+assert len(d["kept"]) == 5 and d["error"] is None, d
+' "$first" || err "shown: got $first"
+second=$(cd "$R" && "$S/wa-clean" shown)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["removed"] is None and len(d["kept"]) == 5, d' "$second" \
+  || err "shown twice: totals not reset ($second)"
+[ "$fail" = 0 ] && echo "✅ shown once, then reset"
+
+# Board failure: logged, nothing deleted, never raises.
+mv "$TMP/states.json" "$TMP/states.off"
+(cd "$R" && "$S/wa-clean") || err "board failure: non-zero exit"
+python3 -c 'import json,sys; assert "board list failed" in json.load(open(sys.argv[1]))["error"]' "$report" || err "board failure: not logged"
+mv "$TMP/states.off" "$TMP/states.json"
+[ "$fail" = 0 ] && echo "✅ fails open, error logged"
+
+# Undeletable DerivedData: listed as an error, never counted. Dirty split worktree of a canceled task: kept as canceled.
+dd App-locked "$WT/gone/App.xcodeproj"
+mkdir "$TMP/dd/App-locked/ro" && touch "$TMP/dd/App-locked/ro/f" && chmod 555 "$TMP/dd/App-locked/ro"
+g worktree add -q --detach "$WT/split-119-ui" main
+echo wip > "$WT/split-119-ui/wip.txt"
+(cd "$R" && "$S/wa-clean")
+chmod 755 "$TMP/dd/App-locked/ro"
+[ -d "$TMP/dd/App-locked" ] || err "locked DerivedData: test setup deleted it"
+python3 -c 'import json,sys; assert "Xcode cache App-locked not deleted" in json.load(open(sys.argv[1]))["error"]' "$report" \
+  || err "locked DerivedData: not logged"
+kept | grep -q "^.wa-worktrees/split-119-ui | canceled, has uncommitted changes" || err "split worktree: wrong reason ($(kept))"
+third=$(cd "$R" && "$S/wa-clean" shown)
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["removed"] is None' "$third" || err "locked DerivedData: counted ($third)"
+[ "$fail" = 0 ] && echo "✅ failed delete not counted, kept reason follows the task state"
+
+# Missing config.md: the error still reaches clean.json.
+mv "$R/.whackagent/config.md" "$TMP/config.off"
+(cd "$R" && "$S/wa-clean") || err "no config: non-zero exit"
+python3 -c 'import json,sys; assert "FileNotFoundError" in json.load(open(sys.argv[1]))["error"]' "$report" || err "no config: not logged"
+mv "$TMP/config.off" "$R/.whackagent/config.md"
+[ "$fail" = 0 ] && echo "✅ broken config logged"
+
+# Files backend: never runs, from the script or the hook.
+F="$TMP/files"
+git init -q -b main "$F" && config "$F" files && git -C "$F" add -A && git -C "$F" commit -q -m init
+git -C "$F" branch wa/1-x
+(cd "$F" && "$S/wa-clean")
+printf '{"cwd": "%s"}' "$F" | "$S/board-hook" session
+printf '{"cwd": "%s", "tool_input": {"command": "gh pr merge 1"}}' "$F" | "$S/board-hook" post-tool
+sleep 1
+[ -e "$F/.git/whackagent/clean.json" ] && err "files backend: cleanup ran"
+[ "$fail" = 0 ] && echo "✅ files backend never runs"
+
+# Hook: `gh pr merge` and session start run it in the background, never waited for.
+for mode in post-tool session; do
+  rm -f "$report"
+  touch "$TMP/slow"
+  start=$(date +%s)
+  printf '{"cwd": "%s", "tool_input": {"command": "gh pr merge 130 --squash"}}' "$R" | "$S/board-hook" "$mode"
+  [ $(($(date +%s) - start)) -lt 3 ] || err "$mode: hook waited for the cleanup"
+  [ -e "$report" ] && err "$mode: cleanup not in the background"
+  rm -f "$TMP/slow"
+  for _ in $(seq 1 40); do [ -e "$report" ] && break; sleep 0.25; done
+  [ -e "$report" ] || err "$mode: cleanup never ran"
+done
+[ "$fail" = 0 ] && echo "✅ hook runs it in the background"
+
+exit $fail
