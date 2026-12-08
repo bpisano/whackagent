@@ -103,6 +103,15 @@ impl NextStep {
         &self.launches
     }
 
+    /// The draft it grills when grilling it is all it does: its grill opens as a conversation.
+    #[must_use]
+    pub fn lone_grill(&self) -> Option<&TaskKey> {
+        match (self.launches.as_slice(), self.merges.is_empty()) {
+            ([Launch::Grill(task)], true) => Some(task),
+            _ => None,
+        }
+    }
+
     /// The pull requests to merge, in order: a stacked one after the one it builds on.
     #[must_use]
     pub fn merges(&self) -> &[u32] {

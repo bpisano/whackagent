@@ -18,8 +18,8 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        HiddenSessions, JobId, Launched, Mark, NextStep, Project, Selection, Session, SessionId,
-        SessionStatus, SessionTarget, Tabs, Task, TaskKey,
+        HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep, Project, Selection,
+        Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
     theme::spacing,
 };
@@ -1068,7 +1068,8 @@ impl App {
     }
 
     /// Hands `action` to the event loop for the open project, and empties its selection. An
-    /// update asked while one is pending does nothing.
+    /// update asked while one is pending does nothing; a step that only grills one draft opens
+    /// its grill instead.
     fn act(&mut self, action: Action) -> Flow {
         let Some(project) = self.open_project() else {
             return Flow::Continue;
@@ -1084,12 +1085,46 @@ impl App {
             }
             self.updates.insert(request.root.clone(), UpdateJob::Asked);
         }
+        let mut grill = None;
         if let Action::Next(step) = &request.action {
             self.launch(&request.root, step, Instant::now());
+            grill = step.lone_grill().cloned();
         }
         self.clear_selection();
         self.notice = None;
-        Flow::Act(request)
+        match grill {
+            Some(task) => self.open_grill(request.root, task),
+            None => Flow::Act(request),
+        }
+    }
+
+    /// Starts a new session grilling the draft `task` of the project at `root`, and shows it.
+    fn open_grill(&mut self, root: PathBuf, task: TaskKey) -> Flow {
+        let target = SessionTarget::Start {
+            cwd: root,
+            prompt: Some(SkillLaunch::Grill(task.clone()).to_string()),
+        };
+        self.enter_conversation(&target, SubjectKey::Task(task));
+        Flow::Open(target)
+    }
+
+    /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
+    /// its draft back.
+    fn open_failed(&mut self, why: String) {
+        self.notice = Some(why);
+        self.leave_conversation();
+        let grill = self.starting.take_if(|(target, _)| {
+            matches!(
+                target,
+                SessionTarget::Start {
+                    prompt: Some(_),
+                    ..
+                }
+            )
+        });
+        if let Some((SessionTarget::Start { cwd, .. }, SubjectKey::Task(key))) = grill {
+            self.end_launches(|root, launched| root == cwd && launched.real.key == key);
+        }
     }
 
     /// Shows the tasks `step` moves in the project at `root` in progress from `now` on, before
@@ -1275,10 +1310,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
-        Msg::OpenFailed(why) => {
-            app.notice = Some(why);
-            app.leave_conversation();
-        }
+        Msg::OpenFailed(why) => app.open_failed(why),
         Msg::Attached { target, job } => return app.attached(&target, job),
         Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
         Msg::Mouse(event) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
@@ -2095,10 +2127,7 @@ mod tests {
         let paste = || Msg::Paste("bonjour".to_owned());
         assert_eq!(update(&mut app, paste()), Flow::Continue);
         update(&mut app, Msg::Open(task_14()));
-        assert_eq!(
-            update(&mut app, paste()),
-            Flow::Paste("bonjour".to_owned())
-        );
+        assert_eq!(update(&mut app, paste()), Flow::Paste("bonjour".to_owned()));
     }
 
     #[test]
@@ -2238,6 +2267,81 @@ mod tests {
         Ok(())
     }
 
+    /// Weathr with draft #12, its target `target`, ⇥ run on it: what the update returned.
+    fn grilled(target: Option<SessionTarget>) -> anyhow::Result<(App, Flow)> {
+        let mut projects = weathr(TaskState::Draft);
+        projects[0].tasks[0].target = target;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        let step = NextStep::of(
+            &weathr(TaskState::Draft)[0].tasks,
+            crate::domain::Backend::Github,
+        )
+        .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let flow = update(&mut app, Msg::Act(Action::Next(step)));
+        Ok((app, flow))
+    }
+
+    fn grill_of_12() -> SessionTarget {
+        SessionTarget::Start {
+            cwd: PathBuf::from("/repo/weathr"),
+            prompt: Some("/wa-task #12".to_owned()),
+        }
+    }
+
+    #[test]
+    fn tab_on_a_draft_opens_its_grill_in_a_new_conversation() -> anyhow::Result<()> {
+        let (app, flow) = grilled(None)?;
+        assert_eq!(flow, Flow::Open(grill_of_12()));
+        assert_eq!(app.mode(), Mode::Conversation);
+        assert_eq!(app.conversation_task(), Some(&TaskKey::Number(TaskId(12))));
+        assert_eq!(
+            shown(&app).map(|task| task.state),
+            Some(TaskState::Grilling)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tab_on_a_draft_with_a_session_still_opens_a_new_grill() -> anyhow::Result<()> {
+        let (_, flow) = grilled(Some(SessionTarget::Resume {
+            session: SessionId("s1".to_owned()),
+            cwd: PathBuf::from("/repo/weathr"),
+        }))?;
+        assert_eq!(flow, Flow::Open(grill_of_12()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_grill_that_fails_to_start_puts_the_draft_back_with_a_notice() -> anyhow::Result<()> {
+        let (mut app, _) = grilled(None)?;
+        update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
+        assert_eq!(app.mode(), Mode::Board);
+        assert_eq!(app.notice(), Some("claude --bg a échoué"));
+        assert_eq!(shown(&app), weathr(TaskState::Draft)[0].tasks.first());
+        Ok(())
+    }
+
+    #[test]
+    fn a_grill_left_reopens_its_session() -> anyhow::Result<()> {
+        let (mut app, _) = grilled(None)?;
+        let job = SessionId("46d122f0".to_owned()).job();
+        let attached = update(
+            &mut app,
+            Msg::Attached {
+                target: grill_of_12(),
+                job: job.clone(),
+            },
+        );
+        assert_eq!(attached, Flow::Attach(job.clone()));
+        update(&mut app, Msg::Detach);
+        assert_eq!(
+            update(&mut app, Msg::Open(TaskKey::Number(TaskId(12)))),
+            Flow::Open(SessionTarget::Attach { job })
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_sync_before_the_claim_keeps_the_task_in_progress() -> anyhow::Result<()> {
         let mut app = launched(TaskState::Todo)?;
@@ -2271,7 +2375,7 @@ mod tests {
 
     #[test]
     fn a_launch_unconfirmed_for_two_minutes_ends() -> anyhow::Result<()> {
-        let mut app = launched(TaskState::Draft)?;
+        let (mut app, _) = grilled(None)?;
         let now = Instant::now();
         app.tick(now);
         assert_eq!(
