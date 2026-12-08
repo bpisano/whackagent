@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-worktree-seed: `seed` clones each worktree.share path from the main checkout
+# (inline, block list or scalar), skips a missing source or a present target, refuses paths outside the
+# repo; `detect` lists ignored folders over 100 MB only, their big children when any, one level. Hermetic: temp repo, sparse files.
+# Run before any commit touching scripts/wa-worktree-seed.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+SEED="$PWD/scripts/wa-worktree-seed"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+err() { echo "❌ $1"; fail=1; }
+
+REPO="$TMP/repo"
+git init -q "$REPO"
+mkdir -p "$REPO/.whackagent"
+printf 'cli/.run/\nbig/\nsmall/\n' > "$REPO/.gitignore"
+git -C "$REPO" add .gitignore && git -C "$REPO" commit -q -m init
+
+# config <share block>: writes the config frontmatter with the given worktree block
+config() {
+  printf -- '---\nbuild:\n  command: ""\nworktree:\n%s\nyagni: strict\n---\n\n# Project config\n' "$1" \
+    > "$REPO/.whackagent/config.md"
+}
+# worktree <name>: a fresh linked worktree, its path on stdout
+worktree() {
+  git -C "$REPO" worktree add -q --detach "$TMP/$1" 2>/dev/null
+  echo "$TMP/$1"
+}
+# sparse <file> <MB>: apparent size only, no disk written
+sparse() { mkdir -p "$(dirname "$1")"; dd if=/dev/zero of="$1" bs=1 count=0 seek=$(($2 * 1024 * 1024)) 2>/dev/null; }
+
+mkdir -p "$REPO/cli/.run/maplibre/lib"
+echo built > "$REPO/cli/.run/maplibre/lib/libmaplibre.a"
+
+# Inline list: present path cloned, absent one skipped, nothing created for it.
+config '  share: [cli/.run/maplibre, cli/.run/absent]   # comment'
+WT=$(worktree wt-inline)
+out=$("$SEED" seed "$WT"); code=$?
+[ "$code" = 0 ] || err "inline: exit $code"
+[ "$out" = "seeded cli/.run/maplibre" ] || err "inline: got '$out'"
+[ "$(cat "$WT/cli/.run/maplibre/lib/libmaplibre.a" 2>/dev/null)" = built ] || err "inline: maplibre not cloned"
+[ -e "$WT/cli/.run/absent" ] && err "inline: absent source created"
+[ "$fail" = 0 ] && echo "✅ inline list, absent source skipped"
+
+# Absent source only: exit 0, nothing created, not even the parent folder.
+config '  share: [nowhere/deep]'
+WT=$(worktree wt-absent)
+out=$("$SEED" seed "$WT"); code=$?
+[ "$code" = 0 ] || err "absent: exit $code"
+[ -z "$out" ] || err "absent: printed '$out'"
+[ -e "$WT/nowhere" ] && err "absent: parent folder created"
+[ "$fail" = 0 ] && echo "✅ absent source → exit 0, nothing created"
+
+# Block list, target already there: left as is.
+config $'  share:\n    - cli/.run/maplibre   # built by ign app\n    - "big"'
+WT=$(worktree wt-block)
+mkdir -p "$WT/cli/.run/maplibre/lib" && echo mine > "$WT/cli/.run/maplibre/lib/libmaplibre.a"
+mkdir -p "$REPO/big" && echo cache > "$REPO/big/cache"
+out=$("$SEED" seed "$WT"); code=$?
+[ "$code" = 0 ] || err "block: exit $code"
+[ "$out" = "seeded big" ] || err "block: got '$out'"
+[ "$(cat "$WT/cli/.run/maplibre/lib/libmaplibre.a")" = mine ] || err "block: existing target overwritten"
+[ "$(cat "$WT/big/cache" 2>/dev/null)" = cache ] || err "block: quoted path not cloned"
+[ "$fail" = 0 ] && echo "✅ block list, existing target untouched"
+
+# Scalar: one-item list.
+config '  share: cli/.run/maplibre'
+WT=$(worktree wt-scalar)
+out=$("$SEED" seed "$WT"); code=$?
+[ "$code" = 0 ] || err "scalar: exit $code"
+[ "$out" = "seeded cli/.run/maplibre" ] || err "scalar: got '$out'"
+[ "$fail" = 0 ] && echo "✅ scalar share → one-item list"
+
+# Outside the repo: refused, nothing written.
+config '  share: [../repo/big, /etc]'
+WT=$(worktree wt-unsafe)
+warn=$("$SEED" seed "$WT" 2>&1 >/dev/null); code=$?
+[ "$code" = 0 ] || err "unsafe: exit $code"
+[ "$(grep -c 'outside the repo' <<< "$warn")" = 2 ] || err "unsafe: not refused ('$warn')"
+[ "$fail" = 0 ] && echo "✅ paths outside the repo refused"
+
+# Empty share, missing key, main checkout itself: no-op.
+config '  share: []'
+out=$("$SEED" seed "$(worktree wt-empty)"); [ -z "$out" ] || err "empty share: got '$out'"
+printf -- '---\nyagni: strict\n---\n' > "$REPO/.whackagent/config.md"
+out=$("$SEED" seed "$(worktree wt-nokey)"); [ -z "$out" ] || err "no key: got '$out'"
+config '  share: [big]'
+out=$("$SEED" seed "$REPO"); [ -z "$out" ] || err "main checkout: got '$out'"
+[ "$fail" = 0 ] && echo "✅ empty share, missing key, main checkout → no-op"
+
+# Bad usage: exit 2.
+"$SEED" seed > /dev/null 2>&1; [ $? = 2 ] || err "usage: no worktree not exit 2"
+"$SEED" seed "$TMP/missing" > /dev/null 2>&1; [ $? = 2 ] || err "usage: missing worktree not exit 2"
+[ "$fail" = 0 ] && echo "✅ bad usage → exit 2"
+
+# Detect: ignored 200 MB listed, ignored 50 MB and untracked 200 MB not, from a worktree too.
+rm -rf "$REPO/big" "$REPO/cli"
+sparse "$REPO/big/a.bin" 120
+sparse "$REPO/big/sub/b.bin" 80
+sparse "$REPO/small/c.bin" 50
+sparse "$REPO/untracked/d.bin" 200
+got=$(cd "$REPO" && "$SEED" detect | cut -f1 | tr '\n' ' ')
+[ "$got" = "big " ] || err "detect: got '$got', want 'big '"
+size=$(cd "$REPO" && "$SEED" detect | cut -f2)
+[ "$size" = "200 MB" ] || err "detect: size '$size', want '200 MB'"
+got=$(cd "$TMP/wt-inline" && "$SEED" detect | cut -f1 | tr '\n' ' ')
+[ "$got" = "big " ] || err "detect from a worktree: got '$got'"
+[ "$fail" = 0 ] && echo "✅ detect lists the 200 MB ignored folder only"
+
+# Detect inside a folder ignored whole: its big children listed, not the folder.
+rm -rf "$REPO/big" "$REPO/small" "$REPO/untracked"
+sparse "$REPO/cli/.run/maplibre/lib.a" 150
+sparse "$REPO/cli/.run/DerivedData/Build/x.o" 60
+sparse "$REPO/cli/.run/DerivedData/Index/y.idx" 60
+sparse "$REPO/cli/.run/logs/z.log" 10
+got=$(cd "$REPO" && "$SEED" detect | cut -f1 | tr '\n' ' ')
+[ "$got" = "cli/.run/maplibre cli/.run/DerivedData " ] || err "detect children: got '$got'"
+[ "$fail" = 0 ] && echo "✅ detect lists big children of a folder ignored whole"
+
+# Detect stops one level down: big grandchildren never split their parent.
+rm -rf "$REPO/cli"
+sparse "$REPO/cli/.run/maplibre/lib/libmaplibre.a" 300
+sparse "$REPO/cli/.run/maplibre/include/maplibre.h" 1
+sparse "$REPO/cli/.run/DerivedData/Build/Intermediates.noindex/App.build/x.o" 400
+sparse "$REPO/cli/.run/DerivedData/Build/Products/App" 20
+got=$(cd "$REPO" && "$SEED" detect | cut -f1 | tr '\n' ' ')
+[ "$got" = "cli/.run/DerivedData cli/.run/maplibre " ] || err "detect one level: got '$got'"
+[ "$fail" = 0 ] && echo "✅ detect stops one level below the ignored folder"
+
+[ "$fail" = 0 ] && echo "✅ wa-worktree-seed"
+exit "$fail"
