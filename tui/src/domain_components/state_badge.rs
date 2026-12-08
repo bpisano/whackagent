@@ -3,7 +3,7 @@
 use crate::{
     components::Badge,
     domain::{Mark, Task, TaskState},
-    theme::{Tone, glyphs},
+    theme::{Tone, colors, glyphs},
 };
 
 pub(crate) const QUESTION: Badge = Badge::new(glyphs::QUESTION, Tone::Question);
@@ -24,6 +24,14 @@ pub(crate) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
 /// The spinner of work in progress at animation `frame`.
 pub(crate) const fn running(frame: usize) -> Badge<'static> {
     Badge::new(glyphs::spinner(frame), Tone::Running)
+}
+
+/// The `?` of a session waiting for an answer at animation `frame`, pulsing so the eye catches it.
+pub(crate) const fn question(frame: usize) -> Badge<'static> {
+    Badge::new(
+        glyphs::QUESTION,
+        Tone::QuestionPulse(frame % colors::QUESTION_PULSE_STEPS),
+    )
 }
 
 /// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
@@ -50,7 +58,7 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
 const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {
     match mark {
         Mark::Working => running(frame),
-        Mark::Asking => QUESTION,
+        Mark::Asking => question(frame),
         Mark::Blocked => BLOCKED,
         Mark::Interrupted => INTERRUPTED,
         Mark::Held(_) => HELD,
@@ -63,6 +71,14 @@ const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {
 mod tests {
     use super::*;
     use crate::domain::{PrState, PullRequest, TaskId, TaskKey};
+
+    #[test]
+    fn a_waiting_question_pulses_with_the_frame() {
+        let color = |frame| question(frame).into_line().spans[0].style.fg;
+        assert_eq!(color(0), Some(colors::QUESTION));
+        assert_eq!(color(5), Some(colors::QUESTION_DIM));
+        assert_eq!(question(10), question(0));
+    }
 
     #[test]
     fn a_reviewed_task_with_an_open_pull_request_waits_for_merge() {
@@ -145,18 +161,17 @@ mod tests {
 
     #[test]
     fn a_lock_held_here_shows_its_session_asking_or_blocked() {
-        for (mark, badge) in [(Mark::Asking, QUESTION), (Mark::Blocked, BLOCKED)] {
-            let task = Task {
-                mark: Some(mark),
-                ..Task::new(
-                    TaskKey::Number(TaskId(75)),
-                    "Link sessions",
-                    TaskState::Coding,
-                )
-            };
-            assert_eq!(of_task(&task, 0), badge);
-            assert_eq!(of_task(&task, 1), badge);
-        }
+        let task = |mark| Task {
+            mark: Some(mark),
+            ..Task::new(
+                TaskKey::Number(TaskId(75)),
+                "Link sessions",
+                TaskState::Coding,
+            )
+        };
+        assert_eq!(of_task(&task(Mark::Asking), 3), question(3));
+        assert_eq!(of_task(&task(Mark::Blocked), 0), BLOCKED);
+        assert_eq!(of_task(&task(Mark::Blocked), 1), BLOCKED);
     }
 
     #[test]
