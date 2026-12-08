@@ -10,7 +10,7 @@ tools: [Read, Edit, Write, Grep, Glob, Bash]
 
 # wa-commit-split
 
-Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_ROOT}/reference/`: `steps.md`, `git.md`, `voice.md`.
+Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_ROOT}/reference/`: `steps.md`, `git.md`, `build.md`, `voice.md`.
 
 ## Inputs
 
@@ -23,7 +23,7 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
 
 1. **Read** `git diff -M <base> <HEAD>` and `git log <base>..<HEAD>`. Sort files: generated, moved or renamed, code, tests, task / wiki / reports.
 2. **Plan** steps per **steps → Step**, from the bricks. Each code file gets one **last step**: where it reaches its final content.
-3. **Worktree** — `git worktree add -b wa-split/<key> ../.wa-worktrees/split-<key> <base>`. Exists → remove it first.
+3. **Worktree** — `git worktree add -b wa-split/<key> ../.wa-worktrees/split-<key> <base>`. Exists → remove it first. Then seed it (**build → Seed**).
 4. **Build each step**, in order:
    - Files whose last step this is → `git checkout <HEAD> -- <paths>` (renames: `git rm` old path too).
    - Files changed again later → write the intermediate version by hand: final code minus what later steps bring. Never code absent from `<HEAD>`.
