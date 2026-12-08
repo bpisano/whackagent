@@ -186,6 +186,8 @@ pub enum Msg {
     HideHelp,
     /// Fetch every source now.
     Refresh,
+    /// The sync took the refresh and started its fetches: the progress after it is the refresh's.
+    RefreshStarted,
     /// Leave the TUI.
     Quit,
     /// The projects as the sync sees them now: the cached snapshot first, then live data.
@@ -290,8 +292,16 @@ pub enum Msg {
 enum Launch {
     /// Every project not yet answered once.
     Syncing(Option<SyncProgress>),
-    /// Every project answered once: later refreshes are silent.
+    /// Every project answered once: automatic rounds are silent.
     Synced,
+}
+
+/// The progress of a refresh the user asked for, shown until every fetch answered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Refresh {
+    /// Whether the sync took it: a progress end before that is an earlier round's.
+    started: bool,
+    progress: Option<SyncProgress>,
 }
 
 /// What the event loop does after an update.
@@ -335,6 +345,7 @@ pub struct App {
     field: Option<Field>,
     mode: Mode,
     launch: Launch,
+    refresh: Option<Refresh>,
     frame: usize,
     width: u16,
     focus: Focus,
@@ -374,6 +385,7 @@ impl App {
             field: None,
             mode: Mode::Board,
             launch: Launch::Syncing(None),
+            refresh: None,
             frame: 0,
             width: 0,
             focus: Focus::Board,
@@ -465,8 +477,8 @@ impl App {
         self.frame
     }
 
-    /// Whether something on screen moves: the first sync after launch, or a task in progress on
-    /// the open board, its lock held here included.
+    /// Whether something on screen moves: the first sync after launch or a refresh, or a task in
+    /// progress on the open board, its lock held here included.
     /// Nothing does under a conversation: it redraws when Claude prints.
     #[must_use]
     pub fn is_animating(&self) -> bool {
@@ -474,6 +486,7 @@ impl App {
             return false;
         }
         matches!(self.launch, Launch::Syncing(_))
+            || self.refresh.is_some()
             || self.update_progress() == Some(UpdateProgress::Running)
             || self
                 .open_project()
@@ -591,12 +604,13 @@ impl App {
         self.mode
     }
 
-    /// Slow work in flight during the first sync after launch, none after it.
+    /// Slow work in flight during the first sync after launch or a refresh the user asked for,
+    /// none during automatic ones.
     #[must_use]
-    pub const fn progress(&self) -> Option<SyncProgress> {
+    pub fn progress(&self) -> Option<SyncProgress> {
         match self.launch {
             Launch::Syncing(progress) => progress,
-            Launch::Synced => None,
+            Launch::Synced => self.refresh.and_then(|refresh| refresh.progress),
         }
     }
 
@@ -1053,6 +1067,36 @@ impl App {
             }
         }
     }
+
+    /// Shows the progress of the refresh the user asked for, once the first sync landed.
+    fn refresh_asked(&mut self) {
+        if self.launch == Launch::Synced {
+            self.refresh = Some(Refresh::default());
+        }
+    }
+
+    fn refresh_started(&mut self) {
+        if let Some(refresh) = &mut self.refresh {
+            refresh.started = true;
+        }
+    }
+
+    /// Takes the sync's `progress`: shown during the first sync and a refresh once the sync
+    /// took it, none ending them.
+    fn progress_changed(&mut self, progress: Option<SyncProgress>) {
+        match (self.launch, &mut self.refresh) {
+            (Launch::Syncing(_), _) => {
+                self.launch =
+                    progress.map_or(Launch::Synced, |progress| Launch::Syncing(Some(progress)));
+            }
+            (Launch::Synced, Some(refresh)) => match progress {
+                Some(progress) => refresh.progress = Some(progress),
+                None if refresh.started => self.refresh = None,
+                None => {}
+            },
+            (Launch::Synced, None) => {}
+        }
+    }
 }
 
 /// What ↵ says on a lock held here that no known session holds: the way out.
@@ -1069,15 +1113,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
     match msg {
         Msg::ShowHelp => app.mode = Mode::Help,
         Msg::HideHelp => app.mode = Mode::Board,
-        Msg::Refresh => return Flow::Refresh,
+        Msg::Refresh => {
+            app.refresh_asked();
+            return Flow::Refresh;
+        }
+        Msg::RefreshStarted => app.refresh_started(),
         Msg::Quit => return Flow::Quit,
         Msg::Projects(projects) => return app.set_projects(projects, Instant::now()),
-        Msg::Progress(progress) => {
-            app.launch = match (app.launch, progress) {
-                (Launch::Syncing(_), Some(progress)) => Launch::Syncing(Some(progress)),
-                (Launch::Syncing(_), None) | (Launch::Synced, _) => Launch::Synced,
-            };
-        }
+        Msg::Progress(progress) => app.progress_changed(progress),
         Msg::SwitchTab(side) => {
             app.switch_tab(side);
             return Flow::SaveTabs;
@@ -1339,7 +1382,56 @@ mod tests {
     }
 
     #[test]
-    fn the_sync_progress_shows_at_launch_only() {
+    fn a_refresh_shows_its_progress_until_it_lands() {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(update(&mut app, Msg::Refresh), Flow::Refresh);
+        assert!(app.is_animating());
+        // An earlier automatic round ending before the sync took the refresh.
+        update(&mut app, Msg::Progress(None));
+        assert!(app.is_animating());
+        update(&mut app, Msg::RefreshStarted);
+        let progress = SyncProgress { done: 1, total: 3 };
+        update(&mut app, Msg::Progress(Some(progress)));
+        assert_eq!(app.progress(), Some(progress));
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(app.progress(), None);
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_to_fetch_ends() {
+        let mut app = App::new(Vec::new());
+        update(&mut app, Msg::Progress(None));
+        update(&mut app, Msg::Refresh);
+        update(&mut app, Msg::RefreshStarted);
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(app.progress(), None);
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_tab_order() {
+        let mut app = three_projects();
+        update(&mut app, Msg::Progress(None));
+        update(&mut app, Msg::MoveTab(Side::Right));
+        let order = app.tabs().order;
+        update(&mut app, Msg::Refresh);
+        update(&mut app, Msg::RefreshStarted);
+        update(
+            &mut app,
+            Msg::Projects(vec![
+                Project::new("/repo/whackagent"),
+                Project::new("/repo/weathr"),
+                Project::new("/repo/api"),
+            ]),
+        );
+        update(&mut app, Msg::Progress(None));
+        assert_eq!(app.tabs().order, order);
+    }
+
+    #[test]
+    fn automatic_rounds_after_launch_show_no_progress() {
         let mut app = App::loading();
         update(
             &mut app,

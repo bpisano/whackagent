@@ -63,6 +63,8 @@ pub(super) struct Collector {
     /// Projects whose board was stamped, with when their board is fetched.
     stamped: BTreeMap<PathBuf, Instant>,
     progress: SyncProgress,
+    /// Whether the user asked for a refresh the next round runs.
+    refreshing: bool,
     discovered_at: Option<Instant>,
     sessions_at: Option<Instant>,
     changed: bool,
@@ -98,6 +100,7 @@ impl Collector {
             links: BTreeMap::new(),
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
+            refreshing: false,
             discovered_at: None,
             sessions_at: None,
             changed: false,
@@ -190,6 +193,11 @@ impl Collector {
             self.read_links();
         }
         self.start_fetches();
+        if std::mem::take(&mut self.refreshing) {
+            // The UI shows the progress after this, until it ends: with nothing to fetch, now.
+            self.out.send(Msg::RefreshStarted).ok();
+            self.send_progress();
+        }
     }
 
     fn discover(&mut self) {
@@ -443,6 +451,7 @@ impl Collector {
                 }
             }
             Event::Refresh => {
+                self.refreshing = true;
                 self.retry_configs();
                 self.discovered_at = None;
                 self.sessions_at = None;
@@ -782,6 +791,56 @@ mod tests {
         let sync = project(&collector, &repo)?;
         assert!(sync.plugin_missing());
         assert_eq!(sync.project.trouble, Some(SyncTrouble::PluginMissing));
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_to_fetch_still_ends_its_progress() -> anyhow::Result<()> {
+        // No config read: no board, no pull requests.
+        let repo = Repo::new("nope")?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, _inbox, msgs) =
+            repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        collector.round();
+        while msgs.try_recv().is_ok() {}
+        collector.handle(Event::Refresh);
+        collector.round();
+        let sent: Vec<Msg> = msgs
+            .try_iter()
+            .filter(|msg| matches!(msg, Msg::RefreshStarted | Msg::Progress(_)))
+            .collect();
+        assert_eq!(sent, vec![Msg::RefreshStarted, Msg::Progress(None)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_ends_its_progress_once_its_fetches_answer() -> anyhow::Result<()> {
+        let repo = Repo::new("github")?;
+        repo.write_task()?;
+        let plugin = plugin_folder()?;
+        repo.install_at(plugin.path())?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, inbox, msgs) = repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        collector.handle(Event::Refresh);
+        collector.round();
+        let started: Vec<Msg> = msgs
+            .try_iter()
+            .filter(|msg| matches!(msg, Msg::RefreshStarted | Msg::Progress(_)))
+            .collect();
+        assert_eq!(
+            started.get(started.len().saturating_sub(2)),
+            Some(&Msg::RefreshStarted)
+        );
+        assert!(matches!(started.last(), Some(Msg::Progress(Some(_)))));
+        // The board, its pull requests and `git fetch`.
+        for _ in 0..3 {
+            collector.handle(inbox.recv_timeout(Duration::from_secs(3))?);
+        }
+        let ended: Vec<Msg> = msgs
+            .try_iter()
+            .filter(|msg| matches!(msg, Msg::Progress(_)))
+            .collect();
+        assert_eq!(ended.last(), Some(&Msg::Progress(None)));
         Ok(())
     }
 
