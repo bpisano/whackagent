@@ -42,6 +42,7 @@ pub struct Row<'a> {
     selected: bool,
     emphasis: Emphasis,
     indent: u16,
+    icon_gap: u16,
 }
 
 impl<'a> Row<'a> {
@@ -62,6 +63,7 @@ impl<'a> Row<'a> {
             selected: false,
             emphasis: Emphasis::Plain,
             indent: spacing::ROW_INDENT,
+            icon_gap: spacing::ICON_GAP,
         }
     }
 
@@ -138,6 +140,16 @@ impl<'a> Row<'a> {
         Self { indent: 0, ..self }
     }
 
+    /// Leaves a word gap, not the icon gap, between the glyph and the title: a marker hugging
+    /// its title.
+    #[must_use]
+    pub const fn tight(self) -> Self {
+        Self {
+            icon_gap: spacing::WORD_GAP,
+            ..self
+        }
+    }
+
     /// Marks the row as the one under the cursor.
     #[must_use]
     pub const fn selected(self) -> Self {
@@ -161,7 +173,7 @@ impl<'a> Row<'a> {
         }
         lead.spans.extend(self.icon.into_line().spans);
         let wide = self.icon.width().saturating_sub(1);
-        lead.spans.push(gap(spacing::ICON_GAP.saturating_sub(wide)));
+        lead.spans.push(gap(self.icon_gap.saturating_sub(wide)));
         if let Some(reference) = self.reference {
             lead.spans.push(Span::styled(reference, Tone::Dim));
             lead.spans.push(gap(spacing::WORD_GAP));
@@ -405,6 +417,14 @@ mod tests {
         let row = Row::new(Badge::new(glyphs::BLOCKER, Tone::Danger), "Add login");
         let backend = draw(row, 16, 1)?;
         assert_eq!(backend.buffer()[(5, 0)].symbol(), "A");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tight_glyph_sits_one_gap_before_the_title() -> anyhow::Result<()> {
+        let row = Row::new(READY, "Add login").tight();
+        let backend = draw(row, 16, 1)?;
+        assert_eq!(backend.buffer()[(4, 0)].symbol(), "A");
         Ok(())
     }
 

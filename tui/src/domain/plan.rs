@@ -40,15 +40,22 @@ impl Plan {
         self.steps.get(self.current?)
     }
 
-    /// The last step done before the running one.
-    #[must_use]
-    pub fn last_done(&self) -> Option<&PlanStep> {
+    /// The steps done before the running one, every done one once all are.
+    pub fn done(&self) -> impl Iterator<Item = &PlanStep> {
         let before = self.current.unwrap_or(self.steps.len());
         self.steps
-            .get(..before)?
+            .get(..before)
+            .unwrap_or_default()
             .iter()
-            .rev()
-            .find(|step| step.done)
+            .filter(|step| step.done)
+    }
+
+    /// The steps after the running one, none once all are done.
+    #[must_use]
+    pub fn upcoming(&self) -> &[PlanStep] {
+        self.current
+            .and_then(|current| self.steps.get(current + 1..))
+            .unwrap_or_default()
     }
 }
 
@@ -69,26 +76,28 @@ mod tests {
         }
     }
 
+    fn titles<'a>(steps: impl Iterator<Item = &'a PlanStep>) -> Vec<&'a str> {
+        steps.map(|step| step.title.as_str()).collect()
+    }
+
     #[test]
-    fn a_running_step_gives_the_position_and_the_last_done_one() {
+    fn a_running_step_splits_the_plan_into_done_running_and_upcoming() {
         let plan = plan(4, Some(2));
         assert_eq!(plan.position(), 3);
         assert_eq!(plan.cells(), Some(vec![true, true, false, false]));
-        assert_eq!(
-            plan.last_done().map(|step| step.title.as_str()),
-            Some("Step 2")
-        );
+        assert_eq!(titles(plan.done()), ["Step 1", "Step 2"]);
         assert_eq!(
             plan.current_step().map(|step| step.title.as_str()),
             Some("Step 3")
         );
+        assert_eq!(titles(plan.upcoming().iter()), ["Step 4"]);
     }
 
     #[test]
     fn the_first_step_has_none_done() {
         let plan = plan(3, Some(0));
         assert_eq!(plan.position(), 1);
-        assert_eq!(plan.last_done(), None);
+        assert_eq!(plan.done().count(), 0);
     }
 
     #[test]
@@ -96,10 +105,8 @@ mod tests {
         let plan = plan(4, None);
         assert_eq!(plan.position(), 4);
         assert_eq!(plan.current_step(), None);
-        assert_eq!(
-            plan.last_done().map(|step| step.title.as_str()),
-            Some("Step 4")
-        );
+        assert_eq!(plan.done().count(), 4);
+        assert_eq!(plan.upcoming(), []);
     }
 
     #[test]

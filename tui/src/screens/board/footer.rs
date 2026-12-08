@@ -22,6 +22,8 @@ enum Slot {
     Key(Shortcut<'static>),
     /// ⇥ with what it runs on the target, offered only when it runs something.
     Next,
+    /// [`PLAN`], offered only while the cursor's task has a plan.
+    Plan,
 }
 
 /// `s`: files the targets under a sprint.
@@ -37,13 +39,16 @@ pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
 pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
 /// `n`: starts a conversation on the open project.
 pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "conversation");
+/// `o`: shows the done steps of the cursor's plan, or hides them.
+pub(in crate::screens) const PLAN: Shortcut = Shortcut::new("o", "plan");
 /// `esc`: empties the selection.
 pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
-const SHORTCUTS: [Slot; 5] = [
+const SHORTCUTS: [Slot; 6] = [
     Slot::Key(OPEN),
     Slot::Next,
+    Slot::Plan,
     Slot::Key(NEW_CONVERSATION),
     Slot::Key(SPRINT),
     Slot::Key(CANCEL),
@@ -68,6 +73,7 @@ pub(super) struct Footer<'a> {
     releasable: bool,
     on_update: bool,
     next: Option<&'a NextStep>,
+    planned: bool,
 }
 
 impl<'a> Footer<'a> {
@@ -78,6 +84,7 @@ impl<'a> Footer<'a> {
             releasable,
             on_update: false,
             next: None,
+            planned: false,
         }
     }
 
@@ -90,6 +97,11 @@ impl<'a> Footer<'a> {
     /// The same footer, offering ⇥ to run `next`.
     pub(super) const fn with_next(self, next: Option<&'a NextStep>) -> Self {
         Self { next, ..self }
+    }
+
+    /// The same footer, offering `o` while `planned`: the cursor's task has a plan.
+    pub(super) const fn with_plan(self, planned: bool) -> Self {
+        Self { planned, ..self }
     }
 
     /// The message `key` asks for while a text field is open: every key goes to it.
@@ -135,6 +147,7 @@ impl<'a> Footer<'a> {
             .iter()
             .filter_map(|&slot| match slot {
                 Slot::Next => next.map(|label| Shortcut::new(glyphs::TAB, label)),
+                Slot::Plan => self.planned.then_some(PLAN),
                 Slot::Key(CANCEL) if on_panel => Some(HIDE),
                 Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
                     None => Some(UPDATE),

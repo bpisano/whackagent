@@ -208,6 +208,8 @@ pub enum Msg {
     Select(BoardRow),
     /// Fold or unfold the done tasks of the open project.
     ToggleDone,
+    /// Show the done steps of this task's plan in the open project, or hide them.
+    TogglePlan(TaskKey),
     /// Time for the next frame of the animations.
     Tick,
     /// The terminal is now this many columns wide.
@@ -353,6 +355,7 @@ pub struct App {
     tab_order: Vec<PathBuf>,
     cursors: BTreeMap<PathBuf, BoardRow>,
     unfolded_done: BTreeSet<PathBuf>,
+    unfolded_plans: BTreeMap<PathBuf, BTreeSet<TaskKey>>,
     selections: BTreeMap<PathBuf, Selection>,
     field: Option<Field>,
     mode: Mode,
@@ -396,6 +399,7 @@ impl App {
             tab_order: Vec::new(),
             cursors: BTreeMap::new(),
             unfolded_done: BTreeSet::new(),
+            unfolded_plans: BTreeMap::new(),
             selections: BTreeMap::new(),
             field: None,
             mode: Mode::Board,
@@ -487,6 +491,13 @@ impl App {
         self.open
             .as_ref()
             .is_some_and(|open| self.unfolded_done.contains(open))
+    }
+
+    /// The tasks of the open project showing the done steps of their plan, none when no plan
+    /// is unfolded.
+    #[must_use]
+    pub fn unfolded_plans(&self) -> Option<&BTreeSet<TaskKey>> {
+        self.unfolded_plans.get(self.open.as_ref()?)
     }
 
     /// Frame of the animations, one more each tick.
@@ -937,6 +948,19 @@ impl App {
         }
     }
 
+    fn toggle_plan(&mut self, task: TaskKey) {
+        let Some(open) = self.open.clone() else {
+            return;
+        };
+        let unfolded = self.unfolded_plans.entry(open.clone()).or_default();
+        if !unfolded.remove(&task) {
+            unfolded.insert(task);
+        }
+        if unfolded.is_empty() {
+            self.unfolded_plans.remove(&open);
+        }
+    }
+
     /// Shows the conversation of `subject` when `target` opens inside the TUI.
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
         if target.takes_terminal() {
@@ -1224,6 +1248,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Select(row) => app.select(row),
         Msg::ToggleDone => app.toggle_done(),
+        Msg::TogglePlan(task) => app.toggle_plan(task),
         Msg::Tick => app.tick(Instant::now()),
         Msg::Resize(width) => {
             app.width = width;
@@ -1654,6 +1679,23 @@ mod tests {
         update(&mut app, Msg::SwitchTab(Side::Left));
         update(&mut app, Msg::ToggleDone);
         assert!(!app.is_done_unfolded());
+    }
+
+    #[test]
+    fn plans_start_folded_and_toggle_per_task_and_project() {
+        let mut app = three_projects();
+        let task = TaskKey::Number(TaskId(12));
+        assert_eq!(app.unfolded_plans(), None);
+        update(&mut app, Msg::TogglePlan(task.clone()));
+        assert!(
+            app.unfolded_plans()
+                .is_some_and(|plans| plans.contains(&task))
+        );
+        update(&mut app, Msg::SwitchTab(Side::Right));
+        assert_eq!(app.unfolded_plans(), None);
+        update(&mut app, Msg::SwitchTab(Side::Left));
+        update(&mut app, Msg::TogglePlan(task));
+        assert_eq!(app.unfolded_plans(), None);
     }
 
     #[test]

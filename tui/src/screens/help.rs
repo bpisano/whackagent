@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use super::board::{
-    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, RELEASE, SPRINT,
+    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PLAN, RELEASE, SPRINT,
 };
 use crate::{
     app::Msg,
@@ -124,10 +124,11 @@ impl Widget for Help {
 }
 
 /// The action keys, `install` last.
-fn actions(install: &str) -> [Shortcut<'_>; 8] {
+fn actions(install: &str) -> [Shortcut<'_>; 9] {
     [
         OPEN,
         Shortcut::new(glyphs::TAB, "étape suivante"),
+        PLAN,
         NEW_CONVERSATION,
         SPRINT,
         CANCEL,

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Flex, Layout, Rect},
@@ -11,12 +13,13 @@ use super::{
 use crate::{
     app::{BoardRow, UpdateProgress},
     components::{Badge, Emphasis, PlacedLink, Row, SprintBracket, Viewport},
-    domain::{Blockers, Project, Selection, Task, UpdateOffer},
+    domain::{Blockers, Project, Selection, Task, TaskKey, UpdateOffer},
     domain_components::{Columns, TaskRow, state_badge},
     theme::{Tone, glyphs, spacing},
 };
 
 const DONE_TITLE: &str = "Terminés";
+static FOLDED: BTreeSet<TaskKey> = BTreeSet::new();
 
 /// One block of the list, a blank line between two.
 enum Block<'a> {
@@ -34,15 +37,15 @@ enum Block<'a> {
 }
 
 impl Block<'_> {
-    /// Lines it takes, the row under `cursor` unfolding its plan.
-    fn height(&self, cursor: Option<&BoardRow>) -> u16 {
+    /// Lines it takes, the tasks keyed in `unfolded` showing their whole plan.
+    fn height(&self, unfolded: &BTreeSet<TaskKey>) -> u16 {
         match self {
             Self::Sprint { sprint, .. } => sprint
                 .steps
                 .iter()
-                .map(|step| tasks_height(step, cursor))
+                .map(|step| tasks_height(step, unfolded))
                 .fold(2, u16::saturating_add),
-            Self::Loose(steps) => steps_height(steps, cursor),
+            Self::Loose(steps) => steps_height(steps, unfolded),
             Self::Update(..) | Self::DoneHeader { .. } => 1,
         }
     }
@@ -50,8 +53,8 @@ impl Block<'_> {
 
 /// A project's tasks by sprint and step, the done ones folded under a section at the bottom,
 /// the cursor's row kept on screen. A live sprint numbers its steps, back to back; the tasks in
-/// no sprint go a blank line between steps. While some tasks are picked, the other rows go
-/// secondary.
+/// no sprint go a blank line between steps. Each plan's steps hang under its task. While some
+/// tasks are picked, the other rows go secondary.
 ///
 /// Drawn as a [`StatefulWidget`], it adds the PR links it shows to the links placed on the frame.
 pub struct TaskList<'a> {
@@ -60,6 +63,7 @@ pub struct TaskList<'a> {
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
     unfolded: bool,
+    unfolded_plans: &'a BTreeSet<TaskKey>,
     update_progress: Option<UpdateProgress<'a>>,
     frame: usize,
     columns: Columns,
@@ -82,6 +86,7 @@ impl<'a> TaskList<'a> {
             cursor,
             selection: None,
             unfolded,
+            unfolded_plans: &FOLDED,
             update_progress: None,
             frame,
             columns: Columns::of(project.tasks.iter()),
@@ -92,6 +97,15 @@ impl<'a> TaskList<'a> {
     #[must_use]
     pub fn with_selection(self, selection: Option<&'a Selection>) -> Self {
         Self { selection, ..self }
+    }
+
+    /// The same list, the tasks keyed in `unfolded_plans` showing their done steps too.
+    #[must_use]
+    pub fn with_unfolded_plans(self, unfolded_plans: Option<&'a BTreeSet<TaskKey>>) -> Self {
+        Self {
+            unfolded_plans: unfolded_plans.unwrap_or(&FOLDED),
+            ..self
+        }
     }
 
     /// The same list, its update row showing where that update stands.
@@ -144,7 +158,7 @@ impl StatefulWidget for TaskList<'_> {
         let gaps = count(blocks.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
         let height = blocks
             .iter()
-            .map(|block| block.height(self.cursor))
+            .map(|block| block.height(self.unfolded_plans))
             .fold(gaps, u16::saturating_add);
         let mut page = Page {
             buffer: Viewport::page(area, height),
@@ -152,6 +166,7 @@ impl StatefulWidget for TaskList<'_> {
             tasks: self.tasks,
             cursor: self.cursor,
             selection: self.selection,
+            unfolded_plans: self.unfolded_plans,
             cursor_line: None,
             frame: self.frame,
             columns: self.columns,
@@ -159,7 +174,7 @@ impl StatefulWidget for TaskList<'_> {
         let slots = Layout::vertical(
             blocks
                 .iter()
-                .map(|block| Constraint::Length(block.height(self.cursor))),
+                .map(|block| Constraint::Length(block.height(self.unfolded_plans))),
         )
         .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
@@ -178,6 +193,7 @@ struct Page<'a> {
     tasks: &'a [Task],
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
+    unfolded_plans: &'a BTreeSet<TaskKey>,
     cursor_line: Option<u16>,
     frame: usize,
     columns: Columns,
@@ -241,7 +257,7 @@ impl Page<'_> {
         let slots = Layout::vertical(
             steps
                 .iter()
-                .map(|step| Constraint::Length(tasks_height(step, self.cursor))),
+                .map(|step| Constraint::Length(tasks_height(step, self.unfolded_plans))),
         )
         .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
@@ -271,11 +287,13 @@ impl Page<'_> {
 
     /// `rows` one under the other, each task's step label in its indent.
     fn draw_tasks(&mut self, rows: &[(&Task, Option<String>)], area: Rect) {
-        let slots =
-            Layout::vertical(rows.iter().map(|(task, _)| {
-                Constraint::Length(TaskRow::height(task, is_on(self.cursor, task)))
-            }))
-            .split(area);
+        let slots = Layout::vertical(rows.iter().map(|(task, _)| {
+            Constraint::Length(TaskRow::height(
+                task,
+                self.unfolded_plans.contains(&task.key),
+            ))
+        }))
+        .split(area);
         for ((task, step), slot) in rows.iter().zip(slots.iter()) {
             let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), slot.y);
             TaskRow::new(
@@ -287,6 +305,7 @@ impl Page<'_> {
             )
             .with_blockers(&Blockers::of(task, self.tasks))
             .with_step(step.clone())
+            .with_unfolded_plan(self.unfolded_plans.contains(&task.key))
             .render(*slot, &mut self.buffer, &mut self.links);
         }
     }
@@ -324,23 +343,19 @@ fn step_label(place: usize) -> String {
     place.to_string()
 }
 
-fn steps_height(steps: &[Vec<&Task>], cursor: Option<&BoardRow>) -> u16 {
+fn steps_height(steps: &[Vec<&Task>], unfolded: &BTreeSet<TaskKey>) -> u16 {
     let gaps = count(steps.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
     steps
         .iter()
-        .map(|step| tasks_height(step, cursor))
+        .map(|step| tasks_height(step, unfolded))
         .fold(gaps, u16::saturating_add)
 }
 
-fn tasks_height(tasks: &[&Task], cursor: Option<&BoardRow>) -> u16 {
+fn tasks_height(tasks: &[&Task], unfolded: &BTreeSet<TaskKey>) -> u16 {
     tasks
         .iter()
-        .map(|task| TaskRow::height(task, is_on(cursor, task)))
+        .map(|task| TaskRow::height(task, unfolded.contains(&task.key)))
         .fold(0, u16::saturating_add)
-}
-
-fn is_on(cursor: Option<&BoardRow>, task: &Task) -> bool {
-    matches!(cursor, Some(BoardRow::Task(key)) if *key == task.key)
 }
 
 fn count(lines: usize) -> u16 {
@@ -507,9 +522,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn the_cursor_row_unfolds_its_plan_under_it() -> anyhow::Result<()> {
-        let planned = Task {
+    /// Task `number` working on a plan of Reader, Row, Watch, Reader done.
+    fn planned(number: u32) -> Task {
+        Task {
             mark: Some(crate::domain::Mark::Working),
             plan: Some(crate::domain::Plan {
                 steps: ["Reader", "Row", "Watch"]
@@ -520,15 +535,87 @@ mod tests {
                     .into(),
                 current: Some(1),
             }),
-            ..numbered(16, None)
-        };
+            ..numbered(number, None)
+        }
+    }
+
+    #[test]
+    fn every_planned_row_shows_its_steps_under_it() -> anyhow::Result<()> {
         let mut project = Project::new("/repo");
-        project.tasks = vec![planned, numbered(12, None)];
-        let cursor = BoardRow::Task(TaskKey::Number(TaskId(16)));
-        let (backend, _) = draw(&project, Some(&cursor), false, 34, 4)?;
+        project.tasks = vec![planned(16), planned(17), numbered(12, None)];
+        let (backend, _) = draw(&project, None, false, 34, 7)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(2, 3)].bg, crate::theme::colors::SELECTION);
-        assert_ne!(backend.buffer()[(2, 0)].bg, crate::theme::colors::SELECTION);
+        let lines = lines(&backend);
+        assert_eq!(lines.iter().filter(|line| line.contains("Row")).count(), 2);
+        assert!(lines.iter().all(|line| !line.contains("Reader")));
+        Ok(())
+    }
+
+    /// `task` working on a plan of `count` steps, the 1-based `current` running.
+    fn working_on(task: Task, count: usize, current: usize) -> Task {
+        Task {
+            mark: Some(crate::domain::Mark::Working),
+            plan: Some(crate::domain::Plan {
+                steps: (1..=count)
+                    .map(|place| crate::domain::PlanStep {
+                        title: format!("Step {place}"),
+                        done: place < current,
+                    })
+                    .collect(),
+                current: Some(current - 1),
+            }),
+            ..task
+        }
+    }
+
+    #[test]
+    fn plan_bars_and_prs_line_up_in_columns() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            working_on(numbered(57, Some(57)), 3, 3),
+            working_on(numbered(58, None), 4, 2),
+            numbered(55, Some(55)),
+            working_on(numbered(59, None), 12, 5),
+            numbered(60, None),
+        ];
+        let (backend, _) = draw(&project, None, false, 48, 18)?;
+        insta::assert_snapshot!(backend);
+        let lines = lines(&backend);
+        let column = |number: &str, text: &str| {
+            let row = lines.iter().find(|line| line.contains(number))?;
+            row.find(text).map(|byte| row[..byte].chars().count())
+        };
+        let end = column("#57 ", glyphs::PLAN_DONE).map(|x| x + 3);
+        assert_eq!(column("#58 ", glyphs::PLAN_DONE).map(|x| x + 4), end);
+        assert_eq!(column("#59 ", "5/12").map(|x| x + 4), end);
+        assert!(lines.iter().all(|line| !line.contains("/3")));
+        assert_eq!(column("#57 ", "PR"), column("#55 ", "PR"));
+        assert!(lines.iter().any(|line| line.contains("#60 ")));
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfolded_plan_keeps_the_selection_on_its_title_line() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![planned(16), numbered(12, None)];
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(16)));
+        let unfolded = BTreeSet::from([TaskKey::Number(TaskId(16))]);
+        let mut terminal = Terminal::new(TestBackend::new(34, 5))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                TaskList::new(&project, &Sections::of(&project), Some(&cursor), false, 0)
+                    .with_unfolded_plans(Some(&unfolded)),
+                frame.area(),
+                &mut ScreenState::default(),
+            );
+        })?;
+        let backend = terminal.backend();
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(2, 1)].bg, crate::theme::colors::SELECTION);
+        for y in [0, 2, 3, 4] {
+            assert_ne!(buffer[(2, y)].bg, crate::theme::colors::SELECTION);
+        }
         Ok(())
     }
 
