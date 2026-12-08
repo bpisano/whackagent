@@ -69,6 +69,14 @@ echo "$out" | grep -q "Lancement → écran" && err "wording: path line flagged"
 rm -f "$tmp"
 [ "$fail" = 0 ] && echo "✅ wording tics fail"
 
+# Words: release notes, wording only.
+out=$(scripts/pr-check words $F/words/notes-bad.md) && err "words bad notes green"
+has "$out" "banned word \`seamless\`" "words bad notes"
+has "$out" "several \`→\` in a sentence" "words bad notes"
+scripts/pr-check words $F/words/notes-good.md >/dev/null || err "words good notes red"
+scripts/pr-check words >/dev/null 2>&1; [ $? = 2 ] || err "words without file: exit not 2"
+[ "$fail" = 0 ] && echo "✅ words checked"
+
 # Kotlin: suspend members, enum class, primary constructor.
 out=$(scripts/pr-check signals --diff $F/kotlin/diff.patch)
 has "$out" "new types: 2" "kotlin signals"
