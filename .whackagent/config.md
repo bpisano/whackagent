@@ -1,6 +1,6 @@
 ---
 # whackagent config — written by /wa-setup, edit freely.
-whackagent_version: "1.0.0"    # plugin version this project is on. Written by /wa-setup and /wa-update,
+whackagent_version: "1.1.0"    # plugin version this project is on. Written by /wa-setup and /wa-update,
                                # never by hand. Differs from installed → TUI offers the update.
 discussion_language: fr        # language Claude talk to you in
 code_language: en              # identifiers, comments, logs, commits
@@ -54,7 +54,7 @@ review:
                                # false → every change via implementer, any size.
   autofix: true                # wa-code verify phase re-dispatch implementer until clean
   public_doc: true             # require doc on public API — flip false per company
-  modules: [generic.md, glossary.md]
+  modules: [generic.md, glossary.md, custom.md]
                                # what single wa-verifier load before judging. Setup drop
                                # swiftui.md if no SwiftUI, swap architecture-app.md for
                                # architecture-package.md. Paths relative to {conventions}.
