@@ -335,6 +335,10 @@ pub enum Flow {
     Detach,
     /// Run this action away from the UI thread, then draw.
     Act(Request),
+    /// Install the release with this tag away from the UI thread, then draw.
+    Install(String),
+    /// Restore the terminal and start the TUI again, on the release just installed.
+    Relaunch,
 }
 
 /// Everything the TUI shows, owned in one place.
@@ -366,6 +370,8 @@ pub struct App {
     updates: BTreeMap<PathBuf, UpdateJob>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
     new_release: Option<String>,
+    installing: Option<usize>,
+    install_failure: Option<String>,
 }
 
 impl App {
@@ -407,6 +413,8 @@ impl App {
             updates: BTreeMap::new(),
             launched: BTreeMap::new(),
             new_release: None,
+            installing: None,
+            install_failure: None,
         }
     }
 
@@ -494,6 +502,7 @@ impl App {
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
             || self.update_progress() == Some(UpdateProgress::Running)
+            || self.installing.is_some()
             || self
                 .open_project()
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
@@ -632,6 +641,12 @@ impl App {
     #[must_use]
     pub fn new_release(&self) -> Option<&str> {
         self.new_release.as_deref()
+    }
+
+    /// The step the install of the newer release runs, counted from 1, none when it doesn't.
+    #[must_use]
+    pub const fn install_step(&self) -> Option<usize> {
+        self.installing
     }
 
     /// The tasks picked in the open project, none when nothing is.
@@ -1085,8 +1100,33 @@ impl App {
     fn release_changed(&mut self, msg: ReleaseMsg) -> Flow {
         match msg {
             ReleaseMsg::Found(tag) => self.new_release = Some(tag),
+            ReleaseMsg::Install => return self.install_release(),
+            ReleaseMsg::Step(step) => self.installing = Some(step),
+            ReleaseMsg::Failed(why) => {
+                self.installing = None;
+                self.install_failure = Some(why.clone());
+                self.notice = Some(why);
+            }
+            ReleaseMsg::Installed => return Flow::Relaunch,
         }
         Flow::Continue
+    }
+
+    /// Installs the newer release, unless an install already runs.
+    fn install_release(&mut self) -> Flow {
+        let Some(tag) = self
+            .new_release
+            .clone()
+            .filter(|_| self.installing.is_none())
+        else {
+            return Flow::Continue;
+        };
+        let failure = self.install_failure.take();
+        if failure.is_some() && self.notice == failure {
+            self.notice = None;
+        }
+        self.installing = Some(1);
+        Flow::Install(tag)
     }
 
     /// Shows the progress of the refresh the user asked for, once the first sync landed.
@@ -2106,5 +2146,74 @@ mod tests {
         app.set_projects(weathr(TaskState::Todo), Instant::now() + Launched::TIMEOUT);
         assert_eq!(shown(&app), weathr(TaskState::Todo)[0].tasks.first());
         Ok(())
+    }
+
+    #[test]
+    fn installs_the_newer_release_once_and_relaunches_on_it() {
+        let mut app = App::new(Vec::new());
+        assert_eq!(
+            update(&mut app, Msg::Release(ReleaseMsg::Install)),
+            Flow::Continue
+        );
+        update(&mut app, Msg::Progress(None));
+        update(
+            &mut app,
+            Msg::Release(ReleaseMsg::Found("v1.1.0".to_owned())),
+        );
+        assert_eq!(
+            update(&mut app, Msg::Release(ReleaseMsg::Install)),
+            Flow::Install("v1.1.0".to_owned())
+        );
+        assert_eq!(app.install_step(), Some(1));
+        assert!(app.is_animating());
+        assert_eq!(
+            update(&mut app, Msg::Release(ReleaseMsg::Install)),
+            Flow::Continue
+        );
+        update(&mut app, Msg::Release(ReleaseMsg::Step(2)));
+        assert_eq!(app.install_step(), Some(2));
+        assert_eq!(
+            update(&mut app, Msg::Release(ReleaseMsg::Installed)),
+            Flow::Relaunch
+        );
+    }
+
+    #[test]
+    fn a_failed_install_says_so_and_keeps_its_offer() {
+        let mut app = App::new(Vec::new());
+        update(
+            &mut app,
+            Msg::Release(ReleaseMsg::Found("v1.1.0".to_owned())),
+        );
+        update(&mut app, Msg::Release(ReleaseMsg::Install));
+        update(
+            &mut app,
+            Msg::Release(ReleaseMsg::Failed(
+                "mise à jour échouée : cargo install".to_owned(),
+            )),
+        );
+        assert_eq!(app.install_step(), None);
+        assert_eq!(app.notice(), Some("mise à jour échouée : cargo install"));
+        assert_eq!(app.new_release(), Some("v1.1.0"));
+        assert_eq!(
+            update(&mut app, Msg::Release(ReleaseMsg::Install)),
+            Flow::Install("v1.1.0".to_owned())
+        );
+        assert_eq!(app.notice(), None);
+    }
+
+    #[test]
+    fn an_install_keeps_a_notice_it_did_not_cause() {
+        let mut app = App::new(Vec::new());
+        update(
+            &mut app,
+            Msg::Release(ReleaseMsg::Found("v1.1.0".to_owned())),
+        );
+        update(
+            &mut app,
+            Msg::ActionFailed("claude --bg a échoué".to_owned()),
+        );
+        update(&mut app, Msg::Release(ReleaseMsg::Install));
+        assert_eq!(app.notice(), Some("claude --bg a échoué"));
     }
 }

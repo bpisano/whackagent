@@ -93,7 +93,7 @@ impl Widget for Conversation<'_> {
 mod tests {
     use super::*;
     use crate::{
-        app::{Flow, Mode, update},
+        app::{Flow, Mode, ReleaseMsg, update},
         domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
     };
     use ratatui::{Terminal, backend::TestBackend};
@@ -186,5 +186,28 @@ mod tests {
             Conversation::new(&app, None).on_key(key),
             Some(Msg::Input(key))
         );
+    }
+
+    #[test]
+    fn a_newer_release_shows_no_offer_and_u_goes_to_the_conversation() -> anyhow::Result<()> {
+        let mut app = in_conversation();
+        update(
+            &mut app,
+            Msg::Release(ReleaseMsg::Found("v1.1.0".to_owned())),
+        );
+        let key = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE);
+        assert_eq!(
+            Conversation::new(&app, None).on_key(key),
+            Some(Msg::Input(key))
+        );
+        let mut terminal = Terminal::new(TestBackend::new(90, 1))?;
+        terminal.draw(|frame| {
+            frame.render_widget(Conversation::new(&app, None), frame.area());
+        })?;
+        let nav: String = (0..90)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_owned())
+            .collect();
+        assert!(!nav.contains("disponible"));
+        Ok(())
     }
 }
