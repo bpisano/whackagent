@@ -36,7 +36,7 @@ use whackagent::{
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
-    terminal::{MouseCapture, Output, PtyError, PtySession},
+    terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
@@ -71,7 +71,7 @@ fn main() -> Result<()> {
                 links_source(&home),
             );
             let mut terminal = ratatui::init();
-            release_mouse_on_panic();
+            restore_modes_on_panic();
             let loop_io = LoopIo {
                 worker: &worker,
                 inbox: &inbox,
@@ -82,15 +82,18 @@ fn main() -> Result<()> {
                 linker: &linker,
                 outbox: &sender,
             };
-            let result = run(&mut terminal, app, &loop_io);
-            let released = MouseCapture::release(&mut io::stdout());
+            let result = OuterModes::ask(&mut io::stdout())
+                .context("asking the terminal's modes")
+                .and_then(|()| run(&mut terminal, app, &loop_io));
+            let restored = restore_modes(&mut io::stdout());
             ratatui::restore();
-            match result? {
-                Exit::Quit => released.context("releasing the mouse"),
-                Exit::Relaunch => {
-                    released.context("releasing the mouse")?;
-                    relaunch()
-                }
+            let exit = result.and_then(|exit| {
+                restored.context("restoring the terminal's modes")?;
+                Ok(exit)
+            })?;
+            match exit {
+                Exit::Quit => Ok(()),
+                Exit::Relaunch => relaunch(),
             }
         }
         Command::Render {
@@ -484,13 +487,19 @@ fn fail(app: &mut App, conversation: &mut Option<PtySession>, error: impl Displa
     *conversation = None;
 }
 
-/// Turns the mouse capture off before the panic is told, like `ratatui::init` restores the
-/// screen.
-fn release_mouse_on_panic() {
+/// Gives the terminal back the modes the TUI changed: the mouse capture and [`OuterModes`].
+fn restore_modes(out: &mut impl Write) -> io::Result<()> {
+    let released = MouseCapture::release(out);
+    OuterModes::restore(out).and(released)
+}
+
+/// Restores the terminal's modes before the panic is told, like `ratatui::init` restores the
+/// screen: still in the alternate screen, where the keyboard modes were asked.
+fn restore_modes_on_panic() {
     let told = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         // Stdout may be gone mid-panic, and ratatui's hook comes next: nobody to tell.
-        MouseCapture::release(&mut io::stdout()).ok();
+        restore_modes(&mut io::stdout()).ok();
         told(panic);
     }));
 }

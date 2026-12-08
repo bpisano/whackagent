@@ -15,17 +15,22 @@ const CONTROL_MASK: u8 = 0x1f;
 /// the program asked arrows as `ESC O A` rather than `ESC [ A`.
 ///
 /// macOS shortcuts go out as the readline keys a terminal sends for them, like the TUI's text
-/// field reads them: `⌘←→` `^A` / `^E`, `⌘⌫` `^U`, `⌥←→` `ESC b` / `ESC f`.
+/// field reads them: `⌘←→` `^A` / `^E`, `⌘⌫` `^U`, `⌥←→` `ESC b` / `ESC f`. `⇧↵` goes as
+/// `⌥↵`, the new line a terminal without the kitty keyboard protocol can send. A `⌘` letter,
+/// told only under that protocol, is the outer terminal's shortcut: it types nothing.
 pub(super) fn bytes_of(key: KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
     let command = key.modifiers.contains(KeyModifiers::SUPER);
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    let new_line = key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT);
     let option = key.modifiers.contains(KeyModifiers::ALT);
     let bytes = match key.code {
+        KeyCode::Enter if new_line => return Some(vec![ESC, b'\r']),
         KeyCode::Left if command => vec![LINE_START],
         KeyCode::Right if command => vec![LINE_END],
         KeyCode::Backspace if command => vec![CLEAR_TO_START],
         KeyCode::Left if option => vec![ESC, b'b'],
         KeyCode::Right if option => vec![ESC, b'f'],
+        KeyCode::Char(_) if command => return None,
         KeyCode::Char(letter) if control => vec![control_byte(letter)?],
         KeyCode::Char(letter) => letter.to_string().into_bytes(),
         KeyCode::Enter => vec![b'\r'],
@@ -119,6 +124,22 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_goes_as_option_enter() {
+        assert_eq!(
+            press(KeyCode::Enter, KeyModifiers::SHIFT),
+            Some(vec![ESC, b'\r'])
+        );
+    }
+
+    #[test]
+    fn shift_option_enter_goes_as_option_enter() {
+        assert_eq!(
+            press(KeyCode::Enter, KeyModifiers::SHIFT | KeyModifiers::ALT),
+            Some(vec![ESC, b'\r'])
+        );
+    }
+
+    #[test]
     fn backspace_goes_as_delete() {
         assert_eq!(
             press(KeyCode::Backspace, KeyModifiers::NONE),
@@ -179,6 +200,11 @@ mod tests {
             press(KeyCode::Backspace, KeyModifiers::SUPER),
             Some(vec![CLEAR_TO_START])
         );
+    }
+
+    #[test]
+    fn a_command_letter_types_nothing() {
+        assert_eq!(press(KeyCode::Char('c'), KeyModifiers::SUPER), None);
     }
 
     #[test]
