@@ -33,6 +33,7 @@ pub struct Row<'a> {
     reference: Option<&'a str>,
     title: &'a str,
     title_tone: Tone,
+    crossed_out: bool,
     badges: &'a [Badge<'a>],
     link: Option<Link<'a>>,
     project: Option<&'a str>,
@@ -51,6 +52,7 @@ impl<'a> Row<'a> {
             reference: None,
             title,
             title_tone: Tone::Normal,
+            crossed_out: false,
             badges: &[],
             link: None,
             project: None,
@@ -89,6 +91,15 @@ impl<'a> Row<'a> {
     #[must_use]
     pub const fn with_title_tone(self, title_tone: Tone) -> Self {
         Self { title_tone, ..self }
+    }
+
+    /// Crosses the title out, such as a step done.
+    #[must_use]
+    pub const fn crossed_out(self) -> Self {
+        Self {
+            crossed_out: true,
+            ..self
+        }
     }
 
     /// Shows the tree `guide`, such as `├─`, before the glyph: the row hangs under the one above.
@@ -180,7 +191,10 @@ impl StatefulWidget for Row<'_> {
         ])
         .areas(area);
         lead.render(lead_area, buf);
-        let title = Span::styled(fit(self.title, title_area.width), self.title_tone);
+        let mut title = Span::styled(fit(self.title, title_area.width), self.title_tone);
+        if self.crossed_out {
+            title = title.patch_style(styles::DONE_STEP);
+        }
         trailing.render(trailing_area, buf);
         match self.emphasis {
             Emphasis::Plain => title.render(title_area, buf),
@@ -233,6 +247,7 @@ fn fit(text: &str, width: u16) -> Cow<'_, str> {
 mod tests {
     use super::*;
     use crate::components::snapshot::{draw, styled};
+    use ratatui::style::Modifier;
 
     const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
     const BLOCKER: Badge = Badge::new("#6", Tone::Dim).with_symbol(glyphs::BLOCKER);
@@ -312,6 +327,17 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(5, 0)].fg, colors::DIM);
         assert_eq!(buffer[(23, 0)].fg, colors::project("weathr"));
+        Ok(())
+    }
+
+    #[test]
+    fn crosses_out_its_title_alone_on_demand() -> anyhow::Result<()> {
+        let row = Row::new(READY, "Add widget").crossed_out();
+        let backend = draw(row, 16, 1)?;
+        let buffer = backend.buffer();
+        assert!(buffer[(5, 0)].modifier.contains(Modifier::CROSSED_OUT));
+        assert!(!buffer[(2, 0)].modifier.contains(Modifier::CROSSED_OUT));
+        assert!(!buffer[(15, 0)].modifier.contains(Modifier::CROSSED_OUT));
         Ok(())
     }
 

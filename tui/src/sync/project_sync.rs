@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     iter,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,12 +9,12 @@ use std::{
 use super::{Merge, trouble::trouble_of};
 use crate::{
     domain::{
-        Backend, Local, Machine, PluginVersions, Project, PullRequest, Session, SessionLink,
+        Backend, Local, Machine, Plan, PluginVersions, Project, PullRequest, Session, SessionLink,
         SyncTrouble, TaskKey, resolve,
     },
     sources::{
         Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig, SourceError,
-        TaskBranches, TaskSource,
+        TaskBranches, TaskSource, read_plans,
     },
 };
 
@@ -99,6 +100,7 @@ pub(super) struct ProjectSync {
     pull_requests_trouble: Option<SyncTrouble>,
     listed: Option<Vec<Listed>>,
     prs: Vec<(TaskKey, PullRequest)>,
+    plans: BTreeMap<TaskKey, Plan>,
 }
 
 impl ProjectSync {
@@ -165,6 +167,7 @@ impl ProjectSync {
             pull_requests_trouble: None,
             listed: None,
             prs,
+            plans: BTreeMap::new(),
         };
         sync.board = sync.board_fetch();
         sync
@@ -220,6 +223,11 @@ impl ProjectSync {
         if let Ok(Some(config)) = ProjectConfig::read(self.project.root()) {
             versions.stamp = config.version;
         }
+    }
+
+    /// Re-reads the plans `wa-plan` writes for its tasks.
+    pub(super) fn read_plans(&mut self) {
+        self.plans = read_plans(self.project.root());
     }
 
     /// Takes `installed` as the whackagent version Claude runs in it.
@@ -341,6 +349,12 @@ impl ProjectSync {
             let resolution = resolve(task, &local);
             task.mark = resolution.mark;
             task.target = resolution.target;
+            task.plan = task
+                .mark
+                .as_ref()
+                .filter(|mark| mark.shows_plan())
+                .and_then(|_| self.plans.get(&task.key))
+                .cloned();
         }
         project.trouble = self.trouble();
         let changed = project != self.project;
@@ -353,8 +367,8 @@ impl ProjectSync {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Holder, Lock, LockPhase, Mark, Task, TaskId, TaskState},
-        sources::{GithubSource, RunError, testing::FakeRunner},
+        domain::{Holder, Lock, LockPhase, Mark, SessionStatus, Task, TaskId, TaskState},
+        sources::{GithubSource, RunError, Worktree, testing::FakeRunner},
         sync::Board,
     };
     use std::{path::PathBuf, time::Duration};
@@ -588,6 +602,59 @@ mod tests {
         sync.rebuild(&[]);
         assert_eq!(sync.project.links, vec![SessionLink::sample()]);
         assert_eq!(sync.project.tasks[0].mark, Some(Mark::Interrupted));
+    }
+
+    fn claimed_by(agent: &str) -> ProjectSync {
+        let mut sync = showing(Task {
+            lock: Some(Lock {
+                phase: LockPhase::Coding,
+                holder: Holder {
+                    agent: agent.to_owned(),
+                    since: SystemTime::now(),
+                },
+            }),
+            ..Task::new(
+                TaskKey::Number(TaskId(14)),
+                "Link sessions",
+                TaskState::Coding,
+            )
+        });
+        sync.machine = Some(Machine::new("me-mbp"));
+        sync.plans = BTreeMap::from([(
+            TaskKey::Number(TaskId(14)),
+            Plan {
+                steps: Vec::new(),
+                current: None,
+            },
+        )]);
+        sync
+    }
+
+    #[test]
+    fn a_task_worked_on_here_shows_its_plan_and_its_session_asking() {
+        let mut sync = claimed_by("me-mbp:/repo/.wa-worktrees/14-link");
+        sync.checkouts.worktrees = vec![Worktree {
+            path: PathBuf::from("/repo/.wa-worktrees/14-link"),
+            branch: Some("wa/14-link".to_owned()),
+        }];
+        let asking = Session {
+            status: SessionStatus::Question,
+            cwd: PathBuf::from("/repo/.wa-worktrees/14-link"),
+            ..Session::sample()
+        };
+        sync.rebuild(&[asking]);
+        let task = &sync.project.tasks[0];
+        assert_eq!(task.mark, Some(Mark::Asking));
+        assert!(task.plan.is_some());
+    }
+
+    #[test]
+    fn a_task_held_elsewhere_shows_no_plan() {
+        let mut sync = claimed_by("alice-mbp:/Users/alice/repo");
+        sync.rebuild(&[Session::sample()]);
+        let task = &sync.project.tasks[0];
+        assert!(matches!(task.mark, Some(Mark::Held(_))));
+        assert_eq!(task.plan, None);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::{fmt, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Mark, PrState, PullRequest, SessionTarget, TaskState};
+use super::{Lock, Mark, Plan, PrState, PullRequest, SessionTarget, TaskState};
 
 /// Number of a task, as in `#9`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -82,6 +82,9 @@ pub struct Task {
     /// Where ↵ on it leads, computed with its mark.
     #[serde(default)]
     pub target: Option<SessionTarget>,
+    /// The plan of its coding round, while its lock is held here or interrupted.
+    #[serde(default)]
+    pub plan: Option<Plan>,
 }
 
 impl Task {
@@ -102,6 +105,7 @@ impl Task {
             unpushed: false,
             mark: None,
             target: None,
+            plan: None,
         }
     }
 

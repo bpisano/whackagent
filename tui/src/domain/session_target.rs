@@ -74,6 +74,17 @@ pub enum Mark {
     Unpushed,
 }
 
+impl Mark {
+    /// Whether its row shows the task's plan: its lock is held here.
+    #[must_use]
+    pub const fn shows_plan(&self) -> bool {
+        matches!(
+            self,
+            Self::Working | Self::Asking | Self::Blocked | Self::Interrupted
+        )
+    }
+}
+
 /// Who holds a task's lock, as this machine sees it.
 #[derive(Clone, Copy)]
 enum Hold<'a> {
@@ -763,5 +774,18 @@ mod tests {
     fn a_claim_of_this_machine_in_another_clone_is_held() {
         let claimed = claimed_by("me-mbp:/tmp/other-clone", 1);
         assert!(matches!(resolved(&claimed, &[]).mark, Some(Mark::Held(_))));
+    }
+
+    #[test]
+    fn only_work_here_or_stopped_here_shows_a_plan() {
+        let holder = Holder {
+            agent: "alice-mbp:/repo".to_owned(),
+            since: now(),
+        };
+        assert!(Mark::Working.shows_plan());
+        assert!(Mark::Interrupted.shows_plan());
+        assert!(!Mark::Held(holder.clone()).shows_plan());
+        assert!(!Mark::Orphan(holder).shows_plan());
+        assert!(!Mark::Unpushed.shows_plan());
     }
 }

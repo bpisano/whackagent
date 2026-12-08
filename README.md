@@ -25,7 +25,7 @@ Then run `/wa-setup` in your project.
 
 ## Several tasks at once
 
-If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. Press `↵` on a task to jump into its Claude session.
+If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. A task being coded shows its plan: how many steps, and the one running. Press `↵` on a task to jump into its Claude session.
 
 ```
 cargo install --git https://github.com/bpisano/whackagent whackagent

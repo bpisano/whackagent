@@ -10,6 +10,8 @@ pub const SELECTED_ROW: Style = Style::new().bg(colors::SELECTION);
 pub const MUTED_ROW: Style = Style::new().fg(colors::DIM).remove_modifier(Modifier::BOLD);
 /// Title of a picked row: its colors, bold.
 pub const MARKED_TITLE: Style = Style::new().add_modifier(Modifier::BOLD);
+/// Title of a plan step done: crossed out.
+pub const DONE_STEP: Style = Style::new().add_modifier(Modifier::CROSSED_OUT);
 /// Block caret of a text field.
 pub const CARET: Style = Style::new().fg(colors::BACKGROUND).bg(colors::FOREGROUND);
 /// Name of a sprint in its bracket.

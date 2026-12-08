@@ -45,6 +45,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - Payload = `/wa-code` step 5 payload with `autopilot: true`, + worktree path.
    - Plus: _work only under `<worktree>`, absolute paths, never the main checkout or another worktree._
    - Stacked → say the blocker's code is there to reuse.
+   - Plus: its `<key>` and the **tasks → Plan** commands, helper path absolute. It runs `set` once bricks are split, `step` per brick, never `clear`.
 6. **Check.**
    - No verifier: `/wa-close` reviews.
    - Keep each implementer's `agentId` **per task**. Resume, never respawn.
@@ -55,13 +56,13 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - State `to-test`, notes in `## Implementation` / `## Verification` (**store**).
    - Commit in its worktree, on its branch, task file included (**git → Commits**).
    - `board` → round end (**store → Rounds**). Stacked: PR `--base <blocker branch>`. Conflict needing a design call → blocker (step 8).
-   - Remove the worktree. Branch stays.
+   - Remove the worktree. Branch stays. `plan clear`.
    - Save the task's **Report** to `{reports}/<key>.md`, in the main checkout.
    - No report-and-iterate phase.
 8. **Blocked** — `BLOCKED:`, failed runtime check, any ambiguity:
    - Task back to `todo`, `blocked` note, open question in `## Implementation`.
    - `board` → commit + push: the push frees the lock, card → `Todo`. Nothing to push → `release <n> coding --reset-to todo --unassign me --reason "BLOCKED: <question>"`.
-   - Keep its worktree. Move on: the wave keeps going.
+   - `plan clear`. Keep its worktree. Move on: the wave keeps going.
 9. **Build the test branch** → **Test branch**.
 10. **Report** — **Batch report**, printed and saved to `{reports}/autopilot-<date>.md`.
     - `git branch --show-current` first: the **Branch line** says where the user is.

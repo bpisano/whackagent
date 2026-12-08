@@ -2,13 +2,17 @@
 
 use std::time::{Duration, SystemTime};
 
-use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Constraint, Layout, Rect},
+    widgets::{StatefulWidget, Widget},
+};
 
 use super::state_badge;
 use crate::{
     components::{Badge, Emphasis, Link, PlacedLink, Row},
-    domain::{Holder, Mark, Task},
-    theme::{Tone, glyphs},
+    domain::{Holder, Mark, Plan, Task},
+    theme::{Tone, glyphs, spacing, styles},
 };
 
 const PR_LABEL: &str = "PR";
@@ -16,6 +20,7 @@ const ORPHAN_LABEL: &str = "abandonnée";
 const MINUTE: Duration = Duration::from_mins(1);
 const HOUR: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
+const CURRENT_STEP: Badge = Badge::new(glyphs::PLAN_CURRENT, Tone::Running);
 
 /// Widths of the number and PR number columns, so titles and PR labels line up across rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,12 +47,15 @@ impl Columns {
     }
 }
 
-/// One task: its glyph, number, title, blockers, who else holds it, and its PR as a link. A
-/// done task fades out.
+/// One task: its glyph, number, title, blockers, who else holds it, its plan's bar, and its PR
+/// as a link. A done task fades out. Selected, its plan's last step done and running one show
+/// under it.
 pub(crate) struct TaskRow<'a> {
     task: &'a Task,
     reference: Option<String>,
     holder: Option<String>,
+    plan_cells: Option<String>,
+    plan_count: Option<String>,
     pr_number: Option<String>,
     pr_label: String,
     selected: bool,
@@ -75,6 +83,15 @@ impl<'a> TaskRow<'a> {
                 .is_live()
                 .then(|| holder_label(task.mark.as_ref()?, SystemTime::now()))
                 .flatten(),
+            plan_cells: task.plan.as_ref().and_then(plan_cells),
+            plan_count: task.plan.as_ref().map(|plan| {
+                format!(
+                    "{}{}{}",
+                    plan.position(),
+                    glyphs::FRACTION,
+                    plan.steps.len()
+                )
+            }),
             pr_label: format!(
                 "{PR_LABEL:<width$}",
                 width = PR_LABEL.len() + columns.pr.saturating_sub(pr_width)
@@ -86,6 +103,14 @@ impl<'a> TaskRow<'a> {
         }
     }
 
+    /// Lines the row of `task` takes: one, and while `selected` one per plan step it shows.
+    pub(crate) fn height(task: &Task, selected: bool) -> u16 {
+        let steps = task.plan.as_ref().filter(|_| selected).map_or(0, |plan| {
+            u16::from(plan.last_done().is_some()) + u16::from(plan.current_step().is_some())
+        });
+        1 + steps
+    }
+
     fn is_done(&self) -> bool {
         !self.task.state.is_live()
     }
@@ -93,6 +118,53 @@ impl<'a> TaskRow<'a> {
     fn link(&self) -> Option<Link<'_>> {
         let pr = self.task.pr.as_ref().filter(|_| !self.is_done())?;
         Some(Link::new(self.pr_number.as_deref()?, &pr.url))
+    }
+
+    /// The bar's tone: running while work goes on, dim once it stopped.
+    fn plan_tone(&self) -> Tone {
+        if self.task.mark == Some(Mark::Interrupted) {
+            Tone::Dim
+        } else {
+            Tone::Running
+        }
+    }
+
+    /// What stands before the running step: the session stopped, asks, is blocked, or works.
+    fn marker(&self) -> Badge<'static> {
+        match self.task.mark {
+            Some(Mark::Interrupted) => state_badge::INTERRUPTED,
+            Some(Mark::Asking) => state_badge::QUESTION,
+            Some(Mark::Blocked) => state_badge::BLOCKED,
+            _ => CURRENT_STEP,
+        }
+    }
+
+    /// The last step done of `plan`, dim and crossed out, then its running one after the marker:
+    /// titles under the task's title.
+    fn render_steps(&self, plan: &Plan, area: Rect, buf: &mut Buffer) {
+        let lead = self.reference.as_ref().map_or(0, |reference| {
+            u16::try_from(reference.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(spacing::WORD_GAP)
+        });
+        let [_, area] = Layout::horizontal([
+            Constraint::Length(spacing::ROW_INDENT.saturating_add(lead)),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        let done = plan.last_done().map(|step| {
+            Row::new(state_badge::DONE, &step.title)
+                .with_title_tone(Tone::Dim)
+                .crossed_out()
+        });
+        let current = plan
+            .current_step()
+            .map(|step| Row::new(self.marker(), &step.title));
+        let rows: Vec<Row> = done.into_iter().chain(current).collect();
+        let lines = Layout::vertical(rows.iter().map(|_| Constraint::Length(1))).split(area);
+        for (row, line) in rows.into_iter().zip(lines.iter()) {
+            Widget::render(row.flush().with_emphasis(self.emphasis), *line, buf);
+        }
     }
 }
 
@@ -111,6 +183,16 @@ impl StatefulWidget for TaskRow<'_> {
             self.holder
                 .as_deref()
                 .map(|holder| Badge::new(holder, Tone::Dim)),
+        );
+        badges.extend(
+            self.plan_cells
+                .as_deref()
+                .map(|cells| Badge::new(cells, self.plan_tone())),
+        );
+        badges.extend(
+            self.plan_count
+                .as_deref()
+                .map(|count| Badge::new(count, Tone::Dim)),
         );
         badges.extend(link.map(|_| Badge::new(&self.pr_label, Tone::Dim)));
         let mut row = Row::new(
@@ -131,8 +213,33 @@ impl StatefulWidget for TaskRow<'_> {
             row = row.selected();
         }
         row = row.with_emphasis(self.emphasis);
-        StatefulWidget::render(row, area, buf, links);
+        let [head, steps] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        StatefulWidget::render(row, head, buf, links);
+        if self.selected
+            && let Some(plan) = &self.task.plan
+        {
+            self.render_steps(plan, steps, buf);
+            buf.set_style(steps, styles::SELECTED_ROW);
+        }
     }
+}
+
+/// `▰▰▱▱`: one cell per step of `plan`, filled when done. None past ten steps.
+fn plan_cells(plan: &Plan) -> Option<String> {
+    let cells = plan.cells()?;
+    Some(
+        cells
+            .into_iter()
+            .map(|done| {
+                if done {
+                    glyphs::PLAN_DONE
+                } else {
+                    glyphs::PLAN_LEFT
+                }
+            })
+            .collect(),
+    )
 }
 
 fn pr_number(number: u32) -> String {
@@ -167,7 +274,8 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
-    use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
+    use crate::domain::{PlanStep, PrState, PullRequest, TaskId, TaskKey, TaskState};
+    use ratatui::style::Modifier;
 
     fn claimed(ago: Duration) -> Holder {
         Holder {
@@ -190,18 +298,101 @@ mod tests {
     }
 
     fn draw(task: &Task) -> anyhow::Result<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(48, 1))?;
+        draw_on(task, false, 48)
+    }
+
+    fn draw_on(task: &Task, selected: bool, width: u16) -> anyhow::Result<TestBackend> {
+        let height = TaskRow::height(task, selected);
+        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| {
             let row = TaskRow::new(
                 task,
                 Columns::of(std::iter::once(task)),
-                false,
+                selected,
                 Emphasis::Plain,
                 0,
             );
             frame.render_stateful_widget(row, frame.area(), &mut Vec::new());
         })?;
         Ok(terminal.backend().clone())
+    }
+
+    /// `count` steps named after their place, the 1-based `current` running, earlier ones done.
+    fn planned(mark: Mark, count: usize, current: usize) -> Task {
+        Task {
+            plan: Some(Plan {
+                steps: (1..=count)
+                    .map(|place| PlanStep {
+                        title: format!("Step {place}"),
+                        done: place < current,
+                    })
+                    .collect(),
+                current: Some(current - 1),
+            }),
+            ..task_with(mark)
+        }
+    }
+
+    fn line(backend: &TestBackend, y: u16) -> String {
+        (0..backend.buffer().area.width)
+            .map(|x| backend.buffer()[(x, y)].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn a_running_plan_shows_its_bar_before_the_pr() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Working, 4, 3), false, 48)?;
+        insta::assert_snapshot!(backend);
+        assert!(line(&backend, 0).contains("▰▰▱▱ 3/4 PR #31"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_selected_running_plan_shows_the_last_step_done_then_the_running_one() -> anyhow::Result<()>
+    {
+        let backend = draw_on(&planned(Mark::Working, 4, 3), true, 48)?;
+        insta::assert_snapshot!(backend);
+        let buffer = backend.buffer();
+        assert!(buffer[(9, 1)].modifier.contains(Modifier::CROSSED_OUT));
+        assert_eq!(buffer[(9, 1)].fg, crate::theme::colors::DIM);
+        assert_eq!(buffer[(6, 2)].symbol(), glyphs::PLAN_CURRENT);
+        assert_eq!(buffer[(6, 2)].fg, crate::theme::colors::RUNNING);
+        assert_eq!(buffer[(0, 2)].bg, crate::theme::colors::SELECTION);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_asking_marks_the_running_step_with_a_question() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Asking, 4, 3), true, 48)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(backend.buffer()[(6, 2)].fg, crate::theme::colors::QUESTION);
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_plan_stays_where_it_stopped() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Interrupted, 4, 3), true, 48)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(backend.buffer()[(6, 2)].symbol(), glyphs::INTERRUPTED);
+        Ok(())
+    }
+
+    #[test]
+    fn past_ten_steps_the_bar_is_a_count() -> anyhow::Result<()> {
+        let backend = draw_on(&planned(Mark::Working, 12, 7), false, 48)?;
+        insta::assert_snapshot!(backend);
+        let row = line(&backend, 0);
+        assert!(row.contains("7/12 PR"));
+        assert!(!row.contains(glyphs::PLAN_LEFT));
+        Ok(())
+    }
+
+    #[test]
+    fn a_row_without_plan_takes_one_line_selected_or_not() {
+        let task = task_with(Mark::Working);
+        assert_eq!(TaskRow::height(&task, true), 1);
+        assert_eq!(TaskRow::height(&planned(Mark::Working, 4, 3), false), 1);
+        assert_eq!(TaskRow::height(&planned(Mark::Working, 4, 1), true), 2);
     }
 
     #[test]

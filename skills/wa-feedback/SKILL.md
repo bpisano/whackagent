@@ -30,6 +30,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - **new scope** — never covered → don't code. Say it's a new task, propose `/wa-task <desc>`.
    - **rule** — durable preference ("always X", "never Y") → step 5, then adjustment.
    - Unclear → ask. Never widen scope.
+   - Then `plan set`, one step per note to fix (**tasks → Plan**). No note to fix → no plan.
 5. **Capture the rule** into `{conventions}/<module>.md`, module by what it governs (style, elegance, architecture-\*, testing, wording).
    - Word choice, rewritten string, tone fix → **voice → Learning**.
    - Draft the line in the module's voice, show it, write only on yes.
@@ -45,6 +46,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
      - Tell it: fix only what's named, minimal diff, no explanatory comments, re-run build + tests.
      - Criteria moved → tell it, so the runtime check uses the new ones.
    - `RESULT: blocked` → ask its `BLOCKED:` question.
+   - Each note done → `plan step`.
 7. **Note round hunks** in `## Implementation`: `/wa-close` reviews the cumulative diff.
 8. **Runtime check** per `verify.mode`:
    - `always` → re-driven in step 6 (you inline, implementer else), against updated criteria. Prior proof is void.
@@ -55,6 +57,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - Refresh `{reports}/<key>.md`.
    - `board` → `status: to-test`, commit (**git → Commits**), push, mergeable check (**store → Rounds**).
    - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`).
+   - Then `plan clear`.
    - Sprint task → rebuild + check out **git → Sprint test branch**.
 10. **Report** → **components → Report**, feedback variant: `· round <n>` + **Asked**.
 
@@ -71,6 +74,7 @@ Fast: fixes stay on the test branch, `/wa-close` moves them (**git → Sprint te
      - Adjustment → body `criteria: <new criterion>`, one line each, no criteria edit.
      - Rule captured → its own `fix(#<n>): rule <module>` commit, conventions file only.
    - `board` → `release <n> coding --reset-to to-test`.
+   - `plan clear`.
 3. **Rebuild** the binary or app (`build.command`).
 4. **Report** → **components → Report**, test branch round.
 

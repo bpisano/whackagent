@@ -27,10 +27,11 @@ enum Block<'a> {
 }
 
 impl Block<'_> {
-    fn height(&self) -> u16 {
+    /// Lines it takes, the row under `cursor` unfolding its plan.
+    fn height(&self, cursor: Option<&BoardRow>) -> u16 {
         match self {
-            Self::Sprint(sprint) => steps_height(&sprint.steps).saturating_add(2),
-            Self::Loose(steps) => steps_height(steps),
+            Self::Sprint(sprint) => steps_height(&sprint.steps, cursor).saturating_add(2),
+            Self::Loose(steps) => steps_height(steps, cursor),
             Self::Update(..) | Self::DoneHeader { .. } => 1,
         }
     }
@@ -124,7 +125,7 @@ impl StatefulWidget for TaskList<'_> {
         let gaps = count(blocks.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
         let height = blocks
             .iter()
-            .map(Block::height)
+            .map(|block| block.height(self.cursor))
             .fold(gaps, u16::saturating_add);
         let mut page = Page::new(
             Viewport::page(area, height),
@@ -136,7 +137,7 @@ impl StatefulWidget for TaskList<'_> {
         let slots = Layout::vertical(
             blocks
                 .iter()
-                .map(|block| Constraint::Length(block.height())),
+                .map(|block| Constraint::Length(block.height(self.cursor))),
         )
         .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
@@ -235,7 +236,7 @@ impl<'a> Page<'a> {
         let slots = Layout::vertical(
             steps
                 .iter()
-                .map(|step| Constraint::Length(count(step.len()))),
+                .map(|step| Constraint::Length(tasks_height(step, self.cursor))),
         )
         .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
@@ -246,7 +247,12 @@ impl<'a> Page<'a> {
     }
 
     fn draw_tasks(&mut self, tasks: &[&Task], area: Rect) {
-        let rows = Layout::vertical(tasks.iter().map(|_| Constraint::Length(1))).split(area);
+        let rows = Layout::vertical(
+            tasks
+                .iter()
+                .map(|task| Constraint::Length(TaskRow::height(task, is_on(self.cursor, task)))),
+        )
+        .split(area);
         for (task, row) in tasks.iter().zip(rows.iter()) {
             let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), row.y);
             TaskRow::new(
@@ -288,12 +294,23 @@ fn inset(area: Rect) -> Rect {
     inset
 }
 
-fn steps_height(steps: &[Vec<&Task>]) -> u16 {
+fn steps_height(steps: &[Vec<&Task>], cursor: Option<&BoardRow>) -> u16 {
     let gaps = count(steps.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
     steps
         .iter()
-        .map(|step| count(step.len()))
+        .map(|step| tasks_height(step, cursor))
         .fold(gaps, u16::saturating_add)
+}
+
+fn tasks_height(tasks: &[&Task], cursor: Option<&BoardRow>) -> u16 {
+    tasks
+        .iter()
+        .map(|task| TaskRow::height(task, is_on(cursor, task)))
+        .fold(0, u16::saturating_add)
+}
+
+fn is_on(cursor: Option<&BoardRow>, task: &Task) -> bool {
+    matches!(cursor, Some(BoardRow::Task(key)) if *key == task.key)
 }
 
 fn count(lines: usize) -> u16 {
@@ -454,6 +471,31 @@ mod tests {
         ];
         let (backend, _) = draw(&project, None, false, 34, 4)?;
         insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn the_cursor_row_unfolds_its_plan_under_it() -> anyhow::Result<()> {
+        let planned = Task {
+            mark: Some(crate::domain::Mark::Working),
+            plan: Some(crate::domain::Plan {
+                steps: ["Reader", "Row", "Watch"]
+                    .map(|title| crate::domain::PlanStep {
+                        title: title.to_owned(),
+                        done: title == "Reader",
+                    })
+                    .into(),
+                current: Some(1),
+            }),
+            ..numbered(16, None)
+        };
+        let mut project = Project::new("/repo");
+        project.tasks = vec![planned, numbered(12, None)];
+        let cursor = BoardRow::Task(TaskKey::Number(TaskId(16)));
+        let (backend, _) = draw(&project, Some(&cursor), false, 34, 4)?;
+        insta::assert_snapshot!(backend);
+        assert_eq!(backend.buffer()[(2, 3)].bg, crate::theme::colors::SELECTION);
+        assert_ne!(backend.buffer()[(2, 0)].bg, crate::theme::colors::SELECTION);
         Ok(())
     }
 

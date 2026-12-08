@@ -17,7 +17,7 @@ use crate::{
     sources::{
         Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
         ProjectConfig, ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError,
-        TaskSource, Watch, github_stamp,
+        TaskSource, Watch, github_stamp, is_plan_file, is_plan_folder, plan_folder,
     },
 };
 
@@ -303,6 +303,9 @@ impl Collector {
         }
         // Unwatchable, `packed-refs` and `FETCH_HEAD` are still re-read on the git TTL.
         self.watch.add_shallow(&root.join(GIT_FOLDER), root).ok();
+        // A missing folder is watched once the shallow `.git` watch sees the first `wa-plan` write
+        // make it. Unwatchable, plans are still re-read on the git TTL.
+        self.watch.add_shallow(&plan_folder(root), root).ok();
     }
 
     fn reread(&mut self, root: &Path) {
@@ -311,6 +314,7 @@ impl Collector {
         };
         sync.read_stamp();
         sync.read_local();
+        sync.read_plans();
         self.changed |= sync.rebuild(&self.sessions);
     }
 
@@ -442,7 +446,12 @@ impl Collector {
                     else {
                         continue;
                     };
-                    *self.touched.entry(root.to_path_buf()).or_default() |= moved == Moved::Refs;
+                    let root = root.to_path_buf();
+                    if is_plan_folder(path) {
+                        // The re-read below catches a plan written before the watch is up.
+                        self.watch.add_shallow(path, &root).ok();
+                    }
+                    *self.touched.entry(root).or_default() |= moved == Moved::Refs;
                 }
             }
             Event::Files(Change::Unknown) => {
@@ -535,6 +544,8 @@ enum Moved {
     Files,
     /// A branch tip: a commit, a push, a fetch.
     Refs,
+    /// A plan `wa-plan` wrote.
+    Plan,
 }
 
 /// What changing `path` moved, none for the rest of `.git`: its index, its objects.
@@ -542,6 +553,9 @@ fn moved(path: &Path) -> Option<Moved> {
     let mut parts = path.components();
     if !parts.any(|part| part.as_os_str() == GIT_FOLDER) {
         return Some(Moved::Files);
+    }
+    if is_plan_file(path) || is_plan_folder(path) {
+        return Some(Moved::Plan);
     }
     let inside = parts.as_path();
     REF_PATHS
@@ -853,6 +867,8 @@ mod tests {
             "/repo/.git/FETCH_HEAD",
             "/repo/.git/logs/refs/heads/main",
             "/repo/.git/index",
+            "/repo/.git/whackagent/plan-68-show-plan.json",
+            "/repo/.git/whackagent",
         ]
         .map(|path| moved(Path::new(path)))
         .into();
@@ -865,6 +881,8 @@ mod tests {
                 Some(Moved::Refs),
                 Some(Moved::Refs),
                 None,
+                Some(Moved::Plan),
+                Some(Moved::Plan),
             ]
         );
     }
