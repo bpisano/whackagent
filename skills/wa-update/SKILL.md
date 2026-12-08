@@ -29,7 +29,7 @@ Read: voice, components, tasks, git, pr, phrasing, lint, archtest, store
    - Failure → stop, rows after it untouched. Task stays `coding`, lock held: say so.
 9. **Stamp** — `whackagent_version: <installed>` at the top of `.whackagent/config.md`, under the header comment. Key there → value replaced, the one value this skill changes.
 10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included.
-    - `board` → push, PR per **store → Rounds** then **wa-close → Board landing** 5. Body (**pr**): what changes for the team, each copied module named.
+    - `board` → push, PR per **store → Rounds** then **wa-close → Board landing** 5. Body (**pr**): what changes for the team, each copied module and moved section named.
     - `files` → **wa-close → Land**, standalone.
     - Remove the worktree. Branch stays.
 11. **Report** — the **Plan** rows, each ✅ / ❌ / skipped, PR link, then **Next**.
@@ -43,7 +43,12 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
    - In config, not template → remove, name it.
    - Key by key. Never change a value. Rest byte-for-byte.
 2. **Modules** — each `review.modules` file vs `${CLAUDE_PLUGIN_ROOT}/conventions/`:
-   - Differs → copy the plugin's, no question. Named in the PR body.
+   - No `{conventions}/project.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/project.md`, add to `review.modules`. Runs before the moves below.
+   - Base module (has a counterpart in `conventions/`) differs → no question:
+     - `##` section absent from the plugin's → moved to `project.md` verbatim, same heading. Heading there → its lines appended under it, lines already there skipped. `wording.md` → kept in place, never moved.
+     - Line changed inside a plugin section → overwritten, never moved.
+     - Then copy the plugin's, `wording.md` kept sections re-added. Moved and overwritten sections named in the PR body.
+   - No counterpart (`project.md`, hand-made module) → never touched. Except `glossary.md`: `## Rules` below.
    - `wording/` differs → replace whole. Never **Project voice**, **Voice**, **Validated examples**.
    - `apple/` present: re-export (**wa-setup → First setup** 1), `diff -rq --exclude=SKILL.md` on `swiftui-*`. Differs, folder added or gone → delete `swiftui-*` (read-only), copy whole. Only `SKILL.md` differs, or no Xcode 27 → no row.
    - No `{conventions}/glossary.md` → copy `${CLAUDE_PLUGIN_ROOT}/templates/glossary.md`, add to `review.modules`.
@@ -62,6 +67,7 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 - Never a task when nothing is pending.
 - Never run a migration whose `## Detect` doesn't match.
 - Never ask setup questions beyond a new module: that's `/wa-setup`.
+- Never rewrite `project.md`: Sync only creates it or appends moved sections.
 
 ## Ask
 

@@ -31,11 +31,11 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - **rule** — durable preference ("always X", "never Y") → step 5, then adjustment.
    - Unclear → ask. Never widen scope.
    - Then `plan set`, one step per note to fix (**tasks → Plan**). No note to fix → no plan.
-5. **Capture the rule** into `{conventions}/<module>.md`, module by what it governs (style, elegance, architecture-\*, testing, wording).
+5. **Capture the rule** into `{conventions}/project.md`, under its topic section (`## UI`, `## Style`…), section added if missing. Base modules read-only.
    - Word choice, rewritten string, tone fix → **voice → Learning**.
-   - Draft the line in the module's voice, show it, write only on yes.
-   - Never touch unrelated parts. Fits nowhere → free-form notes in `.whackagent/config.md`.
-   - Resumed agents hold the old module → tell them which module and the new rule, or respawn fresh.
+   - Draft the line, show it, write only on yes.
+   - Never touch unrelated parts.
+   - Resumed agents hold the old modules → tell them the new rule, or respawn fresh.
 6. **Fix** — route each item (**Micro-fix**), say `inline` or `implementer` per item.
    - Mixed batch → inline ones yourself, dispatch the rest. One item never split across both.
    - **Inline** → **Micro-fix** steps.

@@ -29,7 +29,7 @@ Product objects and notions, their states, roles, plans.
 | Convention module | module, rules | guidelines | `conventions/*.md` | rule file copied into a user project |
 | Grill | clarify | interview | `grilling` | questions until a task is clear |
 | Trait | project kind | type | `traits` | a facet of a project (ui, cli…) picking its rule modules |
-| Project rule | custom rule | | `rules/` | rule owned by one project, wins over modules |
+| Project rule | custom rule | | `conventions/project.md` | rule owned by one project, wins over modules |
 | Plan | todo, checklist | tasks | `Plan` | steps of a coding round, written by the skill coding it |
 
 ## Screens
