@@ -9,8 +9,8 @@ use std::{
 use super::{Merge, trouble::trouble_of};
 use crate::{
     domain::{
-        Backend, Local, Machine, Plan, PluginVersions, Project, PullRequest, Session, SessionLink,
-        SyncTrouble, TaskKey, resolve,
+        Backend, Local, Machine, Mark, Plan, PluginVersions, Project, PullRequest, Session,
+        SessionLink, SyncTrouble, TaskKey, TaskState, resolve,
     },
     sources::{
         Backlog, Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig,
@@ -361,12 +361,14 @@ impl ProjectSync {
             let resolution = resolve(task, &local);
             task.mark = resolution.mark;
             task.target = resolution.target;
-            task.plan = task
-                .mark
-                .as_ref()
-                .filter(|mark| mark.shows_plan())
-                .and_then(|_| self.plans.get(&task.key))
-                .cloned();
+            let shows_plan = match project.backend {
+                // A files task keeps no lock, so no mark: its state says a round codes it.
+                Backend::Files => task.state == TaskState::Coding,
+                Backend::Github | Backend::Plane => {
+                    task.mark.as_ref().is_some_and(Mark::shows_plan)
+                }
+            };
+            task.plan = self.plans.get(&task.key).filter(|_| shows_plan).cloned();
         }
         project.trouble = self.trouble();
         let changed = project != self.project;
@@ -379,7 +381,7 @@ impl ProjectSync {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Holder, Lock, LockPhase, Mark, SessionStatus, Task, TaskId, TaskState},
+        domain::{Holder, Lock, LockPhase, SessionStatus, Task, TaskId},
         sources::{GithubSource, RunError, Worktree, testing::FakeRunner},
         sync::Board,
     };
@@ -631,6 +633,7 @@ mod tests {
                 TaskState::Coding,
             )
         });
+        sync.project.backend = Backend::Github;
         sync.machine = Some(Machine::new("me-mbp"));
         sync.plans = BTreeMap::from([(
             TaskKey::Number(TaskId(14)),
@@ -667,6 +670,41 @@ mod tests {
         let task = &sync.project.tasks[0];
         assert!(matches!(task.mark, Some(Mark::Held(_))));
         assert_eq!(task.plan, None);
+    }
+
+    fn planned_file(state: TaskState) -> ProjectSync {
+        let key = TaskKey::Slug("fix-plan".to_owned());
+        let mut sync = showing(Task::new(key.clone(), "Fix plan", state));
+        sync.plans = BTreeMap::from([(
+            key,
+            Plan {
+                steps: Vec::new(),
+                current: None,
+            },
+        )]);
+        sync
+    }
+
+    #[test]
+    fn a_task_file_in_coding_shows_its_plan() {
+        let mut sync = planned_file(TaskState::Coding);
+        sync.rebuild(&[]);
+        assert!(sync.project.tasks[0].plan.is_some());
+    }
+
+    #[test]
+    fn a_task_file_to_test_shows_no_leftover_plan() {
+        let mut sync = planned_file(TaskState::ToTest);
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.tasks[0].plan, None);
+    }
+
+    #[test]
+    fn a_task_file_in_coding_without_plan_shows_none() {
+        let mut sync = planned_file(TaskState::Coding);
+        sync.plans.clear();
+        sync.rebuild(&[]);
+        assert_eq!(sync.project.tasks[0].plan, None);
     }
 
     #[test]
