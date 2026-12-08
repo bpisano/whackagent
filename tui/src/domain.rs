@@ -21,6 +21,7 @@ mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
+mod version;
 
 pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
