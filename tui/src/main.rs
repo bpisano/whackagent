@@ -3,6 +3,7 @@
 //! sessions, `--render` and `--version` dispatch.
 
 use std::{
+    collections::VecDeque,
     env,
     fmt::Display,
     io::{self, Write},
@@ -20,12 +21,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use ratatui::{
     DefaultTerminal,
-    crossterm::event::{self, Event, KeyEventKind},
+    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind},
     layout::{Position, Rect, Size},
 };
 use whackagent::{
     actions::{self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request},
-    app::{App, Flow, Msg, ReleaseMsg, update},
+    app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
     hidden_sessions::HiddenSessionsFile,
@@ -41,6 +42,8 @@ use whackagent::{
 
 /// Longest wait for a key before the loop takes the sync's messages.
 const FRAME: Duration = Duration::from_millis(30);
+/// Longest wait for a key while a conversation runs: what it prints is drawn this soon.
+const OUTPUT_WAIT: Duration = Duration::from_millis(4);
 /// Time between two frames of the animations.
 const TICK: Duration = Duration::from_millis(100);
 /// Longest wait for every project's first answer in `--render --live`.
@@ -232,16 +235,6 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
     let mut screen_state = ScreenState::default();
     let mut mouse = MouseCapture::default();
     loop {
-        mouse
-            .follow(
-                &mut io::stdout(),
-                conversation.as_ref().map(PtySession::screen),
-            )
-            .context("following the conversation's mouse")?;
-        if stale_frame {
-            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
-            stale_frame = false;
-        }
         let mut msgs: Vec<Msg> = inbox.try_iter().collect();
         if app.is_animating() && last_tick.elapsed() >= TICK {
             msgs.push(Msg::Tick);
@@ -254,59 +247,110 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
             Some(Err(error)) => fail(&mut app, &mut conversation, error),
         }
-        if event::poll(FRAME).context("waiting for a key")? {
-            match event::read().context("reading a key")? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    msgs.extend(ActiveScreen::new(&app).on_key(key));
-                }
-                Event::Key(_) => {}
-                Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
-                Event::Mouse(event) => msgs.push(Msg::Mouse(event)),
-                Event::FocusGained | Event::FocusLost | Event::Paste(_) => {
-                    stale_frame = true;
-                }
-            }
+        mouse
+            .follow(
+                &mut io::stdout(),
+                conversation.as_ref().map(PtySession::screen),
+            )
+            .context("following the conversation's mouse")?;
+        if stale_frame {
+            draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
+            stale_frame = false;
         }
-        for msg in msgs {
-            stale_frame |= !matches!(msg, Msg::Mouse(_));
-            match update(&mut app, msg) {
-                Flow::Continue => {}
-                Flow::Refresh => worker.refresh(),
-                Flow::SaveTabs => save_tabs(&mut app, preferences),
-                Flow::SaveHidden => save_hidden(&mut app, hidden),
-                Flow::Quit => return Ok(Exit::Quit),
-                Flow::Relaunch => return Ok(Exit::Relaunch),
-                Flow::Open(target) => start(&app, target, linker, outbox),
-                Flow::Attach(job) => {
-                    let size = conversation_size(terminal)?;
-                    match actions::attach(&job, size) {
-                        Ok(session) => conversation = Some(session),
-                        Err(error) => fail(&mut app, &mut conversation, error),
+        let wait = conversation.as_ref().map_or(FRAME, |_| OUTPUT_WAIT);
+        let mut ready = event::poll(wait).context("waiting for a key")?;
+        // Keys a paste outside the conversation stands for, typed one by one as before pastes
+        // came as one event.
+        let mut typed: VecDeque<KeyEvent> = VecDeque::new();
+        // Every pending event is taken this turn, each read against the app its predecessors
+        // left: a key typed right after one that opens the conversation goes to it.
+        loop {
+            for msg in msgs.drain(..) {
+                stale_frame |= !matches!(msg, Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_));
+                match update(&mut app, msg) {
+                    Flow::Continue => {}
+                    Flow::Refresh => worker.refresh(),
+                    Flow::SaveTabs => save_tabs(&mut app, preferences),
+                    Flow::SaveHidden => save_hidden(&mut app, hidden),
+                    Flow::Quit => return Ok(Exit::Quit),
+                    Flow::Relaunch => return Ok(Exit::Relaunch),
+                    Flow::Open(target) => start(&app, target, linker, outbox),
+                    Flow::Attach(job) => {
+                        let size = conversation_size(terminal)?;
+                        match actions::attach(&job, size) {
+                            Ok(session) => conversation = Some(session),
+                            Err(error) => fail(&mut app, &mut conversation, error),
+                        }
                     }
-                }
-                Flow::Resize => {
-                    let size = conversation_size(terminal)?;
-                    drive(&mut app, &mut conversation, |session| session.resize(size));
-                }
-                Flow::Input(key) => {
-                    drive(&mut app, &mut conversation, |session| session.press(key));
-                }
-                Flow::Mouse(event) => {
-                    let area = conversation_area(terminal)?;
-                    drive(&mut app, &mut conversation, |session| {
-                        session.point(event, area)
-                    });
-                }
-                Flow::Act(request) => act(actions, request, (*outbox).clone()),
-                Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
-                Flow::Detach => {
-                    if let Some(Err(error)) = conversation.take().map(PtySession::close) {
-                        update(&mut app, Msg::OpenFailed(error.to_string()));
+                    Flow::Resize => {
+                        let size = conversation_size(terminal)?;
+                        drive(&mut app, &mut conversation, |session| session.resize(size));
+                    }
+                    Flow::Input(key) => {
+                        drive(&mut app, &mut conversation, |session| session.press(key));
+                    }
+                    Flow::Paste(text) => {
+                        drive(&mut app, &mut conversation, |session| session.paste(&text));
+                    }
+                    Flow::Mouse(event) => {
+                        let area = conversation_area(terminal)?;
+                        drive(&mut app, &mut conversation, |session| {
+                            session.point(event, area)
+                        });
+                    }
+                    Flow::Act(request) => act(actions, request, (*outbox).clone()),
+                    Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
+                    Flow::Detach => {
+                        if let Some(Err(error)) = conversation.take().map(PtySession::close) {
+                            update(&mut app, Msg::OpenFailed(error.to_string()));
+                        }
                     }
                 }
             }
+            if !ready {
+                break;
+            }
+            let event = match typed.pop_front() {
+                Some(key) => Event::Key(key),
+                None => event::read().context("reading a key")?,
+            };
+            stale_frame |= read_event(event, &app, &mut msgs, &mut typed);
+            ready = !typed.is_empty() || event::poll(Duration::ZERO).context("waiting for a key")?;
         }
     }
+}
+
+/// Adds to `msgs` what `event` asks of `app`, to `typed` the keys a paste outside the
+/// conversation stands for. Whether the frame must be drawn again for it.
+fn read_event(
+    event: Event,
+    app: &App,
+    msgs: &mut Vec<Msg>,
+    typed: &mut VecDeque<KeyEvent>,
+) -> bool {
+    match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press => {
+            msgs.extend(ActiveScreen::new(app).on_key(key));
+        }
+        Event::Key(_) => {}
+        Event::Resize(width, _) => msgs.push(Msg::Resize(width)),
+        Event::Mouse(event) => msgs.push(Msg::Mouse(event)),
+        Event::Paste(text) if app.mode() == Mode::Conversation => msgs.push(Msg::Paste(text)),
+        Event::Paste(text) => typed.extend(typed_keys(&text)),
+        Event::FocusGained | Event::FocusLost => return true,
+    }
+    false
+}
+
+/// The keys a terminal types for `text` when it can't paste it as one event.
+fn typed_keys(text: &str) -> impl Iterator<Item = KeyEvent> + '_ {
+    text.chars().map(|letter| {
+        KeyEvent::from(match letter {
+            '\r' | '\n' => KeyCode::Enter,
+            '\t' => KeyCode::Tab,
+            letter => KeyCode::Char(letter),
+        })
+    })
 }
 
 /// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits

@@ -246,6 +246,8 @@ pub enum Msg {
     },
     /// A key for the conversation.
     Input(KeyEvent),
+    /// Text pasted in one go, for the conversation.
+    Paste(String),
     /// The mouse, for the conversation.
     Mouse(MouseEvent),
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
@@ -329,6 +331,8 @@ pub enum Flow {
     Resize,
     /// Send a key to the conversation.
     Input(KeyEvent),
+    /// Paste text in the conversation.
+    Paste(String),
     /// Send the mouse to the conversation.
     Mouse(MouseEvent),
     /// Close the conversation's `claude attach`, never its job, then draw.
@@ -1234,7 +1238,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Mouse(event) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
             return Flow::Mouse(event);
         }
-        Msg::Input(_) | Msg::Mouse(_) => {}
+        Msg::Paste(text) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
+            return Flow::Paste(text);
+        }
+        Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => {
             if let Some(SubjectKey::Task(key)) = &app.conversation {
                 app.jobs.remove(key);
@@ -1953,6 +1960,18 @@ mod tests {
         update(&mut app, Msg::Open(task_14()));
         let key = KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('o'));
         assert_eq!(update(&mut app, Msg::Input(key)), Flow::Input(key));
+    }
+
+    #[test]
+    fn a_paste_goes_to_the_conversation_only() {
+        let mut app = with_task_14(vec![background_14()]);
+        let paste = || Msg::Paste("bonjour".to_owned());
+        assert_eq!(update(&mut app, paste()), Flow::Continue);
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(
+            update(&mut app, paste()),
+            Flow::Paste("bonjour".to_owned())
+        );
     }
 
     #[test]

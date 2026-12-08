@@ -10,6 +10,10 @@ const LINE_END: u8 = 0x05;
 const CLEAR_TO_START: u8 = 0x15;
 /// Control turns a char of `@`..`_` (or its lowercase) into its low five bits.
 const CONTROL_MASK: u8 = 0x1f;
+/// Opens a bracketed paste.
+const PASTE_START: &str = "\x1b[200~";
+/// Closes a bracketed paste.
+const PASTE_END: &str = "\x1b[201~";
 
 /// The bytes a terminal sends for `key`, none for a key it can't send. `application_cursor`:
 /// the program asked arrows as `ESC O A` rather than `ESC [ A`.
@@ -58,6 +62,17 @@ pub(super) fn bytes_of(key: KeyEvent, application_cursor: bool) -> Option<Vec<u8
     } else {
         bytes
     })
+}
+
+/// The bytes a terminal sends for `text` pasted: between paste marks when the program asked
+/// for them (`bracketed`), so it gets the text as one paste, raw otherwise. An end mark inside
+/// `text` would close the paste early: it is dropped.
+pub(super) fn pasted(text: &str, bracketed: bool) -> Vec<u8> {
+    if bracketed {
+        format!("{PASTE_START}{}{PASTE_END}", text.replace(PASTE_END, "")).into_bytes()
+    } else {
+        text.as_bytes().to_vec()
+    }
 }
 
 /// `^C` for `c`; `^@` for space, `DEL` for `?`.
@@ -136,6 +151,24 @@ mod tests {
         assert_eq!(
             press(KeyCode::Enter, KeyModifiers::SHIFT | KeyModifiers::ALT),
             Some(vec![ESC, b'\r'])
+        );
+    }
+
+    #[test]
+    fn a_paste_goes_between_marks_when_the_program_asked_for_them() {
+        assert_eq!(pasted("a\rb", true), b"\x1b[200~a\rb\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn a_paste_goes_raw_when_the_program_asked_no_marks() {
+        assert_eq!(pasted("/tmp/capture.png", false), b"/tmp/capture.png".to_vec());
+    }
+
+    #[test]
+    fn an_end_mark_inside_a_paste_is_dropped() {
+        assert_eq!(
+            pasted("a\x1b[201~b", true),
+            b"\x1b[200~ab\x1b[201~".to_vec()
         );
     }
 
