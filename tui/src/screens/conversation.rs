@@ -96,7 +96,7 @@ mod tests {
         app::{Flow, Mode, ReleaseMsg, update},
         domain::{Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState},
     };
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 
     fn in_conversation() -> App {
         let mut project = Project::new("/Users/me/Dev/whackagent");
@@ -146,6 +146,21 @@ mod tests {
             frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
         })?;
         insta::assert_snapshot!(terminal.backend());
+        Ok(())
+    }
+
+    #[test]
+    fn dim_text_draws_dim_like_claudes_placeholder() -> anyhow::Result<()> {
+        let app = in_conversation();
+        let mut parser = vt100::Parser::new(1, 50, 0);
+        parser.process(b"> \x1b[2mTry \"fix lint errors\"\x1b[0m");
+        let mut terminal = Terminal::new(TestBackend::new(50, 3))?;
+        terminal.draw(|frame| {
+            frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
+        })?;
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer[(0, 2)].modifier.contains(Modifier::DIM));
+        assert!(buffer[(2, 2)].modifier.contains(Modifier::DIM));
         Ok(())
     }
 

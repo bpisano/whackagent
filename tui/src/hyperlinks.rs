@@ -5,6 +5,7 @@
 use std::io::{self, Write};
 
 use ratatui::{
+    backend::IntoCrossterm,
     buffer::Buffer,
     crossterm::{
         cursor::MoveTo,
@@ -30,8 +31,8 @@ pub fn print(out: &mut impl Write, links: &[PlacedLink], frame: &Buffer) -> io::
         queue!(
             out,
             MoveTo(link.position.x, link.position.y),
-            SetForegroundColor(cell.fg.into()),
-            SetBackgroundColor(cell.bg.into()),
+            SetForegroundColor(cell.fg.into_crossterm()),
+            SetBackgroundColor(cell.bg.into_crossterm()),
         )?;
         if cell.modifier.contains(Modifier::UNDERLINED) {
             queue!(out, SetAttribute(Attribute::Underlined))?;

@@ -7,31 +7,22 @@ use crate::{
     screens::{ActiveScreen, ScreenState},
 };
 
-/// A frame that could not be drawn.
-#[derive(Debug, thiserror::Error)]
-pub enum RenderError {
-    /// The test backend refused the frame.
-    #[error("drawing the frame")]
-    Draw(#[from] std::io::Error),
-}
-
 /// The screen of `app` on a terminal of `size`, one line per terminal row, trailing blanks
 /// trimmed.
-///
-/// # Errors
-/// [`RenderError::Draw`] when the frame can't be drawn.
-pub fn to_text(app: &App, size: Size) -> Result<String, RenderError> {
+#[must_use]
+pub fn to_text(app: &App, size: Size) -> String {
     let mut app = app.clone();
     update(&mut app, Msg::Resize(size.width));
-    let mut terminal = Terminal::new(TestBackend::new(size.width, size.height))?;
-    terminal.draw(|frame| {
+    // The test backend can't fail: its error type has no value.
+    let Ok(mut terminal) = Terminal::new(TestBackend::new(size.width, size.height));
+    let Ok(_) = terminal.draw(|frame| {
         frame.render_stateful_widget(
             ActiveScreen::new(&app),
             frame.area(),
             &mut ScreenState::default(),
         );
-    })?;
-    Ok(text_of(terminal.backend().buffer()))
+    });
+    text_of(terminal.backend().buffer())
 }
 
 fn text_of(buffer: &Buffer) -> String {

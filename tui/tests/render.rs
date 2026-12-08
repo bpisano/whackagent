@@ -17,24 +17,21 @@ const TERMINAL: Size = Size::new(120, 30);
 const NARROW: Size = Size::new(100, 12);
 
 #[test]
-fn empty_board_shows_the_nav_bar_and_toolbar() -> anyhow::Result<()> {
-    insta::assert_snapshot!(render::to_text(&App::new(Vec::new()), TERMINAL)?);
-    Ok(())
+fn empty_board_shows_the_nav_bar_and_toolbar() {
+    insta::assert_snapshot!(render::to_text(&App::new(Vec::new()), TERMINAL));
 }
 
 #[test]
-fn empty_project_opens_its_tab() -> anyhow::Result<()> {
+fn empty_project_opens_its_tab() {
     let app = App::new(vec![Project::new("weathr"), Project::new("whackagent")]);
-    insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&app, TERMINAL));
 }
 
 #[test]
-fn help_shows_the_legend_over_the_board() -> anyhow::Result<()> {
+fn help_shows_the_legend_over_the_board() {
     let mut app = App::new(Vec::new());
     update(&mut app, Msg::ShowHelp);
-    insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&app, TERMINAL));
 }
 
 fn weathr_with_tasks() -> Project {
@@ -85,48 +82,45 @@ const LAUNCHED: Size = Size::new(100, 16);
 #[test]
 fn a_launched_task_to_do_spins_among_the_coded() -> anyhow::Result<()> {
     let app = weathr_launched(&[TaskState::Todo])?;
-    insta::assert_snapshot!(render::to_text(&app, LAUNCHED)?);
+    insta::assert_snapshot!(render::to_text(&app, LAUNCHED));
     Ok(())
 }
 
 #[test]
 fn a_launched_draft_spins_among_the_grilled() -> anyhow::Result<()> {
     let app = weathr_launched(&[TaskState::Draft])?;
-    insta::assert_snapshot!(render::to_text(&app, LAUNCHED)?);
+    insta::assert_snapshot!(render::to_text(&app, LAUNCHED));
     Ok(())
 }
 
 #[test]
 fn launched_tasks_to_test_spin_in_place() -> anyhow::Result<()> {
     let app = weathr_launched(&[TaskState::ToTest])?;
-    insta::assert_snapshot!(render::to_text(&app, LAUNCHED)?);
+    insta::assert_snapshot!(render::to_text(&app, LAUNCHED));
     Ok(())
 }
 
 #[test]
-fn loading_board_waits_for_the_first_projects() -> anyhow::Result<()> {
-    insta::assert_snapshot!(render::to_text(&App::loading(), TERMINAL)?);
-    Ok(())
+fn loading_board_waits_for_the_first_projects() {
+    insta::assert_snapshot!(render::to_text(&App::loading(), TERMINAL));
 }
 
 #[test]
-fn unreachable_project_offers_a_retry() -> anyhow::Result<()> {
+fn unreachable_project_offers_a_retry() {
     let mut project = Project::new("/Users/me/Dev/weathr");
     project.trouble = Some(SyncTrouble::Offline);
-    insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL));
 }
 
 #[test]
-fn a_project_without_plugin_says_to_reinstall() -> anyhow::Result<()> {
+fn a_project_without_plugin_says_to_reinstall() {
     let mut project = Project::new("/Users/me/Dev/weathr");
     project.trouble = Some(SyncTrouble::PluginMissing);
-    insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&App::new(vec![project]), TERMINAL));
 }
 
 #[test]
-fn stale_project_keeps_its_tasks_with_a_notice() -> anyhow::Result<()> {
+fn stale_project_keeps_its_tasks_with_a_notice() {
     let mut project = weathr_with_tasks();
     project.trouble = Some(SyncTrouble::GhLoggedOut);
     let mut app = App::new(vec![project]);
@@ -134,26 +128,22 @@ fn stale_project_keeps_its_tasks_with_a_notice() -> anyhow::Result<()> {
         &mut app,
         Msg::Progress(Some(SyncProgress { done: 1, total: 3 })),
     );
-    insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&app, TERMINAL));
 }
 
 #[test]
-fn proto_board_at_150_columns() -> anyhow::Result<()> {
-    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(150, 40))?);
-    Ok(())
+fn proto_board_at_150_columns() {
+    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(150, 40)));
 }
 
 #[test]
-fn proto_board_at_120_columns() -> anyhow::Result<()> {
-    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(120, 30))?);
-    Ok(())
+fn proto_board_at_120_columns() {
+    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(120, 30)));
 }
 
 #[test]
-fn proto_board_at_80_columns() -> anyhow::Result<()> {
-    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(80, 24))?);
-    Ok(())
+fn proto_board_at_80_columns() {
+    insta::assert_snapshot!(render::to_text(&common::proto_app(), Size::new(80, 24)));
 }
 
 fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Session {
@@ -206,19 +196,17 @@ fn projects_with_agents() -> Vec<Project> {
 }
 
 #[test]
-fn wide_screen_shows_every_agent_beside_the_board() -> anyhow::Result<()> {
+fn wide_screen_shows_every_agent_beside_the_board() {
     let mut app = App::new(projects_with_agents());
     update(&mut app, Msg::Resize(TERMINAL.width));
     update(&mut app, Msg::Focus(Focus::Sessions));
-    insta::assert_snapshot!(render::to_text(&app, TERMINAL)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&app, TERMINAL));
 }
 
 #[test]
-fn narrow_screen_hides_the_agents() -> anyhow::Result<()> {
+fn narrow_screen_hides_the_agents() {
     let app = App::new(projects_with_agents());
-    insta::assert_snapshot!(render::to_text(&app, NARROW)?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&app, NARROW));
 }
 
 fn done(number: u32, title: &str, sprint: Option<&str>, day: u64) -> Task {
@@ -230,7 +218,7 @@ fn done(number: u32, title: &str, sprint: Option<&str>, day: u64) -> Task {
 }
 
 #[test]
-fn unfolded_done_tasks_go_by_sprint() -> anyhow::Result<()> {
+fn unfolded_done_tasks_go_by_sprint() {
     let mut project = Project::new("/Users/me/Dev/whackagent");
     project.tasks = vec![
         Task {
@@ -248,6 +236,5 @@ fn unfolded_done_tasks_go_by_sprint() -> anyhow::Result<()> {
     ];
     let mut app = App::new(vec![project]);
     update(&mut app, Msg::ToggleDone);
-    insta::assert_snapshot!(render::to_text(&app, Size::new(80, 24))?);
-    Ok(())
+    insta::assert_snapshot!(render::to_text(&app, Size::new(80, 24)));
 }

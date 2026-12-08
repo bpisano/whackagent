@@ -138,7 +138,7 @@ impl PtySession {
             return Ok(());
         }
         self.master.resize(pty_size(size)).map_err(PtyError::Pty)?;
-        self.parser.set_size(size.height, size.width);
+        self.parser.screen_mut().set_size(size.height, size.width);
         Ok(())
     }
 

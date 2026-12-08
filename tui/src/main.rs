@@ -103,7 +103,7 @@ fn main() -> Result<()> {
             } else {
                 App::new(project.map(Project::new).into_iter().collect())
             };
-            let text = render::to_text(&app, size).context("rendering the screen")?;
+            let text = render::to_text(&app, size);
             io::stdout()
                 .write_all(text.as_bytes())
                 .context("printing the screen")
