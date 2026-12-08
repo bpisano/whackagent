@@ -993,6 +993,7 @@ impl App {
         };
         let target = SessionTarget::Start {
             cwd: project.root().to_path_buf(),
+            prompt: None,
         };
         self.enter_conversation(&target, SubjectKey::New);
         Flow::Open(target)
@@ -2002,6 +2003,7 @@ mod tests {
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Start {
                 cwd: PathBuf::from("/repo"),
+                prompt: None,
             })
         );
     }

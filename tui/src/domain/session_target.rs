@@ -33,10 +33,12 @@ pub enum SessionTarget {
         /// Where it ran.
         cwd: PathBuf,
     },
-    /// No session here: a new background one, idle with no prompt, then attached.
+    /// No session here, or a new one asked: a new background one, then attached.
     Start {
         /// The project's main checkout.
         cwd: PathBuf,
+        /// The command it runs first: `/wa-task #12`. None leaves it idle, waiting for one.
+        prompt: Option<String>,
     },
     /// The lock is held here but no session is known to hold it: nothing opens, the way out is
     /// releasing the lock.
@@ -238,7 +240,10 @@ fn target_of(link: &SessionLink) -> SessionTarget {
 /// A new idle session in the main checkout, none once the task is closed.
 fn start(task: &Task, checkouts: &[PathBuf]) -> Option<SessionTarget> {
     let root = checkouts.first().filter(|_| task.state.is_live())?;
-    Some(SessionTarget::Start { cwd: root.clone() })
+    Some(SessionTarget::Start {
+        cwd: root.clone(),
+        prompt: None,
+    })
 }
 
 #[cfg(test)]
@@ -324,6 +329,7 @@ mod tests {
     fn start_here() -> SessionTarget {
         SessionTarget::Start {
             cwd: PathBuf::from(ROOT),
+            prompt: None,
         }
     }
 

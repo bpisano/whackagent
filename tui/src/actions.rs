@@ -949,6 +949,7 @@ mod tests {
             flow,
             Some(Flow::Open(crate::domain::SessionTarget::Start {
                 cwd: PathBuf::from("/repo/weathr"),
+                prompt: None,
             }))
         );
         assert_eq!(app.field(), None);

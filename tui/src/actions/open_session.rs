@@ -56,7 +56,11 @@ pub fn background_job(
         SessionTarget::Attach { job } => return Ok(Some(job.clone())),
         SessionTarget::Unknown => return Ok(None),
         SessionTarget::Resume { session, cwd } => background::resume(runner, session, cwd),
-        SessionTarget::Start { cwd } => background::start_idle(runner, cwd),
+        SessionTarget::Start { cwd, prompt: None } => background::start_idle(runner, cwd),
+        SessionTarget::Start {
+            cwd,
+            prompt: Some(prompt),
+        } => background::start(runner, prompt, cwd),
     }
     .map_err(OpenError::Background)?;
     background::job_of(&printed)
@@ -113,6 +117,7 @@ mod tests {
         let runner = FakeRunner::answering(BACKGROUNDED);
         let target = SessionTarget::Start {
             cwd: PathBuf::from("/repo"),
+            prompt: None,
         };
         assert_eq!(
             background_job(&target, &runner)?,
@@ -126,9 +131,28 @@ mod tests {
     }
 
     #[test]
+    fn a_new_session_with_a_prompt_starts_running_it() -> anyhow::Result<()> {
+        let runner = FakeRunner::answering(BACKGROUNDED);
+        let target = SessionTarget::Start {
+            cwd: PathBuf::from("/repo"),
+            prompt: Some("/wa-task #12".to_owned()),
+        };
+        assert_eq!(
+            background_job(&target, &runner)?,
+            Some(SessionId("46d122f0".to_owned()).job())
+        );
+        assert_eq!(
+            runner.calls(),
+            [r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo"#]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_start_that_names_no_job_says_so() {
         let target = SessionTarget::Start {
             cwd: PathBuf::from("/repo"),
+            prompt: None,
         };
         assert!(matches!(
             background_job(&target, &FakeRunner::answering("{}")),
@@ -144,6 +168,7 @@ mod tests {
         });
         let target = SessionTarget::Start {
             cwd: PathBuf::from("/repo"),
+            prompt: None,
         };
         assert!(matches!(
             background_job(&target, &runner),
