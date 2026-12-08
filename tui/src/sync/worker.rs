@@ -84,7 +84,7 @@ mod tests {
             cwd: &Path,
             input: Option<&str>,
         ) -> Result<String, RunError> {
-            if program == Path::new("git") {
+            if program == Path::new("git") && args.first() != Some(&"ls-remote") {
                 return SystemRunner.run_with_input(program, args, cwd, input);
             }
             if program == Path::new("gh") {
@@ -358,6 +358,7 @@ mod tests {
             pull_requests: LONG,
             git,
             sessions: Duration::from_millis(50),
+            release: LONG,
         }
     }
 

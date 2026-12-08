@@ -17,6 +17,8 @@ pub struct Ttls {
     pub git: Duration,
     /// Claude sessions and their transcripts.
     pub sessions: Duration,
+    /// whackagent's releases: `git ls-remote --tags`.
+    pub release: Duration,
 }
 
 impl Default for Ttls {
@@ -26,6 +28,7 @@ impl Default for Ttls {
             pull_requests: Duration::from_secs(20),
             git: Duration::from_secs(10),
             sessions: Duration::from_secs(2),
+            release: Duration::from_hours(6),
         }
     }
 }

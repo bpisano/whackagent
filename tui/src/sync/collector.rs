@@ -12,12 +12,12 @@ use std::{
 
 use super::{Board, Merge, SyncConfig, project_sync::ProjectSync};
 use crate::{
-    app::{Msg, SyncProgress},
+    app::{Msg, ReleaseMsg, SyncProgress},
     domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
     sources::{
         Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
-        ProjectConfig, ProjectFinder, PullRequests, RunError, Runner, SessionsSource, SourceError,
-        TaskSource, Watch, github_stamp, is_plan_file, is_plan_folder, plan_folder,
+        ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
+        SourceError, TaskSource, Watch, github_stamp, is_plan_file, is_plan_folder, plan_folder,
     },
 };
 
@@ -35,6 +35,7 @@ pub(super) enum Event {
     Board(PathBuf, Result<Vec<Listed>, SourceError>),
     PullRequests(PathBuf, Result<Vec<(TaskKey, PullRequest)>, SourceError>),
     Fetched(PathBuf, Result<(), RunError>),
+    Release(Result<Option<String>, RunError>),
     Files(Change),
     Refresh,
 }
@@ -49,6 +50,7 @@ pub(super) struct Collector {
     sessions_source: SessionsSource,
     finder: ProjectFinder,
     pull_requests: PullRequests,
+    releases: Releases,
     /// The whackagent installs, read again at each discovery.
     installed: InstalledPlugin,
     roots: HashMap<PathBuf, PathBuf>,
@@ -67,6 +69,7 @@ pub(super) struct Collector {
     refreshing: bool,
     discovered_at: Option<Instant>,
     sessions_at: Option<Instant>,
+    release_checked_at: Option<Instant>,
     changed: bool,
 }
 
@@ -88,6 +91,7 @@ impl Collector {
             ),
             finder: ProjectFinder::new(&config.claude_home),
             pull_requests: PullRequests::new(Arc::clone(&config.runner)),
+            releases: Releases::new(Arc::clone(&config.runner)),
             installed: InstalledPlugin::default(),
             config,
             out,
@@ -103,6 +107,7 @@ impl Collector {
             refreshing: false,
             discovered_at: None,
             sessions_at: None,
+            release_checked_at: None,
             changed: false,
         }
     }
@@ -191,6 +196,13 @@ impl Collector {
             self.sessions_at = Some(Instant::now());
             self.read_sessions();
             self.read_links();
+        }
+        if self
+            .release_checked_at
+            .is_none_or(|at| at.elapsed() >= ttls.release)
+        {
+            self.release_checked_at = Some(Instant::now());
+            self.check_release();
         }
         self.start_fetches();
         if std::mem::take(&mut self.refreshing) {
@@ -413,6 +425,17 @@ impl Collector {
         }
     }
 
+    /// Looks for a whackagent release newer than this TUI on its own thread: `git ls-remote`
+    /// waits on the network.
+    fn check_release(&self) {
+        let (events, releases) = (self.events.clone(), self.releases.clone());
+        thread::spawn(move || {
+            let answer = releases.newer(env!("CARGO_PKG_VERSION"));
+            // A stopped sync drops the answer.
+            events.send(Event::Release(answer)).ok();
+        });
+    }
+
     fn handle(&mut self, event: Event) {
         match event {
             Event::Board(root, answer) => {
@@ -435,6 +458,13 @@ impl Collector {
                     sync.git_fetch.finish(answer.is_err());
                 }
                 self.reread(&root);
+            }
+            Event::Release(answer) => {
+                // Offline or unreachable: there is no release to offer, and nothing to warn about.
+                if let Ok(Some(tag)) = answer {
+                    // The loop notices a closed UI at its next publish.
+                    self.out.send(Msg::Release(ReleaseMsg::Found(tag))).ok();
+                }
             }
             Event::Files(Change::Paths(paths)) => {
                 for path in &paths {
@@ -703,6 +733,8 @@ mod tests {
             let (events, inbox) = mpsc::channel();
             let mut collector = Collector::new(config, out, events, Watch::new(|_| {})?);
             collector.installed = collector.config.plugins.installed();
+            // Checked by its own tests: an answer among the fetches' would take one's place.
+            collector.release_checked_at = Some(Instant::now());
             collector.track(self.root.clone(), ProjectConfig::read(&self.root));
             collector.reread(&self.root);
             Ok((collector, inbox, msgs))
@@ -855,6 +887,48 @@ mod tests {
             .filter(|msg| matches!(msg, Msg::Progress(_)))
             .collect();
         assert_eq!(ended.last(), Some(&Msg::Progress(None)));
+        Ok(())
+    }
+
+    /// The sync of a project without config, `git ls-remote` answering `answer`, checking
+    /// for a release: what it sends the UI.
+    fn release_check(answer: Result<String, RunError>) -> anyhow::Result<Vec<Msg>> {
+        let repo = Repo::new("nope")?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, inbox, msgs) = repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        let answer = std::sync::Mutex::new(Some(answer));
+        collector.releases = Releases::new(Arc::new(FakeRunner::with(move |_| {
+            answer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .unwrap_or_else(|| Ok(String::new()))
+        })));
+        while msgs.try_recv().is_ok() {}
+        collector.check_release();
+        collector.handle(inbox.recv_timeout(Duration::from_secs(3))?);
+        Ok(msgs.try_iter().collect())
+    }
+
+    #[test]
+    fn a_newer_release_reaches_the_ui() -> anyhow::Result<()> {
+        let sent = release_check(Ok("a1\trefs/tags/v999.0.0\n".to_owned()))?;
+        assert_eq!(
+            sent,
+            vec![Msg::Release(ReleaseMsg::Found("v999.0.0".to_owned()))]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_current_release_or_an_unreachable_repo_says_nothing() -> anyhow::Result<()> {
+        let current = format!("a1\trefs/tags/v{}\n", env!("CARGO_PKG_VERSION"));
+        assert_eq!(release_check(Ok(current))?, vec![]);
+        let offline = Err(RunError::Failed {
+            program: PathBuf::from("git"),
+            stderr: "Could not resolve host: github.com".to_owned(),
+        });
+        assert_eq!(release_check(offline)?, vec![]);
         Ok(())
     }
 

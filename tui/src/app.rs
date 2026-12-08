@@ -9,8 +9,10 @@ use std::{
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 
 mod field;
+mod release;
 
 pub use field::{Field, Purpose};
+pub use release::ReleaseMsg;
 
 use crate::{
     actions::{Action, Request},
@@ -194,6 +196,8 @@ pub enum Msg {
     Projects(Vec<Project>),
     /// Slow work in flight, none once it all landed.
     Progress(Option<SyncProgress>),
+    /// News of the whackagent release newer than this TUI, or of its install.
+    Release(ReleaseMsg),
     /// Open the next project on that side, wrapping around.
     SwitchTab(Side),
     /// Move the open project's tab one slot to that side.
@@ -361,6 +365,7 @@ pub struct App {
     jobs: BTreeMap<TaskKey, StartedJob>,
     updates: BTreeMap<PathBuf, UpdateJob>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
+    new_release: Option<String>,
 }
 
 impl App {
@@ -401,6 +406,7 @@ impl App {
             jobs: BTreeMap::new(),
             updates: BTreeMap::new(),
             launched: BTreeMap::new(),
+            new_release: None,
         }
     }
 
@@ -619,6 +625,13 @@ impl App {
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// The tag of the whackagent release newer than this TUI, `v1.1.0`, none when it is the
+    /// newest or the repo couldn't be reached.
+    #[must_use]
+    pub fn new_release(&self) -> Option<&str> {
+        self.new_release.as_deref()
     }
 
     /// The tasks picked in the open project, none when nothing is.
@@ -1068,6 +1081,14 @@ impl App {
         }
     }
 
+    /// Takes news of the newer release or its install.
+    fn release_changed(&mut self, msg: ReleaseMsg) -> Flow {
+        match msg {
+            ReleaseMsg::Found(tag) => self.new_release = Some(tag),
+        }
+        Flow::Continue
+    }
+
     /// Shows the progress of the refresh the user asked for, once the first sync landed.
     fn refresh_asked(&mut self) {
         if self.launch == Launch::Synced {
@@ -1121,6 +1142,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Quit => return Flow::Quit,
         Msg::Projects(projects) => return app.set_projects(projects, Instant::now()),
         Msg::Progress(progress) => app.progress_changed(progress),
+        Msg::Release(msg) => return app.release_changed(msg),
         Msg::SwitchTab(side) => {
             app.switch_tab(side);
             return Flow::SaveTabs;
