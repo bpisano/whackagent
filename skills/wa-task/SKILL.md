@@ -36,7 +36,7 @@ Read: voice, components, tasks, store, git
    - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit, layer boundaries touched.
    - Builds on an unlanded task → ask or confirm from code, record (**tasks → Blockers**).
    - Quick win too: 1–2 questions.
-   - Concept, screen, part or flow named → collect rows, one **Glossary rows** at grill end (**voice → Learning**).
+   - Concept, screen, part or flow named → write rows, one **Glossary rows** at grill end (**voice → Learning**).
    - UI project → settle meaning-carrying copy (destructive confirms, errors, empty states) against `{conventions}/wording.md`. Never the full string list.
    - **Park** — user says "note it, grill later" or stop:
      - `board` → `release <n> grilling --reset-to draft`. `files` → `status: draft`.
