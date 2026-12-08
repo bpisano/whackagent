@@ -7,7 +7,7 @@ description: Codes several tasks unattended, in parallel when they don't overlap
 
 `/wa-code` unattended, over a batch. Independent tasks run in parallel, one git worktree each. Ends on a test branch with every feature.
 
-Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
+Read: voice, pr, phrasing, how-it-works, components, tasks, git, build, store
 
 ## Steps
 
@@ -40,6 +40,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
      - `files` → always a new branch, whatever `branch.per_task`: `git worktree add ../.wa-worktrees/<key> -b <branch.prefix><key> <fork point>` (**git → Task branch**).
        - Sprint branch missing → create it once per run, in the main checkout, before the wave. Later waves reuse it.
        - Same-wave sprint tasks fork off it as at wave start.
+     - Then seed it (**build → Seed**).
    - Stacked → **git → Stacking**. Blocker coded this run → its round-end commit, worktree already gone.
 5. **Spawn the wave** — one `wa-implementer` per task, **in a single message**.
    - Payload = `/wa-code` step 5 payload with `autopilot: true`, + worktree path.

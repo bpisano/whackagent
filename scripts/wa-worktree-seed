@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Seeds plugin worktrees with the main checkout's gitignored build outputs.
+
+  wa-worktree-seed seed <worktree>   clone each `worktree.share` path from the main checkout
+  wa-worktree-seed detect            list gitignored folders over 100 MB in the main checkout
+
+`seed` clones with `cp -c -R` (APFS clone: instant, no extra disk until a file changes).
+Source missing or target present → skipped silently. A failed clone only warns: the build
+still runs, from scratch. Stdout: `seeded <path>` per clone. Exit 2 on bad usage or outside a repo.
+
+`detect` prints `<path>\t<size>`, biggest first, sized by apparent size: folders as git reports
+them ignored (`--directory`), deepest only; one with child folders over 100 MB lists those
+children instead, one level down.
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+CONFIG = ".whackagent/config.md"
+THRESHOLD = 100 * 1024 * 1024
+
+
+def fail(message):
+    print(f"wa-worktree-seed: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def git(cwd, *args):
+    result = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        fail(result.stderr.strip() or f"git {' '.join(args)} failed")
+    return result.stdout
+
+
+def main_checkout(cwd):
+    """The main checkout owns the common git dir; every linked worktree points at it."""
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return os.path.dirname(common)
+
+
+def frontmatter(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    if not lines or lines[0].strip() != "---":
+        return []
+    for end, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            return lines[1:end]
+    return []
+
+
+def strip(value):
+    value = value.split("#", 1)[0].strip()
+    return value.strip("'\"")
+
+
+def share_paths(root):
+    """`worktree.share` from the config frontmatter: inline `[a, b]`, a `- a` block list, or one scalar."""
+    lines = frontmatter(os.path.join(root, CONFIG))
+    in_block = False
+    for i, line in enumerate(lines):
+        if not line.startswith(" "):
+            in_block = line.split("#", 1)[0].strip() == "worktree:"
+            continue
+        if not in_block or line.strip().split(":", 1)[0] != "share":
+            continue
+        value = strip(line.split(":", 1)[1])
+        if value.startswith("["):
+            return [strip(v) for v in value.strip("[]").split(",") if strip(v)]
+        if value:
+            return [value]
+        paths = []
+        for item in lines[i + 1:]:
+            text = item.split("#", 1)[0].strip()
+            if not text:
+                continue
+            if not text.startswith("- "):
+                break
+            paths.append(strip(text[2:]))
+        return paths
+    return []
+
+
+def safe(path):
+    """Relative and inside the repo: a share path never reaches outside either checkout."""
+    norm = os.path.normpath(path)
+    return not os.path.isabs(norm) and norm != ".." and not norm.startswith("../") and norm != "."
+
+
+def seed(worktree):
+    if not os.path.isdir(worktree):
+        fail(f"no worktree at {worktree}")
+    worktree = os.path.abspath(worktree)
+    root = main_checkout(worktree)
+    if os.path.realpath(root) == os.path.realpath(worktree):
+        return
+    for path in share_paths(root):
+        if not safe(path):
+            print(f"wa-worktree-seed: skipped {path}: outside the repo", file=sys.stderr)
+            continue
+        source = os.path.join(root, path)
+        target = os.path.join(worktree, path)
+        if not os.path.lexists(source) or os.path.lexists(target):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        result = subprocess.run(["cp", "-c", "-R", source, target], capture_output=True, text=True)
+        if result.returncode != 0:
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target, ignore_errors=True)
+            elif os.path.lexists(target):
+                os.remove(target)
+            print(f"wa-worktree-seed: clone failed for {path}: {result.stderr.strip()}", file=sys.stderr)
+            continue
+        print(f"seeded {path}")
+
+
+def folder_sizes(path):
+    """Apparent size of `path` and every folder under it, one walk."""
+    sizes = {}
+    for folder, dirs, files in os.walk(path, topdown=False):
+        total = 0
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(folder, name)).st_size
+            except OSError:
+                pass
+        sizes[folder] = total + sum(sizes.get(os.path.join(folder, d), 0) for d in dirs)
+    return sizes
+
+
+def big_folders(full, path, sizes):
+    """Child folders over the threshold, one level down, else `path`: a folder ignored whole splits
+    into its tools' outputs, never into their internals."""
+    children = []
+    for name in sorted(os.listdir(full)):
+        child = os.path.join(full, name)
+        if sizes.get(child, 0) > THRESHOLD and not os.path.islink(child):
+            children.append((sizes[child], os.path.join(path, name)))
+    return children or [(sizes[full], path)]
+
+
+def human(size):
+    if size >= 1024 ** 3:
+        return f"{size / 1024 ** 3:.1f} GB"
+    return f"{size / 1024 ** 2:.0f} MB"
+
+
+def detect():
+    root = main_checkout(os.getcwd())
+    listed = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    folders = [e for e in filter(None, listed.split("\0")) if e.endswith("/")]
+    found = []
+    for entry in folders:
+        path = entry.rstrip("/")
+        full = os.path.join(root, path)
+        # git lists both `cli/` and `cli/.run/` when `cli/` holds only ignored files: keep the deeper.
+        parent = any(other != entry and other.startswith(entry) for other in folders)
+        if parent or not os.path.isdir(full):
+            continue
+        sizes = folder_sizes(full)
+        if sizes[full] > THRESHOLD:
+            found += big_folders(full, path, sizes)
+    for size, path in sorted(found, reverse=True):
+        print(f"{path}\t{human(size)}")
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["seed"] and len(args) == 2:
+        seed(args[1])
+    elif args == ["detect"]:
+        detect()
+    else:
+        fail("usage: wa-worktree-seed seed <worktree> | detect")
+
+
+if __name__ == "__main__":
+    main()

@@ -30,7 +30,7 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
    - Behavior → one run, a shot after each step, `after` side only.
 2. **Group** by surface. Line without one → the surface owning its files (**shots → Surfaces**). No owner → skipped.
 3. **Driver** per surface → **shots → Surfaces**. Read it, follow **shots → Driver contract**. Missing → skip that surface, the others still run.
-4. **Base** — any `before/after` shot: `git worktree add --detach <tmp> <merge-base>`, one for every surface.
+4. **Base** — any `before/after` shot: `git worktree add --detach <tmp> <merge-base>`, one for every surface, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
 5. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
 6. **Clean** — remove the worktree and what each driver's **Rules** say, whatever happened.
 

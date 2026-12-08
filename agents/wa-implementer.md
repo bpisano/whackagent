@@ -34,11 +34,11 @@ Codes one brick or fix, proves it builds and runs.
    - YAGNI. Factor shared code (BRIEF `REUSE`).
 3. **Build**. Linter config in repo → autofix touched files first (`lint.fix_command`, else `swiftlint --fix <files>` / `npx eslint --fix <files>`). Lint error = build error; size limit → `${CLAUDE_PLUGIN_ROOT}/reference/lint.md` → Size limits. First match wins:
    1. Command handed in (`ign app`, `make build`) → exactly that. Same for tests.
-   2. Apple target (`.xcodeproj`/`.xcworkspace`) → XcodeBuildMCP (honors `.xcodebuildmcp/config.yaml`; `extraArgs: ["-skipPackagePluginValidation"]`), `ToolSearch` `select:build_sim,build_run_sim,test_sim,list_schemes`.
+   2. Apple target (`.xcodeproj`/`.xcworkspace`) → XcodeBuildMCP (`extraArgs`: `-skipPackagePluginValidation` + `${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Xcode cache), `ToolSearch` `select:build_sim,build_run_sim,test_sim,list_schemes`.
    3. SwiftPM → `swift build` / `swift test`. Else the project's own runner.
    - Docs contradict inputs → `NOTES:`.
 4. **Run** → **Runtime proof**.
-5. **Blocked** — ambiguous, contradictory, missing from spec → `BLOCKED: <precise question>`, stop. Autopilot too.
+5. **Blocked** — ambiguous, contradictory, missing from spec → `BLOCKED: <precise question>`, stop.
 
 ## Runtime proof
 

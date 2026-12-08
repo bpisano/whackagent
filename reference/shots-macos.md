@@ -20,7 +20,7 @@ None.
 ## Launch
 
 - Project or workspace in `root`, scheme = `run`, else its app scheme.
-- Build each side wanted, in parallel, `new` / `after` from the task tree's `root`, `before` from the base's (`&`, `wait`): `xcodebuild -scheme <scheme> -destination 'platform=macOS' -derivedDataPath <tmp>/dd-<side> -skipPackagePluginValidation build`. App = the `.app` in `<tmp>/dd-<side>/Build/Products/Debug/`. Base build failed → retry once, else `before` failed.
+- Build each side wanted, in parallel, `new` / `after` from the task tree's `root`, `before` from the base's (`&`, `wait`): `xcodebuild -scheme <scheme> -destination 'platform=macOS' -derivedDataPath <tmp>/dd-<side> -skipPackagePluginValidation build` + **build → Xcode cache**. App = the `.app` in `<tmp>/dd-<side>/Build/Products/Debug/`. Base build failed → retry once, else `before` failed.
 - One side at a time, `new` or `after` first, then `before`: same bundle id, same data.
 - `open -n <app> --args -ApplePersistenceIgnoreState YES -NSRequiresAquaSystemAppearance YES`: no restored window, light for this process only.
 - Every 0.5 s, ≤ 20 s: PID = `pgrep -n -f <app>/Contents/MacOS/`, then main window id (**Window id**, ≠ 0). None → every shot of that side skipped, `app won't start`.

@@ -5,9 +5,9 @@ description: Configures whackagent in a project, or re-asks its questions to cha
 
 # /wa-setup
 
-Sets up whackagent. Re-run = same questions, current answers as defaults. Plugin updates → `/wa-update`.
+Sets up whackagent. Re-run = same questions. Plugin updates → `/wa-update`.
 
-Read: voice, components, tasks, git, lint, archtest, shots, shots-ios, store-files, store-github, store-plane
+Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, store-files, store-github, store-plane
 
 ## Steps
 
@@ -46,6 +46,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 2. **Language + kind** — confirm (`app` / `package` / `cli` / `server`); kind picks the architecture module.
 3. **Review toggles** — ask `review.public_doc` (`///` on public API). Offer the others.
 4. **Build** — wrapper detected only: `<X>`, or XcodeBuildMCP / default? → `build.command` (+ `build.test_command` if tests). Project path wins.
+   - Always: `worktree.share` → **build → Detect**.
 5. **Commit** → `auto_commit_after_validation`.
    - Say: author = machine git config, never Claude (**git → Commits**). Never ask for or store an author.
    - `user.email` empty → say so now.

@@ -25,7 +25,7 @@ Only an `ios` surface + `pr_screenshots.mode: auto`. One **Plan** row. Target pr
 2. **Clean** — delete the test files Xcode generated. Copy `ShotCase.swift` → `<App>Screenshots/Support/`.
 3. **Schemes** — shared scheme `<App>Screenshots`, test action = this target alone. Out of every other scheme and test plan: CI and dev tests never run it.
 4. **Ignore** — `<App>Screenshots/Generated/` → `.gitignore`.
-5. **Prove** — `xcodebuild build-for-testing -scheme <App>Screenshots -destination 'generic/platform=iOS Simulator'` green. Red → stop, report the first error.
+5. **Prove** — `xcodebuild build-for-testing -scheme <App>Screenshots -destination 'generic/platform=iOS Simulator'` + **build → Xcode cache** green. Red → stop, report the first error.
 6. `pr_screenshots.replay: on`.
 
 Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
@@ -49,7 +49,7 @@ Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
    - Behavior → one method, `snap("<id>-<n>", of: …)` after each step.
    - Re-shoot → file present: reuse, change nothing.
 2. **Copy** it into `<App>Screenshots/Generated/` of each side.
-3. **Build** both sides in parallel (`&`, `wait`): `xcodebuild build-for-testing -scheme <App>Screenshots -destination 'platform=iOS Simulator,id=<udid>' -derivedDataPath <tmp>/dd-<side> -skipPackagePluginValidation`. Base build failed → retry once, else `before` failed.
+3. **Build** both sides in parallel (`&`, `wait`): `xcodebuild build-for-testing -scheme <App>Screenshots -destination 'platform=iOS Simulator,id=<udid>' -derivedDataPath <tmp>/dd-<side> -skipPackagePluginValidation` + **build → Xcode cache**. Base build failed → retry once, else `before` failed.
 4. **Run** after, then before, never together. Each: `xcrun simctl uninstall <udid> <bundle id>` (from the built app's `Info.plist`), then `xcodebuild test-without-building` same flags, `-resultBundlePath <tmp>/<side>.xcresult -parallel-testing-enabled NO`. Re-shoot → `-only-testing:<App>Screenshots/ShotsTests/<method>` per **Only** id.
 5. **Fix** — after-side method failed: read its failure (`xcrun xcresulttool get test-results tests --path …`) and its `tree` attachment, fix that method, rebuild after, re-run it alone. ≤ 2 rounds, then skipped. File changed → rebuild before. Before-side failure = state absent before: no fix.
 6. **Extract** — `xcrun xcresulttool export attachments --path <xcresult> --output-path <tmp>/<side>/`. `manifest.json` maps each snap to its file → move to `{out}/<snap>-<side>.png`.
