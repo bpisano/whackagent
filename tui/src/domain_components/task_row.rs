@@ -36,21 +36,31 @@ enum Stage {
     Upcoming,
 }
 
-/// Widths of the number and PR number columns, so titles and PR labels line up across rows.
+/// Widths of the number, plan and PR number columns, so titles, plans and PR labels line up
+/// across rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Columns {
     reference: usize,
+    plan: usize,
     pr: usize,
 }
 
 impl Columns {
-    /// The columns fitting every number of `tasks`, and the PR number of the live ones.
+    /// The columns fitting every number and plan of `tasks`, and the PR number of the live ones.
     pub(crate) fn of<'a>(tasks: impl Iterator<Item = &'a Task>) -> Self {
         tasks.fold(Self::default(), |columns, task| Self {
             reference: task
                 .reference()
                 .map_or(0, |reference| reference.len())
                 .max(columns.reference),
+            plan: task
+                .plan
+                .as_ref()
+                .map_or(0, |plan| {
+                    let (done, left) = plan_label(plan);
+                    done.chars().count() + left.chars().count()
+                })
+                .max(columns.plan),
             pr: task
                 .pr
                 .as_ref()
@@ -72,10 +82,10 @@ pub(crate) struct TaskRow<'a> {
     pending: Option<String>,
     delivered: Option<String>,
     holder: Option<String>,
-    plan_cells: Option<String>,
-    plan_count: Option<String>,
+    plan_label: Option<(String, String)>,
     pr_number: Option<String>,
     pr_label: String,
+    pr_blank: Option<String>,
     selected: bool,
     unfolded: bool,
     emphasis: Emphasis,
@@ -106,19 +116,17 @@ impl<'a> TaskRow<'a> {
                 .is_live()
                 .then(|| holder_label(task.mark.as_ref()?, SystemTime::now()))
                 .flatten(),
-            plan_cells: task.plan.as_ref().and_then(plan_cells),
-            plan_count: task.plan.as_ref().map(|plan| {
-                format!(
-                    "{}{}{}",
-                    plan.position(),
-                    glyphs::FRACTION,
-                    plan.steps.len()
-                )
+            plan_label: (columns.plan > 0).then(|| {
+                let (done, left) = task.plan.as_ref().map_or_else(Default::default, plan_label);
+                let width = columns.plan - left.chars().count();
+                (format!("{done:>width$}"), left)
             }),
             pr_label: format!(
                 "{PR_LABEL:<width$}",
                 width = PR_LABEL.len() + columns.pr.saturating_sub(pr_width)
             ),
+            pr_blank: (columns.pr > 0)
+                .then(|| " ".repeat(PR_LABEL.len() + usize::from(spacing::WORD_GAP) + columns.pr)),
             pr_number,
             selected,
             unfolded: false,
@@ -166,15 +174,6 @@ impl<'a> TaskRow<'a> {
     fn link(&self) -> Option<Link<'_>> {
         let pr = self.task.pr.as_ref().filter(|_| !self.is_done())?;
         Some(Link::new(self.pr_number.as_deref()?, &pr.url))
-    }
-
-    /// The bar's tone: running while work goes on, dim once it stopped.
-    fn plan_tone(&self) -> Tone {
-        if self.task.mark == Some(Mark::Interrupted) {
-            Tone::Dim
-        } else {
-            Tone::Running
-        }
     }
 
     /// What stands before the running step: the session stopped, asks, is blocked, or works.
@@ -253,16 +252,17 @@ impl StatefulWidget for TaskRow<'_> {
                 .map(|holder| Badge::new(holder, Tone::Dim)),
         );
         badges.extend(
-            self.plan_cells
-                .as_deref()
-                .map(|cells| Badge::new(cells, self.plan_tone())),
+            self.plan_label
+                .as_ref()
+                .map(|(done, left)| Badge::new(done, Tone::Dim).followed_by(left, Tone::Faint)),
         );
-        badges.extend(
-            self.plan_count
+        badges.extend(match link {
+            Some(_) => Some(Badge::new(&self.pr_label, Tone::Dim)),
+            None => self
+                .pr_blank
                 .as_deref()
-                .map(|count| Badge::new(count, Tone::Dim)),
-        );
-        badges.extend(link.map(|_| Badge::new(&self.pr_label, Tone::Dim)));
+                .map(|blank| Badge::new(blank, Tone::Dim)),
+        });
         let mut row = Row::new(
             state_badge::of_task(self.task, self.frame),
             &self.task.title,
@@ -315,20 +315,28 @@ fn shown_steps(plan: &Plan, unfolded: bool) -> impl Iterator<Item = (&PlanStep, 
         .chain(plan.upcoming().iter().map(|step| (step, Stage::Upcoming)))
 }
 
-/// `▰▰▱▱`: one cell per step of `plan`, filled when done. None past ten steps.
-fn plan_cells(plan: &Plan) -> Option<String> {
-    let cells = plan.cells()?;
-    Some(
-        cells
-            .into_iter()
-            .map(|done| {
-                if done {
-                    glyphs::PLAN_DONE
-                } else {
-                    glyphs::PLAN_LEFT
-                }
-            })
-            .collect(),
+/// `5/12`: the step `plan` stands on, over its step count.
+fn plan_count(plan: &Plan) -> String {
+    format!(
+        "{}{}{}",
+        plan.position(),
+        glyphs::FRACTION,
+        plan.steps.len()
+    )
+}
+
+/// `▰▰` and `▱▱`: one cell per step of `plan`, the done ones then the ones left. Past ten
+/// steps, its count alone.
+fn plan_label(plan: &Plan) -> (String, String) {
+    plan.cells().map_or_else(
+        || (plan_count(plan), String::new()),
+        |cells| {
+            let done = cells.iter().filter(|done| **done).count();
+            (
+                glyphs::PLAN_DONE.repeat(done),
+                glyphs::PLAN_LEFT.repeat(cells.len() - done),
+            )
+        },
     )
 }
 
@@ -444,7 +452,17 @@ mod tests {
     fn a_running_plan_shows_its_bar_before_the_pr() -> anyhow::Result<()> {
         let backend = draw_on(&planned(Mark::Working, 4, 3), false, false)?;
         insta::assert_snapshot!(backend);
-        assert!(line(&backend, 0).contains("▰▰▱▱ 3/4 PR #31"));
+        let row = line(&backend, 0);
+        assert!(row.contains("▰▰▱▱ PR #31"));
+        assert!(!row.contains("3/4"));
+        let bar = row
+            .find(glyphs::PLAN_DONE)
+            .map(|byte| row[..byte].chars().count());
+        let bar = u16::try_from(bar.unwrap_or_default())?;
+        let buffer = backend.buffer();
+        assert!(styled(&buffer[(bar, 0)], Tone::Dim));
+        assert!(styled(&buffer[(bar + 2, 0)], Tone::Faint));
+        assert!((bar..bar + 4).all(|x| buffer[(x, 0)].fg != crate::theme::colors::RUNNING));
         Ok(())
     }
 

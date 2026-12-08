@@ -2,4 +2,6 @@
 source: src/domain_components/task_row.rs
 expression: backend
 ---
-"  ⠋  #12 Add login               ▰▰▱▱ 3/4 PR #31"
+"  ⠋  #12 Add login                   ▰▰▱▱ PR #31"
+"    ├─ ▸ Step 3                                 "
+"    └─   Step 4                                 "

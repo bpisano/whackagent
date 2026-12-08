@@ -542,6 +542,49 @@ mod tests {
         Ok(())
     }
 
+    /// `task` working on a plan of `count` steps, the 1-based `current` running.
+    fn working_on(task: Task, count: usize, current: usize) -> Task {
+        Task {
+            mark: Some(crate::domain::Mark::Working),
+            plan: Some(crate::domain::Plan {
+                steps: (1..=count)
+                    .map(|place| crate::domain::PlanStep {
+                        title: format!("Step {place}"),
+                        done: place < current,
+                    })
+                    .collect(),
+                current: Some(current - 1),
+            }),
+            ..task
+        }
+    }
+
+    #[test]
+    fn plan_bars_and_prs_line_up_in_columns() -> anyhow::Result<()> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            working_on(numbered(57, Some(57)), 3, 3),
+            working_on(numbered(58, None), 4, 2),
+            numbered(55, Some(55)),
+            working_on(numbered(59, None), 12, 5),
+            numbered(60, None),
+        ];
+        let (backend, _) = draw(&project, None, false, 48, 18)?;
+        insta::assert_snapshot!(backend);
+        let lines = lines(&backend);
+        let column = |number: &str, text: &str| {
+            let row = lines.iter().find(|line| line.contains(number))?;
+            row.find(text).map(|byte| row[..byte].chars().count())
+        };
+        let end = column("#57 ", glyphs::PLAN_DONE).map(|x| x + 3);
+        assert_eq!(column("#58 ", glyphs::PLAN_DONE).map(|x| x + 4), end);
+        assert_eq!(column("#59 ", "5/12").map(|x| x + 4), end);
+        assert!(lines.iter().all(|line| !line.contains("/3")));
+        assert_eq!(column("#57 ", "PR"), column("#55 ", "PR"));
+        assert!(lines.iter().any(|line| line.contains("#60 ")));
+        Ok(())
+    }
+
     #[test]
     fn offers_the_update_above_the_sprints() -> anyhow::Result<()> {
         let mut project = fixture::weathr();

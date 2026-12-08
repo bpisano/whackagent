@@ -14,6 +14,7 @@ pub struct Badge<'a> {
     symbol: Option<&'a str>,
     text: &'a str,
     tone: Tone,
+    rest: Option<(&'a str, Tone)>,
 }
 
 impl<'a> Badge<'a> {
@@ -24,6 +25,7 @@ impl<'a> Badge<'a> {
             symbol: None,
             text,
             tone,
+            rest: None,
         }
     }
 
@@ -32,6 +34,15 @@ impl<'a> Badge<'a> {
     pub const fn with_symbol(self, symbol: &'a str) -> Self {
         Self {
             symbol: Some(symbol),
+            ..self
+        }
+    }
+
+    /// Puts `rest` in `tone` right after the text, no gap: one label in two tones, such as a bar.
+    #[must_use]
+    pub const fn followed_by(self, rest: &'a str, tone: Tone) -> Self {
+        Self {
+            rest: Some((rest, tone)),
             ..self
         }
     }
@@ -46,14 +57,18 @@ impl<'a> Badge<'a> {
     #[must_use]
     pub fn into_line(self) -> Line<'a> {
         let text = Span::styled(self.text, self.tone);
-        match self.symbol {
+        let mut line = match self.symbol {
             Some(symbol) => Line::from(vec![
                 Span::styled(symbol, self.tone),
                 gap(spacing::WORD_GAP),
                 text,
             ]),
             None => Line::from(text),
+        };
+        if let Some((rest, tone)) = self.rest {
+            line.spans.push(Span::styled(rest, tone));
         }
+        line
     }
 }
 
@@ -99,6 +114,21 @@ mod tests {
         let buffer = backend.buffer();
         assert!(styled(&buffer[(0, 0)], Tone::Warning));
         assert!(styled(&buffer[(2, 0)], Tone::Warning));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rest_follows_the_text_in_its_own_tone() -> anyhow::Result<()> {
+        let backend = draw(
+            Badge::new("▰▰", Tone::Dim).followed_by("▱▱", Tone::Faint),
+            4,
+            1,
+        )?;
+        let buffer = backend.buffer();
+        assert_eq!(buffer[(1, 0)].symbol(), "▰");
+        assert!(styled(&buffer[(1, 0)], Tone::Dim));
+        assert_eq!(buffer[(2, 0)].symbol(), "▱");
+        assert!(styled(&buffer[(2, 0)], Tone::Faint));
         Ok(())
     }
 
