@@ -4,9 +4,9 @@ Builds the plugin runs itself: worktree setup, Apple build flags. Config `worktr
 
 ## Runs
 
-Every build, test, lint, archtest a plugin agent or micro-fix runs → agent `wa-build`. It alone applies **Seed** and **Xcode cache** to them. wa-screenshot builds to shoot, not to check: keeps its own.
+Every build, test, lint, archtest a plugin agent or micro-fix runs → agent `wa-build`. It alone applies **Seed** and **Xcode cache** to them. wa-screenshot builds to shoot, not to check: keeps its own. wa-git keeps its conflict rebuild and test-branch build until moved.
 
-- Payload: kind `build` | `test` | `lint` | `archtest`, working folder, key, the kind's command when set (`build.command`, `build.test_command`, `lint.fix_command`, `archtest.command`), Apple project + scheme or none, `lint` → touched files.
+- Payload: kind `build` | `test` | `lint` | `archtest`, working folder, key (task key, `42`, from the task ref the caller holds; wa-commit-split → `split-<key>`), the kind's command when set (`build.command`, `build.test_command`, `lint.fix_command`, `archtest.command`), Apple project + scheme or none, `lint` → touched files.
 - One wa-build per worktree and caller: spawned on the first run, later runs → `SendMessage` to it. Caller needs `Agent` + `SendMessage` in `tools:`.
 - Reply = its return, as is: `✅ build 42s`, or each error + cause + log path. Never open the log for a line the reply holds.
 

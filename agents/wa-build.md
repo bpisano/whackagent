@@ -35,10 +35,10 @@ Read `${CLAUDE_PLUGIN_ROOT}/reference/build.md` once: Seed, Xcode cache. Run eve
 
 ## Never
 
-- Never fix, edit code, or retry a red run.
+- Never fix code by hand, never retry a red run.
 - Never print the log, never reword or trim an error line.
 - Never seed twice, never seed the main checkout.
-- Never write a file but the log. Never `git` writes.
+- Only writes: the log, `lint` autofix (`--fix`, `lint.fix_command`). Never `git` writes.
 
 ## Return
 

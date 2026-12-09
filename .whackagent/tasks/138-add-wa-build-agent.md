@@ -1,6 +1,6 @@
 ---
 issue: 138
-status: to-test
+status: to-close
 wiki: [[agents]], [[scripts-and-hooks]]
 note: Context diet sprint. One agent owns every build, test, lint and archtest run, with the build speed rules (#125, Xcode cache) in one place.
 created: 2026-12-09
@@ -49,6 +49,12 @@ stacked on: wa/135-lighten-wa-close-and-wa-autopilot @ cf82e45
 - Tests: 806 passed, 1 failed `sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`: fixture hardcodes `mergedAt: 2026-12-01`, older than `DONE_KEPT` 168 h today. No Rust touched: unrelated, fails on base too.
 
 ## Review
+
+Round validation · base cf82e45 · LENSES style ✓ elegance ✓ structure ✓ correctness ✓
+- 🟠 agents/wa-build.md: lint autofix contradicted Never rules → fixed (autofix named as allowed write)
+- 🟡 reference/build.md: `key` undefined for callers → fixed (defined in Runs)
+- 🟡 agents/wa-git.md: own rebuilds vs Runs → fixed (exception in Runs until follow-up)
+Re-verify: clean. Autofix files: agents/wa-build.md, reference/build.md.
 
 ## Verification
 
