@@ -1,6 +1,6 @@
 ---
 issue: 136
-status: todo
+status: to-test
 wiki: [[skills]], [[agents]]
 note: Context diet sprint. Backlog reading, ordering and the Task list move out of the session.
 created: 2026-12-09
@@ -36,8 +36,22 @@ Builds on #130 (agents pattern, partial `Read:`).
 
 ## Implementation
 
+stacked on: wa/130-lighten-wa-task-context @ 073682a
+
+- `agents/wa-backlog.md` (new, `model: sonnet`, tools Bash/Read/Edit). Modes: `list` (wa-board, read only, type/sprint filter), `prioritize` (wa-task, focus ids + `explicit`), `place` (wa-pitch, order only). Loads store file, tasks.md, voice Titles, components Task line/Task list. Orders: blocker above, sprint one block. Defers and re-sizes itself; cancel, split, sprint change → `PROPOSE:`; undecidable slot → `ASK:`. Tightens titles/summaries, slug and branch never move. Applies yes answers sent by SendMessage.
+- Returns the printed Task list in `LIST:` (`BEFORE:` on explicit run): components.md stays the only shape source.
+- `skills/wa-board`: list, reconcile.log `WARN:`, legacy check and next pick come from wa-backlog. `store` out of `Read:`. wa-clean stays in the skill. Next-pick rules moved into the agent's `## Next pick`.
+- `skills/wa-task`: steps 7–8 → **Backlog pass** (agent call, one Warning + `ok?` per `PROPOSE:`, answers in one SendMessage, print `LIST:`). `## Prioritization` gone. 1225 → 973 words.
+- Split on yes: agent creates `draft` children; `todo` children come back as `WRITE:` (need grill + wa-git landing), session writes them, sends `placed <ids>`.
+- `skills/wa-pitch`: step 9 → one wa-backlog `place` call.
+- README: wa-task paragraph names the third agent.
+- Build: green (lint-skills clean, clippy, cargo build).
+- Tests: 806 passed, 1 failed `sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task` (date-bound fixture, unrelated, no Rust touched).
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent (`verify.mode: off`). Acceptance criteria checked by reading only.
 
 ## Feedback

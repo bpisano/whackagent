@@ -15,7 +15,7 @@ Then run `/wa-setup` in your project.
 
 <p align="center"><img src="docs/flow.jpeg" alt="The flow" width="360"></p>
 
-`/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means. Two small agents keep the conversation light: one searches the code and the wiki, the other pushes the task to the board.
+`/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means. Small agents keep the conversation light: one searches the code and the wiki, one pushes the task to the board, one orders the backlog. That last one shortens titles that run long and puts each task below what it waits on. When a task looks unneeded or too big, it asks you before canceling or splitting it. `/wa-board` and `/wa-pitch` use it too.
 
 `/wa-code` builds it on its own branch. You test the app.
 

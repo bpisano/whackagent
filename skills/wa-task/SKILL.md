@@ -7,7 +7,7 @@ description: Clarifies an idea or issue with you until it's a clear task, then r
 
 Fuzzy idea → grilled `todo` task, backlog reordered. Always grills: notes are `/wa-draft`.
 
-Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Task list, Question, Warning, Glossary rows, Next), store
+Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Question, Warning, Glossary rows, Next), store
 
 ## Steps
 
@@ -23,7 +23,7 @@ Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, T
      - Rename → **Warning**: old → new.
    - `release <id>` → **Release**, nothing else.
    - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt `/wa-board <sprint>`.
-   - None, or user asks to reorder → **Prioritization** only, explicit run.
+   - None, or user asks to reorder → **Backlog pass** only, explicit run.
 2. **Read context** — config (**tasks → Config and paths**). Wiki index, architecture module → **Scout** only.
 3. **Title first** — verb + thing (**voice → Titles**), clear to an outsider. Slug from it.
 4. **Lock.**
@@ -52,10 +52,7 @@ Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, T
    - `wiki:` → `[[page]]` links from the scout's `WIKI:` lines; none yet → one scout call, `WIKI:` only. Note missing ones.
    - `## Context / Decisions` → decisions from the grill.
    - `## Acceptance criteria` → observable checks (on screen, input → output), concrete, YAGNI: they drive `wa-verifier`. None only with no runnable surface.
-7. **Place it** — under Todo, next to its sprint siblings, else bottom. Always below its blockers.
-   - `files` → backlog line to Todo, link relative to the backlog's folder, `· <Sprint>`.
-   - `board` → `move`.
-8. **Prioritize** — always, never ask. Several tasks → one pass at the end.
+7. **Place + prioritize** → **Backlog pass**. Always, never ask. Several tasks → one pass at the end.
 
 ## Scout
 
@@ -86,33 +83,13 @@ When to set `sprint:` (rules → **tasks → Sprints**):
 - New name = body of work, not first task.
 - `board` → handed to `wa-git` (`set-field` creates it).
 
-## Prioritization
+## Backlog pass
 
-New task(s) = focus, rest of todo = context.
+One `wa-backlog`, continued with SendMessage: mode `prioritize`, focus = new task ids (none on explicit run), `explicit` flag, repo root, `tasks.backend`, `{backlog}`, `{tasks}`, `${CLAUDE_PLUGIN_ROOT}/reference/`. It places, orders, tightens; proposes the rest.
 
-1. **List** `todo` + `draft` with blockers (**store**).
-2. **YAGNI each** — keep · defer (push down) · cancel (`files`: `status: canceled` + why · `board`: `cancel <n> --reason`).
-3. **Split** a task too big for one feature. Proposal: per child, title + `todo` or `draft`.
-   - Children: titles per **voice → Titles**, linked via `note:` (`board`: store id).
-   - Scope settled in this grill, criteria writable now → `todo`, written like the parent (steps 6–7). Open question or never grilled → `draft`, questions in `note:`.
-   - Parent → canceled or umbrella; tell the user.
-   - Child building on a sibling → blocked by it.
-   - Children + umbrella share the parent's sprint. None → name one (**Sprints**), say so in the proposal.
-4. **Re-size** when the picture changed.
-5. **Reorder** (**store** reorder). Order = priority, no numeric labels.
-   - Blocker above what it blocks.
-   - Sprint = contiguous block, deps first. Rank the sprint, then inside it.
-   - Breaking a block → say why.
-6. **Tighten** titles + summaries breaking **voice → Titles**, silently. Slug never moves.
-7. **Show** a **Task list** (`files`: always reprint, indexes are new).
-
-Quiet by default:
-
-- Slot, reorder, re-size → apply, no narration.
-- Sprint the user didn't name → propose. Named, or from an approved split → silent.
-- Cancel or split → **Warning** + `ok?`, one each, only on yes. Any task the pass flags.
-- After list only, no diff. Single task → list.
-- Explicit run (no arg, or user asks to reorder) → full pass, before/after lists, rationale per cancel/split.
+- `PROPOSE:` → one **Warning** + `ok?` each (explicit: with its why). `ASK:` → **Question**. All answers in one SendMessage.
+- `WRITE:` (approved split, `todo` child) → write it like the parent (step 6, landing), then send `placed <ids>`.
+- Print `BEFORE:` (explicit) and the last `LIST:` as returned. Nothing else: no diff, no narration.
 
 ## Never
 
@@ -125,8 +102,7 @@ Quiet by default:
 
 ## Ask
 
-- Priority call needs product intent → ask.
-- Auto pass → only when the slot is undecidable; else best fit, user moves it.
+- `ASK:` back from **Backlog pass** → ask. Else best fit, user moves it.
 
 ## Next
 
