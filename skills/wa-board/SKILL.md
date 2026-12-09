@@ -7,7 +7,7 @@ description: Shows the backlog and the next step.
 
 Shows the backlog, points at one next move.
 
-Read: voice, components, tasks, store
+Read: voice, components, tasks, pr-flow, store
 
 ## Steps
 
@@ -17,12 +17,12 @@ Read: voice, components, tasks, store
    - Sprint name → only its tasks, 🏁 line on top (**tasks → Sprints** to resolve).
 2. **List** every task per **store**: title, summary, size, type, sprint, status, blockers, locks.
    - Legacy task → `→ next: /wa-update`, stop.
-   - `board` + `reconcile.log` (**store → Reconcile**) → **Warning** `⚠️ board out of sync — <its line>` first.
+   - PR flow + `reconcile.log` (**pr-flow → Reconcile**) → **Warning** `⚠️ board out of sync — <its line>` first.
    - `board` → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-clean shown`, from repo root (resets its totals): one **Warning** `⚠️ <item> <why>` per `kept`, `· <command>` when set, `⚠️ cleanup failed — <error>`, then a **Cleanup** line from `removed` (`freed`). Null → nothing.
 3. **Show** a **Task list**.
    - `board` → one line after it for open tasks not on the board.
 4. **Pick one next**, first match wins (sprint view → inside that sprint):
-   1. `board` sprint complete, branch not merged, no PR → offer the sprint PR (**wa-close → Sprint landing**). Ask, never open it here.
+   1. PR flow sprint complete, branch not merged, no PR → offer the sprint PR (**wa-close → Sprint landing**). Ask, never open it here.
    2. `to-close` → `/wa-close <id>` (retest found something → `/wa-feedback`)
    3. `to-test` → `/wa-feedback <id> <notes>`, or `/wa-close <id>`
    4. `coding` → `/wa-code <id>` resumes

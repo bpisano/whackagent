@@ -7,7 +7,7 @@ description: Codes several tasks unattended, in parallel when they don't overlap
 
 `/wa-code` unattended, over a batch. Independent tasks run in parallel, one git worktree each. Ends on a test branch with every feature.
 
-Read: voice, pr, phrasing, how-it-works, components, tasks, git, build, store
+Read: voice, pr, phrasing, how-it-works, components, tasks, git, pr-flow, build, store
 
 ## Steps
 
@@ -55,8 +55,8 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, build, store
    - Non-runnable project → build + tests are the proof. Say so.
 7. **Deliver each task.**
    - State `to-test`, notes in `## Implementation` / `## Verification` (**store**).
-   - Commit in its worktree, on its branch, task file included (**git → Commits**).
-   - `board` → round end (**store → Rounds**). Stacked: PR `--base <blocker branch>`. Conflict needing a design call → blocker (step 8).
+   - Commit in its worktree, on its branch, task file included (**git → Commits**). `files` PR flow: left out, written in the main checkout (**pr-flow → Files**).
+   - PR flow → round end (**pr-flow → Rounds**). Stacked: PR `--base <blocker branch>`. Conflict needing a design call → blocker (step 8).
    - Remove the worktree. Branch stays. `plan clear`.
    - Save the task's **Report** to `{reports}/<key>.md`, in the main checkout.
    - No report-and-iterate phase.

@@ -7,7 +7,7 @@ description: Configures whackagent in a project, or re-asks its questions to cha
 
 Sets up whackagent. Re-run = same questions. Plugin updates → `/wa-update`.
 
-Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, store-files, store-github, store-plane
+Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, pr-flow, store-files, store-github, store-plane
 
 ## Steps
 
@@ -42,7 +42,7 @@ Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, st
 
 One **Question** each, detected value as default. 7–14 total, rest = template default. Ask 7 before 6.
 
-1. **Languages** — discussion: detected from the user. `pr_language` (`board` or `close.strategy: pr`): language of the last 10 merged PRs (`gh pr list --state merged`), else discussion.
+1. **Languages** — discussion: detected from the user. `pr_language` (PR flow or `close.strategy: pr`): language of the last 10 merged PRs (`gh pr list --state merged`), else discussion.
 2. **Language + kind** — confirm (`app` / `package` / `cli` / `server`); kind picks the architecture module.
 3. **Review toggles** — ask `review.public_doc` (`///` on public API). Offer the others.
 4. **Build** — wrapper detected only: `<X>`, or XcodeBuildMCP / default? → `build.command` (+ `build.test_command` if tests). Project path wins.
@@ -51,7 +51,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
    - Say: author = machine git config, never Claude (**git → Commits**). Never ask for or store an author.
    - `user.email` empty → say so now.
    - Outside autopilot, nothing committed before validation.
-6. **Branch** — `board` → skip (`branch.per_task: true`, no close question: draft PR, user merges).
+6. **Branch** — PR flow → skip (`branch.per_task: true`, no close question).
    - Branch per task (`wa/add-apple-login`) or current? → `branch.per_task`. Yes → confirm `branch.prefix`, `branch.base` (`current` or `main`).
    - Say: + auto-commit → closing checks out the next task branch (`branch.checkout_next`, offer off). `/wa-autopilot` always branches.
    - `per_task` → **on close**: `close.strategy` (`nothing` | `pr` | `merge`) + `close.target`, recommend `nothing`.
@@ -73,7 +73,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 11. **Verify** — surfaces detected, or kind `app` → confirm → `surfaces:`, `target` per `ios` / `android`. Then `verify.mode`. Autopilot always drives. Attended: agent drives, or you test? Recommend you test (`autopilot`).
     - `always` = agent drives too. Name `off` only on pushback.
     - iOS → XcodeBuildMCP. Android / device → needs `mobile-next/mobile-mcp`, say so.
-12. **PR screenshots** — a surface + a PR in the flow (`board` or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
+12. **PR screenshots** — a surface + a PR (PR flow or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
     - Say: shot once at validation, a changed screen before/after (**pr → Screenshots**).
     - `gh` < 2.102 → say to upgrade.
     - `auto` + `ios` surface → screenshot UI test target? → `replay`, recommend yes. Say: one test per task, replayed before/after, never committed.

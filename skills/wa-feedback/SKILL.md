@@ -7,7 +7,7 @@ description: Applies your notes on a coded task, then re-checks it. Use after /w
 
 Applies the user's notes on a coded task, without losing rules. Ends at `to-test`.
 
-Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
+Read: voice, pr, phrasing, how-it-works, components, tasks, git, pr-flow, store
 
 ## Steps
 
@@ -19,7 +19,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
 2. **Get on the right branch** (**git → Task branch**).
    - Code on `<branch.prefix><key>`, you're elsewhere → say which, switch only on yes.
    - On a test branch holding one task, clean tree → switch, no ask (**git → Sprint test branch → Leaving it**). Values tweaked there → carry over, they're feedback.
-   - `board` → `git fetch` + pull first.
+   - PR flow → `git fetch` + pull first.
    - `stacked on:` line, blocker moved → rebase own commits onto its new tip, update the line (**git → Stacking**).
    - Task is a blocker with stacked dependents → say they go stale until their next round.
 3. **Lock** — `board` → `claim <n> coding` (**store → Locks**).
@@ -55,7 +55,7 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - `autopilot` / `off` → append `round <n>: manual validation — not run by agent`, `run: yours`.
 9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, verify verdict, rule captured, `inline` hunk tags.
    - Refresh `{reports}/<key>.md`.
-   - `board` → `status: to-test`, commit (**git → Commits**), push, mergeable check (**store → Rounds**).
+   - PR flow → `status: to-test`, commit (**git → Commits**), push, PR body, mergeable check (**pr-flow → Rounds**).
    - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`).
    - Then `plan clear`.
    - Sprint task → rebuild + check out **git → Sprint test branch**.
@@ -108,7 +108,7 @@ Mid-fix needs a third file, a new type, or a layer call → stop, hand the whole
 - Never code new scope disguised as feedback.
 - Never apply feedback on a branch without the code, never on a test branch outside **Test branch round**.
 - Never claim a check nobody ran.
-- Never set `done`, never close. Never commit, except `board` round end and **Test branch round**. Never mark the PR ready, never merge.
+- Never set `done`, never close. Never commit, except PR flow round end and **Test branch round**. Never mark the PR ready, never merge.
 - Never push mid-round.
 
 ## Ask
