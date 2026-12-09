@@ -61,7 +61,7 @@ By default, each task is a Markdown file in your repo. You can switch to a GitHu
 
 <details><summary>Sprints and stacked tasks</summary>
 
-Put related tasks in a sprint and `/wa-autopilot` codes them while you do something else. When a task needs another one, it's built on top of it. `/wa-close` then opens their PRs in the right order and you merge them from the bottom up.
+Put related tasks in a sprint and `/wa-autopilot` codes them while you do something else. It explores every task at once, then gives each one its own git agent for the worktree, the commit and the draft PR. When a task needs another one, it's built on top of it. `/wa-close` then opens their PRs in the right order and you merge them from the bottom up.
 
 </details>
 
