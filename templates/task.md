@@ -16,8 +16,11 @@ status: draft           # draft | grilling | todo | coding | to-test | to-close 
                         #   coding   = agent coding it (lock)
                         #   to-test  = coded, YOU test it → /wa-feedback or /wa-close
                         #   to-close = spec OK + verifier passed, you retest → /wa-close
-                        #   done     = closed by /wa-close (github: PR merged)
+                        #   done     = closed by /wa-close (PR flow: PR merged)
                         # github backend: pushed status moves the board card (hook).
+                        # PR flow = github / plane, or files with a GitHub origin.
+pr:                     # files + GitHub origin: PR number, written by the first round.
+                        #   Merged → done, closed unmerged → todo (hook). Drop otherwise.
 wiki:                   # [[page]] refs, comma-separated
 note:                   # free-form trigger / context (optional, not auto-evaluated)
 created:                # YYYY-MM-DD

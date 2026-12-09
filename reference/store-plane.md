@@ -31,7 +31,7 @@ Read `store-github.md` too: this file overrides it.
 
 ## Rounds
 
-**store-github → Rounds**, with `--label <type>` dropped from `gh pr create`.
+**store-github → Rounds**.
 
 ## Locks
 

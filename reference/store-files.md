@@ -11,8 +11,10 @@
 | create | file from template + backlog line |
 | reorder | backlog line order |
 | sprint / size / type / blockers | `sprint:` (+ `· <Sprint>` on the backlog line) · `size:` · `type:` · `blocked_by:` |
+| PR | `pr: <n>`, PR flow only |
 
 - Task file and backlog disagree → task file wins, fix the line.
+- GitHub origin → PR flow (**pr-flow → Files**): no lock, no issue, never `done` by hand.
 
 ## Legacy
 
