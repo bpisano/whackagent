@@ -71,10 +71,12 @@ pub const TREE_RAIL_LAST: &str = "│  └─";
 pub const TREE_SPACE_BRANCH: &str = "   ├─";
 /// The last row two levels deep, its parent the last of its level.
 pub const TREE_SPACE_LAST: &str = "   └─";
-/// More project tabs hidden on the left.
+/// More on the left: project tabs hidden, the previous hue.
 pub const CHEVRON_LEFT: &str = "‹";
-/// More project tabs hidden on the right.
+/// More on the right: project tabs hidden, the next hue.
 pub const CHEVRON_RIGHT: &str = "›";
+/// A dot of a project's hue.
+pub const SWATCH: &str = "●";
 /// A folded section.
 pub const FOLDED: &str = "▸";
 /// An unfolded section.

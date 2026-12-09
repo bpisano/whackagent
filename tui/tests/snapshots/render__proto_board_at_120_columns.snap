@@ -1,6 +1,7 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&common::proto_app(), Size::new(120, 30))?"
+assertion_line: 141
+expression: "render::to_text(&common::proto_app(), Size::new(120, 30))"
 ---
 
  (･ᴥ･)  whackagent
@@ -30,4 +31,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(120, 30))?"
                                                                                 ┆
      ▸  Terminés 5                                                              ┆
 
- ↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   p projet   ? aide

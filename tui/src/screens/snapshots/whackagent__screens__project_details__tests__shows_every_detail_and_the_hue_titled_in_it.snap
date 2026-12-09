@@ -1,0 +1,20 @@
+---
+source: src/screens/project_details.rs
+expression: backend
+---
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"    ┌──────────────────────────────────────────────────────┐"
+"    │ weathr                                               │"
+"    │ Chemin    /repo/weathr                               │"
+"    │ Tâches    github · bpisano/11                        │"
+"    │ Version   1.1.0 · installée 1.2.0                    │"
+"    │ Sync      ok                                         │"
+"    │                                                      │"
+"    │ Couleur   ‹ ● Sable ›                                │"
+"    │                                                      │"
+"    │ ← → couleur   esc fermer                             │"
+"    └──────────────────────────────────────────────────────┘"
+"                                                            "

@@ -12,13 +12,26 @@ use crate::theme::{Tone, spacing};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dialog<'a> {
     title: &'a str,
+    title_style: Style,
 }
 
 impl<'a> Dialog<'a> {
     /// A dialog titled `title`.
     #[must_use]
-    pub const fn new(title: &'a str) -> Self {
-        Self { title }
+    pub fn new(title: &'a str) -> Self {
+        Self {
+            title,
+            title_style: Tone::Strong.into(),
+        }
+    }
+
+    /// Draws the title in `style` instead, such as a project name in its hue.
+    #[must_use]
+    pub const fn with_title_style(self, style: Style) -> Self {
+        Self {
+            title_style: style,
+            ..self
+        }
     }
 
     /// Where a dialog with `content_height` rows of content sits over a screen drawn in `area`:
@@ -70,7 +83,7 @@ impl Widget for Dialog<'_> {
         let [title, _] = Self::split(area);
         Clear.render(area, buf);
         Self::block().render(area, buf);
-        Span::styled(self.title, Tone::Strong).render(title, buf);
+        Span::styled(self.title, self.title_style).render(title, buf);
     }
 }
 

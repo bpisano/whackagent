@@ -21,7 +21,7 @@ use crate::{
         HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep, Project, Selection,
         Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
-    theme::spacing,
+    theme::{ProjectHue, spacing},
 };
 
 const NO_SESSION_KNOWN: &str = "Aucune session connue";
@@ -33,6 +33,8 @@ pub enum Mode {
     Board,
     /// The legend, over the board.
     Help,
+    /// The open project's details and hue, over the board.
+    ProjectDetails,
     /// A task's conversation, attached under the nav bar.
     Conversation,
 }
@@ -58,12 +60,12 @@ pub enum Focus {
     Projects,
 }
 
-/// A way along the tab bar.
+/// A way along the tab bar, or along the hues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
-    /// Toward the first tab.
+    /// Toward the first tab, the previous hue.
     Left,
-    /// Toward the last tab.
+    /// Toward the last tab, the next hue.
     Right,
 }
 
@@ -186,6 +188,12 @@ pub enum Msg {
     ShowHelp,
     /// Back to the board.
     HideHelp,
+    /// Show the open project's details and hue.
+    ShowProjectDetails,
+    /// Back to the board from the project's details.
+    HideProjectDetails,
+    /// Give the open project the next hue on that side, wrapping around.
+    ShiftHue(Side),
     /// Fetch every source now.
     Refresh,
     /// The sync took the refresh and started its fetches: the progress after it is the refresh's.
@@ -353,6 +361,7 @@ pub struct App {
     projects: Option<Vec<Project>>,
     open: Option<PathBuf>,
     tab_order: Vec<PathBuf>,
+    hues: BTreeMap<PathBuf, ProjectHue>,
     cursors: BTreeMap<PathBuf, BoardRow>,
     unfolded_done: BTreeSet<PathBuf>,
     unfolded_plans: BTreeMap<PathBuf, BTreeSet<TaskKey>>,
@@ -397,6 +406,7 @@ impl App {
             projects: None,
             open: None,
             tab_order: Vec::new(),
+            hues: BTreeMap::new(),
             cursors: BTreeMap::new(),
             unfolded_done: BTreeSet::new(),
             unfolded_plans: BTreeMap::new(),
@@ -426,13 +436,19 @@ impl App {
         }
     }
 
-    /// The same app with the tabs as the user left them: their order, and the open one once
-    /// its project shows up.
+    /// The same app with the tabs as the user left them: their order, the open one once its
+    /// project shows up, and the hues picked. A hue name no hue has any more is dropped.
     #[must_use]
     pub fn with_tabs(self, tabs: Tabs) -> Self {
+        let hues = tabs
+            .hues
+            .into_iter()
+            .filter_map(|(root, name)| Some((root, ProjectHue::named(&name)?)))
+            .collect();
         Self {
             tab_order: tabs.order,
             open: tabs.open,
+            hues,
             ..self
         }
     }
@@ -477,6 +493,15 @@ impl App {
     #[must_use]
     pub fn open_project(&self) -> Option<&Project> {
         self.projects().get(self.open()?)
+    }
+
+    /// The hue of `project`: the one the user picked, else the one of its name.
+    #[must_use]
+    pub fn hue(&self, project: &Project) -> ProjectHue {
+        self.hues
+            .get(project.root())
+            .copied()
+            .unwrap_or_else(|| ProjectHue::for_name(project.name()))
     }
 
     /// The row under the cursor of the open project, none before the user moves it there.
@@ -645,6 +670,11 @@ impl App {
         Tabs {
             order,
             open: self.open.clone(),
+            hues: self
+                .hues
+                .iter()
+                .map(|(root, hue)| (root.clone(), hue.name().to_owned()))
+                .collect(),
         }
     }
 
@@ -853,6 +883,23 @@ impl App {
         } else {
             Flow::Continue
         }
+    }
+
+    /// Gives the open project the next hue on `side`, saved with the tabs.
+    fn shift_hue(&mut self, side: Side) -> Flow {
+        let Some(project) = self.open_project() else {
+            return Flow::Continue;
+        };
+        let steps = match side {
+            Side::Left => -1,
+            Side::Right => 1,
+        };
+        let (root, hue) = (
+            project.root().to_path_buf(),
+            self.hue(project).shifted(steps),
+        );
+        self.hues.insert(root, hue);
+        Flow::SaveTabs
     }
 
     fn switch_tab(&mut self, side: Side) {
@@ -1257,7 +1304,9 @@ fn no_session_known(key: &TaskKey) -> String {
 pub fn update(app: &mut App, msg: Msg) -> Flow {
     match msg {
         Msg::ShowHelp => app.mode = Mode::Help,
-        Msg::HideHelp => app.mode = Mode::Board,
+        Msg::HideHelp | Msg::HideProjectDetails => app.mode = Mode::Board,
+        Msg::ShowProjectDetails => app.mode = Mode::ProjectDetails,
+        Msg::ShiftHue(side) => return app.shift_hue(side),
         Msg::Refresh => {
             app.refresh_asked();
             return Flow::Refresh;
@@ -1483,6 +1532,37 @@ mod tests {
     }
 
     #[test]
+    fn project_details_show_over_the_board_and_hide() {
+        let mut app = three_projects();
+        assert_eq!(update(&mut app, Msg::ShowProjectDetails), Flow::Continue);
+        assert_eq!(app.mode(), Mode::ProjectDetails);
+        update(&mut app, Msg::HideProjectDetails);
+        assert_eq!(app.mode(), Mode::Board);
+    }
+
+    #[test]
+    fn shifting_the_hue_recolors_the_open_project_only_and_saves() {
+        let mut app = three_projects();
+        let weathr = app.projects()[1].clone();
+        let api = app.hue(&app.projects()[0]);
+        update(&mut app, Msg::SwitchTab(Side::Right));
+        let before = app.hue(&weathr);
+        assert_eq!(update(&mut app, Msg::ShiftHue(Side::Right)), Flow::SaveTabs);
+        assert_eq!(app.hue(&weathr), before.shifted(1));
+        assert_eq!(app.hue(&app.projects()[0]), api);
+        update(&mut app, Msg::ShiftHue(Side::Left));
+        update(&mut app, Msg::ShiftHue(Side::Left));
+        assert_eq!(app.hue(&weathr), before.shifted(-1));
+        assert_eq!(
+            app.tabs().hues,
+            BTreeMap::from([(
+                PathBuf::from("/repo/weathr"),
+                before.shifted(-1).name().to_owned()
+            )])
+        );
+    }
+
+    #[test]
     fn quit_stops_the_loop() {
         assert_eq!(update(&mut App::new(Vec::new()), Msg::Quit), Flow::Quit);
     }
@@ -1651,6 +1731,7 @@ mod tests {
                 PathBuf::from("/repo/api"),
             ],
             open: Some(PathBuf::from("/repo/api")),
+            hues: BTreeMap::new(),
         };
         let mut app = App::loading().with_tabs(tabs);
         update(
@@ -1663,6 +1744,35 @@ mod tests {
         );
         assert_eq!(names(&app), ["whackagent", "api", "weathr"]);
         assert_eq!(app.open_project().map(Project::name), Some("api"));
+    }
+
+    #[test]
+    fn a_saved_hue_colors_its_project_and_an_unknown_one_falls_back_to_the_name() {
+        let tabs = Tabs {
+            hues: BTreeMap::from([
+                (PathBuf::from("/repo/api"), "Olive".to_owned()),
+                (PathBuf::from("/repo/weathr"), "Fuchsia".to_owned()),
+            ]),
+            ..Tabs::default()
+        };
+        let mut app = App::loading().with_tabs(tabs);
+        update(
+            &mut app,
+            Msg::Projects(vec![
+                Project::new("/repo/api"),
+                Project::new("/repo/weathr"),
+            ]),
+        );
+        let hues: Vec<ProjectHue> = app
+            .projects()
+            .iter()
+            .map(|project| app.hue(project))
+            .collect();
+        assert_eq!(hues, [ProjectHue::Olive, ProjectHue::for_name("weathr")]);
+        assert_eq!(
+            app.tabs().hues,
+            BTreeMap::from([(PathBuf::from("/repo/api"), "Olive".to_owned())])
+        );
     }
 
     #[test]
@@ -1679,6 +1789,7 @@ mod tests {
         let tabs = Tabs {
             order: vec![PathBuf::from("/repo/gone"), PathBuf::from("/repo/api")],
             open: None,
+            hues: BTreeMap::new(),
         };
         let mut app = App::loading().with_tabs(tabs);
         update(&mut app, Msg::Projects(vec![Project::new("/repo/weathr")]));

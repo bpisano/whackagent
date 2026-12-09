@@ -120,13 +120,13 @@ mod tests {
     use super::*;
     use crate::{
         components::{TabState, snapshot::styled},
-        theme::{colors, styles},
+        theme::{ProjectHue, colors, styles},
     };
 
     const TABS: [Tab; 3] = [
-        Tab::new("Courriel", TabState::Busy),
-        Tab::new("weathr", TabState::Open),
-        Tab::new("MacSnow", TabState::Quiet),
+        Tab::new("Courriel", ProjectHue::Rose.color(), TabState::Busy),
+        Tab::new("weathr", ProjectHue::Cyan.color(), TabState::Open),
+        Tab::new("MacSnow", ProjectHue::Lime.color(), TabState::Quiet),
     ];
 
     const MANY: [&str; 10] = [
@@ -152,7 +152,7 @@ mod tests {
                 } else {
                     TabState::Quiet
                 };
-                Tab::new(name, state)
+                Tab::new(name, ProjectHue::Cyan.color(), state)
             })
             .collect();
         let mut terminal = Terminal::new(TestBackend::new(50, 1))?;
@@ -170,7 +170,7 @@ mod tests {
         let buffer = backend.buffer();
         assert!(styled(
             &buffer[(12, 0)],
-            styles::open_tab(colors::project("weathr"))
+            styles::open_tab(ProjectHue::Cyan.color())
         ));
         assert_eq!(buffer[(23, 0)].fg, colors::DIM);
         Ok(())

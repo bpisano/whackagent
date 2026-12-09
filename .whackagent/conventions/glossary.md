@@ -31,6 +31,7 @@ Product objects and notions, their states, roles, plans.
 | Trait | project kind | type | `traits` | a facet of a project (ui, cli…) picking its rule modules |
 | Project rule | custom rule | | `conventions/project.md` | rule owned by one project, wins over modules |
 | Plan | todo, checklist | tasks | `Plan` | steps of a coding round, written by the skill coding it |
+| Project color | hue | | `ProjectHue` | a project's hue, picked or derived from its name |
 
 ## Screens
 
@@ -47,3 +48,4 @@ A named piece of UI, reused or talked about on its own. UI projects only.
 | Name | Also | Code | On | Means |
 |---|---|---|---|---|
 | Selection box | action bar | | Web board | floating box of actions on picked tasks |
+| Modale projet | project dialog | `project_details` | TUI board | `p`: open project's details + color picker → [[protos/141-add-project-color-picker]] |

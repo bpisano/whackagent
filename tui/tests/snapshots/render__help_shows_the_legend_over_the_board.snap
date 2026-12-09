@@ -1,6 +1,7 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&app, TERMINAL)?"
+assertion_line: 34
+expression: "render::to_text(&app, TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent
@@ -9,25 +10,25 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
  Rien┌──────────────────────────────────────────────────────────────┐           ┆  Aucun agent en cours.
      │ Aide                                                         │           ┆
- n po│ États                   Naviguer                             │           ┆
-     │ ?  question             ↑ ↓     ligne                        │           ┆
-     │ ✗  bloquée              →       agents                       │           ┆
-     │   PR à merger          0       agent du haut                │           ┆
-     │   à clôturer           { }     section                      │           ┆
-     │ ●  à tester             1-9     projet                       │           ┆
-     │ ⠋  en cours             [ ]     projet voisin                │           ┆
-     │ ○  to do                ( )     déplacer le projet           │           ┆
-     │ ✎  idée                 Actions                              │           ┆
-     │ ‖  interrompue          ↵       conversation                 │           ┆
-     │ ⊗  tenue ailleurs       ⇥       étape suivante               │           ┆
-     │ ⊗  abandonnée           n       conversation                 │           ┆
-     │ ↑  non poussé           s       sprint                       │           ┆
-     │ Sélection               x       annuler                      │           ┆
-     │ espace  sélectionner    x       masquer                      │           ┆
-     │ esc     vider           R       libérer                      │           ┆
-     │ Autres                  u       nouvelle version             │           ┆
-     │ r       rafraîchir      Souris                               │           ┆
-     │ q       quitter         ⌘ clic  sur un #n ouvre la PR        │           ┆
+ n po│ États                      Sélection                         │           ┆
+     │ ?  question                espace  sélectionner              │           ┆
+     │ ✗  bloquée                 esc     vider                     │           ┆
+     │   PR à merger             Actions                           │           ┆
+     │   à clôturer              ↵       conversation              │           ┆
+     │ ●  à tester                ⇥       étape suivante            │           ┆
+     │ ⠋  en cours                o       plan                      │           ┆
+     │ ○  to do                   n       conversation              │           ┆
+     │ ✎  idée                    p       projet                    │           ┆
+     │ ‖  interrompue             s       sprint                    │           ┆
+     │ ⊗  tenue ailleurs          x       annuler                   │           ┆
+     │ ⊗  abandonnée              x       masquer                   │           ┆
+     │ ↑  non poussé              R       libérer                   │           ┆
+     │ Naviguer                   u       nouvelle version          │           ┆
+     │ ↑ ↓  ligne                 Autres                            │           ┆
+     │ →    agents                r       rafraîchir                │           ┆
+     │ 0    agent du haut         q       quitter                   │           ┆
+     │ { }  section               Souris                            │           ┆
+     │ …                          ⌘ clic  sur un #n ouvre la PR     │           ┆
      │ esc fermer                                                   │           ┆
      └──────────────────────────────────────────────────────────────┘
- ↵ conversation   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide

@@ -134,6 +134,7 @@ impl ProjectSync {
         };
         if let Some(config) = &config {
             project.backend = config.backend;
+            project.board.clone_from(&config.board);
         }
         let backlog = config
             .as_ref()
@@ -322,6 +323,7 @@ impl ProjectSync {
     pub(super) fn rebuild(&mut self, sessions: &[Session]) -> bool {
         let mut project = Project::new(self.project.root());
         project.backend = self.project.backend;
+        project.board.clone_from(&self.project.board);
         project.sessions = sessions
             .iter()
             .filter(|session| session.project == project.root())
@@ -426,6 +428,7 @@ mod tests {
     fn an_offline_board_keeps_the_cached_tasks_and_says_so() {
         let config = ProjectConfig {
             backend: Backend::Github,
+            board: None,
             tasks: PathBuf::from("/nowhere"),
             backlog: PathBuf::from("/nowhere/BACKLOG.md"),
             branch_prefix: "wa/".to_owned(),
@@ -462,6 +465,7 @@ mod tests {
     fn the_worst_failure_names_the_trouble() {
         let config = ProjectConfig {
             backend: Backend::Github,
+            board: None,
             tasks: PathBuf::from("/nowhere"),
             backlog: PathBuf::from("/nowhere/BACKLOG.md"),
             branch_prefix: "wa/".to_owned(),
@@ -492,6 +496,7 @@ mod tests {
     fn a_board_answer_clears_the_trouble() {
         let config = ProjectConfig {
             backend: Backend::Github,
+            board: None,
             tasks: PathBuf::from("/nowhere"),
             backlog: PathBuf::from("/nowhere/BACKLOG.md"),
             branch_prefix: "wa/".to_owned(),
@@ -517,6 +522,7 @@ mod tests {
     fn a_board_without_plugin_says_so_until_one_is_found() {
         let config = ProjectConfig {
             backend: Backend::Github,
+            board: None,
             tasks: PathBuf::from("/nowhere"),
             backlog: PathBuf::from("/nowhere/BACKLOG.md"),
             branch_prefix: "wa/".to_owned(),
