@@ -6,9 +6,6 @@ How it works fold, or checks a PR body against them. Stdlib only.
 
   pr-check signals <base-branch> [--steps] | --diff <file>
   pr-check check <body.md> <base-branch> [--steps] | --diff <file>
-  pr-check words <file>
-
-words: banned words and `→` chains only (release notes, any prose file).
 
 --steps: one report per commit (build steps, reference/steps.md); check wants one Changes
 line per code commit, in order, starting with the commit subject minus its prefix.
@@ -17,9 +14,10 @@ line per code commit, in order, starting with the commit subject minus its prefi
 newest of local / origin is diffed. origin/x or a sha is used as given, not refreshed.
 Generated files (header comment, or linguist-generated in .gitattributes) are skipped.
 
-Exit 0 ok · 1 body misses something (check) or a wording miss (words) · 2 usage.
-Rules: reference/how-it-works.md → Signals, reference/pr.md → To test, reference/voice.md → Tics.
+Exit 0 ok · 1 body misses something (check) · 2 usage.
+Rules: reference/how-it-works.md → Signals, reference/pr.md → To test, scripts/voice-check --human (body, commits).
 """
+import os
 import re
 import subprocess
 import sys
@@ -40,7 +38,7 @@ REMOTE = "origin"
 
 
 def usage():
-    print("usage: pr-check signals <base> [--steps]|--diff <file> · pr-check check <body.md> <base> [--steps]|--diff <file> · pr-check words <file>", file=sys.stderr)
+    print("usage: pr-check signals <base> [--steps]|--diff <file> · pr-check check <body.md> <base> [--steps]|--diff <file>", file=sys.stderr)
     sys.exit(2)
 
 
@@ -394,42 +392,15 @@ def check_steps(body, steps):
     return miss
 
 
-VOICE = __import__("os").path.join(__import__("os").path.dirname(__import__("os").path.realpath(__file__)), "..", "reference", "voice.md")
-
-
-def banned_words():
-    """Backticked words of the `**Banned words**` line of reference/voice.md."""
-    try:
-        line = next(l for l in open(VOICE) if l.startswith("**Banned words**"))
-    except (OSError, StopIteration):
-        return []
-    return re.findall(r"`([^`]+)`", line.split(":", 1)[1])
-
-
-def prose(text):
-    """Lines readers see as prose: no fences, comments, code spans, URLs."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    out = []
-    for l in outside_fences(text):
-        l = re.sub(r"`[^`]*`", "x", l)
-        l = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", l)
-        l = re.sub(r"<[^>]+>", " ", l)
-        out.append(l)
-    return out
+VOICE_CHECK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "voice-check")
 
 
 def wording(text, where):
-    """Banned words, and `→` chains whose parts are sentences (one arrow a sentence)."""
-    miss, words = [], banned_words()
-    for l in prose(text):
-        low = l.lower()
-        for w in words:
-            if re.search(rf"(?<!\w){re.escape(w.lower())}(?!\w)", low):
-                miss.append(f"{where}: banned word `{w}` (voice → Tics): {l.strip()[:60]}")
-        parts = l.split("→")
-        if len(parts) > 2 and any(len(p.split()) > 5 for p in parts):
-            miss.append(f"{where}: several `→` in a sentence (voice → Human style): {l.strip()[:60]}")
-    return miss
+    """scripts/voice-check --human misses, prefixed with where."""
+    run = subprocess.run([VOICE_CHECK, "--human", "-"], input=text, capture_output=True, text=True)
+    if run.returncode not in (0, 1):
+        return [f"{where}: voice-check failed: {run.stderr.strip()}"]
+    return [f"{where}: {l[2:]}" for l in run.stdout.split("\n") if l.startswith("❌ ")]
 
 
 def type_nodes(body, types):
@@ -462,23 +433,9 @@ def step_commits(ref):
     return out
 
 
-def words(path):
-    """Wording check of one prose file: ❌ per miss, exit 1; clean → ✅, exit 0."""
-    miss = wording(open(path).read(), "notes")
-    for m in miss:
-        print(f"❌ {m}")
-    if not miss:
-        print("✅ wording clean")
-    return 1 if miss else 0
-
-
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ("signals", "check", "words"):
+    if len(argv) < 2 or argv[0] not in ("signals", "check"):
         usage()
-    if argv[0] == "words":
-        if len(argv) != 2:
-            usage()
-        return words(argv[1])
     verb, rest = argv[0], [a for a in argv[1:] if a != "--steps"]
     steps_mode = "--steps" in argv
     body = None

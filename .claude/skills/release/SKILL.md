@@ -24,7 +24,7 @@ Read: voice (repo `reference/`)
    - `feat` subjects → `## New`, `fix` → `## Fixed`. Empty section omitted. `refactor`, `docs`, `chore` skipped.
    - One bullet per change, English, rewritten for the plugin user: what they see or do, not the code. Read a commit body when the subject is unclear.
    - **voice → Human style**, **voice → Tics**. Merge duplicates, drop internal-only changes.
-4. **Check wording** — `scripts/pr-check words <notes>`. Red → rewrite the named lines, run again until green.
+4. **Check wording** — `scripts/voice-check --human <notes>`. Red → rewrite the named lines, run again until green.
 5. **Preview** — show the version and the notes as written, ask to validate.
    - Version correction → back to step 2. Notes correction → rewrite, back to step 4. Preview again.
    - Nothing in the repo changes before an explicit yes.
@@ -41,4 +41,4 @@ Read: voice (repo `reference/`)
 - Never a `Co-Authored-By` or any AI credit in the commit.
 - Never `--force`, never move or delete an existing tag.
 - Never `--no-verify`.
-- Never publish notes `pr-check words` refuses.
+- Never publish notes `voice-check` refuses.
