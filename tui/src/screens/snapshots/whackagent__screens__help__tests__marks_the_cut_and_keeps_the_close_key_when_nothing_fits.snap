@@ -1,5 +1,6 @@
 ---
 source: src/screens/help.rs
+assertion_line: 404
 expression: backend
 ---
 "                                                                                "
@@ -8,17 +9,17 @@ expression: backend
 "                                                                                "
 "    ┌──────────────────────────────────────────────────────────────┐            "
 "    │ Aide                                                         │            "
-"    │ États                   Naviguer                             │            "
-"    │ ?  question             ↑ ↓     ligne                        │            "
-"    │ ✗  bloquée              →       agents                       │            "
-"    │   PR à merger          0       agent du haut                │            "
-"    │   à clôturer           { }     section                      │            "
-"    │ ●  à tester             1-9     projet                       │            "
-"    │ ⠋  en cours             [ ]     projet voisin                │            "
-"    │ ○  to do                ( )     déplacer le projet           │            "
-"    │ ✎  idée                 Actions                              │            "
-"    │ ‖  interrompue          ↵       conversation                 │            "
-"    │ ⊗  tenue ailleurs       ⇥       étape suivante               │            "
-"    │ …                       …                                    │            "
+"    │ États                      Sélection                         │            "
+"    │ ?  question                espace  sélectionner              │            "
+"    │ ✗  bloquée                 esc     vider                     │            "
+"    │   PR à merger             Actions                           │            "
+"    │   à clôturer              ↵       conversation              │            "
+"    │ ●  à tester                ⇥       étape suivante            │            "
+"    │ ⠋  en cours                o       plan                      │            "
+"    │ ○  to do                   n       conversation              │            "
+"    │ ✎  idée                    p       projet                    │            "
+"    │ ‖  interrompue             s       sprint                    │            "
+"    │ ⊗  tenue ailleurs          x       annuler                   │            "
+"    │ …                          …                                 │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "

@@ -33,6 +33,8 @@ pub enum Mode {
     Board,
     /// The legend, over the board.
     Help,
+    /// The open project's details and hue, over the board.
+    ProjectDetails,
     /// A task's conversation, attached under the nav bar.
     Conversation,
 }
@@ -58,12 +60,12 @@ pub enum Focus {
     Projects,
 }
 
-/// A way along the tab bar.
+/// A way along the tab bar, or along the hues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
-    /// Toward the first tab.
+    /// Toward the first tab, the previous hue.
     Left,
-    /// Toward the last tab.
+    /// Toward the last tab, the next hue.
     Right,
 }
 
@@ -186,6 +188,12 @@ pub enum Msg {
     ShowHelp,
     /// Back to the board.
     HideHelp,
+    /// Show the open project's details and hue.
+    ShowProjectDetails,
+    /// Back to the board from the project's details.
+    HideProjectDetails,
+    /// Give the open project the next hue on that side, wrapping around.
+    ShiftHue(Side),
     /// Fetch every source now.
     Refresh,
     /// The sync took the refresh and started its fetches: the progress after it is the refresh's.
@@ -877,6 +885,23 @@ impl App {
         }
     }
 
+    /// Gives the open project the next hue on `side`, saved with the tabs.
+    fn shift_hue(&mut self, side: Side) -> Flow {
+        let Some(project) = self.open_project() else {
+            return Flow::Continue;
+        };
+        let steps = match side {
+            Side::Left => -1,
+            Side::Right => 1,
+        };
+        let (root, hue) = (
+            project.root().to_path_buf(),
+            self.hue(project).shifted(steps),
+        );
+        self.hues.insert(root, hue);
+        Flow::SaveTabs
+    }
+
     fn switch_tab(&mut self, side: Side) {
         let Some(open) = self.open() else { return };
         let count = self.projects().len();
@@ -1279,7 +1304,9 @@ fn no_session_known(key: &TaskKey) -> String {
 pub fn update(app: &mut App, msg: Msg) -> Flow {
     match msg {
         Msg::ShowHelp => app.mode = Mode::Help,
-        Msg::HideHelp => app.mode = Mode::Board,
+        Msg::HideHelp | Msg::HideProjectDetails => app.mode = Mode::Board,
+        Msg::ShowProjectDetails => app.mode = Mode::ProjectDetails,
+        Msg::ShiftHue(side) => return app.shift_hue(side),
         Msg::Refresh => {
             app.refresh_asked();
             return Flow::Refresh;
@@ -1502,6 +1529,37 @@ mod tests {
         update(&mut app, Msg::ShowHelp);
         update(&mut app, Msg::HideHelp);
         assert_eq!(app.mode(), Mode::Board);
+    }
+
+    #[test]
+    fn project_details_show_over_the_board_and_hide() {
+        let mut app = three_projects();
+        assert_eq!(update(&mut app, Msg::ShowProjectDetails), Flow::Continue);
+        assert_eq!(app.mode(), Mode::ProjectDetails);
+        update(&mut app, Msg::HideProjectDetails);
+        assert_eq!(app.mode(), Mode::Board);
+    }
+
+    #[test]
+    fn shifting_the_hue_recolors_the_open_project_only_and_saves() {
+        let mut app = three_projects();
+        let weathr = app.projects()[1].clone();
+        let api = app.hue(&app.projects()[0]);
+        update(&mut app, Msg::SwitchTab(Side::Right));
+        let before = app.hue(&weathr);
+        assert_eq!(update(&mut app, Msg::ShiftHue(Side::Right)), Flow::SaveTabs);
+        assert_eq!(app.hue(&weathr), before.shifted(1));
+        assert_eq!(app.hue(&app.projects()[0]), api);
+        update(&mut app, Msg::ShiftHue(Side::Left));
+        update(&mut app, Msg::ShiftHue(Side::Left));
+        assert_eq!(app.hue(&weathr), before.shifted(-1));
+        assert_eq!(
+            app.tabs().hues,
+            BTreeMap::from([(
+                PathBuf::from("/repo/weathr"),
+                before.shifted(-1).name().to_owned()
+            )])
+        );
     }
 
     #[test]

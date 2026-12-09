@@ -11,7 +11,7 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PLAN, RELEASE, SPRINT,
+    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PLAN, PROJECT, RELEASE, SPRINT,
 };
 use sections::Sections;
 use task_list::TaskList;
@@ -109,6 +109,9 @@ impl<'a> Board<'a> {
                 }
             }),
             KeyCode::Char('n') => self.app.open_project().map(|_| Msg::NewConversation),
+            KeyCode::Char('p') => (self.app.focus() == Focus::Board)
+                .then(|| self.project_details())
+                .flatten(),
             KeyCode::Char('s') => self
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
@@ -142,11 +145,17 @@ impl<'a> Board<'a> {
                 Some(Msg::Focus(self.app.focus_below()))
             }
             KeyCode::Char('?') => Some(Msg::ShowHelp),
+            KeyCode::Char('p') => self.project_details(),
             KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
         }
+    }
+
+    /// `p`: the open project's details, when a project is open.
+    fn project_details(&self) -> Option<Msg> {
+        self.app.open_project().map(|_| Msg::ShowProjectDetails)
     }
 
     /// Installs the newer release, when there is one.
@@ -839,6 +848,16 @@ mod tests {
             buffer[(1, 2)].fg,
             crate::theme::ProjectHue::for_name("weathr").color()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_nav_bar_title_takes_the_open_project_hue() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        crate::app::update(&mut app, Msg::ShiftHue(Side::Right));
+        let hue = app.open_project().map(|project| app.hue(project).color());
+        let (buffer, _) = draw(&app, 80, 24)?;
+        assert_eq!(Some(buffer[(7, 0)].fg), hue);
         Ok(())
     }
 

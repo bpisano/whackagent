@@ -3,11 +3,13 @@
 mod board;
 mod conversation;
 mod help;
+mod project_details;
 mod sessions_panel;
 
 pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
+pub use project_details::ProjectDetails;
 pub use sessions_panel::{PanelKey, SessionsPanel};
 
 use ratatui::{
@@ -84,7 +86,7 @@ impl<'a> ActiveScreen<'a> {
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         match self.app.mode() {
             Mode::Conversation => Conversation::new(self.app, self.terminal).on_key(key),
-            Mode::Board | Mode::Help if control_c => Some(Msg::Quit),
+            Mode::Board | Mode::Help | Mode::ProjectDetails if control_c => Some(Msg::Quit),
             Mode::Board if self.app.field().is_some() => Board::on_field_key(key),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
@@ -95,6 +97,7 @@ impl<'a> ActiveScreen<'a> {
                 Focus::Projects => Board::new(self.app).on_tabs_key(key),
             },
             Mode::Help => Help.on_key(key),
+            Mode::ProjectDetails => ProjectDetails::new(self.app).on_key(key),
         }
     }
 }
@@ -114,6 +117,10 @@ impl StatefulWidget for ActiveScreen<'_> {
             Mode::Board | Mode::Conversation => {}
             Mode::Help => {
                 Help.render(above_toolbar(area), buf);
+                state.links.clear();
+            }
+            Mode::ProjectDetails => {
+                ProjectDetails::new(self.app).render(above_toolbar(area), buf);
                 state.links.clear();
             }
         }
@@ -189,6 +196,25 @@ mod tests {
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         update(&mut app, Msg::Focus(Focus::Sessions));
         app
+    }
+
+    #[test]
+    fn p_shows_the_project_details_from_the_board_and_the_tabs_not_the_panel() {
+        let mut app = panel_focused_on_github();
+        let p = KeyEvent::from(KeyCode::Char('p'));
+        assert_eq!(ActiveScreen::new(&app).on_key(p), None);
+        for focus in [Focus::Board, Focus::Projects] {
+            update(&mut app, Msg::Focus(focus));
+            assert_eq!(
+                ActiveScreen::new(&app).on_key(p),
+                Some(Msg::ShowProjectDetails)
+            );
+        }
+        update(&mut app, Msg::ShowProjectDetails);
+        assert_eq!(
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Right)),
+            Some(Msg::ShiftHue(Side::Right))
+        );
     }
 
     #[test]
