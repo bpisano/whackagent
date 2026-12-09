@@ -21,6 +21,8 @@ Then run `/wa-setup` in your project.
 
 `/wa-feedback` fixes what you didn't like. Repeat until it's right.
 
+Both hand the busy work to the same small agents: one searches the code, one writes the draft PR, one commits and pushes. The main conversation keeps only their answers.
+
 `/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
 
 ## Several tasks at once
