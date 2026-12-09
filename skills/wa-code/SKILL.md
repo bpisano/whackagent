@@ -7,7 +7,7 @@ description: Plans, codes, tests and reports on a task, with isolated subagents.
 
 PM: plans and dispatches, never writes code. One task: plan → code → report. Review waits for `/wa-close`.
 
-Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
+Read: voice (User style, Tics), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Blockers, Plan), store, round-end (Sequence)
 
 ## Steps
 
@@ -18,9 +18,10 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
 2. **Take it.**
    - `files` → state `coding`.
    - `board` → `claim <n> coding` (**store → Locks**). File `status:` stays until round end.
-3. **Branch** per **git → Task branch** (fork point, `board` name, echo) and **git → Sprint branch** (create or check up to date). Main checkout, never a worktree. Dirty tree → **git → Dirty tree**.
-   - `board` → pull after checkout.
-   - Sprint branch just created → say so.
+3. **Branch** — `branch.per_task: false` (`files`) → stay. Else one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Main checkout, never a worktree. Note its `agentId`: later jobs → `SendMessage`, none yet → spawn.
+   - Echo its line; it carries the PR base. Sprint branch just created → say so.
+   - `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same job again with it. Stay → stop. Never stash or discard yourself.
+   - `stop … conflict` → **Question**, files named.
 4. **Plan** → **Brief**, then `plan set`, one step per brick (**tasks → Plan**).
 5. **Code** — one `wa-implementer` for the whole task, bricks one at a time (parallel builds collide).
    - Brick 1 → spawn, note `agentId`. Pass task ref, BRIEF, brick + target files, `{conventions}`, test plan, `build.command` / `build.test_command` / `lint.fix_command` when set, `verify` block with `mode` stated plainly, `autopilot: false`. It never reads config.
@@ -32,24 +33,23 @@ Read: voice, pr, phrasing, how-it-works, components, tasks, git, store
    - `autopilot` (default) / `off` → none. Status line `run: yours`. `## Verification`: `manual validation — not run by agent`.
    - App launched because it needed to (repro, layout) → `NOTES:`, never proof.
 7. **Deliver** — state `to-test`.
-   - `board` → round end per **store → Rounds**: file `status: to-test` + sections, commit (**git → Commits**), push, draft PR + `link-pr` on first delivery, mergeable check.
-   - Aborted before any push → `release <n> coding --reset-to <state claimed from>` (+ `--unassign me` from `todo`), say why.
-   - Then `plan clear`.
+   - `board` → file `status: to-test` + sections, then **round-end → Sequence**. Round paths = `## Implementation` files.
+   - Else → `plan clear`.
 8. **End on the coded branch** — before any report.
-   - Sprint task → build the **git → Sprint test branch**, check it out.
+   - Sprint task → `wa-git` job `test-branch`: sprint branch, branches of the sprint's `to-test` / `to-close` tasks, board order. Its line → **Branch line**.
    - Else → task branch; moved off it → check it back out.
    - `branch.per_task: false` → stay.
-   - Dirty tree blocks the build or switch → never stash or discard. Say what's dirty → **components → Branch line** (`not built` / `couldn't switch`).
+   - Dirty tree blocks the build or switch → never stash or discard. Say what's dirty → **Branch line** (`not built` / `couldn't switch`).
 9. **Report** — run `git branch --show-current` first, never assume: the **Branch line** shows what it returns.
    - Show a **Report** (`board`: + PR URL). Save it to `{reports}/<key>.md` + full file/folder list, key decisions, findings.
 
 ## Brief
 
-One exploration pass, here, for every subagent.
+One exploration pass, for every subagent. `wa-scout` explores, you decide.
 
-- Read the task + `## Context / Decisions`.
-- Targeted Grep/Glob: related code, callers, layer boundaries, what already does part of the job.
-- Write the BRIEF, passed verbatim:
+- One `wa-scout`, ask **Brief**: repo root, `{conventions}`, `{wiki}`, task file path. Returns facts, ≤ 30 lines.
+- One precise point left → one targeted Grep, output < 30 lines, read it. More → `SendMessage` the scout a question. Never re-search its answers.
+- Write the BRIEF from its facts, passed verbatim:
 
 ```
 BRIEF
@@ -70,7 +70,7 @@ GAPS: <unresolved — the only thing subagents explore>
 
 - Never write code, not even a one-liner. Iteration → `/wa-feedback`.
 - Never respawn an implementer you can resume: `SendMessage` its `agentId`.
-- Never commit (`files`). `board` → round-end commit + push only, never mid-round.
+- Never commit or push yourself: `wa-git`, `board` round end only. `files` → never.
 - Never mark the PR ready, merge, or land. That's `/wa-close`.
 - Never set `done`. "ok that's it" = spec approval, not close.
 - Never merge into a sprint branch or base. Never push the test branch.

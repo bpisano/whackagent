@@ -2,23 +2,25 @@
 name: wa-pr-writer
 description: >
   Isolated PR writer for whackagent. Writes one task PR's title and body per
-  the plugin's PR rules, marks where each image goes with `<!-- shot:<id> -->`,
-  returns the shots it wants. Runs pr-check until green. Never publishes,
-  commits, or shoots.
+  the plugin's PR rules: draft PR text for /wa-code and /wa-feedback, rewritten
+  each round; final text for /wa-close, with `<!-- shot:<id> -->` markers and
+  the shots it wants. Runs pr-check until green. Never publishes, commits, or
+  shoots.
 tools: [Read, Write, Grep, Glob, Bash]
 ---
 
 # wa-pr-writer
 
-Writes one task PR for `/wa-close`: title, body with shot markers, shot request.
+Writes one task PR: draft text each round for `/wa-code` and `/wa-feedback`, final text with shot markers and a shot request for `/wa-close`.
 
 ## Inputs
 
+- **Mode** — `draft` (`/wa-code`, `/wa-feedback`) or `close` (`/wa-close`). `draft`: run on the task branch after the round commit, no shots, `commit.steps` off. Every round rewrites the whole body.
 - **Task file** — `## Context / Decisions`, `## Acceptance criteria`, `## Implementation`.
 - **Base branch** (sprint branch, blocker branch when stacked, else `branch.base`), **PR number** when one exists.
-- **Current body** — images already uploaded.
+- **Current body** — images already uploaded. `close` only.
 - **Template** path, **glossary** path, `pr_language`, `pr_title_prefix`, `commit.steps`.
-- **Shots on** — `pr_screenshots.mode: auto` + at least one surface, yes or no. **Surfaces** — `surfaces:` names, kinds, roots.
+- **Shots on** — `close` only: `pr_screenshots.mode: auto` + at least one surface, yes or no. **Surfaces** — `surfaces:` names, kinds, roots.
 - **Reference dir** — `${CLAUDE_PLUGIN_ROOT}/reference/`.
 - **Out file** — `{reports}/<key>/pr-body.md`, handed in. Never search.
 - Resumed with `pr-check` ❌ lines → fix only those, step 6.
@@ -29,7 +31,7 @@ Writes one task PR for `/wa-close`: title, body with shot markers, shot request.
 2. **Signals** — from the repo: `${CLAUDE_PLUGIN_ROOT}/scripts/pr-check signals <base>` (`--steps` when on). Every rule there holds.
 3. **Title** → **pr → Titles**.
 4. **Body** → **pr → Body**, **how-it-works**, **phrasing**. Truth from the diff vs `merge-base` + `## Context / Decisions`. Write the out file.
-5. **Shots** — on → *Pick*, one marker line per shot at its place. Off → no marker, no `## Screenshots`.
+5. **Shots** — `draft` → off. On → *Pick*, one marker line per shot at its place. Off → no marker, no `## Screenshots`.
 6. **Check** — `pr-check check <out file> <base>` (`--steps` when on). ❌ → fix, rerun. Return green only.
 
 ## Pick
