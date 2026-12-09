@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""whackagent files board helper — internal, called by scripts/board-hook and the skills.
+
+`tasks.backend: files` with a GitHub origin (PR flow, reference/pr-flow.md): task files and the
+backlog stay the truth, GitHub only says what became of each task's PR.
+
+  files-board reconcile [--branch B]… [--pr N]… [--dry-run]
+      Tasks with `pr: <n>`, not done or canceled: PR merged → `done`, closed unmerged → `todo`
+      with `pr:` dropped (the next round opens a new PR), the backlog line moved to its section.
+      No target = every such task. Prints the changes as JSON. A PR that can't be read is logged
+      to stderr, the others still reconciled, exit 1. Not a GitHub origin → nothing to do.
+
+Files resolve from the main checkout: a push from a worktree reconciles the project's tasks.
+Exit codes: 0 ok · 1 error · 2 usage.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import session_links
+import wa_config
+
+EXIT_ERROR = 1
+SETTLED = {"done", "canceled"}
+SECTIONS = {
+    "draft": "Draft",
+    "grilling": "Grilling",
+    "todo": "Todo",
+    "coding": "Coding",
+    "to-test": "To test",
+    "to-close": "To close",
+    "done": "Done",
+    "canceled": "Canceled",
+}
+OUTCOMES = {"MERGED": "done", "CLOSED": "todo"}
+FRONTMATTER = re.compile(r"\A---\n(.*?\n)---\n", re.S)
+
+
+class Failure(Exception):
+    pass
+
+
+class Task(NamedTuple):
+    path: Path
+    status: str
+    pr: int
+
+
+class Project:
+    def __init__(self, cwd):
+        self.root = session_links.main_checkout(cwd)
+        if not self.root:
+            raise Failure(f"{cwd}: not a git repository")
+        text = wa_config.config_text(self.root)
+        if text is None:
+            raise Failure(f"{self.root}: no .whackagent/config.md")
+        self.backend = wa_config.config_value(text, "tasks", "backend", "files")
+        self.prefix = wa_config.config_value(text, "branch", "prefix", "wa/")
+        self.tasks = self.path(wa_config.config_value(text, "paths", "tasks", ".whackagent/tasks"))
+        self.backlog = self.path(wa_config.config_value(text, "paths", "backlog", ".whackagent/BACKLOG.md"))
+
+    def path(self, value):
+        path = Path(value)
+        return path if path.is_absolute() else Path(self.root) / path
+
+
+def field(text, key):
+    match = FRONTMATTER.match(text)
+    found = match and re.search(rf"^{key}:[ \t]*(.*?)(?:\s+#.*)?$", match.group(1), re.M)
+    return found.group(1).strip("\"'") if found else ""
+
+
+def open_tasks(project):
+    """Every task file holding a PR, not settled yet."""
+    found = []
+    for path in sorted(project.tasks.glob("*.md")) if project.tasks.is_dir() else []:
+        text = path.read_text()
+        pr, status = field(text, "pr").lstrip("#"), field(text, "status")
+        if pr.isdigit() and status not in SETTLED:
+            found.append(Task(path, status, int(pr)))
+    return found
+
+
+def pr_state(number):
+    try:
+        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state"], capture_output=True, text=True)
+    except OSError as error:
+        raise Failure(f"gh: {error.strerror}") from error
+    if proc.returncode != 0:
+        raise Failure(f"gh pr view {number}: {proc.stderr.strip() or proc.stdout.strip()}")
+    return json.loads(proc.stdout)["state"]
+
+
+def set_status(path, state, drop_pr=False):
+    text = path.read_text()
+    match = FRONTMATTER.match(text)
+    head = re.sub(r"^status:[ \t]*[^\s#]*", f"status: {state}", match.group(1), count=1, flags=re.M)
+    if drop_pr:
+        head = re.sub(r"^pr:.*\n", "", head, flags=re.M)
+    path.write_text(f"---\n{head}---\n{text[match.end():]}")
+
+
+def move_line(project, path, state):
+    """The task's backlog line, moved to the end of its state's section; written when missing."""
+    backlog = project.backlog
+    if not backlog.exists():
+        return
+    lines = backlog.read_text().splitlines()
+    link = re.compile(rf"\]\((?:[^)]*/)?{re.escape(path.name)}\)")
+    found = [i for i, line in enumerate(lines) if link.search(line)]
+    if found:
+        line = lines.pop(found[0])
+    else:
+        title = field(path.read_text(), "title") or path.stem
+        line = f"- [{title}]({os.path.relpath(path, backlog.parent)})"
+    heading = lines.index(f"## {SECTIONS[state]}") if f"## {SECTIONS[state]}" in lines else None
+    if heading is None:
+        lines += ["", f"## {SECTIONS[state]}", "", line]
+    else:
+        end = next((i for i in range(heading + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        while end > heading + 1 and not lines[end - 1].strip():
+            end -= 1
+        lines.insert(end, line)
+    backlog.write_text("\n".join(lines) + "\n")
+
+
+def op_reconcile(args):
+    project = Project(".")
+    if project.backend != "files" or not wa_config.on_github(project.root):
+        emit([])
+        return
+    branches, prs = set(args.branch or []), set(args.pr or [])
+    tasks = open_tasks(project)
+    if branches or prs:
+        tasks = [task for task in tasks if task.pr in prs or f"{project.prefix}{task.path.stem}" in branches]
+    changes, failed = [], False
+    for path, status, pr in tasks:
+        try:
+            state = OUTCOMES.get(pr_state(pr))
+        except Failure as failure:
+            failed = True
+            print(f"files-board: {failure}", file=sys.stderr)
+            continue
+        if not state:
+            continue
+        if state == status:
+            if state == "todo" and not args.dry_run:
+                set_status(path, state, drop_pr=True)
+            continue
+        changes.append({"task": path.stem, "pr": pr, "from": status, "to": state})
+        if not args.dry_run:
+            set_status(path, state, drop_pr=state == "todo")
+            move_line(project, path, state)
+    emit(changes)
+    if failed:
+        sys.exit(EXIT_ERROR)
+
+
+def emit(value):
+    json.dump(value, sys.stdout, indent=2, ensure_ascii=False)
+    sys.stdout.write("\n")
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="files-board", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="op", required=True)
+    s = sub.add_parser("reconcile", help="task files follow their PRs; no target = every task with a PR")
+    s.add_argument("--branch", action="append", help="tasks of this branch (repeatable)")
+    s.add_argument("--pr", action="append", type=int, help="the task of this PR number (repeatable)")
+    s.add_argument("--dry-run", action="store_true", help="print the changes, write nothing")
+    s.set_defaults(func=op_reconcile)
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        args.func(args)
+    except Failure as failure:
+        print(f"files-board: {failure}", file=sys.stderr)
+        sys.exit(EXIT_ERROR)
+
+
+if __name__ == "__main__":
+    main()
