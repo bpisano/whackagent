@@ -7,7 +7,7 @@ description: Clarifies an idea or issue with you until it's a clear task, then r
 
 Fuzzy idea → grilled `todo` task, backlog reordered. Always grills: notes are `/wa-draft`.
 
-Read: voice, components, tasks, store, git
+Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Task list, Question, Warning, Glossary rows, Next), store
 
 ## Steps
 
@@ -24,16 +24,16 @@ Read: voice, components, tasks, store, git
    - `release <id>` → **Release**, nothing else.
    - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt `/wa-board <sprint>`.
    - None, or user asks to reorder → **Prioritization** only, explicit run.
-2. **Read context** — config (**tasks → Config and paths**) + `{wiki}/index.md`.
-3. **Title first** — verb + thing (**voice → Titles**), clear to someone who never saw this chat. Slug from it.
+2. **Read context** — config (**tasks → Config and paths**). Wiki index, architecture module → **Scout** only.
+3. **Title first** — verb + thing (**voice → Titles**), clear to an outsider. Slug from it.
 4. **Lock.**
    - `board`: free text → `create` first, `--note` = raw idea. Then `claim <n> grilling` before the first question (**store → Locks**).
      - Exit 3, own lock (`agent` = `whoami`) → resume grill.
    - `files`: task file from template + backlog line now, `status: grilling`.
 5. **Grill** — invoke **grill-me**, one **Question** at a time, down the design tree.
    - YAGNI on scope: push back on speculative.
-   - Answer in the code → read it (targeted Grep/Glob).
-   - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit, layer boundaries touched.
+   - Answer in the code → one targeted Grep, output < 30 lines → read it. More → **Scout**.
+   - Settle where it lives (feature/folder, new files/folders, layer boundaries touched) → **Scout**.
    - Builds on an unlanded task → ask or confirm from code, record (**tasks → Blockers**).
    - Quick win too: 1–2 questions.
    - Concept, screen, part or flow named → write rows, one **Glossary rows** at grill end (**voice → Learning**).
@@ -44,12 +44,12 @@ Read: voice, components, tasks, store, git
    - Left silently → lock stays. `/wa-task <id>` resumes, `/wa-task release <id>` frees.
 6. **Write the task** from `${CLAUDE_PLUGIN_ROOT}/templates/task.md`:
    - `files` → `{tasks}/<slug>.md`: `title`, `status: todo`, `created` today, `blocked_by:` slugs.
-   - `board` → `{tasks}/<n>-<slug>.md` on the task branch (**Board landing**). Frontmatter `issue`, `status: todo`, `wiki`, `note`, `created` only. Board item gets title, summary (`edit <n> --title … --body …`), `set-field` (size, type), `depend`.
+   - `board` → a temp file (`mktemp`), landed by **Board landing**. Frontmatter `issue`, `status: todo`, `wiki`, `note`, `created` only.
    - `summary` → **voice → Titles**.
    - `size` from the grill: `quickwin` ≤ 1h · `medium` · `large` multi-session, likely split.
    - `type` → **tasks → Types**, required. In the recap; ambiguous → **Question**.
    - `sprint` → **Sprints**. Default empty.
-   - `wiki:` → `[[page]]` links to existing pages; note missing ones.
+   - `wiki:` → `[[page]]` links from the scout's `WIKI:` lines; none yet → one scout call, `WIKI:` only. Note missing ones.
    - `## Context / Decisions` → decisions from the grill.
    - `## Acceptance criteria` → observable checks (on screen, input → output), concrete, YAGNI: they drive `wa-verifier`. None only with no runnable surface.
 7. **Place it** — under Todo, next to its sprint siblings, else bottom. Always below its blockers.
@@ -57,16 +57,16 @@ Read: voice, components, tasks, store, git
    - `board` → `move`.
 8. **Prioritize** — always, never ask. Several tasks → one pass at the end.
 
+## Scout
+
+One `wa-scout` per grill, continued with SendMessage: repo root, `{conventions}`, `{wiki}`, title + idea, one question each. Never re-search its answers.
+
 ## Board landing
 
-`board` only. Ends the grill.
+`board` only. Ends the grill. `wa-git` gets `<n>`, slug, title, summary, size, type, sprint, blockers, temp file, repo root, `{tasks}`, `branch.*`, `${CLAUDE_PLUGIN_ROOT}/reference/`.
 
-1. **Base** — sprint → sprint branch (**git → Sprint branch**); absent on remote → create from `branch.base`, push. Else `branch.base`.
-2. **Branch** — `develop` (**store → Helper**).
-3. **Worktree** — `git fetch origin <branch>`, `git worktree add ../.wa-worktrees/<n>-<slug> <branch>`.
-4. **Write** the task file there, `git add` it alone, commit `Grill #<n> <title>` (**git → Commits**), push.
-5. **Remove** the worktree. Branch stays on remote for `/wa-code`.
-6. Push failed → lock still held: say so, stop.
+- Pushed → step 7. Fields failed → retry that field (**store → Helper**).
+- Not pushed (push failure included) → lock still held: say so, stop.
 
 ## Release
 
@@ -84,7 +84,7 @@ When to set `sprint:` (rules → **tasks → Sprints**):
 - Fits an in-flight sprint (same feature/screen) → propose as a **Question**, joining it recommended.
 - Else empty. Sprint of one = noise; `quickwin` almost never.
 - New name = body of work, not first task.
-- `board` → `set-field <n> sprint "<Sprint>"` creates it.
+- `board` → handed to `wa-git` (`set-field` creates it).
 
 ## Prioritization
 
