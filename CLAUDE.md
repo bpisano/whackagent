@@ -48,6 +48,7 @@ Read: voice, components, tasks, store      ← reference/ files this skill needs
 ```
 
 - `Read:` names files in `${CLAUDE_PLUGIN_ROOT}/reference/`. `store` = `store-<tasks.backend>.md`.
+- Partial read: `voice (User style, Tics)` → only those `## ` sections. Use it when the skill needs a few. `lint-skills` fails on a missing section.
 - No other sections. No "why" for humans: that goes in `README.md`.
 
 **Agent template**: frontmatter, `# <name>`, 1–2 lines, `## Inputs`, `## Steps`, named blocks (cited from a step), `## Never`, `## Return`.
