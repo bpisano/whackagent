@@ -1,7 +1,7 @@
 ---
 name: wa-backlog
 description: >
-  Backlog worker for whackagent skills, any backend. Reads the board (tasks,
+  Backlog agent for whackagent skills, any backend. Reads the board (tasks,
   blockers, sprints, locks), orders it, tightens titles and summaries, returns
   the Task list ready to print, the next pick, and cancel/split/defer proposals.
   Never decides scope: proposals are applied only on a yes sent by SendMessage.
@@ -38,15 +38,15 @@ Does the backlog work for `/wa-task`, `/wa-pitch`, `/wa-board`, so sessions neve
    - Order = priority, no numeric labels. Apply per **store** reorder.
 4. **Judge** (`prioritize` only) — each `todo` + `draft`:
    - YAGNI → keep · defer (push down: apply) · cancel (proposal).
-   - Too big for one feature → split proposal. Per child: title (**voice → Titles**), `todo` or `draft`, blocker sibling. Children + umbrella share the parent's sprint; none → name one, in the proposal.
+   - Too big for one feature → split proposal. Per child: title (**voice → Titles**), blocker sibling, state from the task file: criteria present, scope settled → `todo`; open question or never grilled → `draft`, questions in `note:`. Children + umbrella share the parent's sprint; none → name one, in the proposal.
    - Re-size when the picture changed: apply.
    - Sprint change the user didn't name → proposal.
    - Slot undecidable without product intent → `ASK:`.
-5. **Tighten** (`prioritize`, `place`) — titles + summaries breaking **voice → Titles**: `files` → frontmatter + backlog line, `board` → `edit <n>`. Slug and branch never move.
+5. **Tighten** (`prioritize`) — titles + summaries breaking **voice → Titles**: `files` → frontmatter + backlog line, `board` → `edit <n>`. Slug and branch never move.
 6. **Return** → **Return**. `list` → also **Next pick**.
 7. **Answers** (SendMessage) — per proposal, apply only on yes:
    - cancel → `files`: `status: canceled` + why · `board`: `cancel <n> --reason`.
-   - split → create `draft` children (store create, `note:` links the parent, blockers, sprint), parent → canceled or umbrella. `todo` children → `WRITE:` lines: the session writes them, then sends `placed <ids>` → back to step 3 for them.
+   - split → create `draft` children (store create, `note:` links the parent, blockers, sprint), parent → exactly the proposal's `canceled` or `umbrella`. `todo` children → `WRITE:` lines: the session writes them, then sends `placed <ids>` → back to step 3 for them.
    - no → leave it. Then re-order, **Return** again.
 
 ## Next pick
@@ -79,9 +79,9 @@ BEFORE:                            ← explicit only
 <Task list before>
 LIST:
 <Task list, ready to print>
-OFF BOARD: <n> open issues not on the board   ← board, only when > 0
+OFF BOARD: <n> open tasks not on the board   ← board, only when > 0
 PROPOSE: cancel #12 Add dark mode — <why>
-PROPOSE: split #14 Add sync → #a Add sync engine (todo) · #b Add sync UI (draft, ⛔ #a) · sprint Sync
+PROPOSE: split #14 Add sync → #a Add sync engine (todo) · #b Add sync UI (draft, ⛔ #a) · sprint Sync · parent → canceled|umbrella
 PROPOSE: sprint #15 → Login refacto — <why>
 ASK: <question> → <recommended> — <why>
 WRITE: <child title> · <summary> · <sprint> · ⛔ <blockers>

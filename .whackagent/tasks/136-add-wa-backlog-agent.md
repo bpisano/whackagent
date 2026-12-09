@@ -1,6 +1,6 @@
 ---
 issue: 136
-status: to-test
+status: to-close
 wiki: [[skills]], [[agents]]
 note: Context diet sprint. Backlog reading, ordering and the Task list move out of the session.
 created: 2026-12-09
@@ -49,6 +49,14 @@ stacked on: wa/130-lighten-wa-task-context @ 073682a
 - Tests: 806 passed, 1 failed `sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task` (date-bound fixture, unrelated, no Rust touched).
 
 ## Review
+
+Round validation · base 073682a · LENSES style ✓ elegance ✓ structure ✓ correctness ✓
+- 🟡 agents/wa-backlog.md: todo/draft rule for split children dropped → fixed (judged from task file)
+- 🟡 agents/wa-backlog.md: split parent fate unset → fixed (`· parent → canceled|umbrella` on PROPOSE)
+- 🟡 agents/wa-backlog.md: `place` tightened titles → fixed (tighten in `prioritize` only)
+- 🟡 agents/wa-backlog.md: "worker", "issues" glossary words → fixed
+- 🟡 skills/wa-pitch: ordering rule restated → fixed (deleted)
+Re-verify: clean. Autofix files: agents/wa-backlog.md, skills/wa-pitch/SKILL.md.
 
 ## Verification
 
