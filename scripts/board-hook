@@ -13,9 +13,10 @@ The board scripts link a claim / release to its session in ~/.cache/whackagent/l
 (scripts/session_links.py). After one run by an autopilot worker, post-tool adds the worker's
 agent id to that row: only the hook sees it. /clear moves the links to the new session id.
 
-Calls `<backend>-board reconcile`. Never fails the tool call, never prints: an error lands in
+Calls `<backend>-board reconcile`: `files` too when origin is on GitHub (PR flow), its tasks
+follow their PRs. Never fails the tool call, never prints: an error lands in
 <git-common-dir>/whackagent/reconcile.log, read by /wa-board; the next good run deletes it.
-Projects without `tasks.backend: github | plane` exit at once.
+Other projects exit at once.
 """
 
 import datetime as dt
@@ -31,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import session_links
+import wa_config
 
 PUSH = re.compile(r"(^|[;&|(]\s*)git\s+push\b")
 PR = re.compile(r"\bgh\s+pr\s+(merge|close)\b(.*)")
@@ -41,11 +43,14 @@ TAG_WINDOW = 300
 
 
 def backend(root):
-    config = Path(root) / ".whackagent" / "config.md"
-    if not config.exists():
+    """The board script to reconcile with, none when the project has nothing to reconcile."""
+    text = wa_config.config_text(root)
+    if text is None:
         return None
-    match = re.search(r"^\s+backend:\s*([a-z]+)", config.read_text(), re.M)
-    return match.group(1) if match and match.group(1) in ("github", "plane") else None
+    kind = wa_config.config_value(text, "tasks", "backend", "files")
+    if kind == "files":
+        return kind if wa_config.on_github(root) else None
+    return kind if kind in ("github", "plane") else None
 
 
 def pushed_branches(command, current):
