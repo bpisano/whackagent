@@ -23,7 +23,7 @@ Then run `/wa-setup` in your project.
 
 Both hand the busy work to the same small agents: one searches the code, one writes the draft PR, one commits and pushes. The main conversation keeps only their answers.
 
-`/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
+`/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute. One small agent per task does the git work: the branch, the commit, the merge or the push. The reviewer reads the diff itself, so the main conversation never holds it.
 
 ## Several tasks at once
 
@@ -61,7 +61,7 @@ By default, each task is a Markdown file in your repo. You can switch to a GitHu
 
 <details><summary>Sprints and stacked tasks</summary>
 
-Put related tasks in a sprint and `/wa-autopilot` codes them while you do something else. When a task needs another one, it's built on top of it. `/wa-close` then opens their PRs in the right order and you merge them from the bottom up.
+Put related tasks in a sprint and `/wa-autopilot` codes them while you do something else. It explores every task at once, then gives each one its own git agent for the worktree, the commit and the draft PR. When a task needs another one, it's built on top of it. `/wa-close` then opens their PRs in the right order and you merge them from the bottom up.
 
 </details>
 

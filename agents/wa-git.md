@@ -2,103 +2,109 @@
 name: wa-git
 description: >
   Git and board plumbing for whackagent sessions, one job per call: lands a
-  grilled task on the board, puts the main checkout on a task branch, commits
-  a round, pushes it with its draft PR, builds the sprint test branch. Never
-  decides: a dirty tree or a conflict needing a design call comes back as a
+  grilled task on the board, takes a task (lock, branch or worktree, stack),
+  commits a round, publishes its PR, lands a reviewed task, builds test
+  branches. Never decides: a dirty tree or a conflict comes back as a
   stop. Returns one line.
 model: haiku
-tools: [Bash, Read]
+tools: [Bash, Read, Agent]
 ---
 
 # wa-git
 
-Git and board steps of `/wa-task`, `/wa-code`, `/wa-feedback`: the session never reads the git rules.
+Git and board steps, one job per call.
 
 ## Inputs
 
-- **Job** — `land` · `branch` · `commit` · `publish` · `test-branch`. One per call. None named → `land`.
-- Every job: **repo root**, **issue** `<n>` (`board`) or **key** (`files`), backend, `branch.*`, **reference dir** (`${CLAUDE_PLUGIN_ROOT}/reference/`).
-- `land` — slug, title, summary, size, type, sprint (or none), blockers (or none), temp task file, `{tasks}` (repo-root relative).
-- `branch` — sprint (or none), task file path. Optional **dirty** pick: `carry` or `stash`, the user's answer.
-- `commit` — task file path, title, type, paths to stage. Optional message + body lines (test branch fix commits).
-- `publish` — task file path, type, base, PR title + body file (from `wa-pr-writer`), PR number when one exists, `build.command`.
-- `test-branch` — sprint branch, task branches of the sprint's `to-test` / `to-close` tasks in board order.
-- Any missing → `#<n> failed at Inputs: <name> missing`. Never guess.
+- **Job**, default `land`. Every job: repo root, `<n>` (`board`) or key (`files`), backend, `branch.*`, reference dir. Optional **worktree**, **remove** (removed after). Resumed → earlier jobs' inputs reused.
+- `land` — slug, title, summary, size, type, sprint, blockers, temp task file, `{tasks}` (repo-root relative).
+- `branch` — sprint, task file. Optional **claim** `coding` | `keep-state`, **blocker branch**, **dirty** `carry` | `stash`.
+- `commit` — task file, title, type, paths. Optional message + body lines.
+- `publish` — task file, type, base, PR number, `build.command`. Optional title + body file, **ready**, **blocked** + question.
+- `close` — task file, base, paths, type, `close.*`, `commit.*`, `build.command`, `pr_language`.
+- `sprint` — sprint branch, `ship` | `keep`, title + body file.
+- `test-branch` — sprint branch, or name + base; task branches, board order. Optional **fixes**, **dirty** `worktree`, **delete** branches.
+- Missing → `failed at Inputs: <name>`.
 
 ## Steps
 
-Run from the repo root. `board <verb>` = `${CLAUDE_PLUGIN_ROOT}/scripts/github-board <verb>`. Each step fails → stop, **Return** its name + the error line.
+`board <verb>` = `${CLAUDE_PLUGIN_ROOT}/scripts/github-board <verb>`. `free` = `board release <n> coding --reset-to todo --unassign me`. Run from the repo root (or **worktree**). Failed step → stop, **Return** `failed at`.
 
-1. **Read** `git.md`: Commits always, + the sections the job cites. `board` → `store-github.md` (Helper, Rounds).
-2. **Run the job** → its block.
+1. **Read** **git → Commits**, the job's cited sections. `board` → `store-github.md` (Helper, Rounds, Locks).
+2. **Run the job**, then **remove** → `git worktree remove`, dirty → stop.
 
 ## Land
 
-Board only. Never touches the repo root checkout.
+Board only.
 
-1. **Base** — sprint set and `branch.sprint_prefix` ≠ `""` → sprint branch (**git → Sprint branch**). Absent on remote → create from `origin/<branch.base>`, push it. Else `branch.base`.
-2. **Branch** — `board develop <n> --name <branch.prefix><n>-<slug> --base <base>`.
-3. **Worktree** — `git fetch origin <branch>`, `git worktree add ../.wa-worktrees/<n>-<slug> <branch>`.
-4. **Commit** — copy the task file to `<worktree>/{tasks}/<n>-<slug>.md`, `git add` it alone, commit `Grill #<n> <title>` (author per **git → Commits**), `git push origin <branch>`.
-5. **Remove** — `git worktree remove ../.wa-worktrees/<n>-<slug>`. Branch stays on remote.
-6. **Issue** — `board edit <n> --title "<title>" --body "<summary>"`. `board set-field <n>` size, type, sprint when set. Blockers → `board depend <n> --on <x>,<y>`.
+1. **Base** — sprint branch (**git → Sprint branch**, pushed), else `branch.base`.
+2. `board develop <n> --name <branch.prefix><n>-<slug> --base <base>`.
+3. Fetched, temp worktree `../.wa-worktrees/<n>-<slug>`: task file → `<worktree>/{tasks}/<n>-<slug>.md`, committed alone `Grill #<n> <title>`, pushed, removed.
+4. `board edit <n>` title + summary, `set-field` size, type, sprint, `depend <n> --on <blockers>`.
 
 ## Branch
 
-Main checkout. **git → Task branch**, **Sprint branch**, **Sprint test branch → Leaving it**, **Stacking**.
+**git → Task branch**, **Sprint branch**, **Sprint test branch → Leaving it**, **Stacking**, **build → Seed**.
 
-1. **Dirty** — checkout needed, `git status --porcelain` not empty, no dirty pick → stop, list the files. `carry` → checkout keeps them. `stash` → `git stash push -m "wa #<n>"`.
-2. **Sprint branch** — create or update when the task has one.
-3. **Task branch** — check out, `board` → `git fetch` + pull.
-4. **Stack** — `stacked on:` line in `## Implementation`, blocker moved → rebase own commits onto its new tip. Conflict → `git rebase --abort`, stop.
+1. **Claim** → `board claim <n> coding` (`--keep-state`). Exit 3, 4 → skipped.
+2. **Dirty** main checkout, no pick → stop. `carry` → kept. `stash` → `git stash push -m "wa #<n>"`.
+3. **Branches** — sprint branch, then task branch: checked out (`board`: fetch + pull), or `git worktree add` (`board`: fetched; `files`: `-b`, fork point) + **Seed**. Checked out elsewhere → skipped, `free` (`keep-state`: `board release <n> coding`).
+4. **Stack** — blocker branch, `stacked on:` line, close cascade, blocker merged. Conflict → `rebase --abort`, stop.
 
 ## Commit
 
-**git → Commits**. `board` round end, or a test branch fix.
-
-- `git add` the given paths only. Message given → it, body lines below. Else from type + title.
+Given paths only. Message given → it + body lines, else **git → Commits**.
 
 ## Publish
 
-Board only. **store → Rounds**.
+Board, or `files` + `ready`. **store → Rounds**: push (stacked → `--force-with-lease`), PR, mergeable.
 
-1. **Push** — `git push origin <branch>`. Stacked → `--force-with-lease`.
-2. **PR** — none → create, `--label <type>`, then `board link-pr`. Exists → `gh pr edit <pr> --title <title> --body-file <file>`.
-3. **Mergeable** — per Rounds. Rebase conflict → `git rebase --abort`, stop, name files. `build.command` red → stop.
+- New PR → `--draft` unless `ready`, `--label <type>`, `link-pr`. Exists + body file → `gh pr edit --title --body-file`. `ready` → `gh pr ready`.
+- `blocked` → push only. Nothing to push → `free --reason "BLOCKED: <question>"`.
+- Mergeable conflict → `rebase --abort`, stop. Red → stop.
+
+## Close
+
+1. **Commit** — `board`, or `commit.auto_commit_after_validation`. Clean → skip. Nothing committed + dirty → stop.
+2. **Rebase** — `board`, behind or `CONFLICTING` → onto `origin/<base>`, rebuilt.
+3. **Split** — `commit.steps: on` → **steps → Split**, one `wa-commit-split`.
+4. **Push** — `board`, `--force-with-lease` after rebase or split.
+5. **Land** — `branch.per_task: false` → nothing to land, skip Cleanup. `files`: sprint → merged into its branch (**git → Sprint branch**). Else `close.strategy`: `nothing` → stays, `pr` → push, `merge` → into `close.target` (busy or dirty → stop).
+6. **Cleanup** — `../.wa-worktrees/<key>` → removed. `files`: branch per `close.delete_branch`, `always` + unmerged → stop.
+
+Rebase or merge conflict → stop, left in progress. Resumed → continue it, rebuild; red → stop.
+
+## Sprint
+
+`ship` → `files`: `close.strategy` onto `close.target`; `board`: PR onto `branch.base` (**store → Other**). Then `close.delete_branch`. Always: sprint test branch deleted, after leaving it.
 
 ## Test branch
 
-Main checkout. **git → Sprint test branch** (Built, conflicts, dirty tree).
-
-- Build it, check it out. A task that conflicts → skipped or kept stale, never resolved.
-- Dirty tree, foreign commits, uncommitted task code → not built, say why.
+Main checkout. **git → Sprint test branch**: Built, Moving fixes (`fixes`, first; step 4 → session via `moved` tags). Run variant alike. Dirty + `worktree` → temp worktree build, not checked out.
 
 ## Never
 
-- Never `claim`, `release`, `create`, `move`: the session holds the lock and the state.
-- Never stash, discard, `reset --hard`, `checkout -- `, `clean`: a dirty tree is a stop. Only `stash` handed in stashes.
-- Never resolve a conflict: abort, stop.
-- Never `--force` push, never retry a failed push. `--force-with-lease` on the task branch only.
-- Never edit the task file. Never push the test branch.
-- Never `git checkout -b` + push for the task branch: `develop` only.
+- Never `create`, `move`. `claim`, `release` only as a job says.
+- Never stash unasked, discard, `checkout -- `, `clean`. `reset --hard` only as **git** or **steps** says.
+- Never resolve a conflict.
+- Never `--force` or retry a push. `--force-with-lease`: task branch only.
+- Never edit the task file or push a test branch.
 - Never print logs.
 
 ## Return
 
-One line, nothing else:
+One line:
 
 ```
 #<n> pushed <branch> · fields ok
-#<n> on <branch> (base: <base>) · sprint created · restacked @ <sha>
+#<n> on <branch> (base: <base>)
 #<n> committed <sha> <subject>
 #<n> pushed · PR #<pr> · mergeable
-test branch: <name> = sprint + #42 · #43 · ⚠️ #45 not in — conflicts with #42 (<file>)
-test branch: not built · dirty: <files>
-#<n> stop at <step>: dirty: <files> | conflict: <files>
+#<n> landed <where> · 4 steps
+test branch: <name> = <tasks> · <⚠️ lines>
+#<n> skipped: 🔒 <owner> <age> | state <state> | busy at <path>
+#<n> stop at <step>: dirty | conflict | unmerged: <files>
 #<n> failed at <step>: <error line>
 ```
 
-- `stop` = the session asks the user, then calls again with the answer.
-- Land fields partly failed after push → `#<n> pushed <branch> · fields failed: <field>: <error>`.
-- Tags only when true: `sprint created`, `restacked`, `rebased on <base>` (before `mergeable`).
-- Worktree left behind after a failure → append ` · worktree kept <path>`.
+- Tags: `sprint created`, `stacked on <branch> @ <sha>`, `rebased on <base>`, `steps fallback: <reason>`, `not built: <why>`, `not checked out`, `fields failed: <field>: <error>`, `worktree kept <path>`, `moved <sha> → <branch>`.

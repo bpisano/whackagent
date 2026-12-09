@@ -16,6 +16,7 @@ Writes one task PR: draft text each round for `/wa-code` and `/wa-feedback`, fin
 ## Inputs
 
 - **Mode** — `draft` (`/wa-code`, `/wa-feedback`) or `close` (`/wa-close`). `draft`: run on the task branch after the round commit, no shots, `commit.steps` off. Every round rewrites the whole body.
+- **Repo root** — task worktree, else main checkout. Run every command there.
 - **Task file** — `## Context / Decisions`, `## Acceptance criteria`, `## Implementation`.
 - **Base branch** (sprint branch, blocker branch when stacked, else `branch.base`), **PR number** when one exists.
 - **Current body** — images already uploaded. `close` only.
