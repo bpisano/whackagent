@@ -428,13 +428,19 @@ impl App {
         }
     }
 
-    /// The same app with the tabs as the user left them: their order, and the open one once
-    /// its project shows up.
+    /// The same app with the tabs as the user left them: their order, the open one once its
+    /// project shows up, and the hues picked. A hue name no hue has any more is dropped.
     #[must_use]
     pub fn with_tabs(self, tabs: Tabs) -> Self {
+        let hues = tabs
+            .hues
+            .into_iter()
+            .filter_map(|(root, name)| Some((root, ProjectHue::named(&name)?)))
+            .collect();
         Self {
             tab_order: tabs.order,
             open: tabs.open,
+            hues,
             ..self
         }
     }
@@ -656,6 +662,11 @@ impl App {
         Tabs {
             order,
             open: self.open.clone(),
+            hues: self
+                .hues
+                .iter()
+                .map(|(root, hue)| (root.clone(), hue.name().to_owned()))
+                .collect(),
         }
     }
 
@@ -1662,6 +1673,7 @@ mod tests {
                 PathBuf::from("/repo/api"),
             ],
             open: Some(PathBuf::from("/repo/api")),
+            hues: BTreeMap::new(),
         };
         let mut app = App::loading().with_tabs(tabs);
         update(
@@ -1674,6 +1686,35 @@ mod tests {
         );
         assert_eq!(names(&app), ["whackagent", "api", "weathr"]);
         assert_eq!(app.open_project().map(Project::name), Some("api"));
+    }
+
+    #[test]
+    fn a_saved_hue_colors_its_project_and_an_unknown_one_falls_back_to_the_name() {
+        let tabs = Tabs {
+            hues: BTreeMap::from([
+                (PathBuf::from("/repo/api"), "Olive".to_owned()),
+                (PathBuf::from("/repo/weathr"), "Fuchsia".to_owned()),
+            ]),
+            ..Tabs::default()
+        };
+        let mut app = App::loading().with_tabs(tabs);
+        update(
+            &mut app,
+            Msg::Projects(vec![
+                Project::new("/repo/api"),
+                Project::new("/repo/weathr"),
+            ]),
+        );
+        let hues: Vec<ProjectHue> = app
+            .projects()
+            .iter()
+            .map(|project| app.hue(project))
+            .collect();
+        assert_eq!(hues, [ProjectHue::Olive, ProjectHue::for_name("weathr")]);
+        assert_eq!(
+            app.tabs().hues,
+            BTreeMap::from([(PathBuf::from("/repo/api"), "Olive".to_owned())])
+        );
     }
 
     #[test]
@@ -1690,6 +1731,7 @@ mod tests {
         let tabs = Tabs {
             order: vec![PathBuf::from("/repo/gone"), PathBuf::from("/repo/api")],
             open: None,
+            hues: BTreeMap::new(),
         };
         let mut app = App::loading().with_tabs(tabs);
         update(&mut app, Msg::Projects(vec![Project::new("/repo/weathr")]));

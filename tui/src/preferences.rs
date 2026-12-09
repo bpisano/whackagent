@@ -21,7 +21,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::{collections::BTreeMap, fs, path::PathBuf};
 
     #[test]
     fn gives_back_what_it_saved() -> anyhow::Result<()> {
@@ -30,9 +30,31 @@ mod tests {
         let tabs = Tabs {
             order: vec![PathBuf::from("/repo/weathr"), PathBuf::from("/repo/api")],
             open: Some(PathBuf::from("/repo/api")),
+            hues: BTreeMap::from([(PathBuf::from("/repo/api"), "Pêche".to_owned())]),
         };
         preferences.save(&tabs)?;
         assert_eq!(preferences.load()?, Some(tabs));
+        Ok(())
+    }
+
+    #[test]
+    fn loads_a_file_saved_before_hues_keeping_its_order() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join(TABS);
+        fs::create_dir_all(file.parent().unwrap_or(dir.path()))?;
+        fs::write(
+            &file,
+            r#"{"order":["/repo/weathr","/repo/api"],"open":"/repo/api"}"#,
+        )?;
+        let tabs = Preferences::in_home(dir.path()).load()?;
+        assert_eq!(
+            tabs,
+            Some(Tabs {
+                order: vec![PathBuf::from("/repo/weathr"), PathBuf::from("/repo/api")],
+                open: Some(PathBuf::from("/repo/api")),
+                hues: BTreeMap::new(),
+            })
+        );
         Ok(())
     }
 
