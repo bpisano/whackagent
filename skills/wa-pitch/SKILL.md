@@ -30,13 +30,13 @@ Read: voice, components, tasks, store
 6. **Seed glossary** — one **Glossary rows**: grill's core concepts → **Concepts**, `## Screens` → **Screens**, `## Core loop` → **Flows**. Written at once (**voice → Learning**). Use only those terms after.
 7. **Split** → **Split**. Show the plan as one **Task list**, sprint by sprint, no ids.
    - One yes for all. Edits → apply, show again.
-8. **Create tasks** — each `draft`, per **store → create**, plan order = priority.
+8. **Create tasks** — each `draft`, per **store → create**, in plan order.
    - `files` → `created` today, `sprint`, `size`, `type: feature`, `blocked_by`, `wiki: [[pitch]]`.
    - `board` → `create --title … --summary … --size … --type feature --sprint … --note …`, then `depend <n> --on …`. No branch, no task file.
    - `note` = what the pitch decided for it, 1–3 lines (screen, data, cut). Seeds its grill.
    - Re-pitch → only tasks no live task covers (title + summary).
-   - Backlog not empty → land below existing drafts, say `/wa-task` reorders.
-9. **Show the board** — **Task list**, 🏁 line per sprint.
+   - Backlog not empty → say `/wa-task` reorders.
+9. **Order + show** — one `wa-backlog`: mode `place`, focus = created ids, repo root, `tasks.backend`, `{backlog}`, `{tasks}`, `${CLAUDE_PLUGIN_ROOT}/reference/`. Print its `LIST:` as returned.
 
 ## Wording module
 
