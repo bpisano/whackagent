@@ -1,6 +1,6 @@
 ---
 issue: 156
-status: to-test
+status: to-close
 wiki: [[scripts-and-hooks]]
 note: Found while testing the Inbox sprint (2026-12-09): Courriel autopilot tasks stayed in coding after their push.
 created: 2026-12-09
@@ -22,10 +22,16 @@ created: 2026-12-09
 
 ## Implementation
 
-- `scripts/board-hook`: `PUSH` accepts `rtk ` / `rtk proxy ` before `git push`; `pushed_branches` skips words with `<` or `>`.
-- `scripts/test-board-hook`: four commands (rtk, rtk proxy, `2>&1 | tail`, `>/dev/null`) each target `wa/42-x` only. Green.
+- `scripts/board-hook`: `PUSH` accepts `rtk ` / `rtk proxy ` before `git push`; `pushed_branches` skips words with `<` or `>`, and the word after a bare operator (`REDIRECT`: `>`, `2>`, `&>`, `>>`, `<`).
+- `scripts/test-board-hook`: six commands (rtk, rtk proxy, `2>&1 | tail`, `>/dev/null`, `> /dev/null`, `2> err.log`) each target `wa/42-x` only. Green.
 
 ## Review
+
+Round `validation` · 2026-12-09 · base origin/main · on 21e5122 + autofix
+- 🟡 scripts/board-hook — [correctness] spaced redirect target (`> /dev/null`) read as branch → fixed
+- 🟡 scripts/board-hook — [style] 185-char `specs` comprehension → `REDIRECT` regex, split → fixed
+- 🟡 task file — [correctness] `## Implementation` stale → fixed
+- LENSES: style ✓ · elegance ✓ · structure ✓ · correctness ✓ · ✅ review clean
 
 ## Verification
 

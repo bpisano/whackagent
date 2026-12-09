@@ -281,6 +281,8 @@ cases = {
     "rtk git push origin HEAD:wa/42-x 2>&1 | tail -3": ["--branch", "wa/42-x"],
     "echo ok; rtk proxy git push -u origin wa/42-x": ["--branch", "wa/42-x"],
     "git push origin wa/42-x >/dev/null": ["--branch", "wa/42-x"],
+    "git push origin wa/42-x > /dev/null": ["--branch", "wa/42-x"],
+    "git push origin wa/42-x 2> err.log": ["--branch", "wa/42-x"],
 }
 bad = {c: hook["targets"](c, "main") for c in cases if hook["targets"](c, "main") != cases[c]}
 if bad:
