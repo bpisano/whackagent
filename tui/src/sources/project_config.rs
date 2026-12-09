@@ -16,6 +16,9 @@ const VERSION_KEY: &str = "whackagent_version";
 pub struct ProjectConfig {
     /// Where its task states live.
     pub backend: Backend,
+    /// Its board, `tasks.project`: `<owner>/<number>` on GitHub, a project URL on Plane. None
+    /// when unset.
+    pub board: Option<String>,
     /// Its task folder, relative to each checkout unless absolute.
     pub tasks: PathBuf,
     /// Its backlog, the order of its task files, relative to the repo root unless absolute.
@@ -65,6 +68,7 @@ impl ProjectConfig {
             .map(str::parse)
             .transpose()?
             .unwrap_or_default();
+        let board = nested(text, "tasks", "project").map(str::to_owned);
         let tasks = PathBuf::from(nested(text, "paths", "tasks").unwrap_or(DEFAULT_TASKS));
         let backlog = PathBuf::from(nested(text, "paths", "backlog").unwrap_or(DEFAULT_BACKLOG));
         let branch_prefix = nested(text, "branch", "prefix")
@@ -73,6 +77,7 @@ impl ProjectConfig {
         let version = top_level(text, VERSION_KEY).map(str::to_owned);
         Ok(Self {
             backend,
+            board,
             tasks,
             backlog,
             branch_prefix,
@@ -153,6 +158,7 @@ mod tests {
             ProjectConfig::parse(CONFIG_TEXT)?,
             ProjectConfig {
                 backend: Backend::Plane,
+                board: Some("https://plane.so/p/web".to_owned()),
                 tasks: PathBuf::from("docs/tasks"),
                 backlog: PathBuf::from(".whackagent/BACKLOG.md"),
                 branch_prefix: "task/".to_owned(),
@@ -168,12 +174,21 @@ mod tests {
             ProjectConfig::parse("---\nprimary_language: rust\n")?,
             ProjectConfig {
                 backend: Backend::Files,
+                board: None,
                 tasks: PathBuf::from(DEFAULT_TASKS),
                 backlog: PathBuf::from(DEFAULT_BACKLOG),
                 branch_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
                 version: None,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unset_board_is_none() -> anyhow::Result<()> {
+        let config =
+            ProjectConfig::parse("tasks:\n  backend: github\n  project: \"\"   # board\n")?;
+        assert_eq!(config.board, None);
         Ok(())
     }
 

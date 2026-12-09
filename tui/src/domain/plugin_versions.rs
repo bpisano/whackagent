@@ -22,15 +22,23 @@ pub struct UpdateOffer<'a> {
 }
 
 impl PluginVersions {
+    /// The installed version when the stamp is missing or older than it, none when up to date or
+    /// nothing is installed.
+    #[must_use]
+    pub fn behind(&self) -> Option<&str> {
+        let installed = self.installed.as_deref()?;
+        self.stamp
+            .as_deref()
+            .is_none_or(|stamp| is_older(stamp, installed))
+            .then_some(installed)
+    }
+
     /// The update to offer: the stamp is missing or older than the installed version, and no
     /// task among `tasks` runs or ran it, canceled ones aside.
     #[must_use]
     pub fn offer<'a>(&'a self, tasks: &[Task]) -> Option<UpdateOffer<'a>> {
-        let to = self.installed.as_deref()?;
+        let to = self.behind()?;
         let from = self.stamp.as_deref();
-        if from.is_some_and(|from| !is_older(from, to)) {
-            return None;
-        }
         let title = update_title(to);
         let running = tasks
             .iter()
@@ -84,6 +92,13 @@ mod tests {
     fn offers_nothing_once_stamped_or_ahead() {
         assert_eq!(versions(Some("0.42.1"), "0.42.1").offer(&[]), None);
         assert_eq!(versions(Some("0.43.0"), "0.42.1").offer(&[]), None);
+    }
+
+    #[test]
+    fn is_behind_only_an_older_stamp_or_none() {
+        assert_eq!(versions(Some("1.1.0"), "1.2.0").behind(), Some("1.2.0"));
+        assert_eq!(versions(None, "1.2.0").behind(), Some("1.2.0"));
+        assert_eq!(versions(Some("1.2.0"), "1.2.0").behind(), None);
     }
 
     #[test]
