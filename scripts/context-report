@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""whackagent context report — dev only, never run by the skills.
+
+Reads one Claude Code transcript and prints how its context grew: start, peak, and the
+biggest tool results. Measures a skill's context diet before and after a change. Stdlib only.
+
+    context-report <transcript.jsonl> [top]     top = tool results listed, default 10
+
+Context of a turn = input + cache read + cache creation tokens of its assistant message.
+Tool result size = its text length / 4, a token estimate. Subagent turns (sidechain) are skipped:
+their own transcripts sit under <session>/subagents/.
+"""
+
+import json
+import sys
+
+CHARS_PER_TOKEN = 4
+LABEL_WIDTH = 70
+
+
+def context_of(usage):
+    """Tokens the model saw on that turn."""
+    return (usage.get("input_tokens", 0)
+            + usage.get("cache_read_input_tokens", 0)
+            + usage.get("cache_creation_input_tokens", 0))
+
+
+def text_size(content):
+    """Characters of a tool_result content: a string or a list of blocks."""
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(len(b.get("text", "")) for b in content if isinstance(b, dict))
+    return 0
+
+
+def label(name, args):
+    """Tool name + the input that tells calls apart."""
+    for key in ("file_path", "command", "pattern", "description", "prompt", "skill", "url"):
+        if key in args:
+            value = " ".join(str(args[key]).split())
+            return f"{name} {value}"[:LABEL_WIDTH]
+    return name
+
+
+def read(path):
+    """Turn contexts in order, and every tool result as (tokens, label)."""
+    turns, seen, calls, results = [], set(), {}, []
+    with open(path) as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if row.get("isSidechain") or row.get("type") not in ("assistant", "user"):
+                continue
+            msg = row.get("message") or {}
+            content = msg.get("content")
+            if row["type"] == "assistant":
+                usage = msg.get("usage")
+                # One API message spans several rows, one per content block.
+                if usage and msg.get("id") not in seen:
+                    seen.add(msg.get("id"))
+                    turns.append(context_of(usage))
+                for block in content if isinstance(content, list) else []:
+                    if block.get("type") == "tool_use":
+                        calls[block["id"]] = label(block.get("name", "?"), block.get("input") or {})
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        tokens = text_size(block.get("content")) // CHARS_PER_TOKEN
+                        results.append((tokens, calls.get(block.get("tool_use_id"), "?")))
+    return turns, results
+
+
+def k(tokens):
+    return f"{tokens / 1000:.1f}k"
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: context-report <transcript.jsonl> [top]")
+    top = int(sys.argv[2]) if len(sys.argv) == 3 else 10
+    turns, results = read(sys.argv[1])
+    if not turns:
+        sys.exit("no assistant turn with usage in this transcript")
+    start, peak = turns[0], max(turns)
+    print(f"start  {k(start)}")
+    print(f"peak   {k(peak)}  (+{k(peak - start)}, turn {turns.index(peak) + 1}/{len(turns)})")
+    print(f"end    {k(turns[-1])}")
+    print(f"tool results  {len(results)}, ~{k(sum(t for t, _ in results))} total")
+    for tokens, name in sorted(results, reverse=True)[:top]:
+        print(f"  {k(tokens):>7}  {name}")
+
+
+if __name__ == "__main__":
+    main()
