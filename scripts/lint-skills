@@ -42,8 +42,22 @@ for f in skills/*/SKILL.md; do
   order "$f" Steps Never Ask Next
   # Named blocks sit between Steps and Never.
   heads "$f" | awk '{ h=$0; if (h=="Steps") s=1; else if (h=="Never"||h=="Ask"||h=="Next") s=2; else if (s!=1) print "'"$f"': block \"" h "\" outside Steps…Never" }' | while read -r l; do echo "❌ $l"; done | grep . && fail=1
-  grep -oE '^Read: .*' "$f" | sed 's/^Read: //; s/,/ /g' | tr ' ' '\n' | grep . | while read -r r; do
-    case $r in store) ;; *) [ -f "reference/$r.md" ] || echo "❌ $f: Read: $r has no reference/$r.md";; esac
+  # `Read: tasks, voice (User style, Tics), store` → one "file|section|section" line per file.
+  grep -oE '^Read: .*' "$f" | sed 's/^Read: //' | awk '{
+    d = 0; cur = ""
+    for (i = 1; i <= length($0); i++) {
+      c = substr($0, i, 1)
+      if (c == "(") { d = 1; c = "|" } else if (c == ")") { d = 0; c = "" }
+      else if (c == ",") { if (d) c = "|"; else { print cur; cur = ""; c = "" } }
+      cur = cur c
+    }
+    print cur }' | sed 's/ *| */|/g; s/^ *//; s/ *$//' | grep . | while IFS='|' read -r r secs; do
+    # store = one file per backend: a section must exist in at least one.
+    refs="reference/$r.md"; [ "$r" = store ] && refs=$(echo reference/store-*.md)
+    [ "$r" = store ] || [ -f "$refs" ] || { echo "❌ $f: Read: $r has no $refs"; continue; }
+    [ -n "$secs" ] && echo "$secs" | tr '|' '\n' | while read -r s; do
+      for ref in $refs; do heads "$ref"; done | grep -qxF "$s" || echo "❌ $f: Read: $r ($s) has no '## $s' in $refs"
+    done
   done | grep . && fail=1
 done
 
