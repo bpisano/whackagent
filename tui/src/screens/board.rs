@@ -270,9 +270,12 @@ impl<'a> Board<'a> {
         )
     }
 
-    /// The nav bar, offering a newer release with `offer`.
+    /// The nav bar, titled in the open project's hue, offering a newer release with `offer`.
     fn nav_bar<'b>(&'b self, offer: Option<&'b str>) -> NavBar<'b> {
         let mut nav_bar = NavBar::new(TITLE);
+        if let Some(project) = self.app.open_project() {
+            nav_bar = nav_bar.in_hue(self.app.hue(project).color());
+        }
         if let Some(offer) = offer {
             nav_bar = nav_bar.with_offer(Badge::new(offer, Tone::Success));
         }
@@ -332,7 +335,7 @@ impl<'a> Board<'a> {
                 } else {
                     TabState::Quiet
                 };
-                let tab = Tab::new(project.name(), state);
+                let tab = Tab::new(project.name(), self.app.hue(project).color(), state);
                 if open && self.app.focus() == Focus::Projects {
                     tab.focused()
                 } else {
@@ -832,7 +835,10 @@ mod tests {
         assert_eq!(buffer[(11, 2)].fg, crate::theme::colors::DIM);
         crate::app::update(&mut app, Msg::SwitchTab(Side::Right));
         let (buffer, _) = draw(&app, 80, 24)?;
-        assert_eq!(buffer[(1, 2)].fg, crate::theme::colors::project("weathr"));
+        assert_eq!(
+            buffer[(1, 2)].fg,
+            crate::theme::ProjectHue::for_name("weathr").color()
+        );
         Ok(())
     }
 

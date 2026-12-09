@@ -2,6 +2,7 @@ use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Layout, Rect},
+    style::Color,
     widgets::Widget,
 };
 use tui_term::widget::PseudoTerminal;
@@ -64,12 +65,13 @@ impl Widget for Conversation<'_> {
         let [nav, _, body] = Self::layout(area);
         let conversation = self.app.conversation();
         let title = conversation.map_or("", |(project, _)| project.name());
+        let hue = conversation.map_or(Color::Reset, |(project, _)| self.app.hue(project).color());
         let subtitle = conversation.map(|(_, subject)| match subject {
             Subject::Task(task) => format!("{} {}", task.key, task.title),
             Subject::Session(session) => session.title.clone(),
             Subject::New => NEW.to_owned(),
         });
-        let mut nav_bar = NavBar::in_project(title).with_shortcut(DETACH);
+        let mut nav_bar = NavBar::in_project(title, hue).with_shortcut(DETACH);
         if let Some(subtitle) = &subtitle {
             nav_bar = nav_bar.with_subtitle(subtitle);
         }

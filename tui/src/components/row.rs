@@ -3,13 +3,14 @@ use std::borrow::Cow;
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
+    style::Color,
     text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Badge, Link, PlacedLink, gap, width_of};
-use crate::theme::{Tone, colors, glyphs, spacing, styles};
+use crate::theme::{Tone, glyphs, spacing, styles};
 
 /// How a row stands out while some rows are picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,7 +38,7 @@ pub struct Row<'a> {
     spare_badges: &'a [Badge<'a>],
     badges: &'a [Badge<'a>],
     link: Option<Link<'a>>,
-    project: Option<&'a str>,
+    project: Option<(&'a str, Color)>,
     guide: Option<&'a str>,
     selected: bool,
     emphasis: Emphasis,
@@ -125,11 +126,11 @@ impl<'a> Row<'a> {
         }
     }
 
-    /// Shows the project `name` in its hue at the right end, after the link.
+    /// Shows the project `name` in its `hue` at the right end, after the link.
     #[must_use]
-    pub const fn with_project(self, name: &'a str) -> Self {
+    pub const fn with_project(self, name: &'a str, hue: Color) -> Self {
         Self {
-            project: Some(name),
+            project: Some((name, hue)),
             ..self
         }
     }
@@ -192,12 +193,11 @@ impl<'a> Row<'a> {
             trailing.spans.push(gap(spacing::WORD_GAP));
             trailing.spans.push(link.into_span());
         }
-        if let Some(project) = self.project {
+        if let Some((project, hue)) = self.project {
             trailing.spans.push(gap(spacing::WORD_GAP));
-            trailing.spans.push(Span::styled(
-                project,
-                styles::project_name(colors::project(project)),
-            ));
+            trailing
+                .spans
+                .push(Span::styled(project, styles::project_name(hue)));
         }
         trailing.right_aligned()
     }
@@ -279,7 +279,10 @@ fn fit(text: &str, width: u16) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::snapshot::{draw, styled};
+    use crate::{
+        components::snapshot::{draw, styled},
+        theme::{ProjectHue, colors},
+    };
     use ratatui::style::Modifier;
 
     const READY: Badge = Badge::new(glyphs::READY, Tone::Dim);
@@ -370,12 +373,12 @@ mod tests {
         let row = Row::new(READY, "autopilot")
             .with_title_tone(Tone::Dim)
             .with_badges(&badges)
-            .with_project("weathr");
+            .with_project("weathr", ProjectHue::Cyan.color());
         let backend = draw(row, 24, 1)?;
         insta::assert_snapshot!(backend);
         let buffer = backend.buffer();
         assert_eq!(buffer[(5, 0)].fg, colors::DIM);
-        assert_eq!(buffer[(23, 0)].fg, colors::project("weathr"));
+        assert_eq!(buffer[(23, 0)].fg, ProjectHue::Cyan.color());
         Ok(())
     }
 

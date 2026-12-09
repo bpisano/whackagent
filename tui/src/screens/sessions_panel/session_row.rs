@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 
 use crate::{
     components::{Badge, Emphasis, Row},
@@ -9,11 +9,12 @@ use crate::{
     theme::{Tone, glyphs},
 };
 
-/// One session: its glyph, its title, its autopilot count, its project in its hue. An agent hangs
+/// One session: its glyph, its title, its autopilot count, its project in its `hue`. An agent hangs
 /// under its session on a tree guide, its project left to the session's row.
 pub(super) struct SessionRow<'a> {
     session: &'a Session,
     project: &'a Project,
+    hue: Color,
     title: Cow<'a, str>,
     delivered: Option<usize>,
     selected: bool,
@@ -26,12 +27,14 @@ impl<'a> SessionRow<'a> {
     pub(super) fn new(
         session: &'a Session,
         project: &'a Project,
+        hue: Color,
         selected: bool,
         frame: usize,
     ) -> Self {
         Self {
             session,
             project,
+            hue,
             title: project.session_title(session),
             delivered: None,
             selected,
@@ -86,7 +89,7 @@ impl Widget for SessionRow<'_> {
             .with_emphasis(self.emphasis);
         let row = match self.guide {
             Some(guide) => row.with_guide(guide),
-            None => row.with_project(self.project.name()),
+            None => row.with_project(self.project.name(), self.hue),
         };
         if self.selected {
             row.selected().render(area, buf);

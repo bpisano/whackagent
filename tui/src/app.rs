@@ -21,7 +21,7 @@ use crate::{
         HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep, Project, Selection,
         Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
-    theme::spacing,
+    theme::{ProjectHue, spacing},
 };
 
 const NO_SESSION_KNOWN: &str = "Aucune session connue";
@@ -353,6 +353,7 @@ pub struct App {
     projects: Option<Vec<Project>>,
     open: Option<PathBuf>,
     tab_order: Vec<PathBuf>,
+    hues: BTreeMap<PathBuf, ProjectHue>,
     cursors: BTreeMap<PathBuf, BoardRow>,
     unfolded_done: BTreeSet<PathBuf>,
     unfolded_plans: BTreeMap<PathBuf, BTreeSet<TaskKey>>,
@@ -397,6 +398,7 @@ impl App {
             projects: None,
             open: None,
             tab_order: Vec::new(),
+            hues: BTreeMap::new(),
             cursors: BTreeMap::new(),
             unfolded_done: BTreeSet::new(),
             unfolded_plans: BTreeMap::new(),
@@ -477,6 +479,15 @@ impl App {
     #[must_use]
     pub fn open_project(&self) -> Option<&Project> {
         self.projects().get(self.open()?)
+    }
+
+    /// The hue of `project`: the one the user picked, else the one of its name.
+    #[must_use]
+    pub fn hue(&self, project: &Project) -> ProjectHue {
+        self.hues
+            .get(project.root())
+            .copied()
+            .unwrap_or_else(|| ProjectHue::for_name(project.name()))
     }
 
     /// The row under the cursor of the open project, none before the user moves it there.
