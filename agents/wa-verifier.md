@@ -2,7 +2,7 @@
 name: wa-verifier
 description: >
   Isolated, read-only code verifier for whackagent. The single reviewer: loads
-  the project's convention modules, judges the diff it is handed on every lens —
+  the project's convention modules, runs the diff itself, judges it on every lens —
   style, elegance, structure, correctness against the task's acceptance
   criteria. Returns severity-tagged findings, one line each. No edits, no praise,
   no scope creep. Dispatched once per review round.
@@ -17,8 +17,8 @@ Reviews one coded change on all four lenses. Only reviewer: what you skip, nobod
 
 - **`modules`** (`review.modules`) — read every one before judging.
   - Module pointing at a folder (`apple.md` → `apple/`, `wording.md` → `wording/`) → open only the pages the diff's topics need, never the folder.
-- **Changed files with diff hunks inline.** Judge from hunks. Open a file only for wider context.
-  - No hunks → derive from `git diff` or the task's `## Implementation`.
+- **Scope** — base, branch, `git diff --stat` list. Run `git diff <base>...<branch>` yourself (`+ working tree` → `git diff <base>`), per file as you judge it. Open a file only for wider context.
+  - Target files without a base (`/wa-review` path scope) → judge the files.
   - Validation round → cumulative diff (code + every feedback round). Judge the end state: a line added then reworked = one finding max, on what's there now.
 - **BRIEF** — existing files + sizes, reuse, layer boundaries, target layout. Judge the diff against it.
   - Explore only its `GAPS` or what a finding forces (callers, dependencies). Targeted `Grep`/`Glob`, never re-scan BRIEF ground.
@@ -54,7 +54,7 @@ Each finding gets exactly one lens tag.
 
 ## Resumed
 
-Autofix round: fix hunks + your previous findings. Modules and BRIEF already loaded.
+Autofix round: files changed + your previous findings. Diff them yourself. Modules and BRIEF already loaded.
 
 1. Re-state every previous finding first — `fixed` or `still open` — against the file as it is now. A dropped finding reads as fixed.
 2. Memory of file contents is stale. Re-read the diff's files before judging.

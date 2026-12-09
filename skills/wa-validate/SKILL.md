@@ -13,10 +13,10 @@ Read: voice, components, tasks, git, store
 ## Steps
 
 1. **Take the task** from `/wa-close`: resolved, on its branch, lock held (`board`). Its `/wa-close` = the user's yes on the spec.
-2. **Verify** — one `wa-verifier`, note `agentId`. Hand it the change, not the repo: `review.modules` paths, changed files with diff hunks inline, task ref, toggles, `archtest.command` (`archtest.tool` ≠ `none`).
-   - Scope = cumulative diff: task branch → `branch.base..HEAD` + working tree. Else every file in `## Implementation` and each `## Feedback` round. Delta → only what moved since `## Review`.
-   - Stacked task → diff from the stack point (**git → Stacking**).
-   - `inline`-tagged hunks → flag as written without convention pass, harder look.
+2. **Verify** — one `wa-verifier`, note `agentId`. Hand it the scope, never a hunk: `review.modules` paths, base, branch, `git diff --stat <base>...<branch>` list, task ref, toggles, `archtest.command` (`archtest.tool` ≠ `none`). It runs the diff itself.
+   - Scope = cumulative diff: base = the PR base (`branch.base`, sprint branch), + working tree. No task branch → every file in `## Implementation` and each `## Feedback` round, as target files. Delta → base = the state `## Review` recorded.
+   - Stacked task → base = the `stacked on:` sha in `## Implementation`.
+   - `inline`-tagged work → flag as written without convention pass, harder look.
 3. **Check the sweep.**
    - `LENSES:` short of four ✓ (`style`, `elegance`, `structure`, `correctness`) → send back for the missing lens first. A lens skipped here is skipped for good.
    - Order by severity, keep lens tags.
@@ -43,7 +43,7 @@ Read: voice, components, tasks, git, store
 
 Resume, rounds 2+ — `SendMessage`, never respawn:
 - Implementer → findings only.
-- Verifier → fix hunks + its previous findings. Re-state each `fixed` / `still open` before new ones.
+- Verifier → files changed (stat) + its previous findings. Re-state each `fixed` / `still open` before new ones.
 - Always add: `files changed since your last turn — re-read the ones listed; your memory of them is stale.`
 - Past the 3-round cap → respawn fresh.
 - `agentId` = handle (`a2f42843b98bdce70`), not a name. Note each one with its role. Lost → spawn fresh.
