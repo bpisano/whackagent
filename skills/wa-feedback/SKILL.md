@@ -7,7 +7,7 @@ description: Applies your notes on a coded task, then re-checks it. Use after /w
 
 Applies the user's notes on a coded task, without losing rules. Ends at `to-test`.
 
-Read: voice (User style, Tics, Learning), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Plan), store, round-end (Sequence)
+Read: voice (User style, Tics, Learning), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Plan), store, round-end (Sequence), build (Runs)
 
 ## Steps
 
@@ -93,7 +93,7 @@ Else, in doubt, or `review.inline_micro_fixes: false` → implementer.
 Inline steps:
 1. Read the governing module first: `style.md`, + `swiftui.md` for views, `elegance.md` for logic. Once per session.
 2. Minimal diff, no explanatory comments.
-3. Re-run build + tests (`build.command` / `build.test_command`, else language default). Output: `2>&1 | tail -30` or the error lines, never the full log. Red → fix or escalate.
+3. Re-run build + tests → `wa-build` (**build → Runs**). Red → fix or escalate.
 4. `verify.mode: always` + a surface (UI) touched → drive the app. Can't from here → escalate.
 5. Tag hunks `inline` in `## Feedback`.
 
