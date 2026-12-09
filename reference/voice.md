@@ -11,6 +11,7 @@ Pick by last reader.
 - **AI** = the model. Skills, `reference/`, CLAUDE.md, conventions, wiki, glossary, reports, `## Implementation`, `## Review`. Telegraphic: fragments, no articles, bullets, no word that carries nothing. **Filler words**: `simplement` · `vraiment` · `en fait` · `just` · `simply` · `really` · `basically`
 - **App user** = who uses the product. UI strings → `wa-wording`.
 - Example → style of its final reader: a PR body sample in an AI file stays Human.
+- **Check** before commit or publish: `${CLAUDE_PLUGIN_ROOT}/scripts/voice-check --human|--ai <file>`. ❌ → fix, rerun.
 
 ## Human style
 

@@ -23,7 +23,7 @@ Read: voice, components, tasks, store
    - `sprint` → named only, assigned per **tasks → Sprints**.
    - blockers → named only (`after Apple login`) → **tasks → Blockers**.
 5. **Create** per **store → create**:
-   - `files` → template, `status: draft`, `created` = today, raw idea in `note:`. Backlog line bottom of Draft.
+   - `files` → template, `status: draft`, `created` = today, raw idea in `note:`, `voice-check --human` (**voice → Readers**). Backlog line bottom of Draft.
    - `board` → `create … --note "<raw idea>"`, then `depend` if blockers named. No branch, no task file.
 6. **Echo** the new tasks as a **Task list**.
 

@@ -42,7 +42,7 @@ Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Q
      - `board` → `release <n> grilling --reset-to draft`. `files` → `status: draft`.
      - Echo `/wa-task <id>` to grill later.
    - Left silently → lock stays. `/wa-task <id>` resumes, `/wa-task release <id>` frees.
-6. **Write the task** from `${CLAUDE_PLUGIN_ROOT}/templates/task.md`:
+6. **Write the task** from `${CLAUDE_PLUGIN_ROOT}/templates/task.md`, then `voice-check --human`:
    - `files` → `{tasks}/<slug>.md`: `title`, `status: todo`, `created` today, `blocked_by:` slugs.
    - `board` → a temp file (`mktemp`), landed by **Board landing**. Frontmatter `issue`, `status: todo`, `wiki`, `note`, `created` only.
    - `summary` → **voice → Titles**.
