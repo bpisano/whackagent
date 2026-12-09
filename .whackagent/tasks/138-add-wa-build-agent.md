@@ -1,6 +1,6 @@
 ---
 issue: 138
-status: todo
+status: to-test
 wiki: [[agents]], [[scripts-and-hooks]]
 note: Context diet sprint. One agent owns every build, test, lint and archtest run, with the build speed rules (#125, Xcode cache) in one place.
 created: 2026-12-09
@@ -37,8 +37,21 @@ Builds are run today by wa-implementer, wa-commit-split (each step), wa-verifier
 
 ## Implementation
 
+stacked on: wa/135-lighten-wa-close-and-wa-autopilot @ cf82e45
+
+- `agents/wa-build.md` (new): one build, test, lint or archtest run per call. Seeds a linked worktree on its first run, Xcode cache on Apple builds, full log in `<git-common-dir>/whackagent/logs/<key>-<kind>.log`. Green → `✅ build 42s`. Red → errors verbatim + `cause:` line each (max 20) + log path. `model: haiku`, no `tools:` list (inherits MCP tools), `disallowedTools: [Edit, NotebookEdit, Agent]`.
+- `reference/build.md`: new **Runs**: what callers send, one wa-build per worktree and caller, resumed by SendMessage.
+- Callers routed, each gets `Agent, SendMessage` in `tools:`: wa-implementer (lint, build, test; iOS runtime check installs the app wa-build built), wa-commit-split (one wa-build across steps), wa-verifier (archtest), wa-git (Seed dropped), wa-feedback micro-fix (replaces `tail -30`).
+- wa-screenshot and `reference/shots-*.md` keep their own builds.
+- Start checks confirmed (code.claude.com/docs/en/sub-agents.md): `model: haiku` valid in plugin agents; subagents inherit MCP tools unless a `tools:` list omits them; `Agent` in tools spawns up to 3 levels (main → wa-git → wa-commit-split → wa-build = 3). Resuming needs `SendMessage` too.
+- Follow-up: wa-git Close step 2 still rebuilds after a rebase on its own.
+- Build: green (lint-skills clean, clippy, cargo build). AC grep empty.
+- Tests: 806 passed, 1 failed `sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`: fixture hardcodes `mergedAt: 2026-12-01`, older than `DONE_KEPT` 168 h today. No Rust touched: unrelated, fails on base too.
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent (`verify.mode: off`). No runtime surface.
 
 ## Feedback

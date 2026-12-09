@@ -44,11 +44,11 @@ Board only.
 
 ## Branch
 
-**git → Task branch**, **Sprint branch**, **Sprint test branch → Leaving it**, **Stacking**, **build → Seed**.
+**git → Task branch**, **Sprint branch**, **Sprint test branch → Leaving it**, **Stacking**.
 
 1. **Claim** → `board claim <n> coding` (`--keep-state`). Exit 3, 4 → skipped.
 2. **Dirty** main checkout, no pick → stop. `carry` → kept. `stash` → `git stash push -m "wa #<n>"`.
-3. **Branches** — sprint branch, then task branch: checked out (`board`: fetch + pull), or `git worktree add` (`board`: fetched; `files`: `-b`, fork point) + **Seed**. Checked out elsewhere → skipped, `free` (`keep-state`: `board release <n> coding`).
+3. **Branches** — sprint branch, then task branch: checked out (`board`: fetch + pull), or `git worktree add` (`board`: fetched; `files`: `-b`, fork point). Checked out elsewhere → skipped, `free` (`keep-state`: `board release <n> coding`).
 4. **Stack** — blocker branch, `stacked on:` line, close cascade, blocker merged. Conflict → `rebase --abort`, stop.
 
 ## Commit

@@ -2,6 +2,14 @@
 
 Builds the plugin runs itself: worktree setup, Apple build flags. Config `worktree.share`, `build.command`.
 
+## Runs
+
+Every build, test, lint, archtest a plugin agent or micro-fix runs → agent `wa-build`. It alone applies **Seed** and **Xcode cache** to them. wa-screenshot builds to shoot, not to check: keeps its own.
+
+- Payload: kind `build` | `test` | `lint` | `archtest`, working folder, key, the kind's command when set (`build.command`, `build.test_command`, `lint.fix_command`, `archtest.command`), Apple project + scheme or none, `lint` → touched files.
+- One wa-build per worktree and caller: spawned on the first run, later runs → `SendMessage` to it. Caller needs `Agent` + `SendMessage` in `tools:`.
+- Reply = its return, as is: `✅ build 42s`, or each error + cause + log path. Never open the log for a line the reply holds.
+
 ## Seed
 
 Right after a `git worktree add` the plugin builds in, before its first build: `${CLAUDE_PLUGIN_ROOT}/scripts/wa-worktree-seed seed <worktree>`.

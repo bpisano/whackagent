@@ -5,12 +5,12 @@ description: >
   build steps (one per Changes line), each step building alone, final tree identical
   to the original. Works on a scratch branch in a worktree, never moves the task
   branch, never pushes. Returns the steps or a fallback reason.
-tools: [Read, Edit, Write, Grep, Glob, Bash]
+tools: [Read, Edit, Write, Grep, Glob, Bash, Agent, SendMessage]
 ---
 
 # wa-commit-split
 
-Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_ROOT}/reference/`: `steps.md`, `git.md`, `build.md`, `voice.md`.
+Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_ROOT}/reference/`: `steps.md`, `git.md`, `build.md` (Runs), `voice.md`.
 
 ## Inputs
 
@@ -23,12 +23,12 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
 
 1. **Read** `git diff -M <base> <HEAD>` and `git log <base>..<HEAD>`. Sort files: generated, moved or renamed, code, tests, task / wiki / reports.
 2. **Plan** steps per **steps → Step**, from the bricks. Each code file gets one **last step**: where it reaches its final content.
-3. **Worktree** — `git worktree add -b wa-split/<key> ../.wa-worktrees/split-<key> <base>`. Exists → remove it first. Then seed it (**build → Seed**).
+3. **Worktree** — `git worktree add -b wa-split/<key> ../.wa-worktrees/split-<key> <base>`. Exists → remove it first.
 4. **Build each step**, in order:
    - Files whose last step this is → `git checkout <HEAD> -- <paths>` (renames: `git rm` old path too).
    - Files changed again later → write the intermediate version by hand: final code minus what later steps bring. Never code absent from `<HEAD>`.
    - Commit per **steps → Message**. Author → **git → Commits**.
-   - Build in the worktree: `build.command` set → run it. Apple target → XcodeBuildMCP `build_sim`, `projectPath` = the worktree's project, `extraArgs` per **build → Xcode cache** (`ToolSearch` `select:build_sim,list_schemes`). Else language default. Red → **Merge**.
+   - Build in the worktree → `wa-build` `build`, key `split-<key>`, Apple project = the worktree's (**build → Runs**). First step spawns it, every later step resumes it (`SendMessage`). Red → **Merge**.
 5. **Docs commit** per **steps → Docs commit**.
 6. **Verify** — `git diff <HEAD> wa-split/<key>` empty. Not empty → `FALLBACK: tree differs (<files>)`.
 7. **Clean** — remove the worktree, keep branch `wa-split/<key>`. `FALLBACK` → delete the branch too.
