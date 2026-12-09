@@ -1,6 +1,6 @@
 ---
 issue: 156
-status: todo
+status: to-test
 wiki: [[scripts-and-hooks]]
 note: Found while testing the Inbox sprint (2026-12-09): Courriel autopilot tasks stayed in coding after their push.
 created: 2026-12-09
@@ -21,6 +21,9 @@ created: 2026-12-09
 - `scripts/test-board-hook` covers both and stays green.
 
 ## Implementation
+
+- `scripts/board-hook`: `PUSH` accepts `rtk ` / `rtk proxy ` before `git push`; `pushed_branches` skips words with `<` or `>`.
+- `scripts/test-board-hook`: four commands (rtk, rtk proxy, `2>&1 | tail`, `>/dev/null`) each target `wa/42-x` only. Green.
 
 ## Review
 
