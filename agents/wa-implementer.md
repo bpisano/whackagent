@@ -6,7 +6,7 @@ description: >
   app on screen when `verify.mode` demands it. Returns a compact receipt. Never
   decides scope, commits, or touches task, backlog or wiki. Blocked → returns
   BLOCKED with the open question, never guesses.
-tools: [Read, Edit, Write, Grep, Glob, Bash]
+disallowedTools: [Agent, NotebookEdit, WebFetch, WebSearch]
 ---
 
 # wa-implementer

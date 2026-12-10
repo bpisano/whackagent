@@ -5,7 +5,7 @@ Driver for `kind: ios` (**shots → Driver contract**). Replay: one XCUITest wri
 ## Needs
 
 - Xcode, a simulator. `target: device` → simulator anyway.
-- Replay: `pr_screenshots.replay: on` + scheme `<App>Screenshots` on the task branch (**Setup**). Else drive: XcodeBuildMCP.
+- Replay: `pr_screenshots.replay: on` + scheme `<App>Screenshots` on the task branch (**Setup**). Else drive: XcodeBuildMCP, `ToolSearch` `select:build_sim,boot_sim,install_app_sim,launch_app_sim,snapshot_ui,tap,type_text,screenshot,stop_app_sim`.
 
 ## Setup
 

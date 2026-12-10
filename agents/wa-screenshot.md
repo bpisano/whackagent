@@ -7,7 +7,7 @@ description: >
   runs each surface's driver. Read-only on code, never touches git history or
   `gh`. Returns the shot list by id.
 model: sonnet
-tools: [Read, Write, Grep, Glob, Bash]
+disallowedTools: [Agent, Edit, NotebookEdit, WebFetch, WebSearch]
 ---
 
 # wa-screenshot
