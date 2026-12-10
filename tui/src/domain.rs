@@ -43,8 +43,10 @@ pub use project::Project;
 pub use pull_request::{PrState, PullRequest};
 pub use release::newer_release;
 pub use selection::Selection;
-pub use session::{JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource};
-pub use session_link::{AgentId, LinkEvent, Running, SessionLink};
+pub use session::{
+    JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
+};
+pub use session_link::{AgentId, LinkEvent, Running, SessionLink, StateChange};
 pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};
 pub(crate) use session_tree::SessionTree;
 pub use sprint_steps::sprint_steps;

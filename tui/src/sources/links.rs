@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    AgentId, LinkEvent, LockPhase, Running, SessionId, SessionLink, TaskId, TaskKey,
+    AgentId, LinkEvent, LockPhase, Running, SessionId, SessionLink, StateChange, TaskId, TaskKey,
 };
 
 const LINKS: &str = ".cache/whackagent/links.json";
@@ -20,18 +20,26 @@ const DRAFT_EXTENSION: &str = "json.tmp";
 const LINKS_KEY: &str = "links";
 
 /// `links.json`: the board scripts write the claim, release and create rows, `scripts/board-hook` adds an
-/// autopilot worker's `agent_id`.
+/// autopilot worker's `agent_id` and the state rows.
 #[derive(Debug, Default, Deserialize)]
 struct LinksFile {
     #[serde(default)]
     links: Vec<Row>,
 }
 
-/// One claim, release or create the board scripts wrote.
+/// A task as rows name it: its number, else the slug of a `files` task.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RowTask {
+    Number(u32),
+    Slug(String),
+}
+
+/// One claim, release, create or state change the board scripts and hook wrote.
 #[derive(Debug, Serialize, Deserialize)]
 struct Row {
     project: PathBuf,
-    task: u32,
+    task: RowTask,
     session_id: String,
     agent_id: Option<String>,
     phase: LockPhase,
@@ -39,18 +47,35 @@ struct Row {
     cwd: PathBuf,
     /// Seconds since the epoch.
     at: u64,
+    /// The state a state row left, by name; none for a new task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    /// The state a state row set, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
 }
 
 impl Row {
     fn into_link(self, running: &HashMap<SessionId, Running>) -> (PathBuf, SessionLink) {
         let session = SessionId(self.session_id);
+        let change = self
+            .to
+            .and_then(|to| to.parse().ok())
+            .map(|to| StateChange {
+                from: self.from.and_then(|from| from.parse().ok()),
+                to,
+            });
         let link = SessionLink {
-            task: TaskKey::Number(TaskId(self.task)),
+            task: match self.task {
+                RowTask::Number(number) => TaskKey::Number(TaskId(number)),
+                RowTask::Slug(slug) => TaskKey::Slug(slug),
+            },
             running: running.get(&session).cloned(),
             session,
             agent: self.agent_id.map(AgentId),
             phase: self.phase,
             event: self.event,
+            change,
             cwd: self.cwd,
             at: SystemTime::UNIX_EPOCH + Duration::from_secs(self.at),
         };
@@ -60,7 +85,7 @@ impl Row {
     fn of(project: &Path, task: TaskId, link: &SessionLink) -> Self {
         Self {
             project: project.to_path_buf(),
-            task: task.0,
+            task: RowTask::Number(task.0),
             session_id: link.session.0.clone(),
             agent_id: link.agent.as_ref().map(|agent| agent.0.clone()),
             phase: link.phase,
@@ -70,6 +95,11 @@ impl Row {
                 .at
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),
+            from: link
+                .change
+                .and_then(|change| change.from)
+                .map(|from| from.name().to_owned()),
+            to: link.change.map(|change| change.to.name().to_owned()),
         }
     }
 }
@@ -277,6 +307,72 @@ mod tests {
                 .get(Path::new("/repo"))
                 .map(|links| (links[0].task.clone(), links[0].event)),
             Some((TaskKey::Number(TaskId(42)), LinkEvent::Create))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn state_and_claim_rows_read_as_their_change_a_slug_as_its_task() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join(".cache/whackagent"))?;
+        fs::write(
+            home.path().join(LINKS),
+            r#"{"links": [
+                {"project": "/repo", "task": "add-search", "session_id": "s1", "agent_id": null,
+                 "phase": "grilling", "event": "state", "cwd": "/repo", "at": 1796000000,
+                 "from": null, "to": "draft"},
+                {"project": "/repo", "task": 30, "session_id": "s1", "agent_id": "a3",
+                 "phase": "coding", "event": "state", "cwd": "/wt/30", "at": 1796000100,
+                 "from": "coding", "to": "to-test"},
+                {"project": "/repo", "task": 30, "session_id": "s2", "agent_id": null,
+                 "phase": "coding", "event": "claim", "cwd": "/wt/30", "at": 1796000200,
+                 "from": "to-test", "to": "coding"},
+                {"project": "/repo", "task": "add-search", "session_id": "s3", "agent_id": null,
+                 "phase": "coding", "event": "touch", "cwd": "/repo", "at": 1796000300}
+            ]}"#,
+        )?;
+        let links = LinksSource::in_home(home.path()).list(&HashMap::new())?;
+        let read: Vec<_> = links
+            .get(Path::new("/repo"))
+            .map_or_else(Vec::new, |links| {
+                links
+                    .iter()
+                    .map(|link| (link.task.clone(), link.event, link.change))
+                    .collect()
+            });
+        assert_eq!(
+            read,
+            [
+                (
+                    TaskKey::Slug("add-search".to_owned()),
+                    LinkEvent::State,
+                    Some(StateChange {
+                        from: None,
+                        to: TaskState::Draft
+                    })
+                ),
+                (
+                    TaskKey::Number(TaskId(30)),
+                    LinkEvent::State,
+                    Some(StateChange {
+                        from: Some(TaskState::Coding),
+                        to: TaskState::ToTest
+                    })
+                ),
+                (
+                    TaskKey::Number(TaskId(30)),
+                    LinkEvent::Claim,
+                    Some(StateChange {
+                        from: Some(TaskState::ToTest),
+                        to: TaskState::Coding
+                    })
+                ),
+                (
+                    TaskKey::Slug("add-search".to_owned()),
+                    LinkEvent::Touch,
+                    None
+                ),
+            ]
         );
         Ok(())
     }

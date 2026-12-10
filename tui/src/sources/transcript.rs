@@ -11,6 +11,10 @@ const BLOCKED: &str = "BLOCKED";
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const COMMAND_OPEN: &str = "<command-name>";
 const COMMAND_CLOSE: &str = "</command-name>";
+const ARGS_OPEN: &str = "<command-args>";
+const ARGS_CLOSE: &str = "</command-args>";
+/// What every user turn's line holds: a scan still looking for the user's first words reads it.
+const USER_TURN: &str = r#""user""#;
 const AI_TITLE: &str = "ai-title";
 const CUSTOM_TITLE: &str = "custom-title";
 
@@ -122,13 +126,15 @@ impl Transcript {
 }
 
 /// What a transcript says about its whole conversation, read up to `offset`: the user's first
-/// and last slash commands and the conversation title. The transcript only grows: each scan reads the lines
+/// and last slash commands, what they asked first and the conversation title. The transcript only grows: each scan reads the lines
 /// added since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TranscriptScan {
     offset: u64,
     first_command: Option<String>,
     command: Option<String>,
+    opened: bool,
+    request: Option<String>,
     ai_title: Option<String>,
     custom_title: Option<String>,
 }
@@ -161,6 +167,12 @@ impl TranscriptScan {
         self.first_command.as_deref()
     }
 
+    /// What the user asked first, in their words: their first command's arguments, task
+    /// references left out, else the first line of their first message.
+    pub(super) fn request(&self) -> Option<&str> {
+        self.request.as_deref()
+    }
+
     /// The user's last slash command.
     pub(super) fn command(&self) -> Option<&str> {
         self.command.as_deref()
@@ -189,6 +201,7 @@ impl TranscriptScan {
         if ![COMMAND_OPEN, AI_TITLE, CUSTOM_TITLE]
             .iter()
             .any(|mark| line.contains(mark))
+            && (self.opened || !line.contains(USER_TURN))
         {
             return;
         }
@@ -198,6 +211,9 @@ impl TranscriptScan {
         let text = |field: &str| turn[field].as_str().map(str::to_owned);
         match turn["type"].as_str() {
             Some("user") => {
+                if !self.opened {
+                    self.open(&turn);
+                }
                 if let Some(command) = command_of(&turn) {
                     self.first_command.get_or_insert_with(|| command.clone());
                     self.command = Some(command);
@@ -210,16 +226,69 @@ impl TranscriptScan {
             _ => {}
         }
     }
+
+    /// Keeps what the user's first command or message asks, once one comes.
+    fn open(&mut self, turn: &Value) {
+        if command_of(turn).is_some() {
+            self.opened = true;
+            self.request =
+                tagged(turn, ARGS_OPEN, ARGS_CLOSE).and_then(|args| without_tasks(&args));
+        } else if let Some(text) = typed_text(turn) {
+            self.opened = true;
+            self.request = Some(text);
+        }
+    }
+}
+
+/// The text between `open` and `close` in a user turn.
+fn tagged(turn: &Value, open: &str, close: &str) -> Option<String> {
+    turn["message"]["content"]
+        .as_str()?
+        .split_once(open)?
+        .1
+        .split_once(close)
+        .map(|(text, _)| text.to_owned())
+}
+
+/// The first line the user typed in a turn: none for a tool result, a command or what Claude
+/// Code adds on its own.
+fn typed_text(turn: &Value) -> Option<String> {
+    if turn["isMeta"].as_bool() == Some(true) {
+        return None;
+    }
+    let message = &turn["message"]["content"];
+    let text = message.as_str().or_else(|| {
+        message
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")?["text"]
+            .as_str()
+    })?;
+    if text.trim_start().starts_with('<') {
+        return None;
+    }
+    text.lines()
+        .map(plain)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+/// `args` with the task references it starts with left out: `134 brief trop long` →
+/// `brief trop long`. None when nothing else is left.
+fn without_tasks(args: &str) -> Option<String> {
+    let words: Vec<&str> = args
+        .split_whitespace()
+        .skip_while(|word| {
+            let number = word.trim_start_matches('#').trim_end_matches(',');
+            !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// The slash command a user turn carries.
 fn command_of(turn: &Value) -> Option<String> {
-    turn["message"]["content"]
-        .as_str()?
-        .split_once(COMMAND_OPEN)?
-        .1
-        .split_once(COMMAND_CLOSE)
-        .map(|(command, _)| command.to_owned())
+    tagged(turn, COMMAND_OPEN, COMMAND_CLOSE)
 }
 
 /// Where Claude keeps the transcripts of sessions run in `cwd`:
@@ -413,6 +482,42 @@ mod tests {
         scan.update(&path)?;
         assert_eq!(scan.first_command(), Some("/whackagent:wa-task"));
         assert_eq!(scan.command(), Some("/whackagent:wa-code"));
+        Ok(())
+    }
+
+    fn scan_of(lines: &[&str]) -> anyhow::Result<TranscriptScan> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        Ok(scan)
+    }
+
+    #[test]
+    fn a_command_asks_its_arguments_task_references_left_out() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            r#"{"type":"user","message":{"content":"<command-name>/wa-feedback</command-name>\n<command-args>#134 brief trop long</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"et autre chose"}}"#,
+        ])?;
+        assert_eq!(scan.request(), Some("brief trop long"));
+        let bare = scan_of(&[
+            r#"{"type":"user","message":{"content":"<command-name>/wa-task</command-name>\n<command-args>150</command-args>"}}"#,
+        ])?;
+        assert_eq!(bare.request(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_asks_the_first_line_the_user_typed() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            r#"{"type":"user","isMeta":true,"message":{"content":"Caveat: local commands"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"\n**Builds de worktree trop lents**\nvoir #139"}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/wa-code</command-name>"}}"#,
+        ])?;
+        assert_eq!(scan.request(), Some("Builds de worktree trop lents"));
+        assert_eq!(scan.first_command(), Some("/wa-code"));
         Ok(())
     }
 

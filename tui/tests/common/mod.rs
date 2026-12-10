@@ -50,6 +50,8 @@ fn session(name: &str, status: SessionStatus) -> Session {
         last_active: None,
         job: None,
         kind: SessionKind::Request,
+        command: None,
+        request: None,
         last_message: None,
         question: None,
         ended: false,
