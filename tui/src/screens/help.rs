@@ -9,8 +9,8 @@ use ratatui::{
 };
 
 use super::board::{
-    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PLAN, PROJECT, RELEASE,
-    SPRINT,
+    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
+    RELEASE, SPRINT,
 };
 use crate::{
     app::Msg,
@@ -53,7 +53,7 @@ const NAVIGATE: [Shortcut; 7] = [
     Shortcut::new("( )", "déplacer le projet"),
 ];
 
-const SELECT: [Shortcut; 2] = [Shortcut::new("espace", "sélectionner"), CLEAR_SELECTION];
+const SELECT: [Shortcut; 2] = [PICK, CLEAR_SELECTION];
 
 const INSTALL_LABEL: &str = "nouvelle version";
 

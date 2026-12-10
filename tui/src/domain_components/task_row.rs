@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     components::{Badge, Emphasis, Link, PlacedLink, Row},
-    domain::{Blockers, Holder, Mark, Plan, Task},
+    domain::{Blockers, Holder, Mark, Plan, Selection, Task, TaskKey},
     theme::{Tone, glyphs, spacing, styles},
 };
 
@@ -27,6 +27,15 @@ const HOUR: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
 /// Cells a state glyph or a step marker takes.
 const GLYPH_WIDTH: u16 = 1;
+
+/// How the task `key` stands out while `selection` holds the picked tasks.
+pub(crate) fn picked_emphasis(selection: Option<&Selection>, key: &TaskKey) -> Emphasis {
+    match selection {
+        None => Emphasis::Plain,
+        Some(selection) if selection.contains(key) => Emphasis::Marked,
+        Some(_) => Emphasis::Muted,
+    }
+}
 
 /// Widths of the number, plan and PR number columns, so titles, plans and PR labels line up
 /// across rows.

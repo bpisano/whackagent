@@ -11,7 +11,7 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PLAN, PROJECT, RELEASE, SPRINT,
+    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT, RELEASE, SPRINT,
 };
 use sections::Sections;
 use task_list::TaskList;
@@ -92,22 +92,13 @@ impl<'a> Board<'a> {
                     }
                 },
             }),
-            KeyCode::Char(' ') => self
-                .cursor_task()
-                .filter(|task| task.state.is_live())
-                .map(|task| Msg::ToggleSelection(task.key.clone())),
+            KeyCode::Char(' ') => pick(self.cursor_task()),
             KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
             KeyCode::Char('o') => self
                 .cursor_task()
                 .filter(|task| task.plan.is_some())
                 .map(|task| Msg::TogglePlan(task.key.clone())),
-            KeyCode::Tab => self.next_step().map(|step| {
-                if step.merges().is_empty() {
-                    Msg::Act(Action::Next(step))
-                } else {
-                    Msg::OpenField(Purpose::Next(step))
-                }
-            }),
+            KeyCode::Tab => self.next_step().map(run_next),
             KeyCode::Char('n') => self.app.open_project().map(|_| Msg::NewConversation),
             KeyCode::Char('p') => (self.app.focus() == Focus::Board)
                 .then(|| self.project_details())
@@ -189,26 +180,12 @@ impl<'a> Board<'a> {
 
     /// The picked tasks, else the cursor's live task.
     fn targets(&self) -> Option<Vec<TaskKey>> {
-        match self.app.selection() {
-            Some(selection) => Some(selection.tasks().cloned().collect()),
-            None => self
-                .cursor_task()
-                .filter(|task| task.state.is_live())
-                .map(|task| vec![task.key.clone()]),
-        }
+        targets(self.app, self.cursor_task())
     }
 
     /// What ⇥ runs on [`Self::targets`], none when none of them has a next step.
     fn next_step(&self) -> Option<NextStep> {
-        let project = self.app.open_project()?;
-        let targets = self.targets()?;
-        NextStep::of(
-            project
-                .tasks
-                .iter()
-                .filter(|task| targets.contains(&task.key)),
-            project.backend,
-        )
+        next_step(self.app, self.cursor_task())
     }
 
     /// The [`Self::targets`] the project can change: every one in task files, only the
@@ -429,6 +406,46 @@ impl StatefulWidget for Board<'_> {
         }
         footer.render(footer_area, buf);
     }
+}
+
+/// The tasks of the open project the actions take: the picked ones, else `cursor` while it is
+/// live.
+fn targets(app: &App, cursor: Option<&Task>) -> Option<Vec<TaskKey>> {
+    match app.selection() {
+        Some(selection) => Some(selection.tasks().cloned().collect()),
+        None => cursor
+            .filter(|task| task.state.is_live())
+            .map(|task| vec![task.key.clone()]),
+    }
+}
+
+/// What ⇥ runs on the [`targets`] of `cursor` in the open project, none when none of them has
+/// a next step.
+pub(super) fn next_step(app: &App, cursor: Option<&Task>) -> Option<NextStep> {
+    let project = app.open_project()?;
+    let targets = targets(app, cursor)?;
+    NextStep::of(
+        project
+            .tasks
+            .iter()
+            .filter(|task| targets.contains(&task.key)),
+        project.backend,
+    )
+}
+
+/// What ⇥ sends to run `step`: a step merging pull requests asks first.
+pub(super) fn run_next(step: NextStep) -> Msg {
+    if step.merges().is_empty() {
+        Msg::Act(Action::Next(step))
+    } else {
+        Msg::OpenField(Purpose::Next(step))
+    }
+}
+
+/// What `espace` sends on `task`: pick it or take it out, while it is live.
+pub(super) fn pick(task: Option<&Task>) -> Option<Msg> {
+    task.filter(|task| task.state.is_live())
+        .map(|task| Msg::ToggleSelection(task.key.clone()))
 }
 
 /// Tab index of a digit key, `1` being the first tab.
