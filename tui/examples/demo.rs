@@ -15,8 +15,8 @@ use whackagent::{
     app::{App, Flow, Msg, update},
     domain::{
         AgentId, AutopilotProgress, Backend, LinkEvent, LockPhase, PrState, Project, PullRequest,
-        Session, SessionId, SessionLink, SessionStatus, Tabs, Task, TaskId, TaskKey, TaskState,
-        TitleSource,
+        Session, SessionId, SessionKind, SessionLink, SessionStatus, Tabs, Task, TaskId, TaskKey,
+        TaskState, TitleSource,
     },
     screens::{ActiveScreen, ScreenState},
 };
@@ -117,6 +117,10 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         autopilot: None,
         parent: None,
         last_active: None,
+        kind: SessionKind::Request,
+        last_message: None,
+        question: None,
+        ended: false,
     }
 }
 

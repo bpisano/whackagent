@@ -54,22 +54,56 @@ impl Transcript {
     /// The last turn is Claude asking: an open `AskUserQuestion`, or a text line ending in `?`,
     /// which whackagent's Question shape puts on its first line, before `→` and `Alt:`.
     pub(super) fn asks_user(&self) -> bool {
-        let Some(last) = self
-            .turns
+        self.asking().any(|part| match part["type"].as_str() {
+            Some("tool_use") => part["name"] == QUESTION_TOOL,
+            Some("text") => part["text"].as_str().and_then(asking_line).is_some(),
+            _ => false,
+        })
+    }
+
+    /// What Claude asks in its last turn: the first question of its `AskUserQuestion`, else its
+    /// last line ending in `?`, bold and italics left out.
+    pub(super) fn question(&self) -> Option<String> {
+        self.asking().find_map(|part| {
+            let line = match part["type"].as_str() {
+                Some("tool_use") if part["name"] == QUESTION_TOOL => {
+                    part["input"]["questions"][0]["question"].as_str()
+                }
+                Some("text") => part["text"].as_str().and_then(asking_line),
+                _ => None,
+            }?;
+            Some(plain(line).to_owned()).filter(|line| !line.is_empty())
+        })
+    }
+
+    /// The first line of Claude's last text, bold and italics left out.
+    pub(super) fn last_message(&self) -> Option<String> {
+        self.turns
+            .iter()
+            .filter(|turn| turn["type"] == "assistant")
+            .flat_map(|turn| content(turn).iter().rev())
+            .filter_map(|part| part["text"].as_str())
+            .find_map(|text| text.lines().map(plain).find(|line| !line.is_empty()))
+            .map(str::to_owned)
+    }
+
+    /// The folder the conversation ran in, as its turns say.
+    pub(super) fn cwd(&self) -> Option<PathBuf> {
+        self.turns
+            .iter()
+            .find_map(|turn| turn["cwd"].as_str())
+            .map(PathBuf::from)
+    }
+
+    /// The parts of the last turn, newest first, when Claude wrote it: answered, it asks nothing.
+    fn asking(&self) -> impl Iterator<Item = &Value> {
+        self.turns
             .iter()
             .find(|turn| turn["type"] == "assistant" || turn["type"] == "user")
-        else {
-            return false;
-        };
-        last["type"] == "assistant"
-            && content(last)
-                .iter()
-                .rev()
-                .any(|part| match part["type"].as_str() {
-                    Some("tool_use") => part["name"] == QUESTION_TOOL,
-                    Some("text") => part["text"].as_str().is_some_and(asks),
-                    _ => false,
-                })
+            .filter(|last| last["type"] == "assistant")
+            .map_or(&[][..], content)
+            .iter()
+            .rev()
     }
 
     /// Claude's last text starts with `BLOCKED`.
@@ -87,12 +121,13 @@ impl Transcript {
     }
 }
 
-/// What a transcript says about its whole conversation, read up to `offset`: the user's last
-/// slash command and the conversation title. The transcript only grows: each scan reads the lines
+/// What a transcript says about its whole conversation, read up to `offset`: the user's first
+/// and last slash commands and the conversation title. The transcript only grows: each scan reads the lines
 /// added since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TranscriptScan {
     offset: u64,
+    first_command: Option<String>,
     command: Option<String>,
     ai_title: Option<String>,
     custom_title: Option<String>,
@@ -119,6 +154,11 @@ impl TranscriptScan {
             self.read_lines(BufReader::new(file))?;
         }
         Ok(self)
+    }
+
+    /// The user's first slash command: what the session was started for.
+    pub(super) fn first_command(&self) -> Option<&str> {
+        self.first_command.as_deref()
     }
 
     /// The user's last slash command.
@@ -159,6 +199,7 @@ impl TranscriptScan {
         match turn["type"].as_str() {
             Some("user") => {
                 if let Some(command) = command_of(&turn) {
+                    self.first_command.get_or_insert_with(|| command.clone());
                     self.command = Some(command);
                 }
             }
@@ -192,20 +233,28 @@ pub(super) fn folder(claude_home: &Path, cwd: &Path) -> PathBuf {
     claude_home.join("projects").join(encoded)
 }
 
-/// A line of `text` ends with `?`, bold, italics and spaces after it left out. Lines inside
-/// ``` fences are code, never a question.
-fn asks(text: &str) -> bool {
+/// The last line of `text` ending with `?`, bold, italics and spaces after it left out. Lines
+/// inside fences of three backticks are code, never a question.
+fn asking_line(text: &str) -> Option<&str> {
     let mut in_code = false;
-    text.lines().any(|line| {
+    let mut asking = None;
+    for line in text.lines() {
         if line.trim_start().starts_with("```") {
             in_code = !in_code;
-            return false;
-        }
-        !in_code
+        } else if !in_code
             && line
                 .trim_end_matches(['*', '_', ' ', '\t', '\r'])
                 .ends_with('?')
-    })
+        {
+            asking = Some(line);
+        }
+    }
+    asking
+}
+
+/// `line` without the spaces, bold and italics marks around it.
+fn plain(line: &str) -> &str {
+    line.trim().trim_matches(['*', '_']).trim()
 }
 
 fn content(turn: &Value) -> &[Value] {
@@ -272,6 +321,58 @@ mod tests {
     }
 
     #[test]
+    fn the_question_is_its_asking_line() {
+        let text = assistant(
+            r#"{"type":"text","text":"**Where does the token live?**\n→ **Keychain** (recommended)"}"#,
+        );
+        assert_eq!(
+            Transcript::parse(&text).question().as_deref(),
+            Some("Where does the token live?")
+        );
+    }
+
+    #[test]
+    fn the_question_tool_gives_its_first_question() {
+        let text = assistant(
+            r#"{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Keep the cache?"}]}}"#,
+        );
+        assert_eq!(
+            Transcript::parse(&text).question().as_deref(),
+            Some("Keep the cache?")
+        );
+    }
+
+    #[test]
+    fn an_answered_question_is_no_question() {
+        let text = assistant(r#"{"type":"text","text":"On garde le cache ?"}"#)
+            + "\n"
+            + r#"{"type":"user","message":{"content":"oui"}}"#;
+        assert_eq!(Transcript::parse(&text).question(), None);
+    }
+
+    #[test]
+    fn the_last_message_is_the_first_line_of_claudes_last_text() {
+        let text = assistant(r#"{"type":"text","text":"Old news."}"#)
+            + "\n"
+            + &assistant(r#"{"type":"text","text":"\n**PR #146 drafted.**\nNext: test it."}"#)
+            + "\n"
+            + &assistant(r#"{"type":"tool_use","name":"Bash","input":{}}"#);
+        assert_eq!(
+            Transcript::parse(&text).last_message().as_deref(),
+            Some("PR #146 drafted.")
+        );
+    }
+
+    #[test]
+    fn the_cwd_is_the_one_its_turns_name() {
+        let text = r#"{"type":"user","cwd":"/Users/me/weathr","message":{"content":"hi"}}"#;
+        assert_eq!(
+            Transcript::parse(text).cwd(),
+            Some(PathBuf::from("/Users/me/weathr"))
+        );
+    }
+
+    #[test]
     fn blocked_text_says_blocked() {
         let text = assistant(r#"{"type":"text","text":"BLOCKED: which backend?"}"#);
         assert!(Transcript::parse(&text).says_blocked());
@@ -297,6 +398,21 @@ mod tests {
             TranscriptScan::default().update(&path)?.command(),
             Some("/whackagent:wa-feedback")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_command_is_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(
+            &path,
+            user("/whackagent:wa-task") + &user("/whackagent:wa-code"),
+        )?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        assert_eq!(scan.first_command(), Some("/whackagent:wa-task"));
+        assert_eq!(scan.command(), Some("/whackagent:wa-code"));
         Ok(())
     }
 
