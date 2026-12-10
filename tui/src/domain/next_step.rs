@@ -118,6 +118,15 @@ impl NextStep {
         &self.merges
     }
 
+    /// Its sessions to start without its merges, none when merging is all it does.
+    #[must_use]
+    pub fn without_merges(self) -> Option<Self> {
+        (!self.launches.is_empty()).then(|| Self {
+            launches: self.launches,
+            merges: Vec::new(),
+        })
+    }
+
     /// How many tasks it moves.
     #[must_use]
     pub fn task_count(&self) -> usize {
@@ -281,6 +290,20 @@ mod tests {
         assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57][..]));
         assert_eq!(step.as_ref().map(commands), Some(Vec::new()));
         assert_eq!(step.and_then(|step| step.label()), Some("merger"));
+    }
+
+    #[test]
+    fn without_merges_keeps_only_the_sessions_to_start() {
+        let merge = with_pr(task(41, TaskState::ToClose), 57, PrState::Open);
+        let tasks = [task(12, TaskState::ToTest), merge.clone()];
+        let step = NextStep::of(&tasks, Backend::Github).and_then(NextStep::without_merges);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-close #12".to_owned()])
+        );
+        assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
+        let merging = NextStep::of(&[merge], Backend::Github);
+        assert_eq!(merging.and_then(NextStep::without_merges), None);
     }
 
     #[test]

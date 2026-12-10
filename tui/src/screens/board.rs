@@ -12,6 +12,7 @@ mod task_list;
 use footer::Footer;
 pub(super) use footer::{
     CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT, RELEASE, SPRINT,
+    next_label,
 };
 use sections::Sections;
 use task_list::TaskList;

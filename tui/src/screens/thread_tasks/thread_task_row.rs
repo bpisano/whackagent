@@ -1,7 +1,7 @@
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
 use crate::{
-    components::Row,
+    components::{Emphasis, Row},
     domain::{BatchTaskState, Task, ThreadLevel},
     domain_components::state_badge,
     theme::Tone,
@@ -15,6 +15,8 @@ pub(super) struct ThreadTaskRow<'a> {
     reference: String,
     frame: usize,
     level: ThreadLevel,
+    selected: bool,
+    emphasis: Emphasis,
 }
 
 impl<'a> ThreadTaskRow<'a> {
@@ -25,6 +27,8 @@ impl<'a> ThreadTaskRow<'a> {
             reference: task.key.to_string(),
             frame,
             level: ThreadLevel::Attention,
+            selected: false,
+            emphasis: Emphasis::Plain,
         }
     }
 
@@ -32,6 +36,16 @@ impl<'a> ThreadTaskRow<'a> {
     /// glyph in its colors.
     pub(super) fn at(self, level: ThreadLevel) -> Self {
         Self { level, ..self }
+    }
+
+    /// The same row under the cursor while `selected`, standing out as `emphasis` among the
+    /// picked tasks.
+    pub(super) fn marked(self, selected: bool, emphasis: Emphasis) -> Self {
+        Self {
+            selected,
+            emphasis,
+            ..self
+        }
     }
 }
 
@@ -43,7 +57,7 @@ impl Widget for ThreadTaskRow<'_> {
             Some(BatchTaskState::Blocked) => (state_badge::BLOCKED, Tone::Normal),
             None => (state_badge::of_task(self.task, self.frame), Tone::Normal),
         };
-        Row::new(icon, &self.task.title)
+        let row = Row::new(icon, &self.task.title)
             .flush()
             .tight()
             .with_reference(&self.reference)
@@ -51,6 +65,11 @@ impl Widget for ThreadTaskRow<'_> {
                 ThreadLevel::Attention => title_tone,
                 ThreadLevel::Running | ThreadLevel::Idle => Tone::Dim,
             })
-            .render(area, buf);
+            .with_emphasis(self.emphasis);
+        if self.selected {
+            row.selected().render(area, buf);
+        } else {
+            row.render(area, buf);
+        }
     }
 }
