@@ -36,7 +36,7 @@ Every round pushed, one draft PR per task, `done` only on merge. Skills say `PR 
 ## Reconcile
 
 `files` only (`board` → **store → Reconcile**). Plugin hooks run `${CLAUDE_PLUGIN_ROOT}/scripts/files-board reconcile`, origin on GitHub only:
-- after `git push`, `gh pr merge|close` → that branch or PR
+- after `git push` (`wa-round` pushes: by itself), `gh pr merge|close` → that branch or PR
 - session start → every task with `pr:`, background
 
 | PR | task |

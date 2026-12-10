@@ -5,7 +5,9 @@
 # + force-pushes a CONFLICTING PR, stops on a real conflict with the files, frees a blocked task
 # with nothing to push; take locks, adds the worktree, skips a held lock, a wrong state or a busy
 # branch, stops on a dirty main checkout, frees the lock when it fails after claiming; --remove
-# drops the worktree once done, keeps a dirty one.
+# drops the worktree once done, keeps a dirty one. `files` + GitHub origin (PR flow): take pushes
+# the sprint branch, commit drops the task file, publish opens the draft PR + link-pr + reconcile,
+# close pushes without merging, sprint opens the sprint PR. `files` without one: local flow.
 # Hermetic: temp HOME, local bare remote, fake gh and board helper next to a copy of the script.
 # Run before any commit touching scripts/wa-round.
 set -uo pipefail
@@ -24,7 +26,7 @@ mkdir -p "$HOME"
 PLUGIN="$TMP/plugin/scripts"
 mkdir -p "$PLUGIN" "$TMP/bin" "$TMP/gh" "$TMP/board"
 cp scripts/wa-round "$PLUGIN/"
-for s in voice-check pr-check wa-build wa-worktree-seed; do ln -s "$PWD/scripts/$s" "$PLUGIN/$s"; done
+for s in voice-check pr-check wa-build wa-worktree-seed wa_config.py session_links.py; do ln -s "$PWD/scripts/$s" "$PLUGIN/$s"; done
 ROUND="$PLUGIN/wa-round"
 
 cat > "$PLUGIN/github-board" <<EOF
@@ -44,6 +46,13 @@ esac
 exit 0
 EOF
 cp "$PLUGIN/github-board" "$PLUGIN/plane-board"
+# files-board: PR flow of `files` with a GitHub origin. Logs `files <args>`.
+cat > "$PLUGIN/files-board" <<EOF
+#!/usr/bin/env bash
+echo "files \$*" >> "$TMP/board.log"
+[ "\$1" = reconcile ] && [ -e "$TMP/board/reconcile.fail" ] && { echo "files-board: boom" >&2; exit 1; }
+exit 0
+EOF
 
 # gh: one open PR at most, its fields one file each in $TMP/gh. mergeable = MERGEABLE once the
 # remote base is in the head, else $TMP/gh/mergeable (what GitHub would answer).
@@ -52,7 +61,8 @@ cat > "$TMP/bin/gh" <<EOF
 echo "\$*" >> "$TMP/gh.log"
 G="$TMP/gh"
 case "\$1 \$2" in
-  "auth status") [ -e "\$G/noscope" ] && echo "  - Token scopes: 'repo'" || echo "  - Token scopes: 'project', 'repo'" ;;
+  "auth status") [ -e "\$G/noauth" ] && { echo "not logged in" >&2; exit 1; }
+    [ -e "\$G/noscope" ] && echo "  - Token scopes: 'repo'" || echo "  - Token scopes: 'project', 'repo'" ;;
   "pr list") [ -e "\$G/number" ] && echo "[{\"number\":\$(cat \$G/number),\"isDraft\":\$(cat \$G/draft),\"url\":\"https://github.com/o/r/pull/\$(cat \$G/number)\"}]" || echo "[]" ;;
   "pr view")
     [ "\$3" = "\$(cat \$G/number 2>/dev/null)" ] || { echo "no pull requests found" >&2; exit 1; }
@@ -69,7 +79,7 @@ case "\$1 \$2" in
   *) echo "fake gh: \$*" >&2; exit 1 ;;
 esac
 EOF
-chmod +x "$PLUGIN/github-board" "$PLUGIN/plane-board" "$TMP/bin/gh"
+chmod +x "$PLUGIN/github-board" "$PLUGIN/plane-board" "$PLUGIN/files-board" "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 
 config() { printf -- '---\ntasks:\n  backend: %s\n---\n' "$1" > "$REPO/.whackagent/config.md"; }
@@ -255,12 +265,12 @@ out=$("$ROUND" publish "$REPO" 42 --base main --pr 140)
 rm "$TMP/gh/noscope"
 config files
 out=$("$ROUND" publish "$REPO" 42 --base main); code=$?
-[ "$code" = 2 ] && [ "$out" = "#42 failed at publish: backend files has no board" ] || err "files backend: '$out' ($code)"
+[ "$code" = 2 ] && [ "$out" = "#42 failed at publish: local flow: no round PR" ] || err "files backend: '$out' ($code)"
 config plane
 rm "$TMP/gh/number"
 out=$("$ROUND" publish "$REPO" 42 --base main)
 [ "$out" = "#42 failed at pr: no PR yet: title + body file needed" ] || err "no body: '$out'"
-[ "$fail" = 0 ] && echo "✅ PR missing, no scope, no board, no body → one clean line"
+[ "$fail" = 0 ] && echo "✅ PR missing, no scope, local flow, no body → one clean line"
 
 # Plane: same round, no type label on the PR.
 reset_logs
@@ -599,5 +609,90 @@ echo f > "$REPO/fx.txt" && git -C "$REPO" add fx.txt && git -C "$REPO" commit -q
 out=$("$ROUND" sprint "$REPO" sprint/login --base main)
 [ "$out" = "sprint/login kept · sprint/login-test kept: unmoved fixes" ] || err "sprint keep: got '$out'"
 [ "$fail" = 0 ] && echo "✅ sprint → PR onto base with milestone, test branch left and deleted; kept while it holds fixes"
+
+# ---------------------------------------------------------------- files + GitHub origin: PR flow
+
+# Origin path holds `/github.com/`: a GitHub origin for wa_config, a local bare repo for git.
+git init -q --bare -b main "$TMP/github.com/o/files.git"
+FREPO="$TMP/frepo"
+git clone -q "$TMP/github.com/o/files.git" "$FREPO" 2> /dev/null
+git -C "$FREPO" config user.name t && git -C "$FREPO" config user.email t@t
+echo base > "$FREPO/base.txt" && git -C "$FREPO" add -A && git -C "$FREPO" commit -q -m init && git -C "$FREPO" push -q origin main
+# .whackagent/ untracked: the main checkout's task files and backlog, never on a task branch.
+mkdir -p "$FREPO/.whackagent/tasks"
+printf -- '---\ntasks:\n  backend: files\npaths:\n  tasks: .whackagent/tasks\n  backlog: .whackagent/BACKLOG.md\n---\n' > "$FREPO/.whackagent/config.md"
+printf -- '---\ntitle: Add f\nstatus: coding\n---\n' > "$FREPO/.whackagent/tasks/add-f.md"
+printf '# Backlog\n\n## Coding\n\n- [Add f](tasks/add-f.md)\n' > "$FREPO/.whackagent/BACKLOG.md"
+FBODY="$TMP/fbody.md"
+printf 'F shows up.\n\n## Changes\n- Add f\n- Add the f screen\n\n## To test\n- [ ] Open f\n' > "$FBODY"
+fremote() { git -C "$TMP/github.com/o/files.git" rev-parse "$1"; }
+rm -f "$TMP/gh/"*
+
+reset_logs
+out=$("$ROUND" take "$FREPO" add-f --base main --branch wa/add-f --sprint-branch sprint/f); code=$?
+[ "$code" = 0 ] && [ "$out" = "add-f on wa/add-f (base: sprint/f) · sprint created" ] || err "files PR take: got '$out' ($code)"
+[ "$(fremote sprint/f)" = "$(fremote main)" ] || err "files PR take: sprint branch not on origin"
+[ "$(git -C "$FREPO" branch --show-current)" = wa/add-f ] || err "files PR take: not checked out"
+lacks "$(cat "$TMP/board.log")" "claim" "files PR take"
+[ "$fail" = 0 ] && echo "✅ files PR flow take → sprint branch on origin, task branch, no lock"
+
+echo f > "$FREPO/f.txt"
+out=$("$ROUND" commit "$FREPO" add-f --title "Add f" --type feature -- f.txt .whackagent/tasks/add-f.md .whackagent/BACKLOG.md)
+has "$out" "add-f committed" "files PR commit"
+[ "$(git -C "$FREPO" show --name-only --format= HEAD)" = f.txt ] || err "files PR commit: committed $(git -C "$FREPO" show --name-only --format= HEAD | tr '\n' ' ')"
+reset_logs
+touch "$TMP/gh/noauth"
+out=$("$ROUND" publish "$FREPO" add-f --base sprint/f --type feature --title "Add f" --body-file "$FBODY")
+[ "$out" = "add-f stop at auth: gh not logged in: ! gh auth login" ] || err "files PR auth: got '$out'"
+git -C "$TMP/github.com/o/files.git" rev-parse -q --verify wa/add-f > /dev/null && err "files PR auth: pushed"
+rm "$TMP/gh/noauth"
+out=$("$ROUND" publish "$FREPO" add-f --base sprint/f --type feature --title "Add f" --body-file "$FBODY"); code=$?
+[ "$code" = 0 ] && [ "$out" = "add-f pushed · PR #140 · mergeable · https://github.com/o/r/pull/140" ] || err "files PR first round: got '$out' ($code)"
+[ "$(fremote wa/add-f)" = "$(git -C "$FREPO" rev-parse HEAD)" ] || err "files PR first round: not pushed"
+glog=$(cat "$TMP/gh.log")
+has "$glog" "pr create --draft --base sprint/f --head wa/add-f --title Add f --body-file $FBODY --assignee @me" "files PR first round"
+lacks "$glog" "--label" "files PR first round"
+[ "$(cat "$TMP/board.log")" = "$(printf 'files link-pr add-f 140\nfiles reconcile --branch wa/add-f')" ] \
+  || err "files PR first round: board calls $(cat "$TMP/board.log" | tr '\n' '|')"
+reset_logs
+echo f2 > "$FREPO/f2.txt"
+"$ROUND" commit "$FREPO" add-f --title "Add f" --type feature -- f2.txt > /dev/null
+out=$("$ROUND" publish "$FREPO" add-f --base sprint/f --pr 140 --title "Add f" --body-file "$FBODY")
+has "$out" "add-f pushed · PR #140 · mergeable" "files PR later round"
+has "$(cat "$TMP/gh.log")" "pr edit 140 --title Add f --body-file $FBODY" "files PR later round"
+lacks "$(cat "$TMP/gh.log")" "pr create" "files PR later round"
+lacks "$(cat "$TMP/board.log")" "link-pr" "files PR later round"
+[ "$fail" = 0 ] && echo "✅ files PR flow round → gh auth first, task file never committed, draft PR, pr: recorded, reconciled; later round edits"
+
+# Close: committed, pushed, reconciled; never merged into the target, branch kept, no `done`.
+reset_logs
+main_before=$(git -C "$FREPO" rev-parse main)
+echo f3 > "$FREPO/f3.txt"
+out=$("$ROUND" close "$FREPO" add-f --base sprint/f --title "Add f" --type feature --branch wa/add-f \
+  --strategy merge --target main --delete-branch always -- f3.txt .whackagent/tasks/add-f.md); code=$?
+[ "$code" = 0 ] && [ "$out" = "add-f landed wa/add-f · pushed" ] || err "files PR close: got '$out' ($code)"
+[ "$(fremote wa/add-f)" = "$(git -C "$FREPO" rev-parse HEAD)" ] || err "files PR close: not pushed"
+[ "$(git -C "$FREPO" rev-parse main)" = "$main_before" ] || err "files PR close: merged into main"
+[ "$(git -C "$FREPO" branch --show-current)" = wa/add-f ] || err "files PR close: branch left"
+[ "$(git -C "$FREPO" show --name-only --format= HEAD)" = f3.txt ] || err "files PR close: task file committed"
+[ "$(tail -1 "$TMP/board.log")" = "files reconcile --branch wa/add-f" ] || err "files PR close: no reconcile"
+grep -q '^status: coding' "$FREPO/.whackagent/tasks/add-f.md" || err "files PR close: task file touched"
+out=$("$ROUND" publish "$FREPO" add-f --base sprint/f --pr 140 --ready --title "Add f" --body-file "$FBODY")
+has "$out" "add-f pushed · PR #140" "files PR ready"
+has "$(cat "$TMP/gh.log")" "pr ready 140" "files PR ready"
+[ "$fail" = 0 ] && echo "✅ files PR flow close → pushed, reconciled, never merged or deleted; PR marked ready"
+
+# Sprint: PR onto base, close.* ignored, sprint branch kept.
+reset_logs
+git -C "$FREPO" checkout -q main
+out=$("$ROUND" sprint "$FREPO" sprint/f --base main --ship --strategy merge --target main --delete-branch always \
+  --title "Sprint f" --body-file "$FBODY"); code=$?
+[ "$code" = 0 ] && [ "$out" = "sprint/f landed: PR #140 · https://github.com/o/r/pull/140" ] || err "files PR sprint: got '$out' ($code)"
+glog=$(cat "$TMP/gh.log")
+has "$glog" "pr create --base main --head sprint/f --title Sprint f --body-file $FBODY --assignee @me" "files PR sprint"
+lacks "$(cat "$TMP/board.log")" "link-pr" "files PR sprint"
+[ "$(git -C "$FREPO" rev-parse main)" = "$main_before" ] || err "files PR sprint: merged locally"
+git -C "$FREPO" rev-parse -q --verify sprint/f > /dev/null 2>&1 || git -C "$FREPO" rev-parse -q --verify origin/sprint/f > /dev/null || err "files PR sprint: branch deleted"
+[ "$fail" = 0 ] && echo "✅ files PR flow sprint → sprint PR onto base, nothing merged or deleted"
 
 exit "$fail"

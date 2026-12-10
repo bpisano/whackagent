@@ -114,5 +114,5 @@ A change to what's stored in a user project → a migration, same commit.
 - `scripts/pr-check` changed → `scripts/test-pr-check` green (signals found on real diffs, bad body fails, good body green).
 - `scripts/voice-check` changed → `scripts/test-voice-check` green (good fixtures green, bad fails every rule, words read from `voice.md`).
 - `scripts/wa-build` or `scripts/wa-worktree-seed` changed → `scripts/test-wa-build` green (green one line, red verbatim + log, crash, timeout, seed once, Apple args).
-- `scripts/wa-round` changed → `scripts/test-wa-round` green (every job: land, take + stack, commit, publish + ready, close + split, test-branch + fixes, sprint; clean stops).
+- `scripts/wa-round` changed → `scripts/test-wa-round` green (every job: land, take + stack, commit, publish + ready, close + split, test-branch + fixes, sprint; `files` PR flow and local flow; clean stops).
 - Commit `feat:` / `fix:` / `refactor:` + summary, no version. Push on `main`.
