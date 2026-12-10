@@ -254,6 +254,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             )
             .context("following the conversation's mouse")?;
         if stale_frame {
+            fit(terminal, &mut app, &mut conversation)?;
             draw(terminal, &app, conversation.as_ref(), &mut screen_state)?;
             stale_frame = false;
         }
@@ -276,16 +277,13 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                     Flow::Relaunch => return Ok(Exit::Relaunch),
                     Flow::Open(target) => start(&app, target, linker, outbox),
                     Flow::Attach(job) => {
-                        let size = conversation_size(terminal)?;
+                        let size = conversation_size(terminal, &app)?;
                         match actions::attach(&job, size) {
                             Ok(session) => conversation = Some(session),
                             Err(error) => fail(&mut app, &mut conversation, error),
                         }
                     }
-                    Flow::Resize => {
-                        let size = conversation_size(terminal)?;
-                        drive(&mut app, &mut conversation, |session| session.resize(size));
-                    }
+                    Flow::Resize => fit(terminal, &mut app, &mut conversation)?,
                     Flow::Input(key) => {
                         drive(&mut app, &mut conversation, |session| session.press(key));
                     }
@@ -293,7 +291,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                         drive(&mut app, &mut conversation, |session| session.paste(&text));
                     }
                     Flow::Mouse(event) => {
-                        let area = conversation_area(terminal)?;
+                        let area = conversation_area(terminal, &app)?;
                         drive(&mut app, &mut conversation, |session| {
                             session.point(event, area)
                         });
@@ -549,16 +547,25 @@ fn restore_modes_on_panic() {
 }
 
 /// Where the conversation's terminal is in the window as it is now.
-fn conversation_area(terminal: &DefaultTerminal) -> Result<Rect> {
+fn conversation_area(terminal: &DefaultTerminal, app: &App) -> Result<Rect> {
     let window = terminal.size().context("reading the window size")?;
-    Ok(ActiveScreen::conversation_area(Rect::from((
-        Position::ORIGIN,
-        window,
-    ))))
+    Ok(ActiveScreen::new(app).conversation_area(Rect::from((Position::ORIGIN, window))))
 }
 
 /// The conversation's terminal size in the window as it is now.
-fn conversation_size(terminal: &DefaultTerminal) -> Result<Size> {
+fn conversation_size(terminal: &DefaultTerminal, app: &App) -> Result<Size> {
     let window = terminal.size().context("reading the window size")?;
-    Ok(ActiveScreen::conversation_size(window))
+    Ok(ActiveScreen::new(app).conversation_size(window))
+}
+
+/// Fits the conversation's terminal to where it shows now: the window, less the thread's tasks
+/// when they appear or go.
+fn fit(
+    terminal: &DefaultTerminal,
+    app: &mut App,
+    conversation: &mut Option<PtySession>,
+) -> Result<()> {
+    let size = conversation_size(terminal, app)?;
+    drive(app, conversation, |session| session.resize(size));
+    Ok(())
 }

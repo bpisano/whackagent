@@ -10,6 +10,8 @@ pub const TAB: &str = "⇥";
 pub const COMMAND: &str = "⌘";
 /// Control-Z, leaving a conversation. Six columns.
 pub const CONTROL_Z: &str = "ctrl+z";
+/// Shift-Tab, moving the keys across a thread. Nine columns.
+pub const SHIFT_TAB: &str = "shift+tab";
 /// Between a text field label and its value.
 pub const PROMPT: &str = "›";
 /// End of a cut text.

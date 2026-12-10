@@ -18,8 +18,8 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep, Project, Selection,
-        Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
+        BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
+        Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
     },
     theme::{ProjectHue, spacing},
 };
@@ -58,6 +58,16 @@ pub enum Focus {
     Sessions,
     /// The project tabs.
     Projects,
+}
+
+/// Where the keys go in a thread: its conversation, or its `Tâches` beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThreadFocus {
+    /// The conversation: every key but `shift+tab` and `ctrl+z` is Claude's.
+    #[default]
+    Conversation,
+    /// The thread's tasks.
+    Tasks,
 }
 
 /// A way along the tab bar, or along the hues.
@@ -240,6 +250,8 @@ pub enum Msg {
     FocusSession(SessionId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
+    /// Give the keys of the thread on screen to its tasks, or back to its conversation.
+    ToggleThreadFocus,
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
@@ -380,6 +392,7 @@ pub struct App {
     recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
+    thread_focus: ThreadFocus,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
@@ -425,6 +438,7 @@ impl App {
             recents_unfolded: false,
             notice: None,
             conversation: None,
+            thread_focus: ThreadFocus::Conversation,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
@@ -533,11 +547,16 @@ impl App {
 
     /// Whether something on screen moves: the first sync after launch or a refresh, a task in
     /// progress on the open board, its lock held here included, or the `?` of a session waiting.
-    /// Nothing does under a conversation: it redraws when Claude prints.
+    /// Under a conversation, only the thread's tasks in progress or asking move.
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
-            return false;
+            return self.shows_thread_tasks()
+                && self.thread_tasks().iter().any(|(task, batch)| {
+                    *batch == Some(BatchTaskState::Coding)
+                        || task.is_in_progress()
+                        || task.mark == Some(Mark::Asking)
+                });
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
@@ -767,6 +786,33 @@ impl App {
                     .map(|session| (project, Subject::Session(session)))
             }),
             SubjectKey::New => Some((self.open_project()?, Subject::New)),
+        }
+    }
+
+    /// The tasks the thread on screen works on: none for a conversation opened on a task or on
+    /// no task.
+    #[must_use]
+    pub fn thread_tasks(&self) -> Vec<(&Task, Option<BatchTaskState>)> {
+        match self.conversation() {
+            Some((project, Subject::Session(session))) => project.thread_tasks(session),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the thread on screen shows its tasks beside its conversation: it has some, and
+    /// the terminal is wide enough for a panel.
+    #[must_use]
+    pub fn shows_thread_tasks(&self) -> bool {
+        self.shows_sessions_panel() && !self.thread_tasks().is_empty()
+    }
+
+    /// Where the keys go in the thread on screen: never its tasks while they hide.
+    #[must_use]
+    pub fn thread_focus(&self) -> ThreadFocus {
+        if self.shows_thread_tasks() {
+            self.thread_focus
+        } else {
+            ThreadFocus::Conversation
         }
     }
 
@@ -1014,6 +1060,7 @@ impl App {
             self.mode = Mode::Conversation;
             self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
+            self.thread_focus = ThreadFocus::Conversation;
             self.attach_failed = None;
         }
     }
@@ -1061,6 +1108,14 @@ impl App {
         } else {
             Flow::Continue
         }
+    }
+
+    /// Gives the keys of the thread on screen to its tasks while they show, else to Claude.
+    fn toggle_thread_focus(&mut self) {
+        self.thread_focus = match self.thread_focus() {
+            ThreadFocus::Conversation if self.shows_thread_tasks() => ThreadFocus::Tasks,
+            _ => ThreadFocus::Conversation,
+        };
     }
 
     fn leave_conversation(&mut self) {
@@ -1357,6 +1412,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 return Flow::Open(target);
             }
         }
+        Msg::ToggleThreadFocus => app.toggle_thread_focus(),
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => app.open_failed(why),

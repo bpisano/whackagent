@@ -17,3 +17,13 @@ Replaced agents panel (#148). Where user sends requests, follows what happens.
 - Request creating a task: `create` writes a session link (`scripts/session_links.py`), task shows under thread.
 - Ended sessions read from transcripts (7 days, cached per mtime); unreadable transcript skipped, rest stays. ↵ on ended thread resumes it.
 - Code: `screens/inbox.rs`, `domain/thread_place.rs` (today / Récents), shared plan tree `domain_components/plan_step.rs`.
+
+## Thread view
+
+`↵` on a thread (#149) → its Claude conversation embedded left (PTY), `Tâches` panel right: thread's tasks, state icons, plan tree, same look as inbox.
+
+- Thread tasks = `Project::thread_tasks`: autopilot batch, else linked tasks. Shared by inbox + thread view.
+- No task, or window < 102 cols → conversation full width.
+- `shift+tab` toggles focus conversation ↔ tasks; TUI takes it from Claude, never sent. `esc` closes from tasks only (in conversation it's Claude's). `ctrl+z` closes from both.
+- Reopened thread continues same session: live → attach, ended → resume, context kept.
+- Code: `screens/conversation.rs`, `screens/thread_tasks.rs`.
