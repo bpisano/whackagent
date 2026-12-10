@@ -5,6 +5,7 @@ description: >
   build steps (one per Changes line), each step building alone, final tree identical
   to the original. Works on a scratch branch in a worktree, never moves the task
   branch, never pushes. Returns the steps or a fallback reason.
+model: sonnet
 tools: [Read, Edit, Write, Grep, Glob, Bash, Agent, SendMessage]
 ---
 

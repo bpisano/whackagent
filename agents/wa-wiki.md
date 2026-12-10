@@ -7,7 +7,7 @@ description: >
   which page → returns the question, writes nothing. Never commits.
   Continued with SendMessage after an answer.
 model: sonnet
-tools: [Read, Grep, Glob, Edit, Write, Bash, Skill]
+tools: [Read, Grep, Glob, Edit, Write, Bash]
 ---
 
 # wa-wiki
@@ -40,7 +40,9 @@ Writes `{wiki}` so the session never reads its pages. Callers: `/wa-close` **Wik
    - Term recurring in pages, absent from glossary → `+` row.
    - Page that details a glossary entry → `~` its `Means` + `→ [[page]]`.
 6. **Compress** — `compress_wiki: true` only:
-   - Skill `caveman:caveman-compress` on each page written, then delete its `*.original.md`.
+   - Script: folder `caveman-compress` under `~/.claude/plugins` holding `scripts/__main__.py`, not under `tests/`.
+   - From it, `python3 -m scripts <page>` on each page written, `<page>` absolute (repo root + `{wiki}/…`), then delete its `*.original.md`.
+   - No script → pages stay uncompressed, `NOTES:` once.
    - Never `pitch.md`, never `index.md`.
    - `{wiki}` outside `.whackagent/` → `NOTES:` once, recommend `compress_wiki: false`.
 
