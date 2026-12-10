@@ -1,0 +1,13 @@
+---
+source: src/screens/inbox.rs
+assertion_line: 681
+expression: "draw(&app, 8)?"
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆    Pourquoi le crash             weathr  "
+"┆                                           "
+"┆    Today's fix                   weathr  "
+"┆                                           "
+"┆  ▸  Récents 2                             "
+"┆                                           "

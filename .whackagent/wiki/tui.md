@@ -1,0 +1,19 @@
+# TUI
+
+Rust terminal app (`tui/`): board of tasks left, inbox right third. Reads tasks per backend, sessions from Claude transcripts.
+
+## Inbox
+
+Replaced agents panel (#148). Where user sends requests, follows what happens.
+
+- **Thread** = one session user launched: request, `/wa-code`, `/wa-autopilot`, `/wa-task`. Task coded twice → two threads.
+- Row: kind icon (request bubble, code laptop, grill checklist), session title, project right. Under it:
+  - question → question text, question color
+  - autopilot → its tasks + state icons; coding task → plan tree `├─ ▸` current step, upcoming steps, no bar
+  - else → last message, faint when idle
+- Order: waiting on you (question, blocked) → running → rest by last activity.
+- **Inbox zero**: only today's threads. Finished → `Récents` at midnight; waiting or running stays. `x` archives early. `Récents` keeps 7 days, by day, folded.
+- `n` → new request in open project (`nouvelle demande`). Empty → `Inbox vide.`
+- Request creating a task: `create` writes a session link (`scripts/session_links.py`), task shows under thread.
+- Ended sessions read from transcripts (7 days, cached per mtime); unreadable transcript skipped, rest stays. ↵ on ended thread resumes it.
+- Code: `screens/inbox.rs`, `domain/thread_place.rs` (today / Récents), shared plan tree `domain_components/plan_step.rs`.

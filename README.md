@@ -27,6 +27,8 @@ Then run `/wa-setup` in your project.
 
 If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. A task being coded shows its plan: how many steps, and the one running. Press `↵` on a task to jump into its Claude session.
 
+On the right, the inbox lists the sessions you started today, one thread each: the question it asks you, the tasks it works on with the steps left, or Claude's last message. Threads waiting on you come first. Press `n` to send a new request. At midnight, finished threads move to Récents, kept 7 days; `x` moves one there early.
+
 ```
 cargo install --git https://github.com/bpisano/whackagent whackagent
 ```

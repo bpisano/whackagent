@@ -1,17 +1,17 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&app, TERMINAL)?"
+expression: "render::to_text(&app, TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr    Vue                                                                 ┆  Agents
+  weathr    Vue                                                                 ┆  Inbox
                                                                                 ┆
-     ●  #12 Add Apple login                                                     ┆  ?  Ajouter le mode sombre   weathr
+     ●  #12 Add Apple login                                                     ┆    Ajouter le mode sombre   weathr
                                                                                 ┆
-     ○  #13 Show the forecast                                                   ┆  ✗  Lire les vidéos HDR         Vue
+     ○  #13 Show the forecast                                                   ┆    Lire les vidéos HDR         Vue
                                                                                 ┆
-                                                                                ┆  ⠋  autopilot 1.9        2/3 weathr
+                                                                                ┆    autopilot 1.9            weathr
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆
@@ -30,4 +30,4 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   ⇥ close   n conversation   s sprint   x masquer   ? aide
+ ↵ conversation   ⇥ close   n nouvelle demande   s sprint   x archiver   ? aide

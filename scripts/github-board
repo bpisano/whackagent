@@ -475,6 +475,7 @@ def op_create(args):
         set_sprint(config, number, args.sprint)
     if args.type:
         set_type(config, number, args.type)
+    link_session(number, "grilling", "create")
     emit({"number": number, "url": issue["html_url"], "state": "draft"})
 
 
@@ -1270,9 +1271,10 @@ def stamp_board(op):
         pass
 
 
-def link_session(args):
-    """Links the calling Claude session to the lock, for the TUI. Best effort, like the stamp."""
-    error = session_links.record(args.number, args.phase, args.op)
+def link_session(number, phase, event):
+    """Links the calling Claude session to the task it locked, released or created, for the TUI.
+    Best effort, like the stamp."""
+    error = session_links.record(number, phase, event)
     if error:
         note(f"github-board: {error}")
 
@@ -1288,7 +1290,7 @@ def main():
         if args.op in WRITES:
             stamp_board(args.op)
         if args.op in ("claim", "release"):
-            link_session(args)
+            link_session(args.number, args.phase, args.op)
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)

@@ -16,7 +16,7 @@ impl AgentId {
     }
 }
 
-/// What the session did to the task's lock.
+/// What the session did to the task: to its lock, or around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LinkEvent {
@@ -28,6 +28,8 @@ pub enum LinkEvent {
     Clear,
     /// The TUI started or resumed it for the task, without touching the lock.
     Open,
+    /// It created the task, without touching the lock.
+    Create,
 }
 
 impl LinkEvent {
@@ -36,7 +38,7 @@ impl LinkEvent {
     pub const fn holds(self) -> bool {
         match self {
             Self::Claim | Self::Clear => true,
-            Self::Release | Self::Open => false,
+            Self::Release | Self::Open | Self::Create => false,
         }
     }
 
@@ -45,7 +47,7 @@ impl LinkEvent {
     pub const fn is_lock(self) -> bool {
         match self {
             Self::Claim | Self::Release | Self::Clear => true,
-            Self::Open => false,
+            Self::Open | Self::Create => false,
         }
     }
 }

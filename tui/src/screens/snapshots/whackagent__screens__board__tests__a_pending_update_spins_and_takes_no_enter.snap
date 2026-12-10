@@ -1,5 +1,6 @@
 ---
 source: src/screens/board.rs
+assertion_line: 1179
 expression: "snapshot(&app, 80, 8)?"
 ---
 "(･ᴥ･)  whackagent                                                               "
@@ -9,4 +10,4 @@ expression: "snapshot(&app, 80, 8)?"
 "    ⠋  Mettre à jour whackagent → 0.42.1                                        "
 "                                                                                "
 "                                                                                "
-"n conversation   s sprint   x annuler   p projet   ? aide                       "
+"n nouvelle demande   s sprint   x annuler   p projet   ? aide                   "

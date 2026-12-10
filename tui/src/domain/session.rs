@@ -56,6 +56,34 @@ pub enum SessionStatus {
     Idle,
 }
 
+/// What a session was started for, told by the first slash command its user ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SessionKind {
+    /// A request in the user's words, or any other command.
+    #[default]
+    Request,
+    /// `/wa-code` or `/wa-autopilot`: it codes tasks.
+    Code,
+    /// `/wa-task`: it grills a task.
+    Grill,
+}
+
+impl SessionKind {
+    /// The kind of a session whose first slash command is `command`, plugin prefix or not.
+    #[must_use]
+    pub fn of_command(command: Option<&str>) -> Self {
+        let Some(command) = command else {
+            return Self::Request;
+        };
+        let name = command.rsplit([':', '/']).next().unwrap_or(command);
+        match name {
+            "wa-code" | "wa-autopilot" => Self::Code,
+            "wa-task" => Self::Grill,
+            _ => Self::Request,
+        }
+    }
+}
+
 /// Where a session's title comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TitleSource {
@@ -98,12 +126,31 @@ pub struct Session {
     /// When its conversation last moved, none for an agent or when it can't be told.
     #[serde(default)]
     pub last_active: Option<SystemTime>,
+    /// What it was started for.
+    #[serde(default)]
+    pub kind: SessionKind,
+    /// The first line of Claude's last text, none before it wrote any.
+    #[serde(default)]
+    pub last_message: Option<String>,
+    /// What it asks the user, while it asks in words.
+    #[serde(default)]
+    pub question: Option<String>,
+    /// Its process ended: it shows from its transcript, for some days.
+    #[serde(default)]
+    pub ended: bool,
 }
 
 impl Session {
-    /// Where going to it leads: its background job, else its terminal tab.
+    /// Where going to it leads: its background job, else its terminal tab, else, once it
+    /// ended, its conversation resumed.
     #[must_use]
     pub fn target(&self) -> SessionTarget {
+        if self.ended {
+            return SessionTarget::Resume {
+                session: self.id.clone(),
+                cwd: self.cwd.clone(),
+            };
+        }
         match &self.job {
             Some(job) => SessionTarget::Attach { job: job.clone() },
             None => SessionTarget::Focus { pid: self.pid },
@@ -128,6 +175,10 @@ impl Session {
             job: None,
             parent: None,
             last_active: None,
+            kind: SessionKind::Request,
+            last_message: None,
+            question: None,
+            ended: false,
         }
     }
 }
@@ -140,6 +191,32 @@ mod tests {
     fn the_job_is_the_start_of_the_id() {
         let id = SessionId("110c2922-255f-49cb-9c75-8b2407466e53".to_owned());
         assert_eq!(id.job().as_str(), "110c2922");
+    }
+
+    #[test]
+    fn the_first_command_tells_the_kind() {
+        let kind = |command| SessionKind::of_command(Some(command));
+        assert_eq!(kind("/whackagent:wa-autopilot"), SessionKind::Code);
+        assert_eq!(kind("/wa-code"), SessionKind::Code);
+        assert_eq!(kind("/whackagent:wa-task"), SessionKind::Grill);
+        assert_eq!(kind("/whackagent:wa-draft"), SessionKind::Request);
+        assert_eq!(SessionKind::of_command(None), SessionKind::Request);
+    }
+
+    #[test]
+    fn an_ended_session_resumes() {
+        let session = Session {
+            ended: true,
+            job: Some(SessionId("s1".to_owned()).job()),
+            ..Session::sample()
+        };
+        assert_eq!(
+            session.target(),
+            SessionTarget::Resume {
+                session: SessionId("s1".to_owned()),
+                cwd: PathBuf::from("/repo"),
+            }
+        );
     }
 
     #[test]

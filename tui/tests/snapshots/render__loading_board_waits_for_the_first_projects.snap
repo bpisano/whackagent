@@ -1,14 +1,13 @@
 ---
 source: tests/render.rs
-assertion_line: 105
 expression: "render::to_text(&App::loading(), TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent
 
-                                                                                ┆  Agents
+                                                                                ┆  Inbox
                                                                                 ┆
- Chargement des projets…                                                        ┆  Chargement des agents…
+ Chargement des projets…                                                        ┆  Chargement de l'inbox…
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆
@@ -31,4 +30,4 @@ expression: "render::to_text(&App::loading(), TERMINAL)"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   n nouvelle demande   s sprint   x annuler   p projet   ? aide

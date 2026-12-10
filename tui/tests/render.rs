@@ -7,8 +7,8 @@ use whackagent::{
     actions::Action,
     app::{App, Focus, Msg, SyncProgress, update},
     domain::{
-        AutopilotProgress, NextStep, Project, Session, SessionId, SessionStatus, SyncTrouble, Task,
-        TaskId, TaskKey, TaskState, TitleSource,
+        AutopilotProgress, NextStep, Project, Session, SessionId, SessionKind, SessionStatus,
+        SyncTrouble, Task, TaskId, TaskKey, TaskState, TitleSource,
     },
     render,
 };
@@ -159,6 +159,10 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         parent: None,
         last_active: None,
         job: None,
+        kind: SessionKind::Request,
+        last_message: None,
+        question: None,
+        ended: false,
     }
 }
 

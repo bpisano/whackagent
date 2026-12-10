@@ -19,7 +19,7 @@ const LOCK_EXTENSION: &str = "json.lock";
 const DRAFT_EXTENSION: &str = "json.tmp";
 const LINKS_KEY: &str = "links";
 
-/// `links.json`: the board scripts write the claim and release rows, `scripts/board-hook` adds an
+/// `links.json`: the board scripts write the claim, release and create rows, `scripts/board-hook` adds an
 /// autopilot worker's `agent_id`.
 #[derive(Debug, Default, Deserialize)]
 struct LinksFile {
@@ -27,7 +27,7 @@ struct LinksFile {
     links: Vec<Row>,
 }
 
-/// One claim or release the hook saw.
+/// One claim, release or create the board scripts wrote.
 #[derive(Debug, Serialize, Deserialize)]
 struct Row {
     project: PathBuf,
@@ -258,6 +258,25 @@ mod tests {
         assert_eq!(
             source.list(&HashMap::new())?.get(Path::new("/repo")),
             Some(&vec![SessionLink::sample()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_created_task_links_its_session() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join(".cache/whackagent"))?;
+        fs::write(
+            home.path().join(LINKS),
+            r#"{"links": [{"project": "/repo", "task": 42, "session_id": "s1", "agent_id": null,
+                "phase": "grilling", "event": "create", "cwd": "/repo", "at": 1796000000}]}"#,
+        )?;
+        let links = LinksSource::in_home(home.path()).list(&HashMap::new())?;
+        assert_eq!(
+            links
+                .get(Path::new("/repo"))
+                .map(|links| (links[0].task.clone(), links[0].event)),
+            Some((TaskKey::Number(TaskId(42)), LinkEvent::Create))
         );
         Ok(())
     }

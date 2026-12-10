@@ -1,7 +1,7 @@
 """whackagent session links: which Claude session holds which task, read by the TUI.
 
 Rows live in ~/.cache/whackagent/links.json ($WA_LINKS_FILE in tests). Written by the board
-scripts on claim / release, by scripts/board-hook (agent id, /clear) and by the TUI (`open`
+scripts on claim / release / create, by scripts/board-hook (agent id, /clear) and by the TUI (`open`
 rows), never by the model. Stdlib only, imported from the scripts' own folder.
 """
 
@@ -53,7 +53,7 @@ def edit_links(change):
 
 
 def record(task, phase, event):
-    """Links the calling Claude session to a claim or release. Outside Claude, nothing.
+    """Links the calling Claude session to a claim, release or create. Outside Claude, nothing.
 
     Returns the error text when the link could not be written: the board write already
     succeeded, the caller only reports it.

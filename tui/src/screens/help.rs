@@ -45,8 +45,8 @@ const STATES: [(Badge, &str); STATE_COUNT as usize] = [
 
 const NAVIGATE: [Shortcut; 7] = [
     Shortcut::new("↑ ↓", "ligne"),
-    Shortcut::new("→", "agents"),
-    Shortcut::new("0", "agent du haut"),
+    Shortcut::new("→", "inbox"),
+    Shortcut::new("0", "fil du haut"),
     Shortcut::new("{ }", "section"),
     Shortcut::new("1-9", "projet"),
     Shortcut::new("[ ]", "projet voisin"),

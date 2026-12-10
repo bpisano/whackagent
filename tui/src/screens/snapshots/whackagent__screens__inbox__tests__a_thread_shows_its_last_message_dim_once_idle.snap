@@ -1,0 +1,11 @@
+---
+source: src/screens/inbox.rs
+assertion_line: 605
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆    App crash at launch           weathr  "
+"┆     ○ Force unwrap on the missing API k…  "
+"┆                                           "
+"┆                                           "

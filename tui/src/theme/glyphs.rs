@@ -77,6 +77,13 @@ pub const CHEVRON_LEFT: &str = "‹";
 pub const CHEVRON_RIGHT: &str = "›";
 /// A dot of a project's hue.
 pub const SWATCH: &str = "●";
+/// A request thread: Nerd Font `nf-fa-comment`.
+pub const REQUEST: &str = "\u{f075}";
+/// A thread coding tasks: Nerd Font `nf-fa-laptop`.
+pub const CODE: &str = "\u{f109}";
+/// A thread grilling a task: Nerd Font `nf-oct-checklist`.
+pub const GRILL: &str = "\u{f4a0}";
+
 /// A folded section.
 pub const FOLDED: &str = "▸";
 /// An unfolded section.

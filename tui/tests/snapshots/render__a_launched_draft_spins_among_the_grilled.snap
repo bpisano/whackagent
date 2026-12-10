@@ -1,20 +1,6 @@
 ---
 source: tests/render.rs
-assertion_line: 95
-expression: "render::to_text(&app, LAUNCHED)?"
+expression: "render::to_text(&app, LAUNCHED)"
 ---
 
- (･ᴥ･)  whackagent
-
-  weathr
-
-     ●  #12 Add Apple login
-     ●  #14 Add widgets
-
-     ⠋  #11 Add dark mode
-
-     ○  #13 Show the forecast
-
-
-
- ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide
+ (･ᴥ･)  weathr  #11 Add dark mode                         démarrage de la session…   ctrl+z quitter

@@ -24,7 +24,7 @@ impl Hidden {
     }
 }
 
-/// The sessions the user hid from the agents panel, until they move on.
+/// The sessions the user hid from the inbox, until they move on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct HiddenSessions(BTreeMap<SessionId, Hidden>);

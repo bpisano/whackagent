@@ -34,6 +34,10 @@ Product objects and notions, their states, roles, plans.
 | Project color | hue | | `ProjectHue` | a project's hue, picked or derived from its name |
 | PR flow | GitHub flow | | `pr flow` | rounds pushed, draft PR, done only on merge |
 | Local flow | | | | no PR: `close.strategy` lands, `/wa-close` sets done |
+| Inbox | | agents panel | `inbox` | right third of the TUI: today's threads → [[tui]] |
+| Thread | request, conversation | | `Session` (TUI) | one session the user launched, shown in the inbox |
+| Récents | recents | history | `Recents` | finished threads before today, kept 7 days, folded |
+| Archive | | delete | `x` | move a thread to `Récents` before midnight |
 
 ## Screens
 
