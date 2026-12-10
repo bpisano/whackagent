@@ -29,6 +29,8 @@ If you run several tasks at once, `whackagent` in a terminal shows all your proj
 
 On the right, the inbox lists the sessions you started today, one thread each: the question it asks you, the tasks it works on with the steps left, or Claude's last message. Threads waiting on you come first. Press `n` to send a new request. At midnight, finished threads move to Récents, kept 7 days; `x` moves one there early.
 
+Press `↵` on a thread to open its conversation, with its tasks on the right. Write to it and Claude answers with what it already knows. `shift+tab` moves between Claude and the tasks. `ctrl+z` takes you back to the inbox, or `esc` from the tasks.
+
 ```
 cargo install --git https://github.com/bpisano/whackagent whackagent
 ```

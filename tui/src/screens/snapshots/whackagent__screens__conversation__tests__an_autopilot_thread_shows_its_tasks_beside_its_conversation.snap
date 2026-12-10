@@ -1,0 +1,12 @@
+---
+source: src/screens/conversation.rs
+expression: draw_thread(&app)?
+---
+"(･ᴥ･)  whackagent  Coder Context diet     démarrage de la session…   shift+tab tâches   ctrl+z quitter"
+"                                                                                                      "
+"> Merge #139 on main                                                ┆  Tâches                         "
+"  Done.█                                                            ┆                                 "
+"                                                                    ┆  ⠋ #12 Add TUI inbox            "
+"                                                                    ┆    └─ ▸ Inbox panel             "
+"                                                                    ┆  ● #13 Link sessions            "
+"                                                                    ┆                                 "

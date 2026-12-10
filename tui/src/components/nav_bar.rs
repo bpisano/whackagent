@@ -9,7 +9,7 @@ use ratatui::{
 use super::{Badge, Progress, Shortcut, gap, width_of};
 use crate::theme::{Tone, glyphs, spacing, styles};
 
-/// Top line: logo, title and subtitle left; an offer, a notice, the running sync and a shortcut
+/// Top line: logo, title and subtitle left; an offer, a notice, the running sync and shortcuts
 /// right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavBar<'a> {
@@ -19,7 +19,7 @@ pub struct NavBar<'a> {
     offer: Option<Badge<'a>>,
     notice: Option<Badge<'a>>,
     progress: Option<Progress<'a>>,
-    shortcut: Option<Shortcut<'a>>,
+    shortcuts: &'a [Shortcut<'a>],
 }
 
 impl<'a> NavBar<'a> {
@@ -33,7 +33,7 @@ impl<'a> NavBar<'a> {
             offer: None,
             notice: None,
             progress: None,
-            shortcut: None,
+            shortcuts: &[],
         }
     }
 
@@ -61,13 +61,10 @@ impl<'a> NavBar<'a> {
         }
     }
 
-    /// Shows `shortcut` at the right end.
+    /// Shows `shortcuts` at the right end, in order.
     #[must_use]
-    pub const fn with_shortcut(self, shortcut: Shortcut<'a>) -> Self {
-        Self {
-            shortcut: Some(shortcut),
-            ..self
-        }
+    pub const fn with_shortcuts(self, shortcuts: &'a [Shortcut<'a>]) -> Self {
+        Self { shortcuts, ..self }
     }
 
     /// Shows `offer` first on the right, such as a release to install.
@@ -106,7 +103,7 @@ impl NavBar<'_> {
             .chain(self.notice)
             .map(Badge::into_line)
             .chain(self.progress.map(Progress::into_line))
-            .chain(self.shortcut.map(Shortcut::into_line))
+            .chain(self.shortcuts.iter().copied().map(Shortcut::into_line))
             .collect();
         let mut right = Line::default();
         for (index, part) in parts.into_iter().enumerate() {
@@ -188,9 +185,10 @@ mod tests {
 
     #[test]
     fn shows_the_project_and_task_of_a_conversation() -> anyhow::Result<()> {
+        let shortcuts = [Shortcut::new(glyphs::CONTROL_Z, "quitter")];
         let nav_bar = NavBar::in_project("whackagent", ProjectHue::Cyan.color())
             .with_subtitle("#16 Embed conversations")
-            .with_shortcut(Shortcut::new(glyphs::CONTROL_Z, "quitter"));
+            .with_shortcuts(&shortcuts);
         let backend = draw(nav_bar, 60, 1)?;
         insta::assert_snapshot!(backend);
         assert!(styled(

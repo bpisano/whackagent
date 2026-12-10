@@ -67,15 +67,15 @@ impl<'a> ActiveScreen<'a> {
 
     /// Where the conversation's terminal goes in a window of `window`.
     #[must_use]
-    pub fn conversation_area(window: Rect) -> Rect {
-        Conversation::terminal_area(screen_area(window))
+    pub fn conversation_area(&self, window: Rect) -> Rect {
+        Conversation::new(self.app, None).terminal_area(screen_area(window))
     }
 
     /// The conversation's terminal size in a window of `window`: never under one cell, which
     /// a terminal can't have.
     #[must_use]
-    pub fn conversation_size(window: Size) -> Size {
-        let area = Self::conversation_area(Rect::from((Position::ORIGIN, window)));
+    pub fn conversation_size(&self, window: Size) -> Size {
+        let area = self.conversation_area(Rect::from((Position::ORIGIN, window)));
         Size::new(area.width.max(1), area.height.max(1))
     }
 
@@ -178,8 +178,9 @@ mod tests {
 
     #[test]
     fn the_conversation_keeps_the_screen_margin() {
+        let app = App::new(Vec::new());
         assert_eq!(
-            ActiveScreen::conversation_area(Rect::new(0, 0, 120, 40)),
+            ActiveScreen::new(&app).conversation_area(Rect::new(0, 0, 120, 40)),
             Rect::new(1, 3, 118, 36)
         );
     }
@@ -330,8 +331,9 @@ mod tests {
 
     #[test]
     fn a_window_too_short_still_gives_the_conversation_a_row() {
+        let app = App::new(Vec::new());
         assert_eq!(
-            ActiveScreen::conversation_size(Size::new(120, 0)),
+            ActiveScreen::new(&app).conversation_size(Size::new(120, 0)),
             Size::new(1, 1)
         );
     }
