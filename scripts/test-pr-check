@@ -185,7 +185,15 @@ out=$(guard "$t/work" "gh pr create --base develop --body-file $t/flat.md"); den
 has "$out" "Changes: no fold" "guard red body"
 out=$(guard "$t/work" "gh pr create --base develop --body-file $t/good.md --assignee @me"); [ -z "$out" ] || err "guard: green body denied: $out"
 out=$(guard / "cd $t/work && gh pr create -B develop -F $t/flat.md"); denied "$out" || err "guard: cd prefix not followed"
+out=$(guard "$t/work" "rtk gh pr create --base develop --body 'Intro.'"); denied "$out" || err "guard: rtk prefix passed"
+out=$(guard "$t/work" "url=\"\$(gh pr create --base develop --title x)\""); denied "$out" || err "guard: quoted \$(…) passed"
 [ "$fail" = 0 ] && echo "✅ pr-guard blocks unchecked bodies"
+
+# pr-guard reads the command, not the text it writes.
+out=$(guard "$t/work" "$(printf 'cat <<EOF > notes.md\nThen: gh pr create --body x\nx; gh pr create\nEOF')"); [ -z "$out" ] || err "guard: heredoc text denied: $out"
+out=$(guard "$t/work" "git commit -m \"\$(printf '%s\n' 'x; gh pr create --body y')\""); [ -z "$out" ] || err "guard: quoted text denied: $out"
+out=$(guard "$t/work" "$(printf "cat <<'EOF' > n.md\nx; gh pr edit 3\nEOF\ngh pr create --base develop --body x")"); denied "$out" || err "guard: command after a heredoc passed"
+[ "$fail" = 0 ] && echo "✅ pr-guard skips quoted text and heredocs"
 
 [ "$fail" = 0 ] && echo "✅ pr-check proven"
 exit "$fail"

@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/pr-guard\"",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/bash-hook\" pr-guard",
             "timeout": 120
           }
         ]
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/board-hook\" post-tool",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/bash-hook\" board-hook post-tool",
             "timeout": 150
           }
         ]

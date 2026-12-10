@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# whackagent Claude Code hook filter: `bash-hook <hook> [args…]` runs scripts/<hook> with the
+# same input only when the Bash command may concern it (a push, a PR, a board claim / release).
+# Every other Bash call (`ls`, a build) exits here, no Python started. Loose on purpose: the
+# hook keeps its exact match.
+IFS= read -r -d '' input
+[[ $input =~ git[[:space:]]+push|gh[[:space:]]+pr|-board ]] || exit 0
+exec "$(dirname "$0")/$1" "${@:2}" <<<"$input"

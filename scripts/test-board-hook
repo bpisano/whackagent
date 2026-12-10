@@ -4,11 +4,14 @@
 # (one row, side by side, taken or failed claim, old rows), /clear (TUI links too), and
 # scripts/files-board follows PRs for `files` with a GitHub origin (merged, closed, no-op).
 # Hermetic: temp repos, `gh` faked, $WA_LINKS_FILE in a temp folder. Run before any commit
-# touching scripts/board-hook, scripts/files-board, scripts/wa_config.py or scripts/session_links.py.
+# touching scripts/board-hook, scripts/bash-hook, scripts/files-board, scripts/wa_config.py or
+# scripts/session_links.py.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 HOOK="$PWD/scripts/board-hook"
+# PostToolUse on Bash, as hooks/hooks.json runs it: through scripts/bash-hook.
+POST_TOOL=("$PWD/scripts/bash-hook" board-hook post-tool)
 SCRIPTS="$PWD/scripts"
 unset CLAUDE_CODE_SESSION_ID
 TMP=$(mktemp -d)
@@ -25,7 +28,7 @@ WT=$(cd "$TMP/wt-14" && pwd -P)
 
 # post-tool <session> <agent|""> <command> [stdout] [failed]
 post() {
-  python3 - "$1" "$2" "$3" "${4:-{\}}" "${5:-}" "$WT" <<'EOF' | "$HOOK" post-tool
+  python3 - "$1" "$2" "$3" "${4:-{\}}" "${5:-}" "$WT" <<'EOF' | "${POST_TOOL[@]}"
 import json, sys
 session, agent, command, stdout, failed, cwd = sys.argv[1:]
 event = {"session_id": session, "cwd": cwd,
@@ -201,7 +204,7 @@ files_repo() {
 }
 # post_in <cwd> <command>: a Bash tool call that went through, in <cwd>
 post_in() {
-  printf '{"session_id": "s1", "cwd": "%s", "hook_event_name": "PostToolUse", "tool_input": {"command": "%s"}, "tool_response": {"stdout": ""}}' "$1" "$2" | "$HOOK" post-tool
+  printf '{"session_id": "s1", "cwd": "%s", "hook_event_name": "PostToolUse", "tool_input": {"command": "%s"}, "tool_response": {"stdout": ""}}' "$1" "$2" | "${POST_TOOL[@]}"
 }
 status_of() { sed -n 's/^status: //p' "$1/.whackagent/tasks/$2.md"; }
 # section_of <repo> <slug>: the backlog heading its line sits under

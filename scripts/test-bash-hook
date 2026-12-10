@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Proves scripts/bash-hook starts a Bash hook only when the command may concern it: `ls` or a
+# build start no Python, a push (rtk too), a PR command or a board claim / release reach the
+# hook with its args and the same input. Hermetic: `python3` faked on PATH, logging its calls.
+# Run before any commit touching scripts/bash-hook or the Bash entries of hooks/hooks.json.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+err() { echo "❌ $1"; fail=1; }
+
+mkdir "$TMP/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/calls"\ncat >> "%s/inputs"\n' "$TMP" "$TMP" > "$TMP/bin/python3"
+chmod +x "$TMP/bin/python3"
+export PATH="$TMP/bin:$PATH"
+
+# hook <script> <command> [args…]: the event Claude Code sends for a Bash call
+hook() {
+  local script=$1 command=$2
+  shift 2
+  printf '{"cwd": "/tmp", "tool_input": {"command": "%s"}}' "$command" | scripts/bash-hook "$script" "$@"
+}
+calls() { cat "$TMP/calls" 2>/dev/null; }
+
+for command in "ls -la" "swift build" "cargo test --manifest-path tui/Cargo.toml" "git status"; do
+  hook pr-guard "$command"
+  hook board-hook "$command" post-tool
+done
+[ -z "$(calls)" ] || err "plain commands started Python: $(calls)"
+[ "$fail" = 0 ] && echo "✅ ls, builds: no Python"
+
+for command in "git push -u origin wa/42-x" "cd /wt && rtk git push" "gh pr merge 12 --squash" \
+  "gh pr create --body-file b.md" "\${CLAUDE_PLUGIN_ROOT}/scripts/github-board claim 14 coding" \
+  "plane-board release 14 coding"; do
+  rm -f "$TMP/calls"
+  hook board-hook "$command" post-tool
+  [ "$(calls)" = "$PWD/scripts/board-hook post-tool" ] || err "'$command': hook got '$(calls)'"
+done
+grep -qF '"command": "plane-board release 14 coding"' "$TMP/inputs" || err "hook input not passed"
+rm -f "$TMP/calls"
+hook pr-guard "gh pr edit 12 -F b.md"
+[ "$(calls)" = "$PWD/scripts/pr-guard" ] || err "pr-guard: got '$(calls)'"
+[ "$fail" = 0 ] && echo "✅ push, PR, board lock: hook runs with its input"
+
+exit $fail

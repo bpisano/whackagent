@@ -21,7 +21,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GH = re.compile(r"\bgh\s+pr\s+(create|edit)\b")
+# At command position only, `rtk gh pr` too: RTK's hook rewrites the command before it runs.
+GH = re.compile(r"(?:^|[;&|(`\n])\s*(?:rtk\s+(?:proxy\s+)?)?gh\s+pr\s+(create|edit)\b")
+HEREDOC = re.compile(r"<<(-?)\s*([\"']?)(\w+)\2")
 SEP = ("&&", "||", ";", "|")
 
 
@@ -45,9 +47,82 @@ def workdir(command, cwd):
     return d if os.path.isabs(d) else os.path.join(cwd, d)
 
 
-def gh_args(command):
-    """(verb, words after `gh pr <verb>` up to the next separator)."""
-    m = GH.search(command)
+def heredoc_end(command, start, word, tabs):
+    """Offset after the line closing a heredoc body that starts at start."""
+    at = start
+    while at < len(command):
+        stop = command.find("\n", at)
+        stop = len(command) if stop < 0 else stop
+        line = command[at:stop]
+        at = stop + 1
+        if (line.lstrip("\t") if tabs else line) == word:
+            break
+    return min(at, len(command))
+
+
+def code_only(command):
+    """command with quoted text and heredoc bodies blanked, same offsets: only what the shell runs.
+    A file written by `cat <<EOF` may quote `gh pr create` without publishing anything.
+    `$(…)` inside double quotes is code: `url="$(gh pr create …)"` still publishes."""
+    chars, n = list(command), len(command)
+
+    def blank(start, end):
+        end = min(end, n)
+        chars[start:end] = " " * max(end - start, 0)
+
+    def code(i, closer):
+        """Scans code from i up to its closer (`)`, None = the end), returns the offset after it."""
+        pending = []
+        while i < n:
+            c = command[i]
+            if c == "\\":
+                i += 2
+            elif c == "'":
+                end = command.find("'", i + 1)
+                end = n if end < 0 else end
+                blank(i + 1, end)
+                i = end + 1
+            elif c == '"':
+                i = quoted(i + 1)
+            elif c == "(":
+                i = code(i + 1, ")")
+            elif c == closer:
+                return i + 1
+            elif command.startswith("<<<", i):
+                i += 3
+            elif m := HEREDOC.match(command, i):
+                pending.append((m.group(3), m.group(1) == "-"))
+                i = m.end()
+            elif c == "\n" and pending:
+                end = i + 1
+                for word, tabs in pending:
+                    end = heredoc_end(command, end, word, tabs)
+                blank(i + 1, end)
+                pending, i = [], end
+            else:
+                i += 1
+        return n
+
+    def quoted(i):
+        """Blanks a double-quoted string from i but its `$(…)`, returns the offset after it."""
+        start = i
+        while i < n and command[i] != '"':
+            if command[i] == "\\":
+                i += 2
+            elif command.startswith("$(", i):
+                blank(start, i)
+                i = start = code(i + 2, ")")
+            else:
+                i += 1
+        blank(start, i)
+        return i + 1
+
+    code(0, None)
+    return "".join(chars)
+
+
+def gh_args(command, m):
+    """(verb, words after the matched `gh pr <verb>` up to the next separator)."""
     try:
         words = shlex.split(command[m.end():], posix=True)
     except ValueError:
@@ -90,13 +165,14 @@ def main():
     except ValueError:
         return
     command = (event.get("tool_input") or {}).get("command") or ""
-    if not GH.search(command):
+    match = GH.search(code_only(command))
+    if not match:
         return
     cwd = workdir(command, event.get("cwd") or os.getcwd())
     top = run(cwd, "git", "rev-parse", "--show-toplevel").stdout.strip()
     if not top or not (Path(top) / ".whackagent" / "config.md").exists():
         return
-    verb, words = gh_args(command)
+    verb, words = gh_args(command, match)
     inline = flag(words, "--body", "-b")
     body = flag(words, "--body-file", "-F")
     if inline is not None:
