@@ -82,6 +82,7 @@ Over budget → cut elsewhere before adding.
 - Cut before adding. Delete any line that restates a reference, re-explains the flow, or describes default model behavior.
 - Imperative, second person implied: `Read the task.`, not `You should read`.
 - English, examples too. Real names (`#42 Add Apple login`), shortest that shows the point.
+- Deterministic job (same inputs → same steps, no judgment) → a script in `scripts/`, not an agent. Agents only where the model decides.
 
 ## Migrations
 
@@ -112,4 +113,5 @@ A change to what's stored in a user project → a migration, same commit.
 - `templates/archtest/` changed → `scripts/test-archtest` green (good fixture green, bad fails every rule, bad + baseline green).
 - `scripts/pr-check` changed → `scripts/test-pr-check` green (signals found on real diffs, bad body fails, good body green).
 - `scripts/voice-check` changed → `scripts/test-voice-check` green (good fixtures green, bad fails every rule, words read from `voice.md`).
+- `scripts/wa-build` or `scripts/wa-worktree-seed` changed → `scripts/test-wa-build` green (green one line, red verbatim + log, crash, timeout, seed once, Apple args).
 - Commit `feat:` / `fix:` / `refactor:` + summary, no version. Push on `main`.

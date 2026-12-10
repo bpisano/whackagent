@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Proves scripts/wa-worktree-seed: `seed` clones each worktree.share path from the main checkout
-# (inline, block list or scalar), skips a missing source or a present target, refuses paths outside the
-# repo; `detect` lists ignored folders over 100 MB only, their big children when any, one level. Hermetic: temp repo, sparse files.
+# (inline, block list or scalar) and the main checkout's DerivedData, skips a missing source or a present
+# target, refuses paths outside the repo; `detect` lists ignored folders over 100 MB only, their big children when any, one level. Hermetic: temp repo, sparse files.
 # Run before any commit touching scripts/wa-worktree-seed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -89,6 +89,19 @@ out=$("$SEED" seed "$(worktree wt-nokey)"); [ -z "$out" ] || err "no key: got '$
 config '  share: [big]'
 out=$("$SEED" seed "$REPO"); [ -z "$out" ] || err "main checkout: got '$out'"
 [ "$fail" = 0 ] && echo "✅ empty share, missing key, main checkout → no-op"
+
+# DerivedData: the main checkout's cloned into the worktree's git dir, never over one already there.
+config '  share: []'
+mkdir -p "$REPO/.git/whackagent/DerivedData/Build" && echo built > "$REPO/.git/whackagent/DerivedData/Build/x"
+WT=$(worktree wt-dd)
+out=$("$SEED" seed "$WT"); code=$?
+[ "$code" = 0 ] || err "derived data: exit $code"
+[ "$out" = "seeded DerivedData" ] || err "derived data: got '$out'"
+[ "$(cat "$REPO/.git/worktrees/wt-dd/whackagent/DerivedData/Build/x" 2>/dev/null)" = built ] \
+  || err "derived data: not cloned into the worktree's git dir"
+out=$("$SEED" seed "$WT"); [ -z "$out" ] || err "derived data: cloned twice ('$out')"
+rm -rf "$REPO/.git/whackagent"
+[ "$fail" = 0 ] && echo "✅ main checkout's DerivedData cloned into the worktree's git dir"
 
 # Bad usage: exit 2.
 "$SEED" seed > /dev/null 2>&1; [ $? = 2 ] || err "usage: no worktree not exit 2"

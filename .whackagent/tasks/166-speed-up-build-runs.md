@@ -1,6 +1,6 @@
 ---
 issue: 166
-status: todo
+status: to-test
 wiki:
 note: scripts/wa-build replaces the wa-build agent, same output.
 created: 2026-12-10
@@ -29,8 +29,26 @@ created: 2026-12-10
 
 ## Implementation
 
+stacked on: sprint/context-diet @ 1619795
+
+- `scripts/wa-build <kind> <folder> <key> [command] [--files …]` replaces `agents/wa-build.md` (deleted). Exit 0 green · 1 red · 2 nothing ran (`❌ <kind> · <reason>`).
+  - Green → `✅ build 42s`. Red → `❌ build 38s · N errors`, lines verbatim (dedup, 20 max, `… n more in the log`), `log: <path>`. No `cause:`. Crash → `· exit <code>` + log tail. Timeout → `· timed out`, process group killed.
+  - Timeout default 570s (`WA_BUILD_TIMEOUT`), under the Bash 10 min cap; build.md: Bash timeout 600000, rerun once on timeout.
+- DerivedData: `-derivedDataPath <git-dir>/whackagent/DerivedData` per checkout → removed with the worktree, `wa-clean` unchanged. Seed clones main checkout's one.
+- Seed marker `<common>/whackagent/seeded/<worktree git-dir name>`, ignored when older than the worktree's `commondir`. Main checkout never seeded.
+- Apple: first `*.xcworkspace` else `*.xcodeproj`; scheme = shared project-named, else `xcodebuild -list -json`; platform from `SDKROOT`; one simulator for build + test (booted first, else newest runtime, iPhone first).
+- Lint: no touched files → `✅ lint 0s · no touched files`. Default runners: Package.swift, Cargo.toml, package.json, gradlew, go.mod; archtest `swift test --package-path Architecture`.
+- Callers on Bash: wa-implementer (app path from build.md → Runs), wa-verifier, wa-commit-split, wa-feedback micro-fix. `Agent` + `SendMessage` dropped from their tools.
+- CLAUDE.md: rule "Deterministic job → a script in `scripts/`, not an agent"; Release line for `scripts/test-wa-build`. templates/config.md + wa-setup wording: xcodebuild (comment only, no migration).
+- `scripts/wa-worktree-seed` + its test changed: overlaps #152 (same files) → expect a conflict when both land.
+
 ## Review
 
 ## Verification
+
+- `scripts/test-wa-build` ✅ · `test-wa-worktree-seed` ✅ · `test-wa-clean` ✅ · `lint-skills` ✅
+- build.command run through `scripts/wa-build` itself: `✅ build 38s`
+- `cargo test` 806 ✅, 1 ❌ pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`)
+- Unproven (no iOS project): second build faster, seeded first build faster, real xcodebuild/simctl parsing (fakes only).
 
 ## Feedback

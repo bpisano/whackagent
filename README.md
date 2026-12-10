@@ -21,7 +21,7 @@ Then run `/wa-setup` in your project.
 
 `/wa-feedback` fixes what you didn't like. Repeat until it's right.
 
-Both hand the busy work to the same small agents: one searches the code, one writes the draft PR, one commits and pushes, one runs the builds and tests. The main conversation keeps only their answers: a green build is one line, a red one is just the errors, and the full log stays on disk.
+Both hand the busy work to the same small agents: one searches the code, one writes the draft PR, one commits and pushes. A script runs the builds and tests. The main conversation keeps only their answers: a green build is one line, a red one is just the errors, and the full log stays on disk.
 
 `/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute. One small agent per task does the git work: the branch, the commit, the merge or the push. The reviewer reads the diff itself, so the main conversation never holds it.
 
@@ -88,7 +88,7 @@ Put your own rules in `.whackagent/conventions/project.md`, one `##` section per
 
 `/wa-autopilot`, `/wa-update` and the PR screenshots build in separate git worktrees, which normally start from scratch. List your heavy build outputs under `worktree.share` in the config: each new worktree gets a copy from your main checkout. On a Mac it's an APFS clone, so it's instant and takes no extra disk. `/wa-setup` and `/wa-update` suggest the ignored folders over 100 MB.
 
-Xcode builds the plugin runs itself also share Xcode's compilation cache, so a second worktree reuses what the first one compiled. One build agent applies both, so every build gets them. If you set your own `build.command`, only `worktree.share` applies.
+Xcode builds the plugin runs itself also share Xcode's compilation cache, so a second worktree reuses what the first one compiled. One build script applies both, so every build gets them. It also keeps each worktree's Xcode build folder, so the next build there only recompiles what changed. If you set your own `build.command`, only `worktree.share` applies.
 
 </details>
 

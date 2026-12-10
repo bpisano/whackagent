@@ -77,7 +77,7 @@ review:                        # one wa-verifier pass, at /wa-close, over whole 
                                # correctness in one pass and report which ran.
 
 build:                         # how THIS project build — project win over plugin default
-  command: ""                  # e.g. "ign app", "make build", "./scripts/build.sh". Empty → XcodeBuildMCP
+  command: ""                  # e.g. "ign app", "make build", "./scripts/build.sh". Empty → `xcodebuild`
                                # for Apple targets, `swift build` for SwiftPM, project runner otherwise.
   test_command: ""             # e.g. "make test". Empty → language default (`swift test`, …).
 

@@ -6,7 +6,7 @@ description: >
   to the original. Works on a scratch branch in a worktree, never moves the task
   branch, never pushes. Returns the steps or a fallback reason.
 model: sonnet
-tools: [Read, Edit, Write, Grep, Glob, Bash, Agent, SendMessage]
+tools: [Read, Edit, Write, Grep, Glob, Bash]
 ---
 
 # wa-commit-split
@@ -29,7 +29,7 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
    - Files whose last step this is → `git checkout <HEAD> -- <paths>` (renames: `git rm` old path too).
    - Files changed again later → write the intermediate version by hand: final code minus what later steps bring. Never code absent from `<HEAD>`.
    - Commit per **steps → Message**. Author → **git → Commits**.
-   - Build in the worktree → `wa-build` `build`, key `split-<key>`, Apple project = the worktree's (**build → Runs**). First step spawns it, every later step resumes it (`SendMessage`). Red → **Merge**.
+   - Build in the worktree → `scripts/wa-build build`, key `split-<key>` (**build → Runs**). Red → **Merge**.
 5. **Docs commit** per **steps → Docs commit**.
 6. **Verify** — `git diff <HEAD> wa-split/<key>` empty. Not empty → `FALLBACK: tree differs (<files>)`.
 7. **Clean** — remove the worktree, keep branch `wa-split/<key>`. `FALLBACK` → delete the branch too.

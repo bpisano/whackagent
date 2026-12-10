@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Runs one build, test, lint or archtest for the plugin's agents. The full log stays on disk.
+
+  wa-build <kind> <folder> <key> [command] [--files <file>…]
+
+kind     build | test | lint | archtest
+folder   where it runs: a worktree, the main checkout, or a surface folder inside one
+key      task key (`42`, `split-42`): names the log `<common>/whackagent/logs/<key>-<kind>.log`
+command  the kind's config value (`build.command`, `build.test_command`, `lint.fix_command`,
+         `archtest.command`), run as is through bash. Empty or absent → the default runner.
+--files  `lint` only: touched files, absolute or relative to the folder.
+
+First run in a linked worktree seeds it once (`wa-worktree-seed seed`, marker under
+`<common>/whackagent/seeded/`). Apple project without a command → raw `xcodebuild` with
+`-skipPackagePluginValidation`, Xcode's compilation cache and a fixed `-derivedDataPath`
+(`<git-dir>/whackagent/DerivedData`), on one simulator for both build and test.
+
+Stdout green: `✅ build 42s`. Red: `❌ build 38s · 2 errors`, error lines verbatim (max 20, then
+`… <n> more in the log`), `log: <path>`. No error line (crash, linker) → the log's last lines.
+Exit 0 green · 1 red · 2 can't run (usage, no folder, nothing to run for the kind).
+WA_BUILD_TIMEOUT = seconds before the run is killed (default 570: under the Bash tool's 10 min).
+"""
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+KINDS = ("build", "test", "lint", "archtest")
+KEY = re.compile(r"[A-Za-z0-9._-]+")
+MAX_LINES = 20
+SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa-worktree-seed")
+DERIVED_DATA = os.path.join("whackagent", "DerivedData")
+ERROR = re.compile(
+    r"\berror\b(\[\w+\]| TS\d+)?:|\bERR!|panicked at|\.\.\. FAILED$|^FAILED |--- FAIL:|^\s*FAIL\b"
+    r"|Test Case '.*' failed|recorded an issue",
+    re.IGNORECASE,
+)
+# Linters per lint.md → Tools, found by their config: (configs as (file, text it holds or None),
+# extensions of the files it lints or None for project-wide, fix command, check command or None).
+LINTERS = (
+    (((".swiftlint.yml", None),), (".swift",), ["swiftlint", "--fix"], ["swiftlint", "lint", "--quiet"]),
+    (tuple((f"eslint.config.{ext}", None) for ext in ("js", "mjs", "cjs", "ts")),
+     (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"), ["npx", "eslint", "--fix"], ["npx", "eslint"]),
+    ((("ruff.toml", None), (".ruff.toml", None), ("pyproject.toml", "[tool.ruff")), (".py",),
+     ["ruff", "check", "--fix"], ["ruff", "check"]),
+    (((".golangci.yml", None), (".golangci.yaml", None)), None,
+     ["golangci-lint", "run", "--fix"], ["golangci-lint", "run"]),
+    ((("detekt.yml", None),), None, ["detekt", "--auto-correct"], None),
+    ((("Cargo.toml", "[lints"),), None,
+     ["cargo", "clippy", "--fix", "--allow-dirty", "--allow-staged"], ["cargo", "clippy"]),
+)
+ARCHTEST = ((os.path.join("Architecture", "Package.swift"), None),)
+# Default build and test runners, first marker file found in the folder wins.
+RUNNERS = (
+    ("Package.swift", ["swift", "build"], ["swift", "test"]),
+    ("Cargo.toml", ["cargo", "build"], ["cargo", "test"]),
+    ("package.json", ["npm", "run", "build"], ["npm", "test"]),
+    ("gradlew", ["./gradlew", "build"], ["./gradlew", "test"]),
+    ("go.mod", ["go", "build", "./..."], ["go", "test", "./..."]),
+)
+# pbxproj SDK → (simctl runtime prefix, xcodebuild simulator platform). No match → macOS.
+SIMULATORS = (
+    ("iphoneos", "iOS", "iOS Simulator"),
+    ("xros", "xrOS", "visionOS Simulator"),
+    ("appletvos", "tvOS", "tvOS Simulator"),
+    ("watchos", "watchOS", "watchOS Simulator"),
+)
+
+
+class CantRun(Exception):
+    """Nothing can run for this kind in this folder: exit 2, never a red build."""
+
+
+def git(cwd, *args):
+    result = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise CantRun("not in a git repo")
+    return result.stdout.strip()
+
+
+def seed(root, git_dir, common):
+    """Seeds a linked worktree on its first run. Returns the seed's first warning, or None."""
+    if os.path.realpath(git_dir) == os.path.realpath(common):
+        return None
+    marker = os.path.join(common, "whackagent", "seeded", os.path.basename(git_dir))
+    # A worktree removed then re-added under the same name gets a new `commondir`: seed again.
+    born = os.path.getmtime(os.path.join(git_dir, "commondir"))
+    if os.path.exists(marker) and os.path.getmtime(marker) >= born:
+        return None
+    result = subprocess.run([SEED, "seed", root], capture_output=True, text=True)
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    open(marker, "w").close()
+    warnings = [line for line in result.stderr.splitlines() if line.strip()]
+    return warnings[0] if warnings else None
+
+
+def find(folder, root, configs):
+    """The folder, else the repo root, when it holds one of the configs; else None."""
+    for place in (folder, root):
+        if any(holds(os.path.join(place, name), text) for name, text in configs):
+            return place
+    return None
+
+
+def holds(path, text):
+    if text is None:
+        return os.path.isfile(path)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return text in f.read()
+    except OSError:
+        return False
+
+
+def lint_steps(folder, root, command, files):
+    if not files:
+        return []
+    if command:
+        return [command]
+    for configs, extensions, fix, check in LINTERS:
+        place = find(folder, root, configs)
+        if not place:
+            continue
+        if extensions is None:
+            return [(fix, place)] + ([(check, place)] if check else [])
+        matched = [f for f in files if f.endswith(extensions)]
+        if not matched:
+            return []
+        return [(fix + matched, folder), (check + matched, folder)]
+    raise CantRun("no lint command")
+
+
+def xcodebuild(kind, folder, git_dir):
+    """Raw xcodebuild for the folder's Apple project, or None when it holds none."""
+    containers = sorted(glob.glob(os.path.join(folder, "*.xcworkspace"))) \
+        or sorted(glob.glob(os.path.join(folder, "*.xcodeproj")))
+    if not containers:
+        return None
+    container = containers[0]
+    target = ["-workspace" if container.endswith(".xcworkspace") else "-project", container]
+    home = os.path.expanduser("~")
+    return ["xcodebuild", kind, *target, "-scheme", scheme(folder, container, target),
+            "-destination", destination(folder),
+            "-derivedDataPath", os.path.join(git_dir, DERIVED_DATA),
+            "-skipPackagePluginValidation",
+            "COMPILATION_CACHE_ENABLE_CACHING=YES",
+            f"COMPILATION_CACHE_CAS_PATH={home}/Library/Developer/Xcode/DerivedData/CompilationCache.noindex"]
+
+
+def scheme(folder, container, target):
+    """The shared scheme named after the project, else the first one `xcodebuild -list` gives."""
+    name = os.path.splitext(os.path.basename(container))[0]
+    shared = os.path.join("*", "xcshareddata", "xcschemes", f"{name}.xcscheme")
+    if glob.glob(os.path.join(folder, shared)):
+        return name
+    result = subprocess.run(["xcodebuild", "-list", "-json", *target], capture_output=True, text=True)
+    try:
+        listing = json.loads(result.stdout[result.stdout.index("{"):])
+    except ValueError:
+        raise CantRun(f"no scheme in {os.path.basename(container)}")
+    schemes = (listing.get("workspace") or listing.get("project") or {}).get("schemes") or []
+    if not schemes:
+        raise CantRun(f"no scheme in {os.path.basename(container)}")
+    return name if name in schemes else schemes[0]
+
+
+def destination(folder):
+    """One simulator for build and test, so the test run reuses the build. macOS app → the Mac."""
+    projects = glob.glob(os.path.join(folder, "*.xcodeproj", "project.pbxproj")) \
+        + glob.glob(os.path.join(folder, "*", "*.xcodeproj", "project.pbxproj"))
+    settings = ""
+    for path in projects:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            settings += f.read()
+    for sdk, runtime, platform in SIMULATORS:
+        if sdk in settings:
+            return f"platform={platform},id={simulator(runtime, platform)}"
+    return "platform=macOS"
+
+
+def simulator(runtime, platform):
+    """A booted simulator of the platform, else the newest runtime's first device (iPhone first)."""
+    result = subprocess.run(["xcrun", "simctl", "list", "devices", "available", "-j"],
+                            capture_output=True, text=True)
+    try:
+        runtimes = json.loads(result.stdout).get("devices", {})
+    except ValueError:
+        runtimes = {}
+    prefix = f"SimRuntime.{runtime}-"
+    version = lambda key: [int(n) for n in re.findall(r"\d+", key.split(prefix, 1)[1])]
+    keys = sorted((k for k in runtimes if prefix in k), key=version, reverse=True)
+    devices = [d for k in keys for d in runtimes[k]]
+    for device in devices:
+        if device.get("state") == "Booted":
+            return device["udid"]
+    devices.sort(key=lambda d: not d.get("name", "").startswith("iPhone"))
+    if not devices:
+        raise CantRun(f"no {platform} available")
+    return devices[0]["udid"]
+
+
+def build_steps(kind, folder, git_dir, command):
+    if command:
+        return [command]
+    apple = xcodebuild(kind, folder, git_dir)
+    if apple:
+        return [(apple, folder)]
+    for marker, build, test in RUNNERS:
+        if os.path.exists(os.path.join(folder, marker)):
+            return [(build if kind == "build" else test, folder)]
+    raise CantRun(f"no {kind} command")
+
+
+def steps_for(kind, folder, root, git_dir, command, files):
+    """Commands to run in order: a shell string, or (argv, cwd). [] → nothing to lint."""
+    if kind == "lint":
+        return lint_steps(folder, root, command, files)
+    if kind == "archtest":
+        if command:
+            return [command]
+        place = find(folder, root, ARCHTEST)
+        if not place:
+            raise CantRun("no archtest command")
+        return [(["swift", "test", "--package-path", "Architecture"], place)]
+    return build_steps(kind, folder, git_dir, command)
+
+
+def run(steps, folder, log_path, timeout):
+    """Runs the steps into the log, stops at the first failure. Returns (exit code, timed out)."""
+    deadline = time.monotonic() + timeout
+    with open(log_path, "w") as log:
+        for step in steps:
+            argv, cwd = (["bash", "-c", step], folder) if isinstance(step, str) else step
+            process = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, start_new_session=True)
+            try:
+                code = process.wait(timeout=max(deadline - time.monotonic(), 0))
+            except subprocess.TimeoutExpired:
+                stop(process)
+                return None, True
+            if code != 0:
+                return code, False
+    return 0, False
+
+
+def stop(process):
+    """Kills the whole process group: xcodebuild and cargo leave children behind otherwise."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+            process.wait(timeout=5)
+            return
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            continue
+
+
+def error_lines(log_path):
+    seen, lines = set(), []
+    with open(log_path, encoding="utf-8", errors="replace") as f:
+        for line in f.read().splitlines():
+            if ERROR.search(line) and line.strip() not in seen:
+                seen.add(line.strip())
+                lines.append(line)
+    return lines
+
+
+def last_lines(log_path):
+    with open(log_path, encoding="utf-8", errors="replace") as f:
+        return [line for line in f.read().splitlines() if line.strip()][-MAX_LINES:]
+
+
+def report(kind, seconds, code, timed_out, log_path, warning):
+    errors = error_lines(log_path)
+    if code == 0 and not errors:
+        print(f"✅ {kind} {seconds}s")
+        return 0
+    if timed_out:
+        cause = "timed out"
+    elif errors:
+        cause = f"{len(errors)} error{'s' if len(errors) > 1 else ''}"
+    else:
+        cause = f"exit {code}"
+        errors = last_lines(log_path)
+    header = f"❌ {kind} {seconds}s · {cause}"
+    print(header + (f" · not seeded: {warning}" if warning else ""))
+    for line in errors[:MAX_LINES]:
+        print(line)
+    if len(errors) > MAX_LINES:
+        print(f"… {len(errors) - MAX_LINES} more in the log")
+    print(f"log: {log_path}")
+    return 1
+
+
+def usage():
+    print("usage: wa-build <build|test|lint|archtest> <folder> <key> [command] [--files <file>…]",
+          file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    args = sys.argv[1:]
+    files = []
+    if "--files" in args:
+        at = args.index("--files")
+        args, files = args[:at], args[at + 1:]
+    if len(args) not in (3, 4) or args[0] not in KINDS or not KEY.fullmatch(args[2]):
+        usage()
+    kind, folder, key = args[:3]
+    command = args[3].strip() if len(args) == 4 else ""
+    try:
+        if not os.path.isdir(folder):
+            raise CantRun(f"no folder {folder}")
+        folder = os.path.abspath(folder)
+        root = git(folder, "rev-parse", "--show-toplevel")
+        git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
+        common = git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        files = [f for f in (os.path.join(folder, f) for f in files) if os.path.isfile(f)]
+        steps = steps_for(kind, folder, root, git_dir, command, files)
+    except CantRun as reason:
+        print(f"❌ {kind} · {reason}")
+        return 2
+    if not steps:
+        print("✅ lint 0s · no touched files")
+        return 0
+    warning = seed(root, git_dir, common)
+    logs = os.path.join(common, "whackagent", "logs")
+    os.makedirs(logs, exist_ok=True)
+    log_path = os.path.join(logs, f"{key}-{kind}.log")
+    timeout = int(os.environ.get("WA_BUILD_TIMEOUT", "570"))
+    started = time.monotonic()
+    code, timed_out = run(steps, folder, log_path, timeout)
+    seconds = round(time.monotonic() - started)
+    return report(kind, seconds, code, timed_out, log_path, warning)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

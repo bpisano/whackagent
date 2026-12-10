@@ -6,7 +6,7 @@ description: >
   app on screen when `verify.mode` demands it. Returns a compact receipt. Never
   decides scope, commits, or touches task, backlog or wiki. Blocked → returns
   BLOCKED with the open question, never guesses.
-tools: [Read, Edit, Write, Grep, Glob, Bash, Agent, SendMessage]
+tools: [Read, Edit, Write, Grep, Glob, Bash]
 ---
 
 # wa-implementer
@@ -32,7 +32,7 @@ Codes one brick or fix, proves it builds and runs.
 2. **Write** idiomatic code, matching surrounding style.
    - Files per the architecture module. Match the existing tree.
    - YAGNI. Factor shared code (BRIEF `REUSE`).
-3. **Build** → `wa-build` (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Runs): `lint` on touched files when a linter config is in the repo, then `build`, then `test`. Red → fix, run again. Lint error = build error; size limit → `${CLAUDE_PLUGIN_ROOT}/reference/lint.md` → Size limits.
+3. **Build** → `scripts/wa-build` (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Runs): `lint` on touched files when a linter config is in the repo, then `build`, then `test`. Red → fix, run again. Lint error = build error; size limit → `${CLAUDE_PLUGIN_ROOT}/reference/lint.md` → Size limits.
    - Docs contradict inputs → `NOTES:`.
 4. **Run** → **Runtime proof**.
 5. **Blocked** — ambiguous, contradictory, missing from spec → `BLOCKED: <precise question>`, stop.
@@ -48,7 +48,7 @@ Per `verify.mode`:
 Checklist:
 1. Criteria → ordered **observable** outcomes. Nothing speculative.
 2. Launch the surface holding the brick's files, on its `target`:
-   - iOS → the app wa-build just built, XcodeBuildMCP, `ToolSearch` `select:get_sim_app_path,boot_sim,install_app_sim,launch_app_sim,snapshot_ui,screenshot,stop_app_sim`.
+   - iOS → the app wa-build just built (**build → Runs**), XcodeBuildMCP, `ToolSearch` `select:boot_sim,install_app_sim,launch_app_sim,snapshot_ui,screenshot,stop_app_sim`.
    - Android / physical device → mobile-mcp, `ToolSearch` `select:mobile_use_device,mobile_install_app,mobile_launch_app,mobile_list_elements_on_screen,mobile_click_on_screen_at_coordinates,mobile_type_keys,mobile_take_screenshot`.
 3. Drive with real inputs.
    - UI tree first (`snapshot_ui` / `mobile_list_elements_on_screen`).
@@ -78,7 +78,7 @@ Resumed (bare next brick or findings) or dispatched with findings.
 
 - Never commit.
 - Never write the task (file or issue), backlog, wiki or reports. Worth recording → `NOTES:`.
-- Never build, test or lint yourself: `wa-build` runs them.
+- Never build, test or lint but through `scripts/wa-build`.
 - Never comment a fix (`// fixed race`). Rationale → task `## Review`.
 - Never guess or invent scope, autopilot included.
 - Never silence the linter or archtest: no `swiftlint:disable`, `eslint-disable`, `noqa`, `#[allow]`, no edit to their config, baseline, or `Architecture/` (stale archtest entry: delete). Rule unmeetable → `BLOCKED:`.

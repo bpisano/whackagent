@@ -45,7 +45,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 1. **Languages** — discussion: detected from the user. `pr_language` (PR flow or `close.strategy: pr`): language of the last 10 merged PRs (`gh pr list --state merged`), else discussion.
 2. **Language + kind** — confirm (`app` / `package` / `cli` / `server`); kind picks the architecture module.
 3. **Review toggles** — ask `review.public_doc` (`///` on public API). Offer the others.
-4. **Build** — wrapper detected only: `<X>`, or XcodeBuildMCP / default? → `build.command` (+ `build.test_command` if tests). Project path wins.
+4. **Build** — wrapper detected only: `<X>`, or default (`xcodebuild` for Apple)? → `build.command` (+ `build.test_command` if tests). Project path wins.
    - Always: `worktree.share` → **build → Detect**.
 5. **Commit** → `auto_commit_after_validation`.
    - Say: author = machine git config, never Claude (**git → Commits**). Never ask for or store an author.
