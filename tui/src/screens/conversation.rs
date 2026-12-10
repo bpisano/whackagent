@@ -11,6 +11,7 @@ use super::thread_tasks::TaskLine;
 use crate::{
     app::{App, Msg, Subject, ThreadFocus},
     components::{Badge, NavBar, Panel, Shortcut},
+    domain::ThreadLevel,
     theme::{Tone, glyphs, spacing},
 };
 
@@ -97,7 +98,7 @@ impl<'a> Conversation<'a> {
         Panel::new(TASKS_TITLE).render(area, buf);
         let inner = Panel::inner(area);
         for (line, row) in TaskLine::of(project, session).into_iter().zip(inner.rows()) {
-            line.render(row, self.app.frame(), buf);
+            line.render(row, self.app.frame(), ThreadLevel::Attention, buf);
         }
     }
 

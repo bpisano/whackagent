@@ -11,7 +11,7 @@ mod thread_task_row;
 use thread_task_row::ThreadTaskRow;
 
 use crate::{
-    domain::{BatchTaskState, PlanStep, Project, Session, Task},
+    domain::{BatchTaskState, PlanStep, Project, Session, Task, ThreadLevel},
     domain_components::plan_step::{self, PlanStepRow, Stage},
     theme::{glyphs, spacing},
 };
@@ -49,10 +49,15 @@ impl<'a> TaskLine<'a> {
         lines
     }
 
-    /// Draws the line in `area` at animation `frame`, a step indented under its task's number.
-    pub(super) fn render(self, area: Rect, frame: usize, buf: &mut Buffer) {
+    /// Draws the line in `area` at animation `frame`, as much weight as its thread's `level`, a
+    /// step indented under its task's number.
+    pub(super) fn render(self, area: Rect, frame: usize, level: ThreadLevel, buf: &mut Buffer) {
         match self {
-            Self::Task(task, batch) => ThreadTaskRow::new(task, batch, frame).render(area, buf),
+            Self::Task(task, batch) => {
+                ThreadTaskRow::new(task, batch, frame)
+                    .at(level)
+                    .render(area, buf);
+            }
             Self::Step(task, step, stage, last) => {
                 let [_, steps] =
                     Layout::horizontal([Constraint::Length(STEP_INDENT), Constraint::Fill(1)])
@@ -63,6 +68,7 @@ impl<'a> TaskLine<'a> {
                     glyphs::TREE_BRANCH
                 };
                 PlanStepRow::new(step, stage, plan_step::marker(task, frame), guide)
+                    .at(level)
                     .render(steps, buf);
             }
         }

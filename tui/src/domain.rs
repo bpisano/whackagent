@@ -25,6 +25,7 @@ mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
+mod thread_level;
 mod thread_place;
 mod version;
 
@@ -51,6 +52,7 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
+pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;
 pub use thread_place::{ThreadPlace, day_of, today};
