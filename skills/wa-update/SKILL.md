@@ -7,7 +7,7 @@ description: Brings a project up to the installed plugin version as a task: runs
 
 Run after a plugin update, from a conversation or the TUI row. One task on its own branch: the user's checkout stays clean. Safe to re-run.
 
-Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, build, store
+Read: voice (Human style, User style, Tics, Language), components (Question, Plan, Next), tasks (Config and paths, States, Ids, Types), git (Commits), pr-flow (When, Rounds, Files), pr, phrasing, lint (Rules), archtest (Rules), build (Detect), store
 
 ## Steps
 

@@ -7,7 +7,7 @@ description: Reviews any code, outside a task. --fix applies the fixes.
 
 Standalone review of any code. Report only, unless `--fix`.
 
-Read: voice, components, tasks, store
+Read: voice (User style, Tics, Language), components (Question, Findings, Next), tasks (Config and paths), store
 
 ## Steps
 

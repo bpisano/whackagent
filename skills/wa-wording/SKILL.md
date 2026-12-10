@@ -8,7 +8,7 @@ user-invocable: false
 
 Auto-loads on UI copy outside the task flow. Best copy is absent: text says only what UI cannot show.
 
-Read: voice, components, tasks
+Read: voice (Human style, User style, Tics, Learning), components (Question, Glossary rows), tasks (Config and paths)
 
 - Inside the flow, `wa-implementer` and `wa-verifier` get these rules from the `wording.md` module.
 - `wording/` = `${CLAUDE_PLUGIN_ROOT}/conventions/wording/`.

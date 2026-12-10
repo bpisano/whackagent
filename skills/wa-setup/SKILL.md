@@ -7,7 +7,9 @@ description: Configures whackagent in a project, or re-asks its questions to cha
 
 Sets up whackagent. Re-run = same questions. Plugin updates → `/wa-update`.
 
-Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, pr-flow, store-files, store-github, store-plane
+Read: voice, components, tasks, git, build, lint, archtest, shots, pr-flow
+
+Later: `store-<backend>.md` once picked (`plane`: + `store-github`), `shots-<kind>.md` per detected surface.
 
 ## Steps
 
@@ -23,7 +25,7 @@ Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, pr
    - SwiftUI: any `import SwiftUI`.
    - GitHub: `origin` on github.com + `gh` installed. Team = org owner, or several authors in `git shortlog -sn | head`.
    - Apple refs (Swift + SwiftUI): `xcrun agent skills export --output-dir <temp>` yields `swiftui-*` folders (Xcode 27+).
-   - UI project: kind `app`, or SwiftUI/UIKit, React/Vue/Svelte, Compose. Then scan silently:
+   - UI project: kind `app`, or SwiftUI/UIKit, React/Vue/Svelte, Compose. Scan silently:
      - catalogs (`.xcstrings`, `*.lproj`, `locales/`, `values-*/strings.xml`); source = dev region
      - 20–40 UI strings → person (tu/vous), tone; poor copy (verbose, literal) → not the reference, say so
      - context: README, `fastlane/metadata`, landing copy
@@ -48,7 +50,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 4. **Build** — wrapper detected only: `<X>`, or default (`xcodebuild` for Apple)? → `build.command` (+ `build.test_command` if tests). Project path wins.
    - Always: `worktree.share` → **build → Detect**.
 5. **Commit** → `auto_commit_after_validation`.
-   - Say: author = machine git config, never Claude (**git → Commits**). Never ask for or store an author.
+   - Say: author = machine git config, never Claude (**git → Commits**). Never ask or store an author.
    - `user.email` empty → say so now.
    - Outside autopilot, nothing committed before validation.
 6. **Branch** — PR flow → skip (`branch.per_task: true`, no close question).
@@ -73,7 +75,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 11. **Verify** — surfaces detected, or kind `app` → confirm → `surfaces:`, `target` per `ios` / `android`. Then `verify.mode`. Autopilot always drives. Attended: agent drives, or you test? Recommend you test (`autopilot`).
     - `always` = agent drives too. Name `off` only on pushback.
     - iOS → XcodeBuildMCP. Android / device → needs `mobile-next/mobile-mcp`, say so.
-12. **PR screenshots** — a surface + a PR (PR flow or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`. `width` not asked.
+12. **PR screenshots** — a surface + a PR (PR flow or `close.strategy: pr`) → `pr_screenshots.mode`, recommend `auto`.
     - Say: shot once at validation, a changed screen before/after (**pr → Screenshots**).
     - `gh` < 2.102 → say to upgrade.
     - `auto` + `ios` surface → screenshot UI test target? → `replay`, recommend yes. Say: one test per task, replayed before/after, never committed.
@@ -101,7 +103,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 - **Xcode** → `.xcodebuildmcp/config.yaml` at repo root, unless present: `schemaVersion: 1`, `incrementalBuildsEnabled: true`.
 - Templates below = `${CLAUDE_PLUGIN_ROOT}/templates/`. `files` → `{backlog}` from `BACKLOG.md`, empty `{tasks}/`.
 - `{wiki}/index.md` from `wiki-index.md`, glossary link relative to `{wiki}`; empty `{reports}/`.
-- `{reports}` inside the repo → add it to `.gitignore`. Never committed.
+- `{reports}` inside the repo → `.gitignore`. Never committed.
 
 ## GitHub scaffold
 

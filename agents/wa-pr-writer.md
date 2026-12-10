@@ -6,6 +6,7 @@ description: >
   each round; final text for /wa-close, with `<!-- shot:<id> -->` markers and
   the shots it wants. Runs pr-check until green. Never publishes, commits, or
   shoots.
+model: sonnet
 tools: [Read, Write, Grep, Glob, Bash]
 ---
 

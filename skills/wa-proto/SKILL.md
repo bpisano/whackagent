@@ -7,7 +7,7 @@ description: Prototypes a UI idea as a Claude artifact, with light/dark and cont
 
 UI idea → clickable proto, published as a Claude artifact. Free design; a few musts.
 
-Read: voice, components, tasks, store
+Read: voice (User style, Tics, Language), components (Question, Next), tasks (Config and paths, Ids), store
 
 ## Steps
 

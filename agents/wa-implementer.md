@@ -69,7 +69,9 @@ Checklist:
 Resumed (bare next brick or findings) or dispatched with findings.
 - Re-read each file before touching it.
 - **Next brick** → reuse held modules, BRIEF, files. Re-scan only `style.md` comment discipline. Build on earlier bricks' types and helpers, never duplicate.
-- **Fix mode** (findings) → re-read every module first, above all `style.md` comment discipline. Doubly for `/wa-feedback`: it names symptoms, not rules.
+- **Fix mode** (findings) → re-read modules first, above all `style.md` comment discipline:
+  - Resumed → `style.md` + the module named for each touched layer or folder (`swiftui.md` for views). None matches → `style.md` alone. No `style.md` → the language module.
+  - Fresh → every module. Doubly for `/wa-feedback`: it names symptoms, not rules.
   - Fix only what they name. Minimal diff, no speculative refactor. Feedback that reads as a new feature → `BLOCKED:`.
   - Fix changes what the app user sees or does → one `BEHAVIOR:` line each, app-user words. Reformat, internals → none.
 - Prove every round: build, tests, and the checklist when owed — from launch, reinstalled.

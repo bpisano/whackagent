@@ -7,7 +7,7 @@ description: Notes an idea as a task, without questions. /wa-task grills it late
 
 Idea → `draft` task, nothing more.
 
-Read: voice, components, tasks, store
+Read: voice (Readers, Human style, User style, Tics, Language, Titles), components (Question, Task list, Next), tasks (Config and paths, Ids, Types, Sprints, Blockers), store
 
 ## Steps
 

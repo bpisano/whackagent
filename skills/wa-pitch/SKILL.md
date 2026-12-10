@@ -7,7 +7,7 @@ description: Starts a project from your pitch: grills it, previews the UI, split
 
 Pitch → grilled scope → UI preview → sprints of `draft` tasks. Owns pitch page, preview, first backlog. One idea → `/wa-task`.
 
-Read: voice, components, tasks, store
+Read: voice (Readers, Human style, User style, Tics, Learning, Layout, Language, Titles), components (Question, Glossary rows, Task list, Next), tasks (Config and paths, Ids, Types, Sprints, Blockers), store
 
 ## Steps
 
