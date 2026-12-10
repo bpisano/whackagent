@@ -1,0 +1,22 @@
+---
+source: src/screens/conversation.rs
+expression: terminal.backend()
+---
+"démarrage de la session…   ↑↓ historique   ↵ conversation   shift+tab claude   esc inbox   ctrl+z quit"
+"                                                                                                      "
+"                                                                    ┆  ● #134 Trim the brief          "
+"                                                                    ┆    #135 Cut the wiki            "
+"                                                                    ┆                                 "
+"                                                                    ┆                                 "
+"                                                                    ┆    PR #61                      "
+"                                                                    ┆     └─#135 Cut the wiki   → ✓  "
+"                                                                    ┆                                 "
+"                                                                    ┆  󰓦  /wa-feedback brief trop l…  "
+"                                                                    ┆     └─#134 Trim the brief       "
+"                                                                    ┆                                 "
+"                                                                    ┆    /wa-code                    "
+"                                                                    ┆     ├─#134 Trim the bri… ○ → ●  "
+"                                                                    ┆     └─#135 Cut the wiki  ○ →   "
+"                                                                    ┆                                 "
+"                                                                    ┆    /wa-task                    "
+"                                                                    ┆     └─#134 Trim the bri… ✎ → ○  "

@@ -1,6 +1,6 @@
 //! Plain data the screens show: projects, tasks, sessions and the hidden ones, where a thread
-//! shows in the inbox, tabs, where ↵ on a task leads and what ⇥ runs next. No I/O but the
-//! local clock, no style.
+//! shows in the inbox and what happened to its tasks, tabs, where ↵ on a task leads and what ⇥
+//! runs next. No I/O but the local clock, no style.
 
 mod autopilot_batch;
 mod autopilot_progress;
@@ -25,6 +25,7 @@ mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
+mod thread_history;
 mod thread_level;
 mod thread_place;
 mod version;
@@ -54,6 +55,7 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
+pub use thread_history::{HistoryEntry, HistorySource, TouchedTask};
 pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;

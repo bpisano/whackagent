@@ -317,8 +317,9 @@ impl StatefulWidget for Inbox<'_> {
     type State = Scroll;
 
     fn render(self, area: Rect, buf: &mut Buffer, scroll: &mut Self::State) {
-        Panel::new(TITLE).render(area, buf);
-        let mut inner = Panel::inner(area);
+        let panel = Panel::new(TITLE);
+        panel.render(area, buf);
+        let mut inner = panel.inner(area);
         if self.app.is_loading() {
             LOADING.render(inner, buf);
             return;
