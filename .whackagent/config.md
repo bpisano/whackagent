@@ -168,7 +168,7 @@ autopilot:
 
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages, save re-read tokens
-                               # (at /wa-setup + after every /wa-wiki update; .original backups removed)
+                               # (at /wa-setup + after every wiki update at /wa-close; .original backups removed)
 ---
 
 # Project config

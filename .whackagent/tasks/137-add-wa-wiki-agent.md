@@ -1,6 +1,6 @@
 ---
 issue: 137
-status: todo
+status: to-test
 wiki: [[agents]], [[skills]]
 note: Context diet sprint. #133 merged in. The wiki update logic moves from the /wa-wiki command to an agent; the command goes.
 created: 2026-12-09
@@ -38,8 +38,17 @@ wa-close runs `/wa-wiki` update mode at each close (`skills/wa-close/SKILL.md` *
 
 ## Implementation
 
+- `agents/wa-wiki.md` (new, sonnet): wa-wiki Update block as an agent. Modes `close` (task file, diff range, report) and `pitch` (grill outcome, template, `discussion_language`). Tools incl. `Skill` → `caveman:caveman-compress` (checked at start: a subagent runs it). Unsure page → `RESULT: question`, nothing written. Returns `PAGES:`, `GLOSSARY:`, `QUESTION:`. Never compresses `pitch.md`, `index.md`.
+- `skills/wa-close/SKILL.md`: `## Wiki` → one wa-wiki call, mode close; question → **Question** + SendMessage; glossary rows shown after Landing (step 13). Session never reads wiki pages.
+- `skills/wa-pitch/SKILL.md`: pitch page + index line written by wa-wiki, mode pitch; later page change → same agent.
+- Removed: `skills/wa-wiki/`, plugin.json entry, README line; `/wa-wiki` mentions in `templates/config.md`, `.whackagent/config.md`, `templates/wiki-index.md` (→ `Updated at each /wa-close.`).
+- `skills/wa-update/migrations/1.2-wiki-command.md`: `{wiki}/index.md` `/wa-wiki` line rewritten to template text.
+- build.command green (lint-skills, clippy, build). No Rust touched. `git grep "/wa-wiki"` → task files + migration only.
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent
 
 ## Feedback

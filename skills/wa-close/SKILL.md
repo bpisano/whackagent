@@ -7,7 +7,7 @@ description: Finishes tested tasks: reviews them if needed, updates the wiki, co
 
 Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch.
 
-Read: voice (User style, Tics), pr (Screenshots), how-it-works (Check), shots (Upload), components (Warning, Question, Task list, Findings, Branch line, Landing, Next), tasks (Config and paths, States, Ids, Sprints), store
+Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check), shots (Upload), components (Warning, Question, Task list, Findings, Branch line, Landing, Glossary rows, Next), tasks (Config and paths, States, Ids, Sprints), store
 
 ## Steps
 
@@ -37,15 +37,14 @@ Read: voice (User style, Tics), pr (Screenshots), how-it-works (Check), shots (U
 11. **Sprint complete?** Last task of a sprint closed (`board`: merged) → *Sprint landing*.
 12. **Next branch** — `files`, when `branch.per_task` + `commit.auto_commit_after_validation` + `branch.checkout_next`:
     - top unblocked `todo` → same `wa-git`, job `branch` with its key. **Branch line**, **Next** `/wa-code <n>`.
-13. **Report** — one **Landing** for the set.
+13. **Report** — one **Landing** for the set. Rows from *Wiki* → one **Glossary rows** (**voice → Learning**).
 
 ## Wiki
 
-`/wa-wiki` update mode, every time, scoped to this task:
-- diff (`branch.base` or sprint branch `..HEAD` + tree), `wiki:` field, `## Implementation`, report
-- pages left in tree, committed at step 9
-- nothing to change → silent
-- unsure which page → **Question**
+One `wa-wiki`, mode `close`, every time: repo root, `{wiki}`, `{conventions}`, `compress_wiki`, task file, diff range (base `..HEAD` + tree), report path. Never read wiki pages yourself.
+- `PAGES: none` → silent. Pages left in tree, committed at step 9.
+- `RESULT: question` → its **Question**. Answer → `SendMessage` the same agent.
+- `GLOSSARY:` rows kept for step 13.
 
 ## PR text
 

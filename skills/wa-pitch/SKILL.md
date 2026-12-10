@@ -26,7 +26,7 @@ Read: voice, components, tasks, store
    - Stop when each v1 feature fits one line on a screen / command / endpoint. Task detail → `/wa-task`.
    - User cuts short → your picks, under `## Open guesses`.
 4. **Preview** → **UI preview**. UI project: never skipped. Else silently skipped.
-5. **Write the pitch page** → **Pitch page**. Link in `{wiki}/index.md`: `- [[pitch]] — what we build, for whom, v1 scope`.
+5. **Write the pitch page** → **Pitch page**.
 6. **Seed glossary** — one **Glossary rows**: grill's core concepts → **Concepts**, `## Screens` → **Screens**, `## Core loop` → **Flows**. Written at once (**voice → Learning**). Use only those terms after.
 7. **Split** → **Split**. Show the plan as one **Task list**, sprint by sprint, no ids.
    - One yes for all. Edits → apply, show again.
@@ -61,7 +61,8 @@ UI project = `project_kind: app`, or pitch has screens (web app, site, dashboard
 
 ## Pitch page
 
-`{wiki}/pitch.md`, `discussion_language`, readable cold, one screen. Never compressed, whatever `compress_wiki`.
+One `wa-wiki`, mode `pitch`: repo root, `{wiki}`, `{conventions}`, `compress_wiki`, `discussion_language`, grill outcome, template below. It writes `{wiki}/pitch.md` + index line, never compressed. `RESULT: question` → its **Question**, answer by `SendMessage`.
+- Later page change (scope change, re-pitch) → same agent by `SendMessage`. New session → new call.
 
 ```markdown
 # Pitch — <Project>
