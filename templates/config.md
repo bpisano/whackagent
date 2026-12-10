@@ -182,7 +182,7 @@ worktree:                      # worktrees the plugin builds in: /wa-autopilot, 
 
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages to save re-read tokens
-                               # (at /wa-setup and after every /wa-wiki update; .original backups removed)
+                               # (at /wa-setup and after every wiki update at /wa-close; .original backups removed)
 ---
 
 # Project config

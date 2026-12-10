@@ -23,14 +23,15 @@ Product objects and notions, their states, roles, plans.
 | Task | ticket, card | issue (in skills) | `Task` (TUI) | one unit of work, one state, one branch |
 | Sprint | milestone | iteration | `sprint` | tasks sharing a branch, closed together |
 | Board | kanban, project | backlog (github) | `github-board` | where task states live: files or GitHub Project |
-| Skill | command | prompt | `skills/wa-*` | a `/wa-*` command the user runs |
-| Agent | subagent | worker | `agents/wa-*` | isolated Claude run by a skill: implementer, verifier… |
+| Skill | command | prompt | `skills/wa-*` | a `/wa-*` command the user runs → [[skills]] |
+| Agent | subagent | worker | `agents/wa-*` | isolated Claude run by a skill: implementer, verifier… → [[agents]] |
 | Session | conversation, agent (TUI) | chat | `session` | one running Claude process, shown in the TUI |
 | Convention module | module, rules | guidelines | `conventions/*.md` | rule file copied into a user project |
 | Grill | clarify | interview | `grilling` | questions until a task is clear |
 | Trait | project kind | type | `traits` | a facet of a project (ui, cli…) picking its rule modules |
 | Project rule | custom rule | | `conventions/project.md` | rule owned by one project, wins over modules |
 | Plan | todo, checklist | tasks | `Plan` | steps of a coding round, written by the skill coding it |
+| Wiki | docs, knowledge base | | `{wiki}` | pages on why and shape, written by wa-wiki at each close → [[agents]] |
 
 ## Screens
 

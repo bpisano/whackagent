@@ -47,7 +47,6 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 - `/wa-close <tasks>`: reviews and finishes the tasks
 - `/wa-board`: shows the backlog and what to do next
 - `/wa-proto <idea>`: mocks up a screen you can click
-- `/wa-wiki <question>`: answers from the project wiki
 - `/wa-review`: reviews any code
 - `/wa-update`: brings the project to the new plugin version
 

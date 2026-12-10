@@ -7,7 +7,7 @@ description: Finishes tested tasks: reviews them if needed, updates the wiki, co
 
 Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch.
 
-Read: voice (User style, Tics), pr (Screenshots), how-it-works (Check), shots (Upload), components (Warning, Question, Task list, Findings, Branch line, Landing, Next), tasks (Config and paths, States, Ids, Sprints), store
+Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check), shots (Upload), components (Warning, Question, Task list, Findings, Branch line, Landing, Glossary rows, Next), tasks (Config and paths, States, Ids, Sprints), store
 
 ## Steps
 
@@ -26,7 +26,7 @@ Read: voice (User style, Tics), pr (Screenshots), how-it-works (Check), shots (U
 6. **Wiki** → *Wiki*, before commit.
 7. **Retest** — per implementer `BEHAVIOR:` line (**wa-validate** step 4): **Landing** `⚠️ retest #<id> : <line>`. No line → none, even if code moved.
 8. **Gate** — `files` + `close.strategy: merge` (no PR gate) → **Warning** + `ok?`, wait. No → task stops at `to-close`, wiki pages left in tree.
-9. **Land** — `SendMessage` the `wa-git`, job `close`: task file, base, paths (`## Implementation`, wiki pages, task file), type, `close.*`, `commit.*`, `build.command`, `pr_language`.
+9. **Land** — `SendMessage` the `wa-git`, job `close`: task file, base, paths (`## Implementation`, *Wiki* `PAGES:` paths, `{conventions}/glossary.md` when `GLOSSARY:` rows, task file), type, `close.*`, `commit.*`, `build.command`, `pr_language`.
    - `landed` → next. `steps fallback: <reason>` → **Landing** `⚠️`.
    - `stop … conflict` → judge it. Mechanical (both sides kept) → resolve, `git add`, resume `close`; build + tests red → design call. Design call → **Question**, files named, task stays `to-close`. `stop … dirty` / `unmerged` → **Question**, say what would be lost.
    - `board`, or `files` + `close.strategy: pr` → *PR text*. `gh` missing or unauthenticated (`files`) → say so, branch kept.
@@ -37,15 +37,14 @@ Read: voice (User style, Tics), pr (Screenshots), how-it-works (Check), shots (U
 11. **Sprint complete?** Last task of a sprint closed (`board`: merged) → *Sprint landing*.
 12. **Next branch** — `files`, when `branch.per_task` + `commit.auto_commit_after_validation` + `branch.checkout_next`:
     - top unblocked `todo` → same `wa-git`, job `branch` with its key. **Branch line**, **Next** `/wa-code <n>`.
-13. **Report** — one **Landing** for the set.
+13. **Report** — one **Landing** for the set. Rows from *Wiki* → one **Glossary rows** (**voice → Learning**).
 
 ## Wiki
 
-`/wa-wiki` update mode, every time, scoped to this task:
-- diff (`branch.base` or sprint branch `..HEAD` + tree), `wiki:` field, `## Implementation`, report
-- pages left in tree, committed at step 9
-- nothing to change → silent
-- unsure which page → **Question**
+One `wa-wiki`, mode `close`, every time: repo root, `{wiki}`, `{conventions}`, `compress_wiki`, task file, diff range (base `..HEAD` + tree), report path. Never read wiki pages yourself.
+- `PAGES: none` → silent. Pages and glossary left in tree, committed at step 9.
+- `RESULT: question` → its **Question**. Answer → `SendMessage` the same agent.
+- `GLOSSARY:` rows kept for step 13.
 
 ## PR text
 
