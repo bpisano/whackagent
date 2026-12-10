@@ -108,6 +108,15 @@ pub enum UpdateProgress<'a> {
     Asking(&'a SessionId),
 }
 
+/// A row the cursor of a thread's `Tâches` panel can stand on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadCursor {
+    /// One of its tasks.
+    Task(TaskKey),
+    /// The entry of its history at this index, newest first.
+    History(usize),
+}
+
 /// What the conversation on screen is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject<'a> {
@@ -252,8 +261,8 @@ pub enum Msg {
     OpenSession(SessionId),
     /// Give the keys of the thread on screen to its tasks, or back to its conversation.
     ToggleThreadFocus,
-    /// Put the cursor of the thread's history on its entry at this index, newest first.
-    SelectHistory(usize),
+    /// Put the cursor of the thread's tasks on this row.
+    SelectThreadCursor(ThreadCursor),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
@@ -395,7 +404,7 @@ pub struct App {
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     thread_focus: ThreadFocus,
-    history_cursor: usize,
+    thread_cursor: Option<ThreadCursor>,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
@@ -442,7 +451,7 @@ impl App {
             notice: None,
             conversation: None,
             thread_focus: ThreadFocus::Conversation,
-            history_cursor: 0,
+            thread_cursor: None,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
@@ -820,11 +829,11 @@ impl App {
         }
     }
 
-    /// The entry of the thread's history under the cursor, newest first: past the last one
-    /// when the history shrank.
+    /// The row of the thread's tasks under the cursor, none before they took the keys: a task
+    /// gone from the thread, or past the last entry when the history shrank.
     #[must_use]
-    pub const fn history_cursor(&self) -> usize {
-        self.history_cursor
+    pub const fn thread_cursor(&self) -> Option<&ThreadCursor> {
+        self.thread_cursor.as_ref()
     }
 
     /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it. A job
@@ -1072,7 +1081,7 @@ impl App {
             self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
             self.thread_focus = ThreadFocus::Conversation;
-            self.history_cursor = 0;
+            self.thread_cursor = None;
             self.attach_failed = None;
         }
     }
@@ -1122,12 +1131,32 @@ impl App {
         }
     }
 
-    /// Gives the keys of the thread on screen to its tasks while they show, else to Claude.
+    /// Gives the keys of the thread on screen to its tasks while they show, the cursor on the
+    /// first one and the thread's project open for the board's keys, else to Claude. Picks
+    /// left on the board outside the thread are dropped: the panel neither shows nor runs them.
     fn toggle_thread_focus(&mut self) {
-        self.thread_focus = match self.thread_focus() {
-            ThreadFocus::Conversation if self.shows_thread_tasks() => ThreadFocus::Tasks,
-            _ => ThreadFocus::Conversation,
-        };
+        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
+            let Some((project, Subject::Session(session))) = self.conversation() else {
+                return;
+            };
+            let root = project.root().to_path_buf();
+            let tasks: Vec<TaskKey> = project
+                .thread_tasks(session)
+                .into_iter()
+                .map(|(task, _)| task.key.clone())
+                .collect();
+            if let Some(selection) = self.selections.get_mut(&root) {
+                selection.retain(|key| tasks.contains(key));
+                if selection.is_empty() {
+                    self.selections.remove(&root);
+                }
+            }
+            self.thread_cursor = tasks.first().cloned().map(ThreadCursor::Task);
+            self.open = Some(root);
+            self.thread_focus = ThreadFocus::Tasks;
+        } else {
+            self.thread_focus = ThreadFocus::Conversation;
+        }
     }
 
     fn leave_conversation(&mut self) {
@@ -1425,7 +1454,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             }
         }
         Msg::ToggleThreadFocus => app.toggle_thread_focus(),
-        Msg::SelectHistory(index) => app.history_cursor = index,
+        Msg::SelectThreadCursor(row) => app.thread_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => app.open_failed(why),

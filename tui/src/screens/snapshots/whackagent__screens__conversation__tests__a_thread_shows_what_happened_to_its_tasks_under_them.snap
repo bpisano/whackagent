@@ -2,7 +2,7 @@
 source: src/screens/conversation.rs
 expression: terminal.backend()
 ---
-"démarrage de la session…   ↑↓ historique   ↵ conversation   shift+tab claude   esc inbox   ctrl+z quit"
+"démarrage de la session…   espace sélectionner   ⇥ close   ↵ conversation   shift+tab claude   esc inb"
 "                                                                                                      "
 "                                                                    ┆  ● #134 Trim the brief          "
 "                                                                    ┆    #135 Cut the wiki            "

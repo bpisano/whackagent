@@ -43,6 +43,8 @@ pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "no
 pub(in crate::screens) const PROJECT: Shortcut = Shortcut::new("p", "projet");
 /// `o`: shows the done steps of the cursor's plan, or hides them.
 pub(in crate::screens) const PLAN: Shortcut = Shortcut::new("o", "plan");
+/// `espace`: picks the cursor's task, or puts it back.
+pub(in crate::screens) const PICK: Shortcut = Shortcut::new("espace", "sélectionner");
 /// `esc`: empties the selection.
 pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
@@ -244,7 +246,7 @@ fn prompt(purpose: &Purpose) -> Vec<Cow<'static, str>> {
 }
 
 /// What ⇥ offers: `coder`, `suivant · 3` for a mix.
-fn next_label(step: &NextStep) -> Cow<'static, str> {
+pub(in crate::screens) fn next_label(step: &NextStep) -> Cow<'static, str> {
     step.label().map_or_else(
         || Cow::Owned(format!("suivant · {}", step.task_count())),
         Cow::Borrowed,

@@ -14,7 +14,7 @@ mod thread_row;
 use thread_row::ThreadRow;
 
 use super::board::NEW_CONVERSATION;
-use super::thread_tasks::TaskLine;
+use super::thread_tasks::{Marks, TaskLine};
 use crate::{
     app::{App, Focus, Msg, PanelRow},
     components::{Badge, Emphasis, EmptyState, Panel, Row, Scroll},
@@ -286,7 +286,7 @@ impl<'a> Inbox<'a> {
                 fade_at_rest(level, detail, buf);
             }
             Entry::Task(line, level) => {
-                line.render(detail, frame, level, buf);
+                line.render(detail, frame, level, Marks::default(), buf);
                 fade_at_rest(level, detail, buf);
             }
             Entry::Recents { count, unfolded } => {

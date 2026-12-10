@@ -37,3 +37,11 @@ Thread view right panel, under the thread's tasks (#150): one entry per session 
 - `↑↓` walks the history, `↵` opens the entry's conversation.
 - Source: session links (`links.json`, cache, no migration) + `gh` + each session's first message. Merge outside Claude → PR entry, no conversation. → [[scripts-and-hooks]]
 - Inbox levels (#148 fix landing here): attention threads bold full color on top; running gray, spinner in color; idle faintest. Two blank lines between levels, one between threads.
+
+## Task selection in threads
+
+Thread panel acts on its tasks like the board (#155).
+
+- One cursor walks tasks and history entries (`ThreadCursor`).
+- `shift+tab` into the panel opens the thread's project: board selection, `Open`, `Act` work on its tasks. Board picks outside the thread dropped on entry.
+- `espace` picks (shared `board::pick`), `⇥` runs the next step (shared `board::run_next`). Merges stay on the board: `⇥` on picks with a PR to merge starts the rest only.

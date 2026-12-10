@@ -1,0 +1,12 @@
+---
+source: src/screens/conversation.rs
+expression: backend
+---
+"démarrage de la session…   espace sélectionner   ⇥ close   ↵ conversation   shift+tab claude   esc inb"
+"                                                                                                      "
+"> Merge #139 on main                                                ┆  ● #134 Trim the brief          "
+"  Done.█                                                            ┆  ● #136 Cut the README          "
+"                                                                    ┆                                 "
+"                                                                    ┆                                 "
+"                                                                    ┆    Coder Context diet          "
+"                                                                    ┆     ├─#134 Trim the brief       "

@@ -14,7 +14,7 @@ use crate::{
     app::{BoardRow, UpdateProgress},
     components::{Badge, Emphasis, PlacedLink, Row, SprintBracket, Viewport},
     domain::{Blockers, Project, Selection, Task, TaskKey, UpdateOffer},
-    domain_components::{Columns, TaskRow, state_badge},
+    domain_components::{Columns, TaskRow, picked_emphasis, state_badge},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -201,11 +201,7 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn emphasis(&self, task: &Task) -> Emphasis {
-        match self.selection {
-            None => Emphasis::Plain,
-            Some(selection) if selection.contains(&task.key) => Emphasis::Marked,
-            Some(_) => Emphasis::Muted,
-        }
+        picked_emphasis(self.selection, &task.key)
     }
 
     fn is_cursor(&mut self, row: &BoardRow, line: u16) -> bool {
