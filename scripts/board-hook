@@ -34,7 +34,10 @@ sys.path.insert(0, str(HERE))
 import session_links
 import wa_config
 
-PUSH = re.compile(r"(^|[;&|(]\s*)git\s+push\b")
+# `rtk git push`: RTK's hook rewrites the command before it runs.
+PUSH = re.compile(r"(^|[;&|(]\s*)(?:rtk\s+(?:proxy\s+)?)?git\s+push\b")
+# A bare redirection operator: the word after it is its file, no refspec.
+REDIRECT = re.compile(r"[0-9&]*[<>]+")
 PR = re.compile(r"\bgh\s+pr\s+(merge|close)\b(.*)")
 LOCK = re.compile(r"\b(?:github|plane)-board[\"']?\s+(claim|release)\b")
 CLEAR_KEPT = 3600
@@ -60,7 +63,11 @@ def pushed_branches(command, current):
     except ValueError:
         return [current] if current else []
     words = words[: next((i for i, w in enumerate(words) if w in ("&&", "||", ";", "|")), len(words))]
-    specs = [w for w in words if not w.startswith("-")][1:]  # first one is the remote
+    specs = [
+        w
+        for prev, w in zip([""] + words, words)
+        if not REDIRECT.fullmatch(prev) and not w.startswith("-") and not re.search(r"[<>]", w)
+    ][1:]  # first one is the remote
     names = [s.lstrip("+").split(":")[-1].removeprefix("refs/heads/") for s in specs]
     return [n for n in names if n and n != "HEAD"] or ([current] if current else [])
 
