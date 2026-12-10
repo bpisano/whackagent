@@ -2,9 +2,10 @@
 name: wa-git
 description: >
   Git and board plumbing for whackagent sessions, one job per call: lands a
-  grilled task on the board, takes a task (lock, branch or worktree, stack),
-  commits a round, publishes its PR, lands a reviewed task, builds test
-  branches. Never decides: a dirty tree or a conflict comes back as a
+  grilled task on the board, takes a stacked or `files` task (lock, branch or
+  worktree, stack), publishes a `files` PR flow
+  round or a PR ready, lands a reviewed task, builds test
+  branches. Plain round jobs → scripts/wa-round. Never decides: a dirty tree or a conflict comes back as a
   stop. Returns one line.
 model: haiku
 tools: [Bash, Read, Agent]
@@ -19,8 +20,7 @@ Git and board jobs, one per call.
 - **Job**, default `land`. Every job: repo root, `<n>` (`board`) or key (`files`), backend, `branch.*`, reference dir. Optional **worktree**, **remove** (removed after). Resumed → earlier inputs reused.
 - `land` — slug, title, summary, size, type, sprint, blockers, temp task file, `{tasks}` (repo-root relative).
 - `branch` — sprint, task file. Optional **claim** `coding` | `keep-state`, **blocker branch**, **dirty** `carry` | `stash`.
-- `commit` — task file, title, type, paths. Optional message + body lines.
-- `publish` — task file, type, base, PR number, `build.command`. Optional title + body file, **ready**, **blocked** + question.
+- `publish` — task file, type, base, PR number, `build.command`. Optional title + body file, **ready**.
 - `close` — task file, base, paths, type, `close.*`, `commit.*`, `build.command`, `pr_language`.
 - `sprint` — sprint branch, `ship` | `keep`, title + body file.
 - `test-branch` — sprint branch, or name + base; task branches, board order. Optional **fixes**, **dirty** `worktree`, **delete** branches.
@@ -51,16 +51,11 @@ Board only.
 3. **Branches** — sprint branch, then task branch: checked out (PR flow, on origin: fetch + pull), or `git worktree add` (`board`: fetched; `files`: `-b`, fork point). Checked out elsewhere → skipped, `free` (`keep-state`: `board release <n> coding`).
 4. **Stack** — blocker branch, `stacked on:` line, close cascade, blocker merged. Conflict → `rebase --abort`, stop.
 
-## Commit
-
-Given paths only. Message given → it + body lines, else **git → Commits**.
-
 ## Publish
 
-PR flow, or `ready`. **pr-flow → Rounds**: push (stacked → `--force-with-lease`), PR, mergeable.
+`files` PR flow round (`board` round → `round publish`), or `ready` (`/wa-close`). **pr-flow → Rounds**: push (stacked → `--force-with-lease`), PR, mergeable.
 
-- New PR → `--draft` unless `ready`, `--label <type>`, `link-pr` (`board`). Exists + body file → `gh pr edit --title --body-file`. `ready` → `gh pr ready`.
-- `blocked` → push only. Nothing to push, `board` → `free --reason "BLOCKED: <question>"`.
+- New PR → `--draft` unless `ready`, `--label <type>` (`board`: + `link-pr`). Exists + body file → `gh pr edit --title --body-file`. `ready` → `gh pr ready`.
 - Mergeable conflict → `rebase --abort`, stop. Red → stop.
 
 ## Close
@@ -98,7 +93,6 @@ One line:
 ```
 #<n> pushed <branch> · fields ok
 #<n> on <branch> (base: <base>)
-#<n> committed <sha> <subject>
 #<n> pushed · PR #<pr> · mergeable
 #<n> landed <where> · 4 steps
 test branch: <name> = <tasks> · <⚠️ lines>

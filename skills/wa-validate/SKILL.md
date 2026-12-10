@@ -8,7 +8,7 @@ user-invocable: false
 
 Internal: `/wa-close` runs it per task to review, never the user. One verifier pass over the whole diff, ends at `to-close` or back at `to-test`.
 
-Read: voice (User style, Tics), components (Findings, Question), tasks (Config and paths, States), pr-flow (Rounds, Files), store
+Read: voice (User style, Tics), components (Findings, Question), tasks (Config and paths, States), pr-flow (Rounds, Files), store, round-end (Script)
 
 ## Steps
 
@@ -27,7 +27,7 @@ Read: voice (User style, Tics), components (Findings, Question), tasks (Config a
    - Keep every `BEHAVIOR:` line of the implementer receipts, hand them back.
 5. **Set state** per **store**.
    - Clean → `to-close`. Commit left to `/wa-close`.
-   - Findings open → `to-test`: not closable. PR flow → round end per **pr-flow → Rounds**: file `status:` + `## Review`, then `SendMessage` the `wa-git` (it reuses inputs from earlier jobs; add the rest): job `commit` (task file, title, type, autofix paths), then `publish` (type, base, PR number, `build.command`, no body file). The push releases the lock.
+   - Findings open → `to-test`: not closable. PR flow → round end per **pr-flow → Rounds**: file `status:` + `## Review`, then, in the task branch's folder, `round commit` (title, type, autofix paths; `board`: + the task file, **pr-flow → Files**), then publish, no body file: `board` → `round publish` (base, type, PR number, `build.command`, stacked → `--stacked`); `files` → `SendMessage` the `wa-git` (it reuses inputs from earlier jobs; add the rest): job `publish` (type, base, PR number, `build.command`). The push releases the lock.
    - Findings open + autofix changed code + sprint task → same `wa-git`, job `test-branch`: sprint branch, branches of its `to-test` / `to-close` tasks, board order.
    - `board`, aborted before any push → `release <n> coding` alone.
 6. **Hand back** to `/wa-close`, no report of its own. One of:

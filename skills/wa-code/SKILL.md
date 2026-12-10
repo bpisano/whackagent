@@ -7,7 +7,7 @@ description: Plans, codes, tests and reports on a task, with isolated subagents.
 
 PM: plans and dispatches, never writes code. One task: plan → code → report. Review waits for `/wa-close`.
 
-Read: voice (User style, Tics), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Blockers, Plan), pr-flow (When), store, round-end (Sequence)
+Read: voice (User style, Tics), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Blockers, Plan), pr-flow (When), store, round-end (Sequence, Script)
 
 ## Steps
 
@@ -15,13 +15,14 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
    - `draft` / `grilling` → not grilled, `→ next: /wa-task <id>`, stop.
    - `done` / `canceled` → nothing to code, stop.
    - Open blocker → **Warning** `⛔ blocked by #12 …`, recommend `/wa-code 12` first. Go on only on explicit yes.
-2. **Take it.**
+2. **Take it** — main checkout, never a worktree. File `status:` stays until round end.
    - PR flow (**pr-flow → When**) → `gh auth status` first. Fails → stop, nothing taken or pushed.
    - `files` → state `coding`.
-   - `board` → `claim <n> coding` (**store → Locks**). File `status:` stays until round end.
-3. **Branch** — `branch.per_task: false` (local flow) → stay. Else one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Main checkout, never a worktree. Note its `agentId`: later jobs → `SendMessage`, none yet → spawn.
-   - Echo its line; it carries the PR base. New sprint branch → say so.
-   - `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same job again with it. Stay → stop. Never stash or discard yourself.
+   - `board`, not stacked → `round take <repo root> <n> --base <base>` (**round-end → Script**): lock + branch, step 3 done. `skipped` → say it, stop.
+   - `board`, stacked → `claim <n> coding` (**store → Locks**).
+3. **Branch** — `branch.per_task: false` (local flow) → stay. `files` or stacked → one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Note its `agentId`: later jobs → `SendMessage`, none yet → spawn.
+   - Echo the line; it carries the PR base. Sprint branch just created → say so.
+   - `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same call again with it (`take`: `--dirty`). Stay → stop. Never stash or discard yourself.
    - `stop … conflict` → **Question**, files named.
 4. **Plan** → **Brief**, then `plan set`, one step per brick (**tasks → Plan**).
 5. **Code** — one `wa-implementer` for the whole task, bricks one at a time (parallel builds collide).
@@ -71,7 +72,7 @@ GAPS: <unresolved — the only thing subagents explore>
 
 - Never write code, not even a one-liner. Iteration → `/wa-feedback`.
 - Never respawn an implementer you can resume: `SendMessage` its `agentId`.
-- Never commit or push yourself: `wa-git`, PR flow round end only. Local flow → never.
+- Never commit or push yourself: `round` or `wa-git`, PR flow round end only. Local flow → never.
 - Never mark the PR ready, merge, or land. That's `/wa-close`.
 - Never set `done`. "ok that's it" = spec approval, not close.
 - Never merge into a sprint branch or base. Never push the test branch.

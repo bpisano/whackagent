@@ -7,7 +7,7 @@ description: Codes several tasks unattended, in parallel when they don't overlap
 
 `/wa-code` unattended, over a batch. Independent tasks run in parallel, one git worktree each. Ends on a test branch with every feature.
 
-Read: voice (User style, Tics), components (Task line, Warning, Question, Plan, Report, Branch line, Batch report), tasks (Config and paths, States, Ids, Sprints, Blockers, Plan), pr-flow (When), store, round-end (Sequence)
+Read: voice (User style, Tics), components (Task line, Warning, Question, Plan, Report, Branch line, Batch report), tasks (Config and paths, States, Ids, Sprints, Blockers, Plan), pr-flow (When), store, round-end (Sequence, Script)
 
 ## Steps
 
@@ -32,7 +32,9 @@ Read: voice (User style, Tics), components (Task line, Warning, Question, Plan, 
    - Wave = runs in parallel. Waves run in order. Max 3 per wave.
    - Dependent → first wave after its last blocker's. Same-blocker dependents share a wave when independent. Earliest wave possible otherwise.
    - Echo the waves as **Plan** batch lines, then start. No `ok?`.
-4. **Set up the wave** — one `wa-git` per task, **in a single message**, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`, worktree `../.wa-worktrees/<key>`, `board` → claim `coding`, stacked → blocker branch. Note each `agentId` **per task**: its later jobs → `SendMessage`.
+4. **Set up the wave** — one call per task, **in a single message**, worktree `../.wa-worktrees/<key>`:
+   - `board`, not stacked → `round take <repo root> <n> --base <base> --worktree <path>` (**round-end → Script**).
+   - `files` or stacked → `wa-git` job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`, worktree, `board` → claim `coding`, stacked → blocker branch. Note each `agentId` **per task**: its later jobs → `SendMessage`.
    - `files`, same-wave sprint tasks, sprint branch missing → first one alone, then the others.
    - `skipped` → log it (`🔒` owner, state, where it's checked out). A lost claim never stalls the wave.
    - `stacked on <branch> @ <sha>` → first line of `## Implementation`. `stop` → **Blocked**.
@@ -49,13 +51,13 @@ Read: voice (User style, Tics), components (Task line, Warning, Question, Plan, 
    - Non-runnable project → build + tests are the proof. Say so.
 7. **Deliver each task.**
    - State `to-test`, notes in `## Implementation` / `## Verification` (**store**).
-   - PR flow → **round-end → Sequence**, with: worktree on every `wa-git` job, writer repo root = worktree, base = blocker branch when stacked, `publish` + remove. `stop` → **Blocked**.
-   - Local flow → its `wa-git`, job `commit`: worktree, remove, task file, title, type, paths from `## Implementation` + the task file.
+   - PR flow → **round-end → Sequence**, with: folder = worktree, writer repo root = worktree, stacked → base = blocker branch + `--stacked`, `publish --remove` (`files`: worktree + remove on the `wa-git` job). `stop` → **Blocked**.
+   - Local flow → `round commit <worktree> <key> --remove`: title, type, paths from `## Implementation` + the task file.
    - `plan clear`. Save the task's **Report** to `{reports}/<key>.md`, in the main checkout. `voice-check --ai` (**voice → Readers**).
    - No report-and-iterate phase.
 8. **Blocked** — `BLOCKED:`, failed runtime check, any ambiguity:
    - Task back to `todo`, `blocked` note, open question in `## Implementation`.
-   - `board` → its `wa-git`: job `commit`, then `publish` with `blocked` + the question. The push frees the lock, card → `Todo`; nothing to push → it releases.
+   - `board` → `round commit`, then `round publish --blocked "<question>"`. The push frees the lock, card → `Todo`; nothing to push → it releases.
    - `plan clear`. Keep its worktree. Move on: the wave keeps going.
 9. **Build the test branch** → **Test branch**.
 10. **Report** — **Batch report**, printed and saved to `{reports}/autopilot-<date>.md`, `voice-check --ai`.
@@ -66,7 +68,7 @@ Read: voice (User style, Tics), components (Task line, Warning, Question, Plan, 
 
 ## Test branch
 
-Mandatory. User launches once, every feature coded this run is there. After the last wave, the last delivered task's `wa-git`, `dirty: worktree` always:
+Mandatory. User launches once, every feature coded this run is there. After the last wave, the last delivered task's `wa-git` (none → spawn one: repo root, backend, `branch.*`, reference dir), `dirty: worktree` always:
 
 - Nothing delivered → no branch, stay put, say so.
 - One task, no sprint → job `branch`, no claim: its branch. `stop … dirty` → stay, say so.
@@ -87,7 +89,7 @@ Mandatory. User launches once, every feature coded this run is there. After the 
 - Never set `done` or `to-close`.
 - Never merge into base or the sprint branch: `/wa-close` does.
 - Never touch another task's branch.
-- Never commit, push or touch git state yourself: the task's `wa-git`.
+- Never commit, push or touch git state yourself: `round` or the task's `wa-git`.
 - Never sync wiki or graph.
 - Never save a report inside a worktree.
 - Test branch: never reviewed, never landed. One branch per task stays the unit.

@@ -4,7 +4,7 @@ Builds the plugin runs itself: worktree setup, Apple build flags. Config `worktr
 
 ## Runs
 
-Every build, test, lint, archtest a plugin agent or micro-fix runs → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build`, Bash `timeout` 600000. It alone applies **Seed** and **Xcode cache** to them. wa-screenshot builds to shoot, not to check: keeps its own. wa-git keeps its conflict rebuild and test-branch build until moved.
+Every build, test, lint, archtest a plugin agent or micro-fix runs → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build`, Bash `timeout` 600000. It alone applies **Seed** and **Xcode cache** to them. wa-screenshot builds to shoot, not to check: keeps its own. `wa-round publish` rebuilds through it after a conflict rebase. wa-git keeps its close rebuild and test-branch build until moved.
 
 ```
 wa-build <kind> <folder> <key> "<command>" [--files <file>…]

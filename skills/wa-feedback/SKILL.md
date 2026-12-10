@@ -7,7 +7,7 @@ description: Applies your notes on a coded task, then re-checks it. Use after /w
 
 Applies the user's notes on a coded task, without losing rules. Ends at `to-test`.
 
-Read: voice (User style, Tics, Learning), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Plan), pr-flow (When), store, round-end (Sequence), build (Runs)
+Read: voice (User style, Tics, Learning), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Plan), pr-flow (When), store, round-end (Sequence, Script), build (Runs)
 
 ## Steps
 
@@ -19,11 +19,11 @@ Read: voice (User style, Tics, Learning), components (Warning, Question, Report,
 2. **Get on the right branch** — `branch.per_task: false` → stay.
    - Code on `<branch.prefix><key>`, you're elsewhere → say which, switch only on yes.
    - On a test branch holding one task → switch, no ask. Dirty → `carry`: tweaked values are feedback.
-   - One `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Note its `agentId`: later jobs → `SendMessage`.
-   - Echo its line. `restacked @ <sha>` → update the `stacked on:` line.
-   - `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same job again. `stop … conflict` → **Question**, files named.
+   - `board`, not stacked → `round take <repo root> <n> --base <base>` (**round-end → Script**): lock + branch, step 3 done. `skipped` → say it, stop.
+   - `files` or stacked → one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Note its `agentId`: later jobs → `SendMessage`. `restacked @ <sha>` → update the `stacked on:` line.
+   - Echo the line. `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same call again (`take`: `--dirty`). `stop … conflict` → **Question**, files named.
    - Blocker with stacked dependents → say they go stale until their next round.
-3. **Lock** — `board` → `claim <n> coding` (**store → Locks**).
+3. **Lock** — `board`, stacked → `claim <n> coding` (**store → Locks**).
    - PR ready → `gh pr ready --undo` before touching code.
 4. **Triage** each note, one line each, bucket said out loud:
    - **defect** — misses criteria → fix, criteria unchanged.
@@ -69,9 +69,9 @@ Fast: fixes stay on the test branch, `/wa-close` moves them.
    - `board` → `claim <n> coding`.
    - Triage, rule, fix: steps 4–6, on the test branch. Implementer: task ref, notes + triage, `autopilot: false`.
    - Build + tests green.
-   - `wa-git` job `commit`: owner's task file, title, type, message `fix(#<n>): <what changed>`, the fix's paths. First call → spawn with repo root, `<n>`, backend, `branch.*`, reference dir; note `agentId`, later → `SendMessage`.
-     - Adjustment → body `criteria: <new criterion>`, one line each, no criteria edit.
-     - Rule captured → its own job, `fix(#<n>): rule <module>`, conventions file only.
+   - `round commit` (**round-end → Script**): owner's `<n>`, title, `--message "fix(#<n>): <what changed>"`, the fix's paths.
+     - Adjustment → `--body "criteria: <new criterion>"`, one each, no criteria edit.
+     - Rule captured → its own commit, `fix(#<n>): rule <module>`, conventions file only.
    - `board` → `release <n> coding --reset-to to-test`.
    - `plan clear`.
 3. **Rebuild** the binary or app (`build.command`).
@@ -107,7 +107,7 @@ Bounds broken mid-fix → stop, whole item to the implementer.
 - Never code new scope disguised as feedback.
 - Never apply feedback on a branch without the code, never on a test branch outside **Test branch round**.
 - Never claim a check nobody ran.
-- Never set `done`, never close. Never commit or push yourself: `wa-git`, PR flow round end and **Test branch round** only. Never mark the PR ready, never merge.
+- Never set `done`, never close. Never commit or push yourself: `round` or `wa-git`, PR flow round end and **Test branch round** only. Never mark the PR ready, never merge.
 - Never push mid-round.
 
 ## Ask

@@ -46,7 +46,8 @@ Plugin hooks run `board reconcile`, no GitHub Actions:
 
 ## Rounds
 
-**pr-flow → Rounds**. After the push, card still `Coding` or locked → `reconcile.log` says why. Fixed → `board reconcile <n>`.
+- **pr-flow → Rounds**. A round's push + PR: `round publish` (**round-end → Script**).
+- After the push, card still `Coding` or locked → `reconcile.log` says why. Fixed → `board reconcile <n>`.
 
 ## Locks
 

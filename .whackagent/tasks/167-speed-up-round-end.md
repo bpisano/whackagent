@@ -1,6 +1,6 @@
 ---
 issue: 167
-status: todo
+status: to-test
 wiki:
 note: Script the simple wa-git jobs; start wa-pr-writer during the commit.
 created: 2026-12-10
@@ -31,8 +31,26 @@ created: 2026-12-10
 
 ## Implementation
 
+stacked on: wa/166-speed-up-build-runs @ a7fd327
+
+- `scripts/wa-round` (stdlib Python, one line back; exit 0 done · 1 stop/failed · 2 usage/no board · 3 skipped). Spec in reference/round-end.md → Script, cited as `round`.
+  - `take <folder> <n> --base <b> [--worktree p] [--claim coding|keep-state|none] [--dirty carry|stash]`: `board get`, busy elsewhere → `skipped: busy at <path>`, dirty main → stop, claim (3 → `skipped: 🔒`, 4 → `skipped: state`), checkout or worktree + seed. Failure after claim → lock released per Locks abort.
+  - `commit <folder> <n> --title --type [--message] [--body]… [--remove] -- paths…`: given paths only; message `<prefix>: <title, verb dropped>` (verbs from tasks → Types); voice-check --human; no git email → stop.
+  - `publish <folder> <n> --base --type [--pr] [--title --body-file] [--build] [--stacked] [--blocked q] [--remove]`: gh scope → find PR → pr-check before push (red → stop, PR untouched) → fetch + ff/rebase → `ready --undo` → push `-u` (rejected → rebase, retry once; stacked → `--force-with-lease`) → draft PR `--label` (github) + `link-pr`, or `gh pr edit` → `board reconcile <n>` (fail → tag + reconcile.log) → mergeable poll 10×3 s; CONFLICTING clean rebase → `wa-build build` + force-with-lease; real conflict → stop, files.
+- take + publish board only (github, plane); commit any backend. Stacked / files tasks keep `wa-git` job `branch`.
+- wa-git keeps: land, branch (stacked, files), publish (PR-ready from /wa-close), close, sprint, test-branch. Commit job + blocked publish removed.
+- `--remove` on commit + publish (autopilot); dirty worktree → `worktree kept <path>`.
+- round-end.md: wa-pr-writer in the same message as commit. Skills switched: wa-code, wa-feedback, wa-autopilot, wa-validate. store-github, build.md, how-it-works, README, CLAUDE.md Release line.
+- "Base moved, no conflict" = GitHub CONFLICTING + clean local rebase (store-github → Rounds); MERGEABLE base drift not rebased.
+- Worst case publish (30 s poll + 570 s build) can pass the 600 s Bash timeout.
+
 ## Review
 
 ## Verification
+
+- `scripts/test-wa-round` 17/17 ✅ (temp HOME, bare remote + teammate clone, fake board + gh, real voice-check/pr-check/wa-build/seed, rejected push via pre-push hook)
+- `test-wa-build` ✅ · `lint-skills` ✅ · build ✅ 35s
+- `cargo test`: 1 ❌ pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`)
+- Unproven (real board / GitHub): card leaves Coding after reconcile, real `gh pr create` label + assignee + `link-pr`, `gh auth status` scope parsing (no `Token scopes:` line → passes), mergeable UNKNOWN → final, plane claim exit 3, writer reading uncommitted diff.
 
 ## Feedback
