@@ -41,7 +41,7 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
    - `branch.per_task: false` → stay.
    - Dirty tree blocks the build or switch → never stash or discard. Say what's dirty → **Branch line** (`not built` / `couldn't switch`).
 9. **Report** — run `git branch --show-current` first, never assume: the **Branch line** shows what it returns.
-   - Show a **Report** (`board`: + PR URL). Save it to `{reports}/<key>.md` + full file/folder list, key decisions, findings.
+   - Show a **Report** (`board`: + PR URL). Save it to `{reports}/<key>.md` + full file/folder list, key decisions, findings. `voice-check --ai` (**voice → Readers**).
 
 ## Brief
 

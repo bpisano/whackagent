@@ -51,14 +51,14 @@ Read: voice (User style, Tics), components (Task line, Warning, Question, Plan, 
    - State `to-test`, notes in `## Implementation` / `## Verification` (**store**).
    - `board` → **round-end → Sequence**, with: worktree on every `wa-git` job, writer repo root = worktree, base = blocker branch when stacked, `publish` + remove. `stop` → **Blocked**.
    - `files` → its `wa-git`, job `commit`: worktree, remove, task file, title, type, paths from `## Implementation` + the task file.
-   - `plan clear`. Save the task's **Report** to `{reports}/<key>.md`, in the main checkout.
+   - `plan clear`. Save the task's **Report** to `{reports}/<key>.md`, in the main checkout. `voice-check --ai` (**voice → Readers**).
    - No report-and-iterate phase.
 8. **Blocked** — `BLOCKED:`, failed runtime check, any ambiguity:
    - Task back to `todo`, `blocked` note, open question in `## Implementation`.
    - `board` → its `wa-git`: job `commit`, then `publish` with `blocked` + the question. The push frees the lock, card → `Todo`; nothing to push → it releases.
    - `plan clear`. Keep its worktree. Move on: the wave keeps going.
 9. **Build the test branch** → **Test branch**.
-10. **Report** — **Batch report**, printed and saved to `{reports}/autopilot-<date>.md`.
+10. **Report** — **Batch report**, printed and saved to `{reports}/autopilot-<date>.md`, `voice-check --ai`.
     - `git branch --show-current` first: the **Branch line** says where the user is.
     - Stacked → `⇡ #x`: land `#x` first.
     - Report per delivered task: its **Branch line** is the batch-report variant.

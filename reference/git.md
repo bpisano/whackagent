@@ -4,10 +4,10 @@ Commits and branches.
 
 ## Commits
 
-- **Author = this machine's git config**, read right before each commit (`git config user.name` / `user.email`).
+- **Author = this machine's git config**, read before each commit (`git config user.name` / `user.email`).
   - Plain `git commit` / `git merge`. Never `--author`, `-c user.*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`.
-  - Never cached, never in config: the author is whoever runs the command.
-- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Round commits keep it. Close with `commit.steps: on` → rewritten as build steps (**steps**).
+  - Never cached or stored in config: author = whoever runs the command.
+- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Rounds keep it. Close with `commit.steps: on` → rewritten as build steps (**steps**). `voice-check --human` (**voice → Readers**).
 - **Never Claude.** No `Co-Authored-By`, no "Generated with", no 🤖 — commits and PRs (**pr → Body**).
 - Email unset → stop, ask `! git config --global user.email you@example.com`. Never invent one.
 
@@ -15,7 +15,7 @@ Commits and branches.
 
 Before any checkout:
 - attended → **Warning**: carry over, stash or stay? Never move uncommitted work silently.
-  - recommend: building a test branch → stay; leaving one → carry over to the task branch.
+  - recommend: building a test branch → stay; leaving one → carry over to task branch.
 - autopilot → skip, say so.
 
 ## Task branch
@@ -71,7 +71,7 @@ Only `/wa-autopilot` creates a stack; attended commands warn instead. Every comm
 
 Blocker delivered but not landed → the dependent starts **from the blocker's branch**. Never a question.
 
-- `files` → fork off the blocker tip.
+- `files` → fork off blocker tip.
 - `board` → in its worktree, `git rebase --onto origin/<blocker branch> <its base>`. Round-end push `--force-with-lease`. Draft PR `--base <blocker branch>`.
 - Several blockers: chained → last one. Independent → first in board order, `git merge` the others. Conflict → skip, log.
 - Nothing to stack on → skipped, `⛔ #12`.
@@ -79,4 +79,4 @@ Blocker delivered but not landed → the dependent starts **from the blocker's b
 - Review diff = from stack point, never from base.
 - Blocker moves → next round rebases own commits onto its new tip, updates the record.
 - **Close cascade** (`/wa-close`): blocker closed first. Each dependent → rebase own commits onto the blocker's close commit, update the record. PR base unchanged, every PR ready.
-- Blocker merged → next round rebases onto the real base, `board`: `gh pr edit --base`, drop the record.
+- Blocker merged → next round rebases onto real base, `board`: `gh pr edit --base`, drop the record.

@@ -54,7 +54,7 @@ Read: voice (User style, Tics, Learning), components (Warning, Question, Report,
      - Append to `## Verification`, keep earlier rounds.
    - `autopilot` / `off` → append `round <n>: manual validation — not run by agent`, `run: yours`.
 9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, verify verdict, rule captured, `inline` hunk tags.
-   - Refresh `{reports}/<key>.md`.
+   - Refresh `{reports}/<key>.md`, `voice-check --ai` (**voice → Readers**).
    - `board` → `status: to-test`, then **round-end → Sequence**.
    - Else → `plan clear`.
    - Sprint task → `wa-git` job `test-branch`: sprint branch, branches of the sprint's `to-test` / `to-close` tasks, board order. Its line → **Branch line**.
