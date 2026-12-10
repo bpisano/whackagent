@@ -6,8 +6,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Backend, PluginVersions, Session, SessionLink, SessionStatus, SyncTrouble, Task, TaskState,
-    TitleSource, UpdateOffer,
+    Backend, BatchTask, BatchTaskState, PluginVersions, Session, SessionLink, SessionStatus,
+    SyncTrouble, Task, TaskState, TitleSource, UpdateOffer,
 };
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
@@ -116,6 +116,24 @@ impl Project {
             .collect();
         tasks.sort_by(|left, right| left.key.cmp(&right.key));
         tasks
+    }
+
+    /// The tasks the thread of `session` works on, by key: its autopilot's batch, each with
+    /// where the batch stands on it, else the tasks its links name.
+    #[must_use]
+    pub fn thread_tasks(&self, session: &Session) -> Vec<(&Task, Option<BatchTaskState>)> {
+        let batch = BatchTask::batch(self, session);
+        if batch.is_empty() {
+            return self
+                .session_tasks(session)
+                .into_iter()
+                .map(|task| (task, None))
+                .collect();
+        }
+        batch
+            .into_iter()
+            .map(|task| (task.task, Some(task.state)))
+            .collect()
     }
 
     /// The whackagent update to offer, none when it is up to date or its update task exists.

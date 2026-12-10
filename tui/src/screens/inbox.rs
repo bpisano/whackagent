@@ -10,23 +10,16 @@ use ratatui::{
 };
 
 mod thread_row;
-mod thread_task_row;
 
 use thread_row::ThreadRow;
-use thread_task_row::ThreadTaskRow;
 
 use super::board::NEW_CONVERSATION;
+use super::thread_tasks::TaskLine;
 use crate::{
     app::{App, Focus, Msg, PanelRow},
     components::{Badge, Emphasis, EmptyState, Panel, Row, Scroll},
-    domain::{
-        BatchTask, BatchTaskState, PlanStep, Project, Session, SessionId, SessionStatus,
-        SessionTree, Task, TaskState, ThreadPlace, today,
-    },
-    domain_components::{
-        plan_step::{self, PlanStepRow, Stage},
-        state_badge,
-    },
+    domain::{Project, Session, SessionId, SessionStatus, SessionTree, ThreadPlace, today},
+    domain_components::state_badge,
     theme::{Tone, glyphs, spacing},
 };
 
@@ -42,8 +35,6 @@ const MONTHS: [&str; 12] = [
 ];
 /// Where what happens in a thread starts: under its title, past its icon.
 const DETAIL_INDENT: u16 = 1 + spacing::ICON_GAP;
-/// Where the steps of a task start: under its number, past its state glyph.
-const STEP_INDENT: u16 = DETAIL_INDENT + 1 + spacing::WORD_GAP;
 /// Lines the empty inbox takes: its reason, a gap, its key.
 const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
 
@@ -56,8 +47,7 @@ enum Entry<'a> {
     Thread(&'a Project, &'a Session),
     Question(&'a Session),
     Message(&'a Session),
-    Task(&'a Task, Option<BatchTaskState>),
-    Step(&'a Task, &'a PlanStep, Stage, bool),
+    Task(TaskLine<'a>),
     Recents { count: usize, unfolded: bool },
     Day(NaiveDate),
     Archived(&'a Project, &'a Session),
@@ -279,19 +269,7 @@ impl<'a> Inbox<'a> {
                     .with_title_tone(tone);
                 Widget::render(row, detail, buf);
             }
-            Entry::Task(task, batch) => ThreadTaskRow::new(task, batch, frame).render(detail, buf),
-            Entry::Step(task, step, stage, last) => {
-                let [_, steps] =
-                    Layout::horizontal([Constraint::Length(STEP_INDENT), Constraint::Fill(1)])
-                        .areas(area);
-                let guide = if last {
-                    glyphs::TREE_LAST
-                } else {
-                    glyphs::TREE_BRANCH
-                };
-                PlanStepRow::new(step, stage, plan_step::marker(task, frame), guide)
-                    .render(steps, buf);
-            }
+            Entry::Task(line) => line.render(detail, frame, buf),
             Entry::Recents { count, unfolded } => {
                 let glyph = if unfolded {
                     glyphs::UNFOLDED
@@ -369,37 +347,7 @@ fn details<'a>(project: &'a Project, session: &'a Session) -> Vec<Entry<'a>> {
     if session.status == SessionStatus::Question && session.question.is_some() {
         details.push(Entry::Question(session));
     }
-    let batch = BatchTask::batch(project, session);
-    let tasks: Vec<(&Task, Option<BatchTaskState>)> = if batch.is_empty() {
-        project
-            .session_tasks(session)
-            .into_iter()
-            .map(|task| (task, None))
-            .collect()
-    } else {
-        batch
-            .into_iter()
-            .map(|task| (task.task, Some(task.state)))
-            .collect()
-    };
-    for (task, batch) in tasks {
-        details.push(Entry::Task(task, batch));
-        let Some(plan) = task
-            .plan
-            .as_ref()
-            .filter(|_| task.state == TaskState::Coding)
-        else {
-            continue;
-        };
-        let steps: Vec<_> = plan_step::shown_steps(plan, false).collect();
-        let last = steps.len().saturating_sub(1);
-        details.extend(
-            steps
-                .into_iter()
-                .enumerate()
-                .map(|(index, (step, stage))| Entry::Step(task, step, stage, index == last)),
-        );
-    }
+    details.extend(TaskLine::of(project, session).into_iter().map(Entry::Task));
     if details.is_empty() && session.last_message.is_some() {
         details.push(Entry::Message(session));
     }
@@ -450,7 +398,8 @@ mod tests {
     use crate::{
         app::update,
         domain::{
-            AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, TaskId, TaskKey,
+            AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, Task, TaskId,
+            TaskKey, TaskState,
             testing::{noon, today},
         },
         theme::colors,
@@ -613,7 +562,7 @@ mod tests {
         let app = App::new(vec![project]);
         let entries = inbox(&app).entries();
         assert!(entries.iter().any(
-            |entry| matches!(entry, Entry::Task(task, None) if task.title == "Add TUI inbox")
+            |entry| matches!(entry, Entry::Task(TaskLine::Task(task, None)) if task.title == "Add TUI inbox")
         ));
     }
 

@@ -5,6 +5,7 @@ mod conversation;
 mod help;
 mod inbox;
 mod project_details;
+mod thread_tasks;
 
 pub use board::Board;
 pub use conversation::Conversation;
