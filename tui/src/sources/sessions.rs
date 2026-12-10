@@ -14,6 +14,7 @@ use super::{
 };
 use crate::domain::{
     AutopilotProgress, JobId, Running, Session, SessionId, SessionKind, SessionStatus, TitleSource,
+    command_name,
 };
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
@@ -189,6 +190,8 @@ impl SessionsSource {
                         parent: Some(file.session_id.clone()),
                         last_active: None,
                         kind: SessionKind::Request,
+                        command: None,
+                        request: None,
                         last_message: None,
                         question: None,
                         ended: false,
@@ -214,6 +217,8 @@ impl SessionsSource {
                 parent: None,
                 last_active,
                 kind,
+                command: scan.first_command().map(short_command),
+                request: scan.request().map(str::to_owned),
                 last_message: transcript.last_message(),
                 question: transcript.question(),
                 ended: false,
@@ -371,10 +376,17 @@ fn ended_session(
         parent: None,
         last_active: Some(modified),
         kind: SessionKind::of_command(scan.first_command()),
+        command: scan.first_command().map(short_command),
+        request: scan.request().map(str::to_owned),
         last_message: transcript.last_message(),
         question: transcript.question(),
         ended: true,
     }))
+}
+
+/// The slash `command` as the user knows it: `/whackagent:wa-code` → `/wa-code`.
+fn short_command(command: &str) -> String {
+    format!("/{}", command_name(command))
 }
 
 /// Whether `at` is longer ago than a session shows, as of `now`.
@@ -677,6 +689,8 @@ mod tests {
                 parent: None,
                 last_active: modified(&home.path().join("sessions/42.json")),
                 kind: SessionKind::Request,
+                command: None,
+                request: None,
                 last_message: None,
                 question: None,
                 ended: false,

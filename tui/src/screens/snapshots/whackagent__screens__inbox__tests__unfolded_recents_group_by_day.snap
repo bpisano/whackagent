@@ -1,15 +1,17 @@
 ---
 source: src/screens/inbox.rs
-assertion_line: 699
-expression: "draw(&app, 10)?"
+expression: "draw(&app, 13)?"
 ---
 "┆  Inbox                                    "
 "┆                                           "
 "┆    Pourquoi le crash             weathr  "
 "┆                                           "
+"┆                                           "
 "┆    Today's fix                   weathr  "
+"┆                                           "
 "┆                                           "
 "┆  ▾  Récents 2                             "
 "┆     Hier                                  "
 "┆       Cache des prévisions       weathr  "
 "┆     Dim 6 déc                             "
+"┆       Ajouter le mode sombre     weathr  "

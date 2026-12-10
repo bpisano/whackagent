@@ -2,7 +2,7 @@ use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
 use crate::{
     components::Row,
-    domain::{BatchTaskState, Task},
+    domain::{BatchTaskState, Task, ThreadLevel},
     domain_components::state_badge,
     theme::Tone,
 };
@@ -14,6 +14,7 @@ pub(super) struct ThreadTaskRow<'a> {
     batch: Option<BatchTaskState>,
     reference: String,
     frame: usize,
+    level: ThreadLevel,
 }
 
 impl<'a> ThreadTaskRow<'a> {
@@ -23,7 +24,14 @@ impl<'a> ThreadTaskRow<'a> {
             batch,
             reference: task.key.to_string(),
             frame,
+            level: ThreadLevel::Attention,
         }
+    }
+
+    /// Weighs as much as its thread's `level`: below attention, its title secondary, its state
+    /// glyph in its colors.
+    pub(super) fn at(self, level: ThreadLevel) -> Self {
+        Self { level, ..self }
     }
 }
 
@@ -39,7 +47,10 @@ impl Widget for ThreadTaskRow<'_> {
             .flush()
             .tight()
             .with_reference(&self.reference)
-            .with_title_tone(title_tone)
+            .with_title_tone(match self.level {
+                ThreadLevel::Attention => title_tone,
+                ThreadLevel::Running | ThreadLevel::Idle => Tone::Dim,
+            })
             .render(area, buf);
     }
 }

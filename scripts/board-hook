@@ -4,6 +4,8 @@
   board-hook post-tool   PostToolUse on Bash: after `git push` / `gh pr merge|close`, reconciles
                          the ticket of that branch or PR, synchronously (1–2 s). After
                          `gh pr merge`, starts scripts/wa-clean in the background.
+                         On Edit / Write of a `{tasks}` file: links the session to the
+                         `status:` change, else to the task it touched.
   board-hook session     SessionStart: reconciles every open card and runs scripts/wa-clean,
                          both in the background.
   board-hook clear-end   SessionEnd on /clear: notes the session id the cwd leaves.
@@ -12,6 +14,8 @@
 The board scripts link a claim / release to its session in ~/.cache/whackagent/links.json
 (scripts/session_links.py). After one run by an autopilot worker, post-tool adds the worker's
 agent id to that row: only the hook sees it. /clear moves the links to the new session id.
+A session's task state changes, from task file edits or from the reconcile its tool call ran, land
+there as `state` rows (`from`, `to`): the TUI's thread history.
 
 Calls `<backend>-board reconcile`: `files` too when origin is on GitHub (PR flow), its tasks
 follow their PRs. Never fails the tool call, never prints: an error lands in
@@ -37,6 +41,11 @@ import wa_config
 PUSH = re.compile(r"(^|[;&|(]\s*)git\s+push\b")
 PR = re.compile(r"\bgh\s+pr\s+(merge|close)\b(.*)")
 LOCK = re.compile(r"\b(?:github|plane)-board[\"']?\s+(claim|release)\b")
+FRONTMATTER = re.compile(r"\A---\n(.*?\n)---\n", re.S)
+STATUS = re.compile(r"^status:[ \t]*[\"']?([\w-]+)", re.M)
+FILE_TOOLS = {"Edit", "Write", "MultiEdit"}
+MOVED_ON_CLEAR = {"claim", "release", "clear", "open"}
+UNKNOWN = object()
 CLEAR_KEPT = 3600
 # How far back a worker's tool call may have written its rows: a claim loop takes seconds.
 TAG_WINDOW = 300
@@ -84,7 +93,9 @@ def targets(command, current):
 
 
 def run(root, kind, args):
+    """Reconciles with the `kind` board: the changes it printed, even when it failed on others."""
     log = Path(session_links.git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "whackagent" / "reconcile.log"
+    proc = None
     try:
         proc = subprocess.run(
             [str(HERE / f"{kind}-board"), "reconcile", *args], cwd=root, capture_output=True, text=True, timeout=120
@@ -99,6 +110,11 @@ def run(root, kind, args):
         log.write_text(f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {error}\n")
     elif log.exists():
         log.unlink()
+    try:
+        changes = json.loads(proc.stdout) if proc else None
+    except ValueError:
+        return []
+    return changes if isinstance(changes, list) else []
 
 
 def detach(root, *command):
@@ -171,6 +187,67 @@ def tag_agent(event, command, cwd):
     session_links.edit_links(tag)
 
 
+def reconciled_states(event, cwd, root, changes):
+    """Links the session whose tool call ran the reconcile to the states it gave."""
+    states = [
+        (c.get("number") or session_links.task_key(str(c.get("task"))), c.get("from"), c.get("to"))
+        for c in changes
+        if isinstance(c, dict) and c.get("to") and c.get("from") != c.get("to")
+    ]
+    session_links.record_states(event.get("session_id"), event.get("agent_id"), cwd, states, root)
+
+
+def status_in(text):
+    """The `status:` of a task file's frontmatter, none when it has none."""
+    match = isinstance(text, str) and FRONTMATTER.match(text)
+    found = match and STATUS.search(match.group(1))
+    return found.group(1) if found else None
+
+
+def is_task_file(path):
+    """Whether `path` sits in the `{tasks}` folder of its checkout, main or worktree."""
+    if path.suffix != ".md" or not path.parent.is_dir():
+        return False
+    top = session_links.git(path.parent, "rev-parse", "--show-toplevel")
+    text = top and wa_config.config_text(top)
+    if not text:
+        return False
+    tasks = Path(wa_config.config_value(text, "paths", "tasks", ".whackagent/tasks"))
+    return path.parent.resolve() == (tasks if tasks.is_absolute() else Path(top) / tasks).resolve()
+
+
+def text_before(event, text):
+    """The file before the tool call: none for a new file, UNKNOWN when the event can't tell."""
+    response = event.get("tool_response")
+    response = response if isinstance(response, dict) else {}
+    if "originalFile" in response:
+        return response["originalFile"]
+    if event.get("tool_name") == "Write" and response.get("type") == "create":
+        return None
+    given = event.get("tool_input") or {}
+    old, new = given.get("old_string"), given.get("new_string")
+    if event.get("tool_name") != "Edit" or not isinstance(old, str) or not new or new not in text:
+        return UNKNOWN
+    return text.replace(new, old) if given.get("replace_all") else text.replace(new, old, 1)
+
+
+def task_file_state(event, cwd):
+    """Links the session to the state an Edit or Write gave a task file: a `touch` row when its
+    `status:` stayed, a feedback round's edit."""
+    path = Path((event.get("tool_input") or {}).get("file_path") or "")
+    if event.get("tool_name") not in FILE_TOOLS or failed(event) or not is_task_file(path):
+        return
+    text = path.read_text()
+    after, before = status_in(text), text_before(event, text)
+    if not after or before is UNKNOWN:
+        return
+    session, agent, task = event.get("session_id"), event.get("agent_id"), session_links.task_key(path.stem)
+    if status_in(before) == after:
+        session_links.record_touch(session, agent, cwd, task, after, str(path.parent))
+        return
+    session_links.record_states(session, agent, cwd, [(task, status_in(before), after)], str(path.parent))
+
+
 def clear_ended(event, cwd):
     session = event.get("session_id")
     if not session:
@@ -183,7 +260,8 @@ def clear_ended(event, cwd):
 
 
 def clear_started(event, cwd):
-    """The session /clear opened holds what the cleared one held: same process, new id."""
+    """The session /clear opened holds what the cleared one held: same process, new id. What the
+    cleared one did (created, changed states) stays its own."""
     session = event.get("session_id")
     if not session:
         return
@@ -196,10 +274,11 @@ def clear_started(event, cwd):
             return
         last = {}
         for row in data["links"]:
-            if row["session_id"] == left["session_id"]:
+            if row["session_id"] == left["session_id"] and row["event"] in MOVED_ON_CLEAR:
                 last[(row["project"], row["task"], row["phase"], row["event"] == "open")] = row
         data["links"].extend(
-            {**row, "session_id": session, "agent_id": None, "at": now,
+            {**{k: v for k, v in row.items() if k not in ("from", "to")},
+             "session_id": session, "agent_id": None, "at": now,
              "event": "open" if row["event"] == "open" else "clear"}
             for row in last.values()
             if row["event"] != "release"
@@ -216,6 +295,9 @@ def main():
         event = {}
     cwd = event.get("cwd") or os.getcwd()
     if mode == "post-tool":
+        if event.get("tool_name") in FILE_TOOLS:
+            task_file_state(event, cwd)
+            return
         command = (event.get("tool_input") or {}).get("command") or ""
         tag_agent(event, command, cwd)
         if not (PUSH.search(command) or PR.search(command)):
@@ -226,7 +308,7 @@ def main():
             return
         args = targets(command, session_links.git(root, "branch", "--show-current"))
         if args:
-            run(root, kind, args)
+            reconciled_states(event, cwd, root, run(root, kind, args))
         match = PR.search(command)
         if match and match.group(1) == "merge":
             detach(root, str(HERE / "wa-clean"))

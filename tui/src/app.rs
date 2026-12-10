@@ -252,6 +252,8 @@ pub enum Msg {
     OpenSession(SessionId),
     /// Give the keys of the thread on screen to its tasks, or back to its conversation.
     ToggleThreadFocus,
+    /// Put the cursor of the thread's history on its entry at this index, newest first.
+    SelectHistory(usize),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
@@ -393,6 +395,7 @@ pub struct App {
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     thread_focus: ThreadFocus,
+    history_cursor: usize,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
@@ -439,6 +442,7 @@ impl App {
             notice: None,
             conversation: None,
             thread_focus: ThreadFocus::Conversation,
+            history_cursor: 0,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
@@ -816,6 +820,13 @@ impl App {
         }
     }
 
+    /// The entry of the thread's history under the cursor, newest first: past the last one
+    /// when the history shrank.
+    #[must_use]
+    pub const fn history_cursor(&self) -> usize {
+        self.history_cursor
+    }
+
     /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it. A job
     /// this TUI attached for it wins over resuming or starting one: the sync may not know it yet.
     #[must_use]
@@ -1061,6 +1072,7 @@ impl App {
             self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
             self.thread_focus = ThreadFocus::Conversation;
+            self.history_cursor = 0;
             self.attach_failed = None;
         }
     }
@@ -1413,6 +1425,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             }
         }
         Msg::ToggleThreadFocus => app.toggle_thread_focus(),
+        Msg::SelectHistory(index) => app.history_cursor = index,
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => app.open_failed(why),

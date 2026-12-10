@@ -18,7 +18,9 @@ use super::thread_tasks::TaskLine;
 use crate::{
     app::{App, Focus, Msg, PanelRow},
     components::{Badge, Emphasis, EmptyState, Panel, Row, Scroll},
-    domain::{Project, Session, SessionId, SessionStatus, SessionTree, ThreadPlace, today},
+    domain::{
+        Project, Session, SessionId, SessionStatus, SessionTree, ThreadLevel, ThreadPlace, today,
+    },
     domain_components::state_badge,
     theme::{Tone, glyphs, spacing},
 };
@@ -39,15 +41,15 @@ const DETAIL_INDENT: u16 = 1 + spacing::ICON_GAP;
 const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
 
 /// One line of the inbox: a thread's title, what happens in it (its question, a task it works
-/// on and the steps of its plan, else Claude's last message), the blank line between two
-/// threads, the `Récents` header, a day of `Récents`, or a thread under it.
+/// on and the steps of its plan, else Claude's last message), each at the thread's level, a
+/// blank line, the `Récents` header, a day of `Récents`, or a thread under it.
 #[derive(Debug, Clone, Copy)]
 enum Entry<'a> {
     Gap,
-    Thread(&'a Project, &'a Session),
+    Thread(&'a Project, &'a Session, ThreadLevel),
     Question(&'a Session),
-    Message(&'a Session),
-    Task(TaskLine<'a>),
+    Message(&'a Session, ThreadLevel),
+    Task(TaskLine<'a>, ThreadLevel),
     Recents { count: usize, unfolded: bool },
     Day(NaiveDate),
     Archived(&'a Project, &'a Session),
@@ -62,9 +64,10 @@ pub enum PanelKey {
     Passed,
 }
 
-/// Every project's threads of today, and those still waiting or working: questions, then
-/// blocked, then running, then the rest by last activity. Finished before today or archived, a
-/// thread folds under `Récents` at the bottom, by day.
+/// Every project's threads of today, and those still waiting or working: those asking for
+/// attention (questions first, then blocked), then running, then the rest by last activity, two
+/// blank lines between two levels. Finished before today or archived, a thread folds under
+/// `Récents` at the bottom, by day.
 ///
 /// Drawn as a [`StatefulWidget`], it scrolls from where it was, only to keep the cursor clear of
 /// the edges.
@@ -137,10 +140,10 @@ impl<'a> Inbox<'a> {
     }
 
     /// Threads of the inbox, ranked, each followed by what happens in it, a blank line between
-    /// two. Then the `Récents` header, and once unfolded the threads under it by day, newest
-    /// first.
+    /// two of a level, two between levels. Then the `Récents` header, and once unfolded the
+    /// threads under it by day, newest first.
     fn entries(self) -> Vec<Entry<'a>> {
-        let mut threads: Vec<(SessionStatus, &Project, &Session)> = self
+        let mut threads: Vec<(ThreadLevel, SessionStatus, &Project, &Session)> = self
             .app
             .projects()
             .iter()
@@ -151,30 +154,37 @@ impl<'a> Inbox<'a> {
                     .filter(|session| !has_parent_in(session, project))
                     .map(move |session| {
                         let status = SessionTree::of(session, &project.sessions).status();
-                        (status, project, session)
+                        let level = ThreadLevel::of(project, session, status);
+                        (level, status, project, session)
                     })
             })
             .collect();
-        threads.sort_by_cached_key(|(rank, project, session)| {
+        threads.sort_by_cached_key(|(level, status, project, session)| {
             (
-                *rank,
-                Reverse((*rank == SessionStatus::Idle).then_some(session.last_active)),
+                *level,
+                *status,
+                Reverse((*status == SessionStatus::Idle).then_some(session.last_active)),
                 project.name().to_lowercase(),
                 project.session_title(session).into_owned(),
             )
         });
         let mut entries = Vec::new();
         let mut recents = Vec::new();
-        for (status, project, session) in threads {
+        let mut shown_level = None;
+        for (level, status, project, session) in threads {
             let archived = self.app.hidden().contains(&session.id);
             match ThreadPlace::of(session, status, archived, self.today) {
                 ThreadPlace::Recents(day) => recents.push((day, project, session)),
                 ThreadPlace::Inbox => {
-                    if !entries.is_empty() {
+                    if shown_level.is_some_and(|shown| shown != level) {
                         entries.push(Entry::Gap);
                     }
-                    entries.push(Entry::Thread(project, session));
-                    entries.extend(details(project, session));
+                    if shown_level.is_some() {
+                        entries.push(Entry::Gap);
+                    }
+                    shown_level = Some(level);
+                    entries.push(Entry::Thread(project, session, level));
+                    entries.extend(details(project, session, level));
                 }
             }
         }
@@ -182,7 +192,7 @@ impl<'a> Inbox<'a> {
             return entries;
         }
         if !entries.is_empty() {
-            entries.push(Entry::Gap);
+            entries.extend([Entry::Gap, Entry::Gap]);
         }
         let unfolded = self.app.is_recents_unfolded();
         entries.push(Entry::Recents {
@@ -242,8 +252,9 @@ impl<'a> Inbox<'a> {
             Layout::horizontal([Constraint::Length(DETAIL_INDENT), Constraint::Fill(1)])
                 .areas(area);
         match *entry {
-            Entry::Thread(project, session) => {
+            Entry::Thread(project, session, level) => {
                 ThreadRow::new(session, project, self.app.hue(project).color(), selected)
+                    .at(level)
                     .with_emphasis(self.emphasis(&session.id))
                     .render(area, buf);
             }
@@ -255,21 +266,29 @@ impl<'a> Inbox<'a> {
                     .with_title_tone(Tone::Question);
                 Widget::render(row, detail, buf);
             }
-            Entry::Message(session) => {
+            Entry::Message(session, level) => {
                 let message = session.last_message.as_deref().unwrap_or_default();
-                let (icon, tone) = match session.status {
-                    SessionStatus::Question => (state_badge::question(frame), Tone::Normal),
-                    SessionStatus::Blocked => (state_badge::BLOCKED, Tone::Normal),
-                    SessionStatus::Running => (state_badge::running(frame), Tone::Normal),
-                    SessionStatus::Idle => (state_badge::READY, Tone::Dim),
+                let icon = match session.status {
+                    SessionStatus::Question => state_badge::question(frame),
+                    SessionStatus::Blocked => state_badge::BLOCKED,
+                    SessionStatus::Running => state_badge::running(frame),
+                    SessionStatus::Idle => state_badge::READY,
+                };
+                let tone = match level {
+                    ThreadLevel::Attention => Tone::Normal,
+                    ThreadLevel::Running | ThreadLevel::Idle => Tone::Dim,
                 };
                 let row = Row::new(icon, message)
                     .flush()
                     .tight()
                     .with_title_tone(tone);
                 Widget::render(row, detail, buf);
+                fade_at_rest(level, detail, buf);
             }
-            Entry::Task(line) => line.render(detail, frame, buf),
+            Entry::Task(line, level) => {
+                line.render(detail, frame, level, buf);
+                fade_at_rest(level, detail, buf);
+            }
             Entry::Recents { count, unfolded } => {
                 let glyph = if unfolded {
                     glyphs::UNFOLDED
@@ -298,8 +317,9 @@ impl StatefulWidget for Inbox<'_> {
     type State = Scroll;
 
     fn render(self, area: Rect, buf: &mut Buffer, scroll: &mut Self::State) {
-        Panel::new(TITLE).render(area, buf);
-        let mut inner = Panel::inner(area);
+        let panel = Panel::new(TITLE);
+        panel.render(area, buf);
+        let mut inner = panel.inner(area);
         if self.app.is_loading() {
             LOADING.render(inner, buf);
             return;
@@ -340,18 +360,30 @@ impl StatefulWidget for Inbox<'_> {
     }
 }
 
-/// What happens in the thread of `session`: its question while it asks, then the tasks it
-/// works on, each coded one with the steps left in its plan. Neither → Claude's last message.
-fn details<'a>(project: &'a Project, session: &'a Session) -> Vec<Entry<'a>> {
+/// What happens in the thread of `session`, at its `level`: its question while it asks, then
+/// the tasks it works on, each coded one with the steps left in its plan. Neither → Claude's
+/// last message.
+fn details<'a>(project: &'a Project, session: &'a Session, level: ThreadLevel) -> Vec<Entry<'a>> {
     let mut details = Vec::new();
     if session.status == SessionStatus::Question && session.question.is_some() {
         details.push(Entry::Question(session));
     }
-    details.extend(TaskLine::of(project, session).into_iter().map(Entry::Task));
+    details.extend(
+        TaskLine::of(project, session)
+            .into_iter()
+            .map(|line| Entry::Task(line, level)),
+    );
     if details.is_empty() && session.last_message.is_some() {
-        details.push(Entry::Message(session));
+        details.push(Entry::Message(session, level));
     }
     details
+}
+
+/// Draws `area` in the faintest gray, glyphs too, while its thread rests at `level`.
+fn fade_at_rest(level: ThreadLevel, area: Rect, buf: &mut Buffer) {
+    if level == ThreadLevel::Idle {
+        buf.set_style(area, Tone::Faint);
+    }
 }
 
 fn line(index: usize) -> u16 {
@@ -361,7 +393,7 @@ fn line(index: usize) -> u16 {
 /// The thread `entry` titles, in the inbox or under `Récents`.
 fn session<'a>(entry: &Entry<'a>) -> Option<&'a Session> {
     match entry {
-        Entry::Thread(_, session) | Entry::Archived(_, session) => Some(*session),
+        Entry::Thread(_, session, _) | Entry::Archived(_, session) => Some(*session),
         _ => None,
     }
 }
@@ -377,7 +409,7 @@ fn row(entry: &Entry) -> Option<PanelRow> {
 /// The inbox thread `entry` titles, what `x` archives. None in `Récents`.
 fn root<'a>(entry: &Entry<'a>) -> Option<&'a SessionId> {
     match entry {
-        Entry::Thread(_, session) => Some(&session.id),
+        Entry::Thread(_, session, _) => Some(&session.id),
         _ => None,
     }
 }
@@ -405,7 +437,10 @@ mod tests {
         theme::colors,
     };
     use chrono::Days;
-    use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
+    use ratatui::{
+        Terminal, backend::TestBackend, buffer::Cell, crossterm::event::KeyModifiers,
+        style::Modifier,
+    };
     use std::time::{Duration, UNIX_EPOCH};
 
     fn session(id: &str, title: &str, status: SessionStatus) -> Session {
@@ -532,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_shows_its_last_message_dim_once_idle() -> anyhow::Result<()> {
+    fn an_idle_thread_shows_its_last_message_all_faint() -> anyhow::Result<()> {
         let mut project = Project::new("/Users/me/Dev/weathr");
         project.sessions = vec![Session {
             last_message: Some("Force unwrap on the missing API key".to_owned()),
@@ -541,8 +576,82 @@ mod tests {
         let backend = draw(&App::new(vec![project]), 6)?;
         insta::assert_snapshot!(backend);
         assert!(line(&backend, 2).contains(glyphs::REQUEST));
-        assert_eq!(backend.buffer()[(6, 3)].fg, colors::DIM);
+        for x in 2..42 {
+            for y in [2, 3] {
+                let cell = &backend.buffer()[(x, y)];
+                if cell.symbol() != " " {
+                    assert_eq!(cell.fg, colors::FAINT, "{x},{y}");
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// A thread holding a task to test, two running, one at rest.
+    fn levels() -> App {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        let task = |number: u32, title: &str, state: TaskState| {
+            Task::new(TaskKey::Number(TaskId(number)), title, state)
+        };
+        let created = |number: u32, session: &str| SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId(session.to_owned()),
+            event: LinkEvent::Create,
+            ..SessionLink::sample()
+        };
+        project.tasks = vec![
+            task(7, "Cache forecasts", TaskState::ToTest),
+            task(8, "Dark mode", TaskState::Coding),
+        ];
+        project.links = vec![created(7, "test"), created(8, "code")];
+        project.sessions = vec![
+            Session {
+                last_message: Some("Done for today".to_owned()),
+                ..session("rest", "Why the crash", SessionStatus::Idle)
+            },
+            Session {
+                last_message: Some("Reading the logs".to_owned()),
+                ..session("ask", "Slow launch", SessionStatus::Running)
+            },
+            session("code", "Code dark mode", SessionStatus::Running),
+            session("test", "Code forecasts", SessionStatus::Idle),
+        ];
+        App::new(vec![project])
+    }
+
+    #[test]
+    fn attention_comes_first_then_running_then_rest_two_lines_apart() -> anyhow::Result<()> {
+        let app = levels();
+        assert_eq!(threads(&app), ["test", "code", "ask", "rest"]);
+        let backend = draw(&app, 16)?;
+        insta::assert_snapshot!(backend);
+        let fg = |y, text| cell(&backend, y, text).map(|cell| cell.fg);
+        let attention = cell(&backend, 2, "Code forecasts");
+        assert_eq!(attention.map(|cell| cell.fg), Some(colors::FOREGROUND));
+        assert!(attention.is_some_and(|cell| cell.modifier.contains(Modifier::BOLD)));
+        assert_eq!(fg(3, "Cache"), Some(colors::FOREGROUND));
+        assert_eq!(fg(6, "Code dark mode"), Some(colors::DIM));
+        assert_eq!(fg(6, "weathr"), Some(colors::DIM));
+        assert_eq!(fg(7, "Dark"), Some(colors::DIM));
+        assert_eq!(fg(10, "⠋"), Some(colors::RUNNING));
+        assert_eq!(fg(10, "Reading"), Some(colors::DIM));
+        for (y, text) in [(13, "Why"), (13, "weathr"), (14, "○"), (14, "Done")] {
+            assert_eq!(fg(y, text), Some(colors::FAINT), "{text}");
+        }
+        Ok(())
+    }
+
+    /// The first cell of `text` on line `y`, none when the line doesn't show it.
+    fn cell<'b>(backend: &'b TestBackend, y: u16, text: &str) -> Option<&'b Cell> {
+        let buffer = backend.buffer();
+        let width = buffer.area.width;
+        (0..width)
+            .find(|&x| {
+                text.chars()
+                    .zip(x..width)
+                    .all(|(letter, at)| buffer[(at, y)].symbol() == letter.to_string())
+            })
+            .map(|x| &buffer[(x, y)])
     }
 
     #[test]
@@ -562,7 +671,7 @@ mod tests {
         let app = App::new(vec![project]);
         let entries = inbox(&app).entries();
         assert!(entries.iter().any(
-            |entry| matches!(entry, Entry::Task(TaskLine::Task(task, None)) if task.title == "Add TUI inbox")
+            |entry| matches!(entry, Entry::Task(TaskLine::Task(task, None), _) if task.title == "Add TUI inbox")
         ));
     }
 
@@ -605,7 +714,7 @@ mod tests {
             .entries()
             .iter()
             .filter_map(|entry| match entry {
-                Entry::Thread(_, session) => Some(session.id.0.clone()),
+                Entry::Thread(_, session, _) => Some(session.id.0.clone()),
                 _ => None,
             })
             .collect()
@@ -615,7 +724,7 @@ mod tests {
     fn finished_threads_from_before_today_fold_under_recents() -> anyhow::Result<()> {
         let app = week();
         assert_eq!(threads(&app), ["y2", "t"]);
-        insta::assert_snapshot!(draw(&app, 8)?);
+        insta::assert_snapshot!(draw(&app, 10)?);
         Ok(())
     }
 
@@ -633,7 +742,7 @@ mod tests {
             })
             .collect();
         assert_eq!(days, [today() - Days::new(1), today() - Days::new(3)]);
-        insta::assert_snapshot!(draw(&app, 10)?);
+        insta::assert_snapshot!(draw(&app, 13)?);
         Ok(())
     }
 

@@ -1,0 +1,20 @@
+---
+source: src/screens/inbox.rs
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆    Code forecasts                weathr  "
+"┆     ● #7 Cache forecasts                  "
+"┆                                           "
+"┆                                           "
+"┆    Code dark mode                weathr  "
+"┆     ⠋ #8 Dark mode                        "
+"┆                                           "
+"┆    Slow launch                   weathr  "
+"┆     ⠋ Reading the logs                    "
+"┆                                           "
+"┆                                           "
+"┆    Why the crash                 weathr  "
+"┆     ○ Done for today                      "
+"┆                                           "

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Proves tasks link to sessions: scripts/session_links.py writes what a board claim / release
 # writes (loop, release, outside Claude), scripts/board-hook adds a worker's agent id to it
-# (one row, side by side, taken or failed claim, old rows), /clear (TUI links too), and
-# scripts/files-board follows PRs for `files` with a GitHub origin (merged, closed, no-op).
+# (one row, side by side, taken or failed claim, old rows), /clear (TUI links too, state rows
+# stay), scripts/files-board follows PRs for `files` with a GitHub origin (merged, closed, no-op),
+# a claim's card move, a failed reconcile's done changes, and an Edit / Write of a task file
+# links its state change (github, files, new) or the touch (unchanged).
 # Hermetic: temp repos, `gh` faked, $WA_LINKS_FILE in a temp folder. Run before any commit
 # touching scripts/board-hook, scripts/files-board, scripts/wa_config.py or scripts/session_links.py.
 set -uo pipefail
@@ -36,18 +38,20 @@ if agent:
 print(json.dumps(event))
 EOF
 }
-# record <session|""> <task> <phase> <event>: the row a board script writes on success, in the worktree
+# record <session|""> <task> <phase> <event> [from to]: the row a board script writes on success,
+# in the worktree; a claim that moved the card with its states
 record() {
   (cd "$WT" && CLAUDE_CODE_SESSION_ID="$1" python3 -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 import session_links
-sys.exit(1 if session_links.record(int(sys.argv[2]), sys.argv[3], sys.argv[4]) else 0)
-' "$SCRIPTS" "$2" "$3" "$4") || err "record $*: link not written"
+moved = tuple(sys.argv[5:7]) or None
+sys.exit(1 if session_links.record(int(sys.argv[2]), sys.argv[3], sys.argv[4], moved) else 0)
+' "$SCRIPTS" "$2" "$3" "$4" "${@:5}") || err "record $*: link not written"
 }
 session() { printf '{"session_id": "%s", "cwd": "%s"}' "$2" "$WT" | "$HOOK" "$1"; }
 links() {
-  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(" ".join(str(r[k]) for k in sys.argv[2:]) for r in d["links"]))' \
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(" ".join(str(r.get(k)) for k in sys.argv[2:]) for r in d["links"]))' \
     "$WA_LINKS_FILE" "$@"
 }
 reset() { rm -f "$WA_LINKS_FILE"; }
@@ -170,6 +174,27 @@ got=$(links session_id event | grep new | sort | tr '\n' ' ')
 [ "$got" = "new clear new open " ] || err "TUI open /clear: got '$got'"
 [ "$fail" = 0 ] && echo "✅ /clear keeps a TUI link apart"
 
+# A claim that moved the card keeps its states: a feedback claim and its push cancel out in the
+# TUI. /clear takes the lock over, never the move.
+reset
+record old 14 coding claim to-test coding
+[ "$(links task event from to)" = "14 claim to-test coding" ] || err "claim move: got '$(links task event from to)'"
+session clear-end old
+session clear-start new
+[ "$(links session_id event from to | tail -n 1)" = "new clear None None" ] || err "/clear: claim move taken over"
+[ "$fail" = 0 ] && echo "✅ claim keeps its card move, /clear leaves it"
+
+# /clear: a state change stays the cleared session's, never read as a lock the new one holds.
+reset
+record old 14 coding claim
+record old 14 coding release
+(cd "$WT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import session_links; session_links.record_states("old", None, ".", [(14, "coding", "to-test")])' "$SCRIPTS")
+session clear-end old
+session clear-start new
+[ "$(links session_id | grep -c new)" = 0 ] || err "/clear: state row taken over"
+[ "$(links session_id task from to event | tail -n 1)" = "old 14 coding to-test state" ] || err "/clear: state row lost"
+[ "$fail" = 0 ] && echo "✅ /clear leaves state rows"
+
 # A start without a /clear before it changes nothing.
 reset
 record s1 14 coding claim
@@ -217,7 +242,9 @@ post_in "$FILES" "gh pr merge 12 --squash"
 [ "$(section_of "$FILES" merged-one)" = Done ] || err "merged: line under '$(section_of "$FILES" merged-one)'"
 grep -qxF -- '- [Merged one](tasks/merged-one.md) · Login' "$FILES/.whackagent/BACKLOG.md" || err "merged: line changed"
 [ "$(status_of "$FILES" swept-one)" = to-test ] || err "targeted merge: other task moved"
-[ "$fail" = 0 ] && echo "✅ files: PR merged → done"
+got=$(links session_id project task from to event | tail -n 1)
+[ "$got" = "s1 $FILES merged-one to-close done state" ] || err "merged: state row '$got'"
+[ "$fail" = 0 ] && echo "✅ files: PR merged → done, linked to the merging session"
 
 # Closed unmerged: back to todo, `pr:` dropped.
 post_in "$FILES" "gh pr close 13"
@@ -255,7 +282,16 @@ post_in "$(cd "$TMP/files-wt" && pwd -P)" "git push -u origin wa/open-one"
 printf -- '---\nstatus: to-test\npr: 99\n---\n' > "$FILES/.whackagent/tasks/lost-one.md"
 "$HOOK" sweep "$FILES" </dev/null
 grep -q "no pull request 99" "$FILES/.git/whackagent/reconcile.log" 2>/dev/null || err "gh failure: not logged"
-rm "$FILES/.whackagent/tasks/lost-one.md"
+
+# A reconcile failing on one PR still links the moves it made on the others.
+printf -- '---\nstatus: to-close\npr: 15\n---\n' > "$FILES/.whackagent/tasks/partial-one.md"
+reset
+post_in "$FILES" "git push origin wa/partial-one wa/lost-one"
+grep -q "no pull request 99" "$FILES/.git/whackagent/reconcile.log" 2>/dev/null || err "partial: failure not logged"
+got=$(links task from to event)
+[ "$got" = "partial-one to-close done state" ] || err "partial: got '$got'"
+rm "$FILES/.whackagent/tasks/lost-one.md" "$FILES/.whackagent/tasks/partial-one.md"
+[ "$fail" = 0 ] && echo "✅ files: failed reconcile still links its done moves"
 "$HOOK" sweep "$FILES" </dev/null
 [ "$(status_of "$FILES" swept-one)" = done ] || err "sweep: status '$(status_of "$FILES" swept-one)'"
 [ -e "$FILES/.git/whackagent/reconcile.log" ] && err "sweep: log kept after a good run"
@@ -270,6 +306,79 @@ for origin in https://gitlab.com/acme/app.git ""; do
   [ "$(status_of "$OTHER" merged-one)" = to-close ] || err "origin '$origin': task moved"
 done
 [ "$fail" = 0 ] && echo "✅ files: no GitHub origin → no-op"
+
+# file_tool <cwd> <tool> <file> <response JSON> [old new]: an Edit / Write of <file> that went
+# through, by session s1, worker $AGENT when set
+file_tool() {
+  python3 - "$@" <<'EOF' | "$HOOK" post-tool
+import json, os, sys
+cwd, tool, path, response, *strings = sys.argv[1:]
+given = {"file_path": path}
+if strings:
+    given.update(old_string=strings[0], new_string=strings[1])
+event = {"session_id": "s1", "cwd": cwd, "hook_event_name": "PostToolUse", "tool_name": tool,
+         "tool_input": given, "tool_response": json.loads(response)}
+if os.environ.get("AGENT"):
+    event["agent_id"] = os.environ["AGENT"]
+print(json.dumps(event))
+EOF
+}
+task_file() { printf -- '---\nissue: %s\nstatus: %s\n---\n\n## Context / Decisions\n' "$2" "$3" > "$1"; }
+
+# github: an Edit in a task worktree, old status read back from the edit, project = main checkout.
+GH="$TMP/gh-repo"
+git init -q "$GH" && git -C "$GH" commit -q --allow-empty -m init
+mkdir -p "$GH/.whackagent"
+printf -- '---\ntasks:\n  backend: github\n  project: acme/1\n---\n' > "$GH/.whackagent/config.md"
+git -C "$GH" worktree add -q "$TMP/gh-wt" -b wa/30-add-login 2>/dev/null
+GH=$(cd "$GH" && pwd -P)
+GH_WT=$(cd "$TMP/gh-wt" && pwd -P)
+mkdir -p "$GH_WT/.whackagent/tasks"
+reset
+task_file "$GH_WT/.whackagent/tasks/30-add-login.md" 30 to-test
+AGENT=agent-30 file_tool "$GH_WT" Edit "$GH_WT/.whackagent/tasks/30-add-login.md" '{}' "status: coding" "status: to-test"
+got=$(links session_id agent_id project task from to event phase cwd)
+[ "$got" = "s1 agent-30 $GH 30 coding to-test state coding $GH_WT" ] || err "github edit: got '$got'"
+[ "$fail" = 0 ] && echo "✅ github: task file edit in a worktree links its state change"
+
+# Claude's original file wins over reading the edit back.
+reset
+task_file "$GH_WT/.whackagent/tasks/30-add-login.md" 30 todo
+file_tool "$GH_WT" Edit "$GH_WT/.whackagent/tasks/30-add-login.md" '{"originalFile": "---\nstatus: draft\n---\n"}' "x" "y"
+[ "$(links task from to)" = "30 draft todo" ] || err "original file: got '$(links task from to)'"
+[ "$fail" = 0 ] && echo "✅ original file read first"
+
+# files: a Write of a new task file is a draft born, keyed by its slug, phase grilling.
+reset
+task_file "$FILES/.whackagent/tasks/add-search.md" "" draft
+file_tool "$FILES" Write "$FILES/.whackagent/tasks/add-search.md" '{"type": "create"}'
+[ "$(links task from to phase)" = "add-search None draft grilling" ] || err "files write: got '$(links task from to phase)'"
+[ "$fail" = 0 ] && echo "✅ files: new task file links → draft"
+
+# files: a grill's Edit draft → todo, same as github.
+reset
+task_file "$FILES/.whackagent/tasks/add-search.md" "" todo
+file_tool "$FILES" Edit "$FILES/.whackagent/tasks/add-search.md" '{}' "status: draft" "status: todo"
+[ "$(links task from to)" = "add-search draft todo" ] || err "files grill: got '$(links task from to)'"
+[ "$fail" = 0 ] && echo "✅ files: grill edit links draft → todo"
+
+# files: a feedback round's edit, status kept, no lock: one touch row per session and task.
+reset
+file_tool "$FILES" Edit "$FILES/.whackagent/tasks/add-search.md" '{}' "## Context" "## Context / Decisions"
+file_tool "$FILES" Edit "$FILES/.whackagent/tasks/add-search.md" '{}' "## Context" "## Context / Decisions"
+[ "$(links session_id project task event from to phase)" = "s1 $FILES add-search touch None None coding" ] \
+  || err "files touch: got '$(links session_id project task event from to phase)'"
+[ "$fail" = 0 ] && echo "✅ files: edit without a state change links a touch, once"
+
+# A file out of {tasks}, a failed edit, an old file unknown: nothing linked.
+reset
+printf -- '---\nstatus: todo\n---\n' > "$FILES/.whackagent/notes.md"
+file_tool "$FILES" Write "$FILES/.whackagent/notes.md" '{"type": "create"}'
+file_tool "$FILES" Edit "$FILES/.whackagent/tasks/add-search.md" '"Error: string not found"' "status: draft" "status: todo"
+file_tool "$FILES" Write "$FILES/.whackagent/tasks/add-search.md" '{"type": "update"}'
+[ -e "$WA_LINKS_FILE" ] && err "no change: linked '$(links task from to)'"
+rm "$FILES/.whackagent/tasks/add-search.md" "$FILES/.whackagent/notes.md"
+[ "$fail" = 0 ] && echo "✅ out of tasks, failed or unknown: no link"
 
 # The task comes from the board command, never from an agent's description.
 grep -n "description" scripts/board-hook && err "board-hook reads a description"

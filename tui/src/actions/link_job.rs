@@ -80,6 +80,7 @@ impl JobLinker {
             agent: None,
             phase: LockPhase::Coding,
             event: LinkEvent::Open,
+            change: None,
             cwd: job.cwd.clone(),
             at: SystemTime::now(),
             running: Some(Running::Background {

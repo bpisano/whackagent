@@ -75,13 +75,19 @@ impl SessionKind {
         let Some(command) = command else {
             return Self::Request;
         };
-        let name = command.rsplit([':', '/']).next().unwrap_or(command);
-        match name {
+        match command_name(command) {
             "wa-code" | "wa-autopilot" => Self::Code,
             "wa-task" => Self::Grill,
             _ => Self::Request,
         }
     }
+}
+
+/// The name of the slash `command`, plugin prefix and slash left out: `/whackagent:wa-code` →
+/// `wa-code`.
+#[must_use]
+pub fn command_name(command: &str) -> &str {
+    command.rsplit([':', '/']).next().unwrap_or(command)
 }
 
 /// Where a session's title comes from.
@@ -129,6 +135,13 @@ pub struct Session {
     /// What it was started for.
     #[serde(default)]
     pub kind: SessionKind,
+    /// Its user's first slash command, plugin prefix left out: `/wa-code`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// What its user asked first, in their words: their first command's arguments, else their
+    /// first message.
+    #[serde(default)]
+    pub request: Option<String>,
     /// The first line of Claude's last text, none before it wrote any.
     #[serde(default)]
     pub last_message: Option<String>,
@@ -176,6 +189,8 @@ impl Session {
             parent: None,
             last_active: None,
             kind: SessionKind::Request,
+            command: None,
+            request: None,
             last_message: None,
             question: None,
             ended: false,

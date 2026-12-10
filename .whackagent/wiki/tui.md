@@ -27,3 +27,13 @@ Replaced agents panel (#148). Where user sends requests, follows what happens.
 - `shift+tab` toggles focus conversation ↔ tasks; TUI takes it from Claude, never sent. `esc` closes from tasks only (in conversation it's Claude's). `ctrl+z` closes from both.
 - Reopened thread continues same session: live → attach, ended → resume, context kept.
 - Code: `screens/conversation.rs`, `screens/thread_tasks.rs`.
+
+## Thread history
+
+Thread view right panel, under the thread's tasks (#150): one entry per session that touched one of its tasks, newest first.
+
+- Entry: kind icon + command (`/wa-task`, `/wa-code`, `/wa-feedback`, `/wa-close`…); request or feedback adds its summary in gray.
+- Under it: `├─` / `└─` tree of tasks touched, state icons `from → to` far right. No state change → no icon. `done` → gray `✓`.
+- `↑↓` walks the history, `↵` opens the entry's conversation.
+- Source: session links (`links.json`, cache, no migration) + `gh` + each session's first message. Merge outside Claude → PR entry, no conversation. → [[scripts-and-hooks]]
+- Inbox levels (#148 fix landing here): attention threads bold full color on top; running gray, spinner in color; idle faintest. Two blank lines between levels, one between threads.

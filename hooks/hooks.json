@@ -1,5 +1,5 @@
 {
-  "description": "whackagent hooks: board sync (task files, PRs, locks reconciled locally), tasks linked to the sessions that lock them, PR bodies checked before publish",
+  "description": "whackagent hooks: board sync (task files, PRs, locks reconciled locally), tasks linked to the sessions that lock them or change their state, PR bodies checked before publish",
   "hooks": {
     "PreToolUse": [
       {
@@ -21,6 +21,16 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/board-hook\" post-tool",
             "timeout": 150
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/board-hook\" post-tool",
+            "timeout": 10
           }
         ]
       }

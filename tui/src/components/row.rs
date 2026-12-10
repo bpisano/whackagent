@@ -32,6 +32,7 @@ pub enum Emphasis {
 pub struct Row<'a> {
     icon: Badge<'a>,
     reference: Option<&'a str>,
+    reference_tone: Tone,
     title: &'a str,
     title_tone: Tone,
     crossed_out: bool,
@@ -53,6 +54,7 @@ impl<'a> Row<'a> {
         Self {
             icon,
             reference: None,
+            reference_tone: Tone::Dim,
             title,
             title_tone: Tone::Normal,
             crossed_out: false,
@@ -73,6 +75,15 @@ impl<'a> Row<'a> {
     pub const fn with_reference(self, reference: &'a str) -> Self {
         Self {
             reference: Some(reference),
+            ..self
+        }
+    }
+
+    /// Writes the reference in `reference_tone`: a label leading a secondary title.
+    #[must_use]
+    pub const fn with_reference_tone(self, reference_tone: Tone) -> Self {
+        Self {
+            reference_tone,
             ..self
         }
     }
@@ -176,7 +187,8 @@ impl<'a> Row<'a> {
         let wide = self.icon.width().saturating_sub(1);
         lead.spans.push(gap(self.icon_gap.saturating_sub(wide)));
         if let Some(reference) = self.reference {
-            lead.spans.push(Span::styled(reference, Tone::Dim));
+            lead.spans
+                .push(Span::styled(reference, self.reference_tone));
             lead.spans.push(gap(spacing::WORD_GAP));
         }
         lead

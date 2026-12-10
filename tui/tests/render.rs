@@ -160,6 +160,8 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         last_active: None,
         job: None,
         kind: SessionKind::Request,
+        command: None,
+        request: None,
         last_message: None,
         question: None,
         ended: false,

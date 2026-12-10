@@ -31,6 +31,8 @@ On the right, the inbox lists the sessions you started today, one thread each: t
 
 Press `↵` on a thread to open its conversation, with its tasks on the right. Write to it and Claude answers with what it already knows. `shift+tab` moves between Claude and the tasks. `ctrl+z` takes you back to the inbox, or `esc` from the tasks.
 
+Under the tasks, Historique shows what happened to them, newest first: each session that touched them (grill, coding, feedback, close, request) with the tasks it moved, from one state to the next. A PR merged from the board shows too. From the tasks, `↑↓` walks the history and `↵` opens that session's conversation.
+
 ```
 cargo install --git https://github.com/bpisano/whackagent whackagent
 ```
