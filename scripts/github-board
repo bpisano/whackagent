@@ -246,6 +246,7 @@ ITEM_FIELDS = """
   fieldValues(first:50) { nodes {
     ... on ProjectV2ItemFieldSingleSelectValue { optionId field { ... on ProjectV2SingleSelectField { id } } } } }
 """
+BLOCKERS = "blockedBy(first:20) { nodes { number state } }"
 
 
 def summary_of(body):
@@ -256,9 +257,11 @@ def summary_of(body):
     return ""
 
 
-def items(config):
+def items(config, blockers=False):
+    """Every project item. `blockers` adds each issue's blockers in the same query: no call per issue."""
+    fields = ITEM_FIELDS.replace("milestone {", f"{BLOCKERS} milestone {{") if blockers else ITEM_FIELDS
     query = f"""query($p:ID!,$after:String){{node(id:$p){{... on ProjectV2{{
-        items(first:100, after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{ITEM_FIELDS}}}}}}}}}}}"""
+        items(first:100, after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}}}}}}}"""
     after, nodes = None, []
     while True:
         page = graphql(query, p=config["project_id"], after=after)["node"]["items"]
@@ -287,6 +290,13 @@ def claim_owner(config, sha):
     return {"agent": fields.get("agent", "?"), "since": commit["committer"]["date"]}
 
 
+def stale(config, latest, now=None):
+    """No activity since `latest` (ISO stamp) for longer than WA_STALE_AFTER_HOURS."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    age = now - dt.datetime.fromisoformat(latest.replace("Z", "+00:00"))
+    return age.total_seconds() > config["stale_after_hours"] * 3600
+
+
 def to_ticket(config, node, claim_map, with_owners=False, keep_sha=False):
     content = node["content"] or {}
     if content.get("__typename") != "Issue":
@@ -307,6 +317,9 @@ def to_ticket(config, node, claim_map, with_owners=False, keep_sha=False):
     held = claim_map.get(number, [])
     if with_owners:
         held = [{**c, **claim_owner(config, c["sha"])} for c in held]
+    blockers = {"blocked_by": [
+        {"number": b["number"], "state": b["state"].lower()} for b in content["blockedBy"]["nodes"]
+    ]} if "blockedBy" in content else {}
     return {
         "number": number,
         "title": content["title"],
@@ -321,6 +334,7 @@ def to_ticket(config, node, claim_map, with_owners=False, keep_sha=False):
         "claims": [dict(c) if keep_sha else {k: v for k, v in c.items() if k != "sha"} for c in held],
         "url": content["url"],
         "item_id": node["id"],
+        **blockers,
     }
 
 
@@ -425,7 +439,7 @@ def op_list(args):
     claim_map = claims(config)
     wanted = set(args.state.split(",")) if args.state else None
     rows = []
-    for node in items(config):
+    for node in items(config, blockers=args.blockers):
         ticket = to_ticket(config, node, claim_map, keep_sha=args.owners)
         if ticket.get("draft"):
             if not wanted and not args.sprint and not args.type:  # drafts have no state or sprint: only in unfiltered lists
@@ -446,7 +460,7 @@ def op_list(args):
         claimed = [c for t in rows for c in t.get("claims", [])]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             for claim, owner in zip(claimed, pool.map(lambda c: claim_owner(config, c["sha"]), claimed)):
-                claim.update(owner)
+                claim.update(owner, stale=stale(config, owner["since"]))
     for t in rows:
         for c in t.get("claims", []):
             c.pop("sha", None)
@@ -711,14 +725,13 @@ def op_claims(args):
             last_push = head["commit"]["committer"]["date"]
         owner = claim_owner(config, claim["sha"])
         latest = max(filter(None, [owner["since"], last_push]))
-        age = now - dt.datetime.fromisoformat(latest.replace("Z", "+00:00"))
         return {
             "number": number,
             "phase": claim["phase"],
             **owner,
             "branch": branch,
             "last_activity": latest,
-            "stale": age.total_seconds() > config["stale_after_hours"] * 3600,
+            "stale": stale(config, latest, now),
         }
 
     work = [(number, claim) for number, held in sorted(claims(config).items()) for claim in held]
@@ -1133,7 +1146,8 @@ def parser():
     s.add_argument("--sprint")
     s.add_argument("--all", action="store_true", help="include done, canceled and closed")
     s.add_argument("--type", choices=TYPES)
-    s.add_argument("--owners", action="store_true", help="resolve claim owners (one call per claim)")
+    s.add_argument("--owners", action="store_true", help="resolve claim owners + stale flag (one call per claim)")
+    s.add_argument("--blockers", action="store_true", help="each issue's blockers, same query")
     s.set_defaults(func=op_list)
 
     s = sub.add_parser("get")

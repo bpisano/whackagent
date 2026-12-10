@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-backlog on both backends. files: render prints the Task list (state
+# sections, display indexes, summaries, ⛔, legend, 🏁 lines), a sprint view, the next pick,
+# BLOCKED on an unknown filter, LEGACY on an old task file, reconcile.log under PR flow only; place writes the backlog line below
+# its blocker, inside its sprint block, else at the bottom of its section. github: rows from a
+# faked `board list` (locks, stale, off board, closed blockers), the sprint PR pick, place
+# through `board move` with no call when already in place, and github-board's list reading
+# blockers and stale flags. Hermetic: temp repos, the board calls faked.
+# Run before any commit touching scripts/wa-backlog.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+python3 -I - "$PWD/scripts" "$TMP" <<'EOF'
+import contextlib, datetime as dt, importlib.machinery, importlib.util, io, json, os, subprocess, sys
+from pathlib import Path
+
+scripts, tmp = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+fail = False
+
+
+def module(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(scripts / file))
+    found = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(found)
+    return found
+
+
+sys.path.insert(0, str(scripts))
+wa = module("wa_backlog", "wa-backlog")
+
+
+def check(ok, message):
+    global fail
+    if not ok:
+        print(f"❌ {message}")
+        fail = True
+
+
+def main(cwd, *argv):
+    os.chdir(cwd)
+    sys.argv = ["wa-backlog", *argv]
+    out = io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            wa.main()
+        except SystemExit as exit:
+            code = exit.code or 0
+    return code, out.getvalue()
+
+
+# ---------------------------------------------------------------- files
+
+repo = tmp / "files"
+(repo / ".whackagent" / "tasks").mkdir(parents=True)
+subprocess.run(["git", "init", "-q"], cwd=repo)
+(repo / ".whackagent" / "config.md").write_text("tasks:\n  backend: files\n")
+
+
+def task(slug, title, status, summary="", size="medium", sprint="", blocked_by="[]"):
+    (repo / ".whackagent" / "tasks" / f"{slug}.md").write_text(
+        f"---\ntitle: {title}\nsummary: {summary}\nsize: {size}   # comment\ntype: feature\n"
+        f"sprint: {sprint}\nblocked_by: {blocked_by}\nstatus: {status}\n---\n\n## Context / Decisions\n"
+    )
+
+
+def backlog(**sections):
+    text = "# Backlog\n\n"
+    for heading in ["Draft", "Grilling", "Todo", "Coding", "To test", "To close", "Done", "Canceled"]:
+        text += f"## {heading}\n\n<!-- grilled, ready -->\n"
+        for slug in sections.get(heading.lower().replace(" ", "_"), []):
+            text += f"- [{slug}](tasks/{slug}.md)\n"
+        text += "\n"
+    (repo / ".whackagent" / "BACKLOG.md").write_text(text)
+
+
+task("add-login", "Add login", "todo", "Sign in on launch", "quickwin", "Auth")
+task("add-logout", "Add logout", "todo", "Sign out anywhere", "medium", "Auth", "[add-login]")
+task("add-theme", "Add theme", "todo", "Dark mode")
+task("add-sync", "Add sync", "coding", "", "large")
+task("add-intro", "Add intro", "done", "First screen", "quickwin", "Auth")
+backlog(todo=["add-login", "add-logout", "add-theme"], coding=["add-sync"], done=["add-intro"])
+
+code, out = main(repo, "render")
+check(code == 0, "files render exits 0")
+check("LIST:\n### Todo\n\n1 · 🟢 **Add login** · Auth\n    Sign in on launch\n" in out, "files: index, size, title, sprint, summary indented 4")
+check("2 · 🟡 **Add logout** · Auth · ⛔ 1\n" in out, "files: open blocker shown by display index")
+check("### Coding\n\n4 · 🔴 **Add sync**\n\n### Done" in out, "files: no summary → no line, sections in lifecycle order")
+check("🟢 quick win · 🟡 medium · 🔴 large\n🏁 Auth — 1/3 (2 todo)" in out, "files: legend then 🏁 line")
+check(out.rstrip().endswith("NEXT: /wa-code 4"), "files: coding task first in the next pick")
+
+code, out = main(repo, "render", "auth")
+check(out.startswith("LIST:\n🏁 Auth — 1/3 (2 todo)\n\n### Todo\n\n1 · 🟢 **Add login**\n"), "sprint view: 🏁 on top, sprint dropped, matched case-insensitive")
+check("Add theme" not in out and "NEXT: /wa-code 1" in out, "sprint view: only its tasks, next pick inside it")
+code, out = main(repo, "render", "Nope")
+check(code == 0 and out.startswith("BLOCKED: Nope is no type or sprint — sprints: Auth"), "unknown filter → BLOCKED with the known sprints")
+
+task("add-avatar", "Add avatar", "todo", "Photo on profile", sprint="Auth")
+task("add-icons", "Add icons", "todo", "App icons", "quickwin", blocked_by="[add-theme]")
+task("add-fonts", "Add fonts", "todo", "Custom fonts")
+code, out = main(repo, "place", "add-avatar", "add-icons", "add-fonts")
+lines = [l for l in (repo / ".whackagent" / "BACKLOG.md").read_text().splitlines() if l.startswith("- [")]
+check(code == 0, "files place exits 0")
+check(lines[:6] == [
+    "- [add-login](tasks/add-login.md)",
+    "- [add-logout](tasks/add-logout.md)",
+    "- [Add avatar](tasks/add-avatar.md) · Auth",
+    "- [add-theme](tasks/add-theme.md)",
+    "- [Add icons](tasks/add-icons.md)",
+    "- [Add fonts](tasks/add-fonts.md)",
+], f"place: sprint block, below blocker, else bottom of todo — got {lines[:6]}")
+check("3 · 🟡 **Add avatar** · Auth" in out and "LIST:" in out, "place prints the new list")
+
+task("add-split", "Add split", "todo", sprint="Auth")
+task("add-split-ui", "Add split UI", "todo", sprint="Auth", blocked_by="[add-split]")
+main(repo, "place", "add-split-ui")
+main(repo, "place", "add-split")
+lines = [l for l in (repo / ".whackagent" / "BACKLOG.md").read_text().splitlines() if l.startswith("- [")]
+check(lines.index("- [Add split](tasks/add-split.md) · Auth") < lines.index("- [Add split UI](tasks/add-split-ui.md) · Auth"),
+      "place: never below a task it blocks")
+
+log = repo / ".git" / "whackagent" / "reconcile.log"
+log.parent.mkdir()
+log.write_text("2026-12-10T10:00:00+01:00 gh: rate limited\n")
+check(not main(repo, "render")[1].startswith("WARN:"), "files, no GitHub origin: local flow, reconcile.log ignored")
+subprocess.run(["git", "remote", "add", "origin", "git@github.com:me/app.git"], cwd=repo)
+check(main(repo, "render")[1].startswith("WARN: board out of sync — 2026-12-10T10:00:00+01:00 gh: rate limited\nLIST:"),
+      "files, GitHub origin: PR flow, reconcile.log → WARN first")
+log.unlink()
+
+task("old", "Old", "in-progress")
+backlog(todo=["old"])
+check(main(repo, "render")[1].strip() == "LEGACY", "old state → LEGACY alone")
+
+# ---------------------------------------------------------------- github
+
+board = tmp / "board"
+board.mkdir()
+subprocess.run(["git", "init", "-q"], cwd=board)
+(board / ".whackagent").mkdir()
+(board / ".whackagent" / "config.md").write_text('tasks:\n  backend: github\nbranch:\n  sprint_prefix: "sprint/"\n')
+now = dt.datetime.now(dt.timezone.utc)
+ago = lambda hours: (now - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def row(number, state, sprint=None, size="medium", claims=(), blocked_by=(), closed=False):
+    return {"number": number, "title": f"Task {number}", "summary": f"Goal {number}", "state": state, "size": size,
+            "sprint": sprint, "type": "feature", "closed": closed, "claims": list(claims), "blocked_by": list(blocked_by)}
+
+
+rows = [
+    row(12, "todo", "Sync", blocked_by=[{"number": 40, "state": "closed"}]),
+    row(14, "todo", blocked_by=[{"number": 12, "state": "open"}]),
+    row(15, "todo", "Sync", "quickwin"),
+    row(20, "coding", claims=[{"phase": "coding", "agent": "mbp:/Users/a/app", "since": ago(30), "stale": True}]),
+    row(21, "grilling", claims=[{"phase": "grilling", "agent": "alice@mbp", "since": ago(2), "stale": False}]),
+    row(30, "done", "Login", closed=True),
+    {"draft": True, "title": "Loose idea", "item_id": "X"},
+]
+calls = []
+prs = []
+
+
+def fake(*argv):
+    calls.append(argv)
+    if argv[1] == "list":
+        return json.dumps(rows)
+    if argv[0] == "git":
+        return "abc\trefs/heads/sprint/login\n"
+    if argv[0] == "gh":
+        return json.dumps(prs)
+    return "{}"
+
+
+wa.run = fake
+common = Path(subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=board, capture_output=True, text=True).stdout.strip())
+(common / "whackagent").mkdir()
+(common / "whackagent" / "reconcile.log").write_text("2026-12-10T10:00:00+01:00 gh: rate limited\n")
+
+code, out = main(board, "render")
+check(code == 0, "github render exits 0")
+check(out.startswith("WARN: board out of sync — 2026-12-10T10:00:00+01:00 gh: rate limited\nLIST:"), "reconcile.log → WARN first")
+check(next(c for c in calls if c[1] == "list")[2:] == ("--all", "--owners", "--blockers"), "one list call with owners and blockers")
+check("#12 · 🟡 **Task 12** · Sync\n" in out, "closed blocker not shown")
+check("#14 · 🟡 **Task 14** · ⛔ #12\n" in out, "open blocker shown")
+check("#20 · 🟡 **Task 20** · 🔒⏳ mbp:app 30h" in out, "stale lock → 🔒⏳, owner path shortened")
+check("#21 · 🟡 **Task 21** · 🔒 alice@mbp 2h" in out, "fresh lock → 🔒")
+check("🏁 Sync — 0/2 (2 todo)\n🏁 Login — 1/1" in out, "🏁 lines: sprints in play + the one to land")
+check("OFF BOARD: 1 open tasks not on the board" in out, "project draft item counted off board")
+check(out.rstrip().endswith("NEXT: sprint PR Login"), "complete sprint, branch pushed, no PR → sprint PR")
+prs.append({"number": 9})
+code, out = main(board, "render")
+check("🏁 Login" not in out and "NEXT: /wa-code 20" in out, "sprint with a PR → not offered, not in play")
+code, out = main(board, "render", "feature")
+check("LIST:" in out, "type filter renders")
+
+rows[:] = [row(14, "todo"), row(15, "todo", "Sync"), row(12, "todo", "Sync"), row(16, "draft"), row(17, "todo")]
+calls.clear()
+main(board, "place", "#12", "17")
+moves = [c[2:] for c in calls if c[1] == "move"]
+check(moves == [], f"already in place → no move call — got {moves}")
+rows[:] = [row(12, "todo", "Sync"), row(14, "todo"), row(15, "todo", "Sync"), row(17, "todo", blocked_by=[{"number": 15, "state": "open"}])]
+calls.clear()
+code, out = main(board, "place", "12", "17", "99")
+moves = [c[2:] for c in calls if c[1] == "move"]
+check(moves == [("12", "--after", "15")], f"board place: inside its sprint block via move --after — got {moves}")
+check("WARN: #99 not listed yet" in out, "unlisted task → WARN, no move")
+check(out.index("#14 ·") < out.index("#15 ·") < out.index("#12 ·") < out.index("#17 ·"), "list rendered in the new order")
+
+# ---------------------------------------------------------------- github-board list feeds
+
+gb = module("github_board", "github-board")
+config = {"state_options": {"todo": "O1"}, "status_option_names": {"O1": "Todo"}, "status_field": "S",
+          "size_options": {}, "size_field": None, "stale_after_hours": 24}
+node = {"id": "I", "fieldValues": {"nodes": [{"optionId": "O1", "field": {"id": "S"}}]}, "content": {
+    "__typename": "Issue", "number": 3, "title": "T", "body": "", "url": "u", "state": "OPEN", "milestone": None,
+    "labels": {"nodes": []}, "blockedBy": {"nodes": [{"number": 2, "state": "OPEN"}]}}}
+check(gb.to_ticket(config, node, {})["blocked_by"] == [{"number": 2, "state": "open"}], "github-board reads blockedBy from the list query")
+queries = []
+gb.graphql = lambda query, **_: queries.append(query) or {"node": {"items": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}
+gb.items({"project_id": "P"}, blockers=True)
+gb.items({"project_id": "P"})
+check("blockedBy" in queries[0] and "blockedBy" not in queries[1], "items asks blockers only when told, same query")
+check(gb.stale(config, ago(25)) and not gb.stale(config, ago(1)), "stale after WA_STALE_AFTER_HOURS")
+
+sys.exit(1 if fail else 0)
+EOF
+status=$?
+[ $status -eq 0 ] && echo "✅ wa-backlog renders and places on files and github"
+exit $status

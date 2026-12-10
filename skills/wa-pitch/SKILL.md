@@ -36,7 +36,7 @@ Read: voice, components, tasks, store
    - `note` = what the pitch decided for it, 1–3 lines (screen, data, cut). Seeds its grill.
    - Re-pitch → only tasks no live task covers (title + summary).
    - Backlog not empty → say `/wa-task` reorders.
-9. **Order + show** — one `wa-backlog`: mode `place`, focus = created ids, repo root, `tasks.backend`, `{backlog}`, `{tasks}`, `${CLAUDE_PLUGIN_ROOT}/reference/`. Print its `LIST:` as returned.
+9. **Order + show** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-backlog place <created ids>`, from repo root (`files`: slugs). Print `LIST:` as printed, labels translated (**voice → Language**), each `WARN:` as a **Warning**.
 
 ## Wording module
 

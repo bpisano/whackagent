@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""whackagent backlog helper — internal, called by the skills, never by the user. No AI.
+
+    wa-backlog render [filter]    Task list + next pick. filter = a type or a sprint.
+    wa-backlog place <id>…        new tasks to their slot, then the full render.
+
+Run from the repo root. Reads `.whackagent/config.md`: `tasks.backend: files` → `{backlog}` +
+`{tasks}/<slug>.md`; `github` | `plane` → one `<backend>-board list --all --owners --blockers`.
+`place` writes the backlog lines (`files`) or calls `board move` (`board`).
+
+Slot of a placed task, inside its state section: right after its sprint's tasks, else at the
+bottom; never above an open blocker, never below a task it blocks.
+
+Output, for the skill to print (labels in English, the skill translates them):
+
+    WARN: <line>                     each, or none
+    LIST:
+    <components → Task list>
+    OFF BOARD: <n> open tasks not on the board
+    NEXT: <command>
+    ALT: <command>                   at most one
+
+Alone instead: `LEGACY` (old format: /wa-update), `BLOCKED: <why>` (filter matches nothing).
+Exit codes: 0 ok (LEGACY and BLOCKED included) · 1 error · 2 usage.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from wa_config import config_value, on_github
+
+STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
+HEADINGS = {
+    "draft": "Draft", "grilling": "Grilling", "todo": "Todo", "coding": "Coding",
+    "to-test": "To test", "to-close": "To close", "done": "Done", "canceled": "Canceled",
+}
+LIVE = STATES[:6]
+SETTLED = {"done", "canceled"}
+TYPES = ["feature", "improvement", "bug", "refactor"]
+SIZES = {"quickwin": "🟢", "medium": "🟡", "large": "🔴"}
+LEGEND = "🟢 quick win · 🟡 medium · 🔴 large"
+DONE_SHOWN = 3
+LEGACY_STATES = {"in-progress", "review", "validated"}
+LEGACY_HEADINGS = ("## Contexte", "## Critères", "## Vérification", "## Retours")
+EXIT_ERROR, EXIT_USAGE = 1, 2
+
+
+class Failure(Exception):
+    def __init__(self, message, code=EXIT_ERROR):
+        super().__init__(message)
+        self.code = code
+
+
+class Stop(Exception):
+    """An outcome printed alone: LEGACY, BLOCKED."""
+
+
+def run(*argv):
+    proc = subprocess.run(argv, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise Failure(f"{Path(argv[0]).name} {argv[1]} failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def kebab(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+# ---------------------------------------------------------------- task files
+
+
+def frontmatter(text):
+    """Flat YAML frontmatter, read by hand: `key: value  # comment`, `[a, b]` and `- a` lists."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fields, last = {}, None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and last and isinstance(fields[last], list):
+            fields[last].append(item.group(1).strip().strip("\"'"))
+            continue
+        pair = re.match(r"^([A-Za-z_]+):[ \t]*(\"[^\"]*\"|'[^']*'|[^#]*)", line)
+        if not pair:
+            continue
+        last, value = pair.group(1), pair.group(2).strip()
+        if value.startswith("["):
+            value = [v.strip().strip("\"'") for v in value.strip("[]").split(",") if v.strip()]
+        elif value == "":
+            value = []  # empty, or a block list on the next lines
+        fields[last] = value.strip("\"'") if isinstance(value, str) else value
+    return fields
+
+
+def text_field(fields, name):
+    value = fields.get(name)
+    return value if isinstance(value, str) and value else None
+
+
+class FilesStore:
+    """`{backlog}` lines (order) + `{tasks}/<slug>.md` (truth)."""
+
+    LINE = re.compile(r"^- \[(?P<title>[^\]]*)\]\((?P<path>[^)]+)\)(?: · (?P<sprint>.+))?\s*$")
+
+    def __init__(self, root, config):
+        self.backlog = root / config_value(config, "paths", "backlog", ".whackagent/BACKLOG.md")
+        self.tasks_dir = root / config_value(config, "paths", "tasks", ".whackagent/tasks")
+        if not self.backlog.is_file():
+            raise Failure(f"{self.backlog} not found: run /wa-setup")
+        self.warnings = []
+
+    def lines(self):
+        return self.backlog.read_text().splitlines()
+
+    def entries(self, lines):
+        """(line index, heading state, slug) for every task line, comments skipped."""
+        found, state, comment = [], None, False
+        for index, line in enumerate(lines):
+            if comment or line.lstrip().startswith("<!--"):
+                comment = "-->" not in line
+                continue
+            heading = re.match(r"^## (.+?)\s*$", line)
+            if heading:
+                name = heading.group(1).lower()
+                if name.replace(" ", "-") in LEGACY_STATES:
+                    raise Stop("LEGACY")
+                state = next((s for s, h in HEADINGS.items() if h.lower() == name), None)
+                continue
+            match = self.LINE.match(line)
+            if match and state:
+                found.append((index, state, Path(match.group("path")).stem))
+        return found
+
+    def task(self, slug, fallback_state=None):
+        path = self.tasks_dir / f"{slug}.md"
+        if not path.is_file():
+            self.warnings.append(f"{slug} has a backlog line but no task file")
+            return None
+        text = path.read_text()
+        fields = frontmatter(text)
+        if fields.get("status") in LEGACY_STATES or "grilled" in fields or any(h in text for h in LEGACY_HEADINGS):
+            raise Stop("LEGACY")
+        return {
+            "key": slug,
+            "title": text_field(fields, "title") or slug,
+            "summary": text_field(fields, "summary"),
+            "state": text_field(fields, "status") or fallback_state,
+            "size": text_field(fields, "size"),
+            "type": text_field(fields, "type"),
+            "sprint": text_field(fields, "sprint"),
+            "blocked_by": [{"key": b} for b in fields.get("blocked_by") or []],
+            "claims": [],
+        }
+
+    def load(self):
+        tasks = [self.task(slug, state) for _, state, slug in self.entries(self.lines())]
+        return [t for t in tasks if t]
+
+    def line_of(self, task):
+        rel = os.path.relpath(self.tasks_dir / f"{task['key']}.md", self.backlog.parent)
+        return f"- [{task['title']}]({rel})" + (f" · {task['sprint']}" if task["sprint"] else "")
+
+    def move(self, task, before=None, after=None):
+        """Rewrites the task's line from its file, next to an anchor or at the bottom of its section."""
+        lines = self.lines()
+        lines = [l for i, l in enumerate(lines) if i not in {e[0] for e in self.entries(lines) if e[2] == task["key"]}]
+        entries = self.entries(lines)
+        anchor = before or after
+        if anchor:
+            index = next(e[0] for e in entries if e[2] == anchor["key"]) + (1 if after else 0)
+        else:
+            index = self.section_end(lines, task["state"])
+        lines.insert(index, self.line_of(task))
+        self.backlog.write_text("\n".join(lines) + "\n")
+
+    def section_end(self, lines, state):
+        start = next((i for i, l in enumerate(lines) if l.strip() == f"## {HEADINGS[state]}"), None)
+        if start is None:
+            raise Failure(f"{self.backlog} has no ## {HEADINGS[state]} section: run /wa-update")
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        return end
+
+    def resolve(self, raw, tasks):
+        if raw.isdigit():
+            index = int(raw)
+            if not 1 <= index <= len(tasks):
+                raise Failure(f"no task {raw}", EXIT_USAGE)
+            return tasks[index - 1]["key"]
+        return raw
+
+    def fresh(self, key):
+        if not (self.tasks_dir / f"{key}.md").is_file():
+            raise Failure(f"no task file for {key}", EXIT_USAGE)
+        return self.task(key)
+
+
+# ---------------------------------------------------------------- board
+
+
+class BoardStore:
+    """`<backend>-board`: one list call, moves by `board move`."""
+
+    def __init__(self, root, backend):
+        self.root, self.backend = root, backend
+        self.script = str(HERE / f"{backend}-board")
+        self.warnings, self.off_board = [], 0
+
+    def load(self):
+        rows = json.loads(run(self.script, "list", "--all", "--owners", "--blockers"))
+        tasks = []
+        for row in rows:
+            if row.get("draft") or row.get("state") is None:
+                if not row.get("closed"):
+                    self.off_board += 1
+                continue
+            if row["closed"] and row["state"] not in SETTLED:
+                continue
+            tasks.append({
+                "key": row["number"],
+                "id": row.get("key") or f"#{row['number']}",
+                "ref": str(row["number"]),
+                "title": row["title"],
+                "summary": row.get("summary"),
+                "state": row["state"],
+                "size": row.get("size"),
+                "type": row.get("type"),
+                "sprint": row.get("sprint"),
+                "blocked_by": [{"key": b["number"], "state": b.get("state")} for b in row.get("blocked_by", [])],
+                "claims": row.get("claims", []),
+            })
+        return tasks
+
+    def move(self, task, before=None, after=None):
+        where = ["--before", before["ref"]] if before else ["--after", after["ref"]] if after else ["--bottom"]
+        run(self.script, "move", task["ref"], *where)
+
+    def resolve(self, raw, tasks):
+        number = re.fullmatch(r"(?:#|[A-Za-z][A-Za-z0-9]*-)?(\d+)", raw)
+        if not number:
+            raise Failure(f"not a task number: {raw}", EXIT_USAGE)
+        return int(number.group(1))
+
+    def fresh(self, key):
+        self.warnings.append(f"#{key} not listed yet (board lags 1–3 min): left at the bottom")
+        return None
+
+
+# ---------------------------------------------------------------- backlog
+
+
+class Backlog:
+    def __init__(self, store, root, config):
+        self.store, self.root, self.config = store, root, config
+        self.tasks = store.load()
+        self.pr_flow = isinstance(store, BoardStore) or on_github(root)
+        self.index()
+
+    def index(self):
+        """Files ids = display indexes: position in section order, whole backlog."""
+        if isinstance(self.store, FilesStore):
+            ordered = [t for s in STATES for t in self.tasks if t["state"] == s]
+            for number, task in enumerate(ordered, 1):
+                task["id"] = task["ref"] = str(number)
+            self.tasks = ordered
+        self.by_key = {t["key"]: t for t in self.tasks}
+
+    def open_blockers(self, task):
+        found = []
+        for blocker in task["blocked_by"]:
+            known = self.by_key.get(blocker["key"])
+            if known:
+                if known["state"] not in SETTLED:
+                    found.append(known)
+            elif blocker.get("state") not in (None, "closed", *SETTLED):
+                found.append({"id": f"#{blocker['key']}", "key": blocker["key"]})
+        return found
+
+    # ------------------------------------------------------------ place
+
+    def place(self, raws):
+        for raw in raws:
+            key = self.store.resolve(raw, self.tasks)
+            task = self.by_key.get(key) or self.store.fresh(key)
+            if not task:
+                continue
+            if task["state"] not in STATES:
+                raise Failure(f"{key} has state {task['state']!r}", EXIT_USAGE)
+            was = [t["key"] for t in self.tasks if t["state"] == task["state"]]
+            rest = [t for t in self.tasks if t["key"] != key]
+            section = [t for t in rest if t["state"] == task["state"]]
+            slot = self.slot(task, section)
+            keys = [t["key"] for t in section]
+            # Files: the line is rewritten even in place, it may be missing or stale. Board: no-op skipped.
+            if isinstance(self.store, BoardStore) and was == keys[:slot] + [key] + keys[slot:]:
+                continue
+            after = section[slot - 1] if slot else None
+            before = section[0] if not slot and section else None
+            position = rest.index(after) + 1 if after else rest.index(before) if before else len(rest)
+            self.tasks = rest[:position] + [task] + rest[position:]
+            self.store.move(task, before=before, after=after)
+            self.index()
+
+    def slot(self, task, section):
+        keys = [t["key"] for t in section]
+        blockers = [keys.index(b["key"]) + 1 for b in task["blocked_by"] if b["key"] in keys]
+        dependents = [i for i, t in enumerate(section) if any(b["key"] == task["key"] for b in t["blocked_by"])]
+        siblings = [i + 1 for i, t in enumerate(section) if task["sprint"] and t["sprint"] == task["sprint"]]
+        low = max(blockers, default=0)
+        slot = max(siblings[-1] if siblings else len(section), low)
+        if dependents and min(dependents) >= low:
+            slot = min(slot, min(dependents))
+        return slot
+
+    # ------------------------------------------------------------ render
+
+    def resolve_filter(self, raw):
+        if raw is None:
+            return None, None
+        if raw in TYPES:
+            return "type", raw
+        names = sorted({t["sprint"] for t in self.tasks if t["sprint"]})
+        exact = [n for n in names if n == raw]
+        loose = exact or [n for n in names if n.lower() == raw.lower() or kebab(n) == kebab(raw)]
+        if len(loose) == 1:
+            return "sprint", loose[0]
+        known = ", ".join(names) or "none"
+        what = "matches several sprints" if loose else "is no type or sprint"
+        raise Stop(f"BLOCKED: {raw} {what} — sprints: {known} · types: {', '.join(TYPES)}")
+
+    def line(self, task, sprint_view):
+        parts = [task["id"], f"{SIZES[task['size']]} **{task['title']}**" if task["size"] in SIZES else f"**{task['title']}**"]
+        if task["sprint"] and not sprint_view:
+            parts.append(task["sprint"])
+        blockers = self.open_blockers(task)
+        if blockers and task["state"] not in SETTLED:
+            parts.append("⛔ " + ", ".join(b["id"] for b in blockers))
+        for claim in task["claims"]:
+            if claim.get("agent"):
+                lock = "🔒⏳" if claim.get("stale") else "🔒"
+                parts.append(f"{lock} {owner(claim['agent'])} {age(claim['since'])}")
+        text = " · ".join(parts)
+        return text + (f"\n    {task['summary']}" if task["summary"] else "")
+
+    def sprint_line(self, sprint):
+        tasks = [t for t in self.tasks if t["sprint"] == sprint and t["state"] != "canceled"]
+        done = sum(t["state"] == "done" for t in tasks)
+        counts = [f"{n} {s}" for s in LIVE if (n := sum(t["state"] == s for t in tasks))]
+        return f"🏁 {sprint} — {done}/{len(tasks)}" + (f" ({', '.join(counts)})" if counts else "")
+
+    def render(self, raw_filter=None):
+        kind, value = self.resolve_filter(raw_filter)
+        shown = [t for t in self.tasks if not kind or t[kind] == value]
+        landing = self.sprint_to_land(shown)
+        sections = []
+        for state in STATES[:-1]:
+            tasks = [t for t in shown if t["state"] == state]
+            if state == "done":
+                tasks = tasks[-DONE_SHOWN:]
+            if tasks:
+                sections.append(f"### {HEADINGS[state]}\n\n" + "\n".join(self.line(t, kind == "sprint") for t in tasks))
+        in_play = [s for s in dict.fromkeys(t["sprint"] for t in shown if t["sprint"] and t["state"] in LIVE)]
+        if landing and landing not in in_play:
+            in_play.append(landing)
+        footer = [LEGEND] if any(t["size"] in SIZES for t in shown if t["state"] != "canceled") else []
+        log = self.pr_flow and reconcile_log()
+        out = [f"WARN: {w}" for w in self.store.warnings + ([f"board out of sync — {log}"] if log else [])]
+        if sections:
+            body = "\n\n".join(sections)
+            if kind == "sprint":
+                body = f"{self.sprint_line(value)}\n\n{body}"
+            else:
+                footer += [self.sprint_line(s) for s in in_play]
+            out += ["LIST:", body + ("\n\n" + "\n".join(footer) if footer else "")]
+        off = getattr(self.store, "off_board", 0)
+        if off:
+            out.append(f"OFF BOARD: {off} open tasks not on the board")
+        out += self.next_pick(shown, landing)
+        return "\n".join(out)
+
+    # ------------------------------------------------------------ next pick
+
+    def sprint_to_land(self, shown):
+        """PR flow: first sprint complete (all done or canceled) whose branch is pushed, with no PR."""
+        prefix = config_value(self.config, "branch", "sprint_prefix", "sprint/")
+        if not self.pr_flow or not prefix:
+            return None
+        complete = [
+            s for s in dict.fromkeys(t["sprint"] for t in shown if t["sprint"])
+            if all(t["state"] in SETTLED for t in self.tasks if t["sprint"] == s)
+            and any(t["state"] == "done" for t in self.tasks if t["sprint"] == s)
+        ]
+        if not complete:
+            return None
+        heads = run("git", "ls-remote", "--heads", "origin", f"{prefix}*")
+        pushed = {line.split("refs/heads/", 1)[1] for line in heads.splitlines() if "refs/heads/" in line}
+        for sprint in complete:
+            branch = f"{prefix}{kebab(sprint)}"
+            if branch in pushed and not json.loads(run("gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number")):
+                return sprint
+        return None
+
+    def next_pick(self, shown, landing):
+        if landing:
+            return [f"NEXT: sprint PR {landing}"]
+        free = [t for t in shown if not self.open_blockers(t)]
+        first = lambda state: next((t for t in free if t["state"] == state), None)
+        if task := first("to-close"):
+            return [f"NEXT: /wa-close {task['ref']}", f"ALT: /wa-feedback {task['ref']} <notes>"]
+        if task := first("to-test"):
+            return [f"NEXT: /wa-feedback {task['ref']} <notes>", f"ALT: /wa-close {task['ref']}"]
+        if task := first("coding"):
+            return [f"NEXT: /wa-code {task['ref']}"]
+        if task := first("todo"):
+            small = [t["ref"] for t in free if t["state"] == "todo" and t["size"] == "quickwin"]
+            return [f"NEXT: /wa-code {task['ref']}"] + ([f"ALT: /wa-autopilot {','.join(small)}"] if len(small) > 1 else [])
+        if task := next((t for t in free if t["state"] == "draft" and not t["claims"]), None):
+            return [f"NEXT: /wa-task {task['ref']}"]
+        wiki = self.root / config_value(self.config, "paths", "wiki", ".whackagent/wiki")
+        if not any(t["state"] in LIVE for t in self.tasks) and not (wiki / "pitch.md").is_file():
+            return ["NEXT: /wa-pitch <pitch>"]
+        return ["NEXT: /wa-task <idea>", "ALT: /wa-draft <idea>"]
+
+
+def reconcile_log():
+    """PR flow: first line of `<git-common-dir>/whackagent/reconcile.log`, left by a failed reconcile."""
+    common = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True
+    ).stdout.strip()
+    path = Path(common) / "whackagent" / "reconcile.log" if common else None
+    text = path.read_text().strip() if path and path.is_file() else ""
+    return text.splitlines()[0] if text else None
+
+
+def owner(agent):
+    """`host:/path/to/repo` (board agent id) → `host:repo`: the line stays short."""
+    host, _, where = agent.partition(":")
+    return f"{host}:{Path(where).name}" if where.startswith("/") else agent
+
+
+def age(since):
+    seconds = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(since.replace("Z", "+00:00"))).total_seconds()
+    if seconds < 3600:
+        return f"{max(1, int(seconds // 60))}m"
+    if seconds < 48 * 3600:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
+
+
+def open_backlog(root):
+    path = root / ".whackagent" / "config.md"
+    if not path.is_file():
+        raise Failure(f"{path} not found: run /wa-setup")
+    config = path.read_text()
+    backend = config_value(config, "tasks", "backend", "files")
+    store = FilesStore(root, config) if backend == "files" else BoardStore(root, backend)
+    return Backlog(store, root, config)
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="wa-backlog", description="whackagent backlog helper (internal)")
+    sub = p.add_subparsers(dest="op", required=True)
+    s = sub.add_parser("render", help="Task list + next pick")
+    s.add_argument("filter", nargs="?", help="a type or a sprint")
+    s = sub.add_parser("place", help="new tasks to their slot, then render")
+    s.add_argument("ids", nargs="+", help="task ids; commas allowed")
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        backlog = open_backlog(Path.cwd())
+        if args.op == "place":
+            backlog.place([i for raw in args.ids for i in raw.split(",") if i])
+        print(backlog.render(getattr(args, "filter", None)))
+    except Stop as stop:
+        print(stop)
+    except Failure as failure:
+        print(f"wa-backlog: {failure}", file=sys.stderr)
+        sys.exit(failure.code)
+
+
+if __name__ == "__main__":
+    main()

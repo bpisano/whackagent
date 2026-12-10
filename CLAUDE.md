@@ -112,4 +112,5 @@ A change to what's stored in a user project → a migration, same commit.
 - `templates/archtest/` changed → `scripts/test-archtest` green (good fixture green, bad fails every rule, bad + baseline green).
 - `scripts/pr-check` changed → `scripts/test-pr-check` green (signals found on real diffs, bad body fails, good body green).
 - `scripts/voice-check` changed → `scripts/test-voice-check` green (good fixtures green, bad fails every rule, words read from `voice.md`).
+- `scripts/wa-backlog` changed → `scripts/test-wa-backlog` green (files and github render + place).
 - Commit `feat:` / `fix:` / `refactor:` + summary, no version. Push on `main`.

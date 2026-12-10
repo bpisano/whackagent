@@ -1,13 +1,13 @@
 ---
 name: wa-task
-description: Clarifies an idea or issue with you until it's a clear task, then reorders the backlog. No argument: reorders only.
+description: Clarifies an idea or issue with you until it's a clear task, then places it in the backlog. No argument: reorders only.
 ---
 
 # /wa-task
 
-Fuzzy idea → grilled `todo` task, backlog reordered. Always grills: notes are `/wa-draft`.
+Fuzzy idea → grilled `todo` task, placed in the backlog. Always grills: notes are `/wa-draft`.
 
-Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Question, Warning, Glossary rows, Next), store
+Read: tasks, voice (User style, Tics, Titles, Learning, Language), components (Task ref, Question, Warning, Glossary rows, Next), store
 
 ## Steps
 
@@ -23,7 +23,7 @@ Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Q
      - Rename → **Warning**: old → new.
    - `release <id>` → **Release**, nothing else.
    - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt `/wa-board <sprint>`.
-   - None, or user asks to reorder → **Backlog pass** only, explicit run.
+   - None, or user asks to reorder → **Backlog pass** only.
 2. **Read context** — config (**tasks → Config and paths**). Wiki index, architecture module → **Scout** only.
 3. **Title first** — verb + thing (**voice → Titles**), clear to an outsider. Slug from it.
 4. **Lock.**
@@ -52,7 +52,8 @@ Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Q
    - `wiki:` → `[[page]]` links from the scout's `WIKI:` lines; none yet → one scout call, `WIKI:` only. Note missing ones.
    - `## Context / Decisions` → decisions from the grill.
    - `## Acceptance criteria` → observable checks (on screen, input → output), concrete, YAGNI: they drive `wa-verifier`. None only with no runnable surface.
-7. **Place + prioritize** → **Backlog pass**. Always, never ask. Several tasks → one pass at the end.
+7. **Place** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-backlog place <ids>`, from repo root (`files`: slugs). Always, never ask. Several tasks → one call at the end, all ids.
+   - Print `LIST:` as printed, labels translated (**voice → Language**). Each `WARN:` → **Warning**.
 
 ## Scout
 
@@ -85,11 +86,11 @@ When to set `sprint:` (rules → **tasks → Sprints**):
 
 ## Backlog pass
 
-One `wa-backlog`, continued with SendMessage: mode `prioritize`, focus = new task ids (none on explicit run), `explicit` flag, repo root, `tasks.backend`, `{backlog}`, `{tasks}`, `${CLAUDE_PLUGIN_ROOT}/reference/`. It places, orders, tightens; proposes the rest.
+No-arg run only. One `wa-backlog`, continued with SendMessage: repo root, `tasks.backend`, `{backlog}`, `{tasks}`, `${CLAUDE_PLUGIN_ROOT}`. It orders, tightens; proposes the rest.
 
-- `PROPOSE:` → one **Warning** + `ok?` each (explicit: with its why). `ASK:` → **Question**. All answers in one SendMessage.
+- `PROPOSE:` → one **Warning** + `ok?` each, with its why. `ASK:` → **Question**. All answers in one SendMessage.
 - `WRITE:` (approved split, `todo` child) → write it like the parent (step 6, landing), then send `placed <ids>`.
-- Print `BEFORE:` (explicit) and the last `LIST:` as returned. Nothing else: no diff, no narration.
+- Print `BEFORE:` and the last `LIST:` as returned. Nothing else: no diff, no narration.
 
 ## Never
 

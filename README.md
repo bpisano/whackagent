@@ -15,7 +15,7 @@ Then run `/wa-setup` in your project.
 
 <p align="center"><img src="docs/flow.jpeg" alt="The flow" width="360"></p>
 
-`/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means. Small agents keep the conversation light: one searches the code and the wiki, one pushes the task to the board, one orders the backlog. That last one shortens titles that run long and puts each task below what it waits on. When a task looks unneeded or too big, it asks you before canceling or splitting it. `/wa-board` and `/wa-pitch` use it too.
+`/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means. Small agents keep the conversation light: one searches the code and the wiki, one pushes the task to the board. A script then places the new task next to its sprint and below what it waits on. `/wa-board` and `/wa-pitch` use the same script, so showing the backlog costs no agent. Run `/wa-task` with no idea to reorder: an agent shortens titles that run long and asks you before canceling or splitting a task.
 
 `/wa-code` builds it on its own branch. You test the app.
 

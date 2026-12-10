@@ -349,6 +349,13 @@ def claim_owner(config, sha):
     return {"agent": fields.get("agent", "?"), "since": commit["committer"]["date"]}
 
 
+def stale(config, latest, now=None):
+    """No activity since `latest` (ISO stamp) for longer than WA_STALE_AFTER_HOURS."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    age = now - dt.datetime.fromisoformat(latest.replace("Z", "+00:00"))
+    return age.total_seconds() > config["stale_after_hours"] * 3600
+
+
 def to_ticket(config, item, claim_map, modules_by_item, with_owners=False, keep_sha=False):
     by_state = {i: s for s, i in config["state_ids"].items()}
     by_point = {i: s for s, i in config["size_points"].items()}
@@ -480,7 +487,8 @@ def op_list(args):
     modules_by_item, _ = module_map(config)
     wanted = set(args.state.split(",")) if args.state else None
     rows = []
-    for item in sorted(all_items(config), key=lambda i: i.get("sort_order") or 0):
+    every = sorted(all_items(config), key=lambda i: i.get("sort_order") or 0)
+    for item in every:
         ticket = to_ticket(config, item, claim_map, modules_by_item, keep_sha=args.owners)
         if ticket["ignored"]:
             continue
@@ -497,21 +505,28 @@ def op_list(args):
         claimed = [c for t in rows for c in t.get("claims", [])]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             for claim, owner in zip(claimed, pool.map(lambda c: claim_owner(config, c["sha"]), claimed)):
-                claim.update(owner)
+                claim.update(owner, stale=stale(config, owner["since"]))
+    if args.blockers:
+        # One relations call per open row (Plane lists no relations); blockers resolved from `every`.
+        by_id = {i["id"]: i for i in every}
+        for t in rows:
+            if not t["closed"]:
+                t["blocked_by"] = blocked_by(config, {"id": t["item_id"]}, by_id)
     for t in rows:
         for c in t.get("claims", []):
             c.pop("sha", None)
     emit(rows)
 
 
-def blocked_by(config, item):
+def blocked_by(config, item, known=None):
+    """`known` = items already fetched, by id: spares a call per blocker."""
     code, data = plane(config, "GET", f"{items_path(config)}{item['id']}/relations/", check=False)
     if code != 0:
         return []
     by_state = {i: s for s, i in config["state_ids"].items()}
     rows = []
     for rel in (data or {}).get("blocked_by", []):
-        other = plane(config, "GET", f"{items_path(config)}{rel['issue_id']}/")
+        other = (known or {}).get(rel["issue_id"]) or plane(config, "GET", f"{items_path(config)}{rel['issue_id']}/")
         rows.append({"number": other["sequence_id"], "key": key(config, other["sequence_id"]), "state": by_state.get(other["state"])})
     return rows
 
@@ -963,7 +978,6 @@ def op_claims(args):
             last_push = head["commit"]["committer"]["date"]
         owner = claim_owner(config, claim["sha"])
         latest = max(filter(None, [owner["since"], last_push]))
-        age = now - dt.datetime.fromisoformat(latest.replace("Z", "+00:00"))
         return {
             "number": number,
             "key": key(config, number),
@@ -971,7 +985,7 @@ def op_claims(args):
             **owner,
             "branch": branch,
             "last_activity": latest,
-            "stale": age.total_seconds() > config["stale_after_hours"] * 3600,
+            "stale": stale(config, latest, now),
         }
 
     work = [(number, claim) for number, held in sorted(claims(config).items()) for claim in held]
@@ -1118,7 +1132,8 @@ def parser():
     s.add_argument("--sprint")
     s.add_argument("--all", action="store_true", help="include done, canceled and archived")
     s.add_argument("--type", choices=TYPES)
-    s.add_argument("--owners", action="store_true", help="resolve claim owners (one call per claim)")
+    s.add_argument("--owners", action="store_true", help="resolve claim owners + stale flag (one call per claim)")
+    s.add_argument("--blockers", action="store_true", help="each open item's blockers (one call per item)")
     s.set_defaults(func=op_list)
 
     s = sub.add_parser("get")
