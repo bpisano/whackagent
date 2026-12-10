@@ -20,7 +20,7 @@ use super::{Inbox, ScreenState};
 use crate::{
     actions::{Action, INSTALL_STEPS},
     app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
-    components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
+    components::{Badge, EmptyState, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState},
     domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
@@ -324,7 +324,7 @@ impl<'a> Board<'a> {
         let [column, _, panel] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(spacing::PANEL_GAP),
-            Constraint::Length(panel_width(area.width)),
+            Constraint::Length(Panel::width(area.width)),
         ])
         .areas(area);
         (column, Some(panel))
@@ -437,14 +437,6 @@ fn tab_index(digit: char) -> Option<usize> {
         .to_digit(10)
         .and_then(|digit| usize::try_from(digit).ok())
         .and_then(|digit| digit.checked_sub(1))
-}
-
-/// The inbox's share of `width`, within its bounds.
-fn panel_width(width: u16) -> u16 {
-    let share = (u32::from(width) * u32::from(spacing::PANEL_WIDTH_PERCENT) + 50) / 100;
-    u16::try_from(share)
-        .unwrap_or(u16::MAX)
-        .clamp(spacing::PANEL_MIN_WIDTH, spacing::PANEL_MAX_WIDTH)
 }
 
 /// Why a project shows no task: nothing cached, and its trouble with what to do when `r`
@@ -634,13 +626,6 @@ mod tests {
         ));
         assert_ne!(buffer[(4, 5)].bg, crate::theme::colors::SELECTION);
         Ok(())
-    }
-
-    #[test]
-    fn the_panel_takes_its_share_of_the_screen_within_bounds() {
-        assert_eq!(panel_width(102), spacing::PANEL_MIN_WIDTH);
-        assert_eq!(panel_width(158), 52);
-        assert_eq!(panel_width(400), spacing::PANEL_MAX_WIDTH);
     }
 
     #[test]

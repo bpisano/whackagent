@@ -21,6 +21,15 @@ impl<'a> Panel<'a> {
         Self { title }
     }
 
+    /// The panel's share of a screen `width` columns wide, within its bounds.
+    #[must_use]
+    pub fn width(width: u16) -> u16 {
+        let share = (u32::from(width) * u32::from(spacing::PANEL_WIDTH_PERCENT) + 50) / 100;
+        u16::try_from(share)
+            .unwrap_or(u16::MAX)
+            .clamp(spacing::PANEL_MIN_WIDTH, spacing::PANEL_MAX_WIDTH)
+    }
+
     /// Where the content goes, inside the panel drawn in `area`.
     #[must_use]
     pub fn inner(area: Rect) -> Rect {
@@ -74,6 +83,13 @@ mod tests {
         assert_eq!(buffer[(0, 2)].fg, colors::FAINT);
         assert_eq!(buffer[(3, 0)].fg, colors::FOREGROUND);
         Ok(())
+    }
+
+    #[test]
+    fn takes_its_share_of_the_screen_within_bounds() {
+        assert_eq!(Panel::width(102), spacing::PANEL_MIN_WIDTH);
+        assert_eq!(Panel::width(158), 52);
+        assert_eq!(Panel::width(400), spacing::PANEL_MAX_WIDTH);
     }
 
     #[test]
