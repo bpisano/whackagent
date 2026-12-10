@@ -26,7 +26,7 @@ Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check)
 6. **Wiki** → *Wiki*, before commit.
 7. **Retest** — per implementer `BEHAVIOR:` line (**wa-validate** step 4): **Landing** `⚠️ retest #<id> : <line>`. No line → none, even if code moved.
 8. **Gate** — `files` + `close.strategy: merge` (no PR gate) → **Warning** + `ok?`, wait. No → task stops at `to-close`, wiki pages left in tree.
-9. **Land** — `SendMessage` the `wa-git`, job `close`: task file, base, paths (`## Implementation`, wiki pages, task file), type, `close.*`, `commit.*`, `build.command`, `pr_language`.
+9. **Land** — `SendMessage` the `wa-git`, job `close`: task file, base, paths (`## Implementation`, *Wiki* `PAGES:` paths, `{conventions}/glossary.md` when `GLOSSARY:` rows, task file), type, `close.*`, `commit.*`, `build.command`, `pr_language`.
    - `landed` → next. `steps fallback: <reason>` → **Landing** `⚠️`.
    - `stop … conflict` → judge it. Mechanical (both sides kept) → resolve, `git add`, resume `close`; build + tests red → design call. Design call → **Question**, files named, task stays `to-close`. `stop … dirty` / `unmerged` → **Question**, say what would be lost.
    - `board`, or `files` + `close.strategy: pr` → *PR text*. `gh` missing or unauthenticated (`files`) → say so, branch kept.
@@ -42,7 +42,7 @@ Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check)
 ## Wiki
 
 One `wa-wiki`, mode `close`, every time: repo root, `{wiki}`, `{conventions}`, `compress_wiki`, task file, diff range (base `..HEAD` + tree), report path. Never read wiki pages yourself.
-- `PAGES: none` → silent. Pages left in tree, committed at step 9.
+- `PAGES: none` → silent. Pages and glossary left in tree, committed at step 9.
 - `RESULT: question` → its **Question**. Answer → `SendMessage` the same agent.
 - `GLOSSARY:` rows kept for step 13.
 

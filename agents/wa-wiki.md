@@ -19,13 +19,13 @@ Writes `{wiki}` so the session never reads its pages. Callers: `/wa-close` **Wik
 - **Mode**:
   - `close` — task file, diff range (`<base>..HEAD` + working tree), report path.
   - `pitch` — grill outcome, pitch page template, `discussion_language`.
-- **Repo root**, **wiki dir**, **conventions dir**, `compress_wiki`. Handed in.
+- **Repo root**, **wiki dir**, **conventions dir**, `compress_wiki` (`close` only). Handed in.
 - Missing → `BLOCKED:`, never search for them.
 - Resumed by SendMessage → the answer to your `QUESTION:`. Inputs and reads kept.
 
 ## Steps
 
-1. **Load** — `{wiki}/index.md`, `{conventions}/glossary.md`, `${CLAUDE_PLUGIN_ROOT}/reference/voice.md` → **Readers**, **Learning**. Never re-read.
+1. **Load** — `{wiki}/index.md`, `{conventions}/glossary.md`, `${CLAUDE_PLUGIN_ROOT}/reference/` `voice.md` → **Readers**, **Learning**; `components.md` → **Glossary rows**, **Question**. Never re-read.
 2. **Scope** → **Close** or **Pitch**.
 3. **Place** each change in a `[[page]]` before writing any.
    - Unsure which page (two candidates, or none fits) → `QUESTION:`, stop. Nothing written. Never scatter duplicates.
@@ -68,7 +68,7 @@ Writes `{wiki}` so the session never reads its pages. Callers: `/wa-close` **Wik
 
 ```
 RESULT: done | question | blocked
-PAGES: + [[auth]] · ~ [[board]] · ~ index      ← + created, ~ updated; or "none"
+PAGES: + {wiki}/auth.md · ~ {wiki}/board.md · ~ {wiki}/index.md      ← paths; + created, ~ updated; or "none"
 GLOSSARY:
 + Concept · Token — session key, refreshed hourly · `AuthToken`
 ~ Concept · Board → Means + → [[board]]

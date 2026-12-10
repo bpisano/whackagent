@@ -1,6 +1,6 @@
 ---
 issue: 137
-status: to-test
+status: to-close
 wiki: [[agents]], [[skills]]
 note: Context diet sprint. #133 merged in. The wiki update logic moves from the /wa-wiki command to an agent; the command goes.
 created: 2026-12-09
@@ -46,6 +46,12 @@ wa-close runs `/wa-wiki` update mode at each close (`skills/wa-close/SKILL.md` *
 - build.command green (lint-skills, clippy, build). No Rust touched. `git grep "/wa-wiki"` → task files + migration only.
 
 ## Review
+
+Round `validation` · 2026-12-10 · base origin/sprint/context-diet · LENSES style ✓ elegance ✓ structure ✓ correctness ✓
+- fixed · 🟠 [correctness] wa-close step 9: glossary rows and wiki page paths not committed → step 9 paths take `PAGES:` paths + `{conventions}/glossary.md`; agent returns paths.
+- fixed · 🟡 [correctness] wa-wiki Load: components.md not read → Glossary rows, Question loaded.
+- fixed · 🟡 [elegance] wa-pitch: dead `compress_wiki` input → dropped, close-only.
+Verdict: clean (autofix round 1).
 
 ## Verification
 

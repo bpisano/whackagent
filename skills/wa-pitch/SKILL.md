@@ -61,7 +61,7 @@ UI project = `project_kind: app`, or pitch has screens (web app, site, dashboard
 
 ## Pitch page
 
-One `wa-wiki`, mode `pitch`: repo root, `{wiki}`, `{conventions}`, `compress_wiki`, `discussion_language`, grill outcome, template below. It writes `{wiki}/pitch.md` + index line, never compressed. `RESULT: question` → its **Question**, answer by `SendMessage`.
+One `wa-wiki`, mode `pitch`: repo root, `{wiki}`, `{conventions}`, `discussion_language`, grill outcome, template below. It writes `{wiki}/pitch.md` + index line, never compressed. `RESULT: question` → its **Question**, answer by `SendMessage`.
 - Later page change (scope change, re-pitch) → same agent by `SendMessage`. New session → new call.
 
 ```markdown
