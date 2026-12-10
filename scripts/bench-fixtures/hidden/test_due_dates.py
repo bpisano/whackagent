@@ -1,0 +1,76 @@
+"""Hidden acceptance tests: copied into the bench project after /wa-close, never shown to Claude."""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+TODO = Path(__file__).resolve().parent.parent / "todo.py"
+PAST, FUTURE, LATER = "2000-01-01", "2999-01-01", "2999-06-01"
+
+
+@pytest.fixture
+def todo(tmp_path, monkeypatch):
+    """Runs the project's CLI on a todo file of its own; returns the result."""
+    monkeypatch.setenv("TODO_FILE", str(tmp_path / "todos.json"))
+
+    def run(*args):
+        return subprocess.run([sys.executable, str(TODO), *args], capture_output=True, text=True)
+
+    return run
+
+
+def listed(todo):
+    return todo("list").stdout.splitlines()
+
+
+def test_due_date_shown(todo):
+    assert todo("add", "Pay rent", "--due", FUTURE).returncode == 0
+    assert FUTURE in listed(todo)[0]
+
+
+def test_bad_date_rejected(todo):
+    result = todo("add", "Pay rent", "--due", "tomorrow")
+    assert result.returncode != 0
+    assert listed(todo) == []
+
+
+def test_sorted_by_due_date_undated_last(todo):
+    todo("add", "Undated one")
+    todo("add", "Later", "--due", LATER)
+    todo("add", "Undated two")
+    todo("add", "Sooner", "--due", FUTURE)
+    texts = [re.sub(r"^\d+\. \[.\] ", "", line).split(" (")[0] for line in listed(todo)]
+    assert texts == ["Sooner", "Later", "Undated one", "Undated two"]
+
+
+def test_overdue_marked(todo):
+    todo("add", "Late", "--due", PAST)
+    todo("add", "Fine", "--due", FUTURE)
+    late, fine = listed(todo)
+    assert "overdue" in late
+    assert "overdue" not in fine
+
+
+def test_done_never_overdue(todo):
+    todo("add", "Late", "--due", PAST)
+    todo("done", "1")
+    assert "overdue" not in listed(todo)[0]
+
+
+def test_done_keeps_numbers_when_sorted(todo):
+    todo("add", "Later", "--due", LATER)
+    todo("add", "Sooner", "--due", FUTURE)
+    todo("done", "1")
+    later = next(line for line in listed(todo) if "Later" in line)
+    assert "[x]" in later
+
+
+def test_feedback_bang_before_overdue_date(todo):
+    todo("add", "Late", "--due", PAST)
+    todo("add", "Fine", "--due", FUTURE)
+    late, fine = listed(todo)
+    assert re.search(rf"!\s?{PAST}", late)
+    assert "!" not in fine

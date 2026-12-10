@@ -1,6 +1,6 @@
 ---
 issue: 164
-status: todo
+status: to-test
 wiki:
 note: Measure old vs new plugin before the Faster runs changes.
 created: 2026-12-10
@@ -35,8 +35,22 @@ created: 2026-12-10
 
 ## Implementation
 
+- `scripts/bench` (python3 stdlib): ref → temp detached worktree (removed in `finally`); no new ref → working tree (dirty → never cached, clean → worktree at HEAD, cached).
+- Fixture `scripts/bench-fixtures/project/`: `todo.py` + pytest, `files` backend, `commit.steps: on`, `auto_commit_after_validation: true`, `close.strategy: merge` into main (code on main for hidden tests), `verify.mode: off`. Task id = slug `add-due-dates-to-todos`. Feedback note in `bench-fixtures/feedback.txt`.
+- Hidden tests `bench-fixtures/hidden/test_due_dates.py`: 7; base fixture 6 ❌ 1 ✅; all ✅ on a throwaway reference impl.
+- `claude -p` real shape (2.1.341, checked with 3 calls ≈ 0.70 USD): budget hit → `subtype: error_max_budget_usd`, `is_error`, exit 1, `usage` zeroed → tokens summed from `modelUsage`. Cost `total_cost_usd`, time `duration_ms`.
+- Question = `AskUserQuestion` in `permission_denials` or last `result` line ends with `?` → `--resume` with `ok, recommended`, max 3, then ❌ stuck. Each call `--max-budget-usd` = step budget left.
+- Failed step ends its run; hidden tests + findings still read. Findings = 🔴🟠🟡 lines in `{reports}/<key>.md` of the temp project, missing → not shown.
+- Cache `{reports}/bench/<sha>-<fixture-hash>.json`, hash over all of `bench-fixtures`. `--runs N` > cached → only missing runs run.
+- `claude` / `pytest` missing from PATH → error before any run.
+- `scripts/test-bench` (fake `claude` + `pytest`), CLAUDE.md Release line.
+
 ## Review
 
 ## Verification
+
+- `scripts/test-bench` 9/9 ✅ with fake `claude`: rows per ref + step, cache hit no call, `--fresh`, `--runs 2` mean, ❌ budget, ❌ stuck, repo + worktrees + temp dirs untouched, bad ref (also on real repo).
+- build ✅ · `cargo test` 823 ✅, 1 ❌ pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`, fails on base too).
+- Not proven (real 3-step bench never run, ~15 USD/ref): skills finish unattended, autopilot writes the task report in the temp project, real turn end matches the question rule.
 
 ## Feedback

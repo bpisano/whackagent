@@ -109,4 +109,5 @@ A change to what's stored in a user project → a migration, same commit.
 - Stored format changed → migration added (**Migrations**).
 - `templates/archtest/` changed → `scripts/test-archtest` green (good fixture green, bad fails every rule, bad + baseline green).
 - `scripts/pr-check` changed → `scripts/test-pr-check` green (signals found on real diffs, bad body fails, good body green).
+- `scripts/bench` or `scripts/test-bench` changed → `scripts/test-bench` green (fake `claude`: rows, cache, `--fresh`, `--runs`, budget, stuck, bad ref, repo untouched).
 - Commit `feat:` / `fix:` / `refactor:` + summary, no version. Push on `main`.

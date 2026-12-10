@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Proves scripts/bench: rows per ref and step, cache (hit, --fresh, extra --runs, never for a
+# changed working tree), --runs mean, ❌ budget, ❌ stuck after 3 resumes, bad ref, and the repo,
+# its worktrees and temp dirs left as found.
+# Hermetic: temp plugin repo (tag v1.0.0, then 1.1.0), fake `claude` emitting canned JSON, fake
+# `pytest`. Never calls the real claude. Run before any commit touching scripts/bench.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'chmod -R u+w "$TMP"; rm -rf "$TMP"' EXIT
+fail=0
+err() { echo "❌ $1"; fail=1; }
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export WA_LINKS_FILE="$TMP/links.json"
+mkdir -p "$TMP/scripts" "$TMP/bin" "$TMP/t"
+cp -R scripts/bench scripts/wa_config.py scripts/session_links.py scripts/bench-fixtures "$TMP/scripts/"
+export TMPDIR="$TMP/t"
+
+# Fake claude: one line per call in $TMP/calls (prompt, budget, resume, plugin version, stamped
+# version). Step named in $TMP/budget → budget error; in $TMP/ask → always ends on a question.
+# Autopilot writes a report with 2 findings. Each call: 0.5 USD, 60 s, two models.
+cat > "$TMP/bin/claude" <<EOF
+#!/usr/bin/env python3
+import json, re, sys
+from pathlib import Path
+args = sys.argv[1:]
+opt = lambda name: args[args.index(name) + 1] if name in args else ""
+prompt = args[args.index("-p") + 1]
+plugin = json.loads((Path(opt("--plugin-dir")) / ".claude-plugin/plugin.json").read_text())["version"]
+stamped = re.search(r'^whackagent_version: "(.*)"', Path(".whackagent/config.md").read_text(), re.M).group(1)
+step = Path("$TMP/step").read_text() if opt("--resume") else prompt.split()[0][4:]
+Path("$TMP/step").write_text(step)
+with open("$TMP/calls", "a") as log:
+    log.write(f"{step}|{prompt}|{opt('--max-budget-usd')}|{opt('--resume')}|{plugin}|{stamped}\n")
+if step == "autopilot":
+    report = Path(".whackagent/reports/add-due-dates-to-todos.md")
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("# Report\n\n🔴 todo.py:12 — bad\n🟡 todo.py:30 — meh\n✅ build\n")
+over = Path("$TMP/budget").exists() and Path("$TMP/budget").read_text() == step
+ask = Path("$TMP/ask").exists() and Path("$TMP/ask").read_text() == step
+models = {"a": {"inputTokens": 1000, "outputTokens": 200, "cacheReadInputTokens": 30000, "cacheCreationInputTokens": 4000},
+          "b": {"inputTokens": 500, "outputTokens": 100, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}
+print(json.dumps({"type": "result", "session_id": "s-" + step, "total_cost_usd": 0.5, "duration_ms": 60000,
+                  "is_error": over, "subtype": "error_max_budget_usd" if over else "success",
+                  "result": "Which name should I use?" if ask else "Done.", "permission_denials": [],
+                  "usage": {"input_tokens": 0}, "modelUsage": models}))
+EOF
+# Fake pytest: passes unless $TMP/red; logs that the hidden tests were copied in.
+cat > "$TMP/bin/pytest" <<EOF
+#!/usr/bin/env bash
+[ -e bench_hidden/test_due_dates.py ] && echo hidden >> "$TMP/pytest"
+[ ! -e "$TMP/red" ]
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/pytest"
+export PATH="$TMP/bin:$PATH"
+
+# Plugin repo: v1.0.0 tagged, then 1.1.0 on main. Reports gitignored, as in a real project.
+R="$TMP/repo"
+mkdir -p "$R/.claude-plugin" "$R/.whackagent"
+printf -- '---\npaths:\n  reports: .whackagent/reports\n---\n' > "$R/.whackagent/config.md"
+echo ".whackagent/reports/" > "$R/.gitignore"
+version() { echo "{\"version\": \"$1\"}" > "$R/.claude-plugin/plugin.json"; }
+git init -q -b main "$R"
+version 1.0.0 && git -C "$R" add -A && git -C "$R" commit -q -m v1.0.0 && git -C "$R" tag v1.0.0
+version 1.1.0 && git -C "$R" commit -q -am v1.1.0
+
+bench() { rm -f "$TMP/calls" "$TMP/pytest"; (cd "$R" && "$TMP/scripts/bench" "$@") > "$TMP/out" 2> "$TMP/err"; }
+calls() { [ -e "$TMP/calls" ] && wc -l < "$TMP/calls" | tr -d ' ' || echo 0; }
+has() { grep -qF -- "$1" "$TMP/out" || err "$2: no '$1' in output"; }
+state() { git -C "$R" status --porcelain --ignored=no; git -C "$R" worktree list --porcelain | grep -c '^worktree'; git -C "$R" rev-parse HEAD; git -C "$R" branch --show-current; }
+before=$(state)
+
+# Bad ref: named, nothing run.
+bench v9.9.9 && err "bad ref: exit 0"
+grep -q "v9.9.9" "$TMP/err" || err "bad ref: not named ($(cat "$TMP/err"))"
+[ "$(calls)" = 0 ] || err "bad ref: claude ran"
+[ "$fail" = 0 ] && echo "✅ bad ref named, nothing run"
+
+# Normal: both refs, 3 steps each, plugin version stamped, report findings, hidden tests.
+bench v1.0.0 || err "normal: exit non-zero ($(cat "$TMP/err"))"
+[ "$(calls)" = 6 ] || err "normal: $(calls) calls, want 6"
+grep -q '^autopilot|/wa-autopilot add-due-dates-to-todos|5.0000||1.0.0|1.0.0$' "$TMP/calls" || err "normal: v1.0.0 autopilot call wrong"
+grep -q '^feedback|/wa-feedback add-due-dates-to-todos Show overdue todos with a ! before the date|5.0000||1.1.0|1.1.0$' "$TMP/calls" \
+  || err "normal: working tree feedback call wrong"
+grep -q '^close|/wa-close add-due-dates-to-todos|' "$TMP/calls" || err "normal: no close call"
+[ "$(wc -l < "$TMP/pytest" | tr -d ' ')" = 2 ] || err "normal: hidden tests not run per ref"
+for word in autopilot feedback close total "4.5k" "1.5k" "90.0k" "12.0k" '$1.50' "3m00s" \
+  "hidden tests ✅ · findings 2"; do has "$word" normal; done
+grep -q "^autopilot .* ✅$" "$TMP/out" || err "normal: step row without ✅"
+grep -Eq "^v1\.0\.0 · [0-9a-f]{7}$" "$TMP/out" || err "normal: no v1.0.0 header"
+grep -Eq "^working tree · [0-9a-f]{7} · v1\.1\.0$" "$TMP/out" || err "normal: no working tree header"
+grep -q "cached" "$TMP/out" && err "normal: first run shown cached"
+[ "$(ls "$R/.whackagent/reports/bench" | wc -l | tr -d ' ')" = 2 ] || err "normal: not 2 cache files"
+[ "$(state)" = "$before" ] || err "normal: repo changed: $(state)"
+[ -z "$(ls -A "$TMP/t")" ] || err "normal: temp dirs left: $(ls -A "$TMP/t")"
+[ "$fail" = 0 ] && echo "✅ rows per ref and step, repo and temp dirs untouched"
+
+# Second time: read from cache, no claude.
+bench v1.0.0 || err "cache: exit non-zero"
+[ "$(calls)" = 0 ] || err "cache: $(calls) calls, want 0"
+[ "$(grep -c "· cached" "$TMP/out")" = 2 ] || err "cache: refs not shown cached"
+has '$1.50' cache
+[ "$fail" = 0 ] && echo "✅ cache hit, no claude run"
+
+# --fresh: both rerun.
+bench v1.0.0 --fresh
+[ "$(calls)" = 6 ] || err "fresh: $(calls) calls, want 6"
+[ "$fail" = 0 ] && echo "✅ --fresh reruns both"
+
+# --runs 2: cached run reused, one more each, mean row.
+bench v1.0.0 --runs 2
+[ "$(calls)" = 6 ] || err "runs: $(calls) calls, want 6 (one new run per ref)"
+has "mean" runs
+has "hidden tests ✅ 2/2 · findings 2" runs
+grep -q "^run  step" "$TMP/out" || err "runs: no run column"
+grep -q "^2  *close" "$TMP/out" || err "runs: no row of run 2"
+bench v1.0.0
+grep -q "^run" "$TMP/out" && err "runs: run column shown for one run"
+[ "$fail" = 0 ] && echo "✅ --runs 2 adds runs and a mean"
+
+# Working tree with changes: never cached.
+echo wip > "$R/wip.txt"
+bench v1.0.0 && bench v1.0.0
+[ "$(calls)" = 3 ] || err "dirty: $(calls) calls, want 3 (working tree only)"
+has "changes, not cached" dirty
+[ "$(ls "$R/.whackagent/reports/bench" | wc -l | tr -d ' ')" = 2 ] || err "dirty: cached"
+rm "$R/wip.txt"
+[ "$fail" = 0 ] && echo "✅ changed working tree never cached"
+
+# Budget: feedback over → run stops there, the other ref still runs, hidden tests still read.
+echo -n feedback > "$TMP/budget"
+touch "$TMP/red"
+bench v1.0.0 --fresh
+[ "$(calls)" = 4 ] || err "budget: $(calls) calls, want 4"
+[ "$(grep -c "❌ budget" "$TMP/out")" = 2 ] || err "budget: not shown for both refs"
+grep -q "close" "$TMP/out" && err "budget: close ran after the budget"
+has "hidden tests ❌" budget
+rm "$TMP/budget" "$TMP/red"
+[ "$fail" = 0 ] && echo "✅ ❌ budget stops the run, other runs go on"
+
+# Stuck: autopilot asks forever → 3 resumes with the recommended answer, budget left passed on.
+echo -n autopilot > "$TMP/ask"
+bench v1.0.0 --fresh --budget 2
+[ "$(calls)" = 8 ] || err "stuck: $(calls) calls, want 8"
+[ "$(grep -c '^autopilot|ok, recommended|.*|s-autopilot|' "$TMP/calls")" = 6 ] || err "stuck: not 3 resumes per ref"
+[ "$(head -4 "$TMP/calls" | cut -d'|' -f3 | tr '\n' ' ')" = "2.0000 1.5000 1.0000 0.5000 " ] || err "stuck: budget left not passed on"
+[ "$(grep -c "❌ stuck" "$TMP/out")" = 2 ] || err "stuck: not shown"
+rm "$TMP/ask"
+[ "$fail" = 0 ] && echo "✅ ❌ stuck after 3 resumes"
+
+[ "$(state)" = "$before" ] || err "end: repo changed: $(state)"
+[ -z "$(ls -A "$TMP/t")" ] || err "end: temp dirs left: $(ls -A "$TMP/t")"
+[ "$fail" = 0 ] && echo "✅ repo, worktrees and temp dirs left as found"
+
+exit $fail
