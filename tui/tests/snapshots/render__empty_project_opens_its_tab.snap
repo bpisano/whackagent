@@ -1,6 +1,7 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&app, TERMINAL)?"
+assertion_line: 27
+expression: "render::to_text(&app, TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent
@@ -30,4 +31,4 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide

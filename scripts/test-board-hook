@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Proves tasks link to sessions: scripts/session_links.py writes what a board claim / release
 # writes (loop, release, outside Claude), scripts/board-hook adds a worker's agent id to it
-# (one row, side by side, taken or failed claim, old rows), /clear (TUI links too).
-# Hermetic: temp repo, $WA_LINKS_FILE in a temp folder. Run before any commit touching
-# scripts/board-hook or scripts/session_links.py.
+# (one row, side by side, taken or failed claim, old rows), /clear (TUI links too), and
+# scripts/files-board follows PRs for `files` with a GitHub origin (merged, closed, no-op).
+# Hermetic: temp repos, `gh` faked, $WA_LINKS_FILE in a temp folder. Run before any commit
+# touching scripts/board-hook, scripts/files-board, scripts/wa_config.py or scripts/session_links.py.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -175,6 +176,120 @@ record s1 14 coding claim
 session clear-start other
 [ "$(links session_id | tr '\n' ' ')" = "s1 " ] || err "lone clear-start: links changed"
 [ "$fail" = 0 ] && echo "✅ lone clear-start"
+
+# files backend, GitHub origin (PR flow): task files follow their PRs, `gh` faked.
+mkdir -p "$TMP/bin" "$TMP/prs"
+cat > "$TMP/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2" = "pr view" ] && cat "$WA_TEST_PRS/$3" 2>/dev/null || { echo "no pull request $3" >&2; exit 1; }
+EOF
+chmod +x "$TMP/bin/gh"
+export PATH="$TMP/bin:$PATH" WA_TEST_PRS="$TMP/prs"
+for pr in 12:MERGED 13:CLOSED 14:OPEN 15:MERGED 16:OPEN; do echo "{\"state\": \"${pr#*:}\"}" > "$TMP/prs/${pr%:*}"; done
+
+# files_repo <dir> <origin|"">: config, four tasks with a PR, backlog; .whackagent/ untracked
+files_repo() {
+  git init -q "$1" && git -C "$1" commit -q --allow-empty -m init
+  [ -n "$2" ] && git -C "$1" remote add origin "$2"
+  mkdir -p "$1/.whackagent/tasks"
+  printf -- '---\npaths:\n  backlog: .whackagent/BACKLOG.md\n  tasks: .whackagent/tasks\ntasks:\n  backend: files\nbranch:\n  prefix: "wa/"\n---\n' > "$1/.whackagent/config.md"
+  for t in merged-one:to-close:12 closed-one:to-test:13 open-one:to-close:14 swept-one:to-test:15; do
+    IFS=: read -r slug status pr <<< "$t"
+    printf -- '---\ntitle: %s\nstatus: %s\npr: %s\n---\n\n## Context / Decisions\n' "$slug" "$status" "$pr" > "$1/.whackagent/tasks/$slug.md"
+  done
+  printf '# Backlog\n\n## Todo\n\n## To test\n\n- [Closed one](tasks/closed-one.md)\n- [Swept one](tasks/swept-one.md)\n\n## To close\n\n- [Merged one](tasks/merged-one.md) · Login\n- [Open one](tasks/open-one.md)\n\n## Done\n\n- [Old](tasks/old.md)\n\n## Canceled\n' > "$1/.whackagent/BACKLOG.md"
+}
+# post_in <cwd> <command>: a Bash tool call that went through, in <cwd>
+post_in() {
+  printf '{"session_id": "s1", "cwd": "%s", "hook_event_name": "PostToolUse", "tool_input": {"command": "%s"}, "tool_response": {"stdout": ""}}' "$1" "$2" | "$HOOK" post-tool
+}
+status_of() { sed -n 's/^status: //p' "$1/.whackagent/tasks/$2.md"; }
+# section_of <repo> <slug>: the backlog heading its line sits under
+section_of() { awk -v s="$2" '/^## /{h=substr($0,4)} index($0, "(tasks/" s ".md)"){print h}' "$1/.whackagent/BACKLOG.md"; }
+
+FILES="$TMP/files"
+files_repo "$FILES" https://github.com/acme/app.git
+FILES=$(cd "$FILES" && pwd -P)
+
+# Merged: done, line under Done, sprint suffix kept, other tasks untouched.
+post_in "$FILES" "gh pr merge 12 --squash"
+[ "$(status_of "$FILES" merged-one)" = done ] || err "merged: status '$(status_of "$FILES" merged-one)'"
+[ "$(section_of "$FILES" merged-one)" = Done ] || err "merged: line under '$(section_of "$FILES" merged-one)'"
+grep -qxF -- '- [Merged one](tasks/merged-one.md) · Login' "$FILES/.whackagent/BACKLOG.md" || err "merged: line changed"
+[ "$(status_of "$FILES" swept-one)" = to-test ] || err "targeted merge: other task moved"
+[ "$fail" = 0 ] && echo "✅ files: PR merged → done"
+
+# Closed unmerged: back to todo, `pr:` dropped.
+post_in "$FILES" "gh pr close 13"
+[ "$(status_of "$FILES" closed-one)" = todo ] || err "closed: status '$(status_of "$FILES" closed-one)'"
+[ "$(section_of "$FILES" closed-one)" = Todo ] || err "closed: line under '$(section_of "$FILES" closed-one)'"
+grep -q '^pr:' "$FILES/.whackagent/tasks/closed-one.md" && err "closed: pr: kept"
+[ "$fail" = 0 ] && echo "✅ files: PR closed → todo, pr: dropped"
+
+# Already todo, stale `pr:` of a closed PR: dropped, backlog line keeps its place.
+printf -- '---\ntitle: stale-one\nstatus: todo\npr: 13\n---\n' > "$FILES/.whackagent/tasks/stale-one.md"
+awk '{print} /^## Todo$/{getline; print; print "- [Stale one](tasks/stale-one.md)"}' "$FILES/.whackagent/BACKLOG.md" > "$TMP/backlog" && mv "$TMP/backlog" "$FILES/.whackagent/BACKLOG.md"
+post_in "$FILES" "gh pr close 13"
+grep -q '^pr:' "$FILES/.whackagent/tasks/stale-one.md" && err "stale todo: pr: kept"
+[ "$(awk '/^## Todo$/{getline; getline; print; exit}' "$FILES/.whackagent/BACKLOG.md")" = "- [Stale one](tasks/stale-one.md)" ] || err "stale todo: backlog line moved"
+rm "$FILES/.whackagent/tasks/stale-one.md"
+[ "$fail" = 0 ] && echo "✅ files: stale pr: on a todo task dropped, line kept"
+
+# Re-coded after a closed PR: its new PR followed, never bounced back to todo.
+printf -- '---\ntitle: closed-one\nstatus: to-test\n---\n' > "$FILES/.whackagent/tasks/closed-one.md"
+"$HOOK" sweep "$FILES" </dev/null
+[ "$(status_of "$FILES" closed-one)" = to-test ] || err "re-coded, no PR yet: status '$(status_of "$FILES" closed-one)'"
+printf -- '---\ntitle: closed-one\nstatus: to-test\npr: 16\n---\n' > "$FILES/.whackagent/tasks/closed-one.md"
+post_in "$FILES" "git push -u origin wa/closed-one"
+[ "$(status_of "$FILES" closed-one)" = to-test ] || err "re-coded, new PR: status '$(status_of "$FILES" closed-one)'"
+[ "$fail" = 0 ] && echo "✅ files: re-coded task follows its new PR"
+
+# Push from a worktree without .whackagent/: the main checkout's tasks, an open PR left alone.
+git -C "$FILES" worktree add -q "$TMP/files-wt" -b wa/open-one 2>/dev/null
+post_in "$(cd "$TMP/files-wt" && pwd -P)" "git push -u origin wa/open-one"
+[ "$(status_of "$FILES" open-one)" = to-close ] || err "open PR: status '$(status_of "$FILES" open-one)'"
+[ -e "$FILES/.git/whackagent/reconcile.log" ] && err "worktree push: $(cat "$FILES/.git/whackagent/reconcile.log")"
+[ "$fail" = 0 ] && echo "✅ files: push from a worktree, open PR untouched"
+
+# Session sweep: every task with a PR; a gh failure logged, the next good run deletes it.
+printf -- '---\nstatus: to-test\npr: 99\n---\n' > "$FILES/.whackagent/tasks/lost-one.md"
+"$HOOK" sweep "$FILES" </dev/null
+grep -q "no pull request 99" "$FILES/.git/whackagent/reconcile.log" 2>/dev/null || err "gh failure: not logged"
+rm "$FILES/.whackagent/tasks/lost-one.md"
+"$HOOK" sweep "$FILES" </dev/null
+[ "$(status_of "$FILES" swept-one)" = done ] || err "sweep: status '$(status_of "$FILES" swept-one)'"
+[ -e "$FILES/.git/whackagent/reconcile.log" ] && err "sweep: log kept after a good run"
+[ "$fail" = 0 ] && echo "✅ files: session sweep, failure logged then cleared"
+
+# Not a GitHub origin, or none: nothing reconciled, whatever the PR says.
+for origin in https://gitlab.com/acme/app.git ""; do
+  OTHER="$TMP/other-${origin:+gitlab}"
+  files_repo "$OTHER" "$origin"
+  post_in "$OTHER" "gh pr merge 12"
+  "$HOOK" sweep "$OTHER" </dev/null
+  [ "$(status_of "$OTHER" merged-one)" = to-close ] || err "origin '$origin': task moved"
+done
+[ "$fail" = 0 ] && echo "✅ files: no GitHub origin → no-op"
+
+# A push RTK rewrote still targets its branch; a redirection is no branch.
+python3 - "$HOOK" <<'PY' || err "rtk push: branch not found"
+import sys
+hook = {"__file__": sys.argv[1], "__name__": "board_hook"}
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), hook)
+cases = {
+    "cd /wt && rtk git push origin wa/42-x": ["--branch", "wa/42-x"],
+    "rtk git push origin HEAD:wa/42-x 2>&1 | tail -3": ["--branch", "wa/42-x"],
+    "echo ok; rtk proxy git push -u origin wa/42-x": ["--branch", "wa/42-x"],
+    "git push origin wa/42-x >/dev/null": ["--branch", "wa/42-x"],
+    "git push origin wa/42-x > /dev/null": ["--branch", "wa/42-x"],
+    "git push origin wa/42-x 2> err.log": ["--branch", "wa/42-x"],
+}
+bad = {c: hook["targets"](c, "main") for c in cases if hook["targets"](c, "main") != cases[c]}
+if bad:
+    print(bad)
+    sys.exit(1)
+PY
+[ "$fail" = 0 ] && echo "✅ rtk push and redirections parsed"
 
 # The task comes from the board command, never from an agent's description.
 grep -n "description" scripts/board-hook && err "board-hook reads a description"

@@ -56,6 +56,8 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 By default, each task is a Markdown file in your repo. You can switch to a GitHub project board or a Plane project during setup, and then a task is its card on the board. That's the way to go if you're several on the same project.
 
+If your repo is on GitHub, tasks always go through a pull request, even when they're Markdown files. Each coding round pushes the branch and keeps one draft PR up to date. `/wa-close` marks it ready and the task waits in "to close". It moves to done when you merge the PR, or back to todo if you close it without merging. If you merge on github.com, it moves when your next session starts. Outside GitHub, `close.strategy` in the config says how `/wa-close` lands a task.
+
 </details>
 
 <details><summary>Sprints and stacked tasks</summary>

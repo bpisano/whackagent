@@ -7,7 +7,7 @@ description: Shows the backlog and the next step.
 
 Shows the backlog, points at one next move.
 
-Read: tasks (Config and paths), voice (User style, Tics), components (Warning, Cleanup, Question, Next)
+Read: tasks (Config and paths), voice (User style, Tics), components (Warning, Cleanup, Question, Next), pr-flow (When)
 
 ## Steps
 
@@ -19,7 +19,7 @@ Read: tasks (Config and paths), voice (User style, Tics), components (Warning, C
    - `board` → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-clean shown`, from repo root (resets its totals): one **Warning** `⚠️ <item> <why>` per `kept`, `· <command>` when set, `⚠️ cleanup failed — <error>`, then a **Cleanup** line from `removed` (`freed`). Null → nothing;
    - `LIST:` as returned, then `OFF BOARD:` when present.
 4. **Next** — `NEXT:` as returned.
-   - `sprint PR <sprint>` → **Question**: open it with `/wa-close` (**wa-close → Sprint landing**). Never open it here.
+   - `sprint PR <sprint>` (PR flow) → **Question**: open it with `/wa-close` (**wa-close → Sprint landing**). Never open it here.
 
 ## Never
 

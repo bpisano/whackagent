@@ -264,16 +264,28 @@ impl StatefulWidget for SessionsPanel<'_> {
             let selected = is_cursor(entry);
             match *entry {
                 Entry::Session(project, session, delivered) => {
-                    SessionRow::new(session, project, selected, frame)
-                        .with_delivered(delivered)
-                        .with_emphasis(self.emphasis(&session.id))
-                        .render(*slot, buf);
+                    SessionRow::new(
+                        session,
+                        project,
+                        self.app.hue(project).color(),
+                        selected,
+                        frame,
+                    )
+                    .with_delivered(delivered)
+                    .with_emphasis(self.emphasis(&session.id))
+                    .render(*slot, buf);
                 }
                 Entry::Agent(project, agent, guide, root) => {
-                    SessionRow::new(agent, project, selected, frame)
-                        .with_guide(guide)
-                        .with_emphasis(self.emphasis(root))
-                        .render(*slot, buf);
+                    SessionRow::new(
+                        agent,
+                        project,
+                        self.app.hue(project).color(),
+                        selected,
+                        frame,
+                    )
+                    .with_guide(guide)
+                    .with_emphasis(self.emphasis(root))
+                    .render(*slot, buf);
                 }
                 Entry::BatchTask(task, state, guide) => {
                     BatchTaskRow::new(task, state, guide, frame).render(*slot, buf);
@@ -292,7 +304,14 @@ impl StatefulWidget for SessionsPanel<'_> {
                     Widget::render(header, *slot, buf);
                 }
                 Entry::Hidden(project, session) => {
-                    SessionRow::new(session, project, selected, frame).render(*slot, buf);
+                    SessionRow::new(
+                        session,
+                        project,
+                        self.app.hue(project).color(),
+                        selected,
+                        frame,
+                    )
+                    .render(*slot, buf);
                 }
                 Entry::Gap => {}
             }

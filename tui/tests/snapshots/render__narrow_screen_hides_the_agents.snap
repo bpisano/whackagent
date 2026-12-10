@@ -1,6 +1,7 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&app, NARROW)?"
+assertion_line: 209
+expression: "render::to_text(&app, NARROW)"
 ---
 
  (･ᴥ･)  whackagent
@@ -12,4 +13,4 @@ expression: "render::to_text(&app, NARROW)?"
      ○  #13 Show the forecast
 
 
- ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   p projet   ? aide

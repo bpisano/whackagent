@@ -37,7 +37,7 @@ pub use viewport::Viewport;
 use ratatui::text::{Line, Span};
 
 /// Blank cells, sized by a spacing token.
-fn gap(cells: u16) -> Span<'static> {
+pub(crate) fn gap(cells: u16) -> Span<'static> {
     Span::raw(" ".repeat(usize::from(cells)))
 }
 

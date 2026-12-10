@@ -1,7 +1,7 @@
 ---
 source: tests/render.rs
-assertion_line: 102
-expression: "render::to_text(&app, LAUNCHED)?"
+assertion_line: 99
+expression: "render::to_text(&app, LAUNCHED)"
 ---
 
  (･ᴥ･)  whackagent
@@ -17,4 +17,4 @@ expression: "render::to_text(&app, LAUNCHED)?"
 
 
 
- ↵ conversation   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide

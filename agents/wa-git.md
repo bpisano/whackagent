@@ -12,11 +12,11 @@ tools: [Bash, Read, Agent]
 
 # wa-git
 
-Git and board steps, one job per call.
+Git and board jobs, one per call.
 
 ## Inputs
 
-- **Job**, default `land`. Every job: repo root, `<n>` (`board`) or key (`files`), backend, `branch.*`, reference dir. Optional **worktree**, **remove** (removed after). Resumed → earlier jobs' inputs reused.
+- **Job**, default `land`. Every job: repo root, `<n>` (`board`) or key (`files`), backend, `branch.*`, reference dir. Optional **worktree**, **remove** (removed after). Resumed → earlier inputs reused.
 - `land` — slug, title, summary, size, type, sprint, blockers, temp task file, `{tasks}` (repo-root relative).
 - `branch` — sprint, task file. Optional **claim** `coding` | `keep-state`, **blocker branch**, **dirty** `carry` | `stash`.
 - `commit` — task file, title, type, paths. Optional message + body lines.
@@ -28,9 +28,9 @@ Git and board steps, one job per call.
 
 ## Steps
 
-`board <verb>` = `${CLAUDE_PLUGIN_ROOT}/scripts/github-board <verb>`. `free` = `board release <n> coding --reset-to todo --unassign me`. Run from the repo root (or **worktree**). Failed step → stop, **Return** `failed at`.
+`board <verb>` = `${CLAUDE_PLUGIN_ROOT}/scripts/github-board <verb>`. `free` = `board release <n> coding --reset-to todo --unassign me`. Run from repo root or **worktree**. Failed step → **Return** `failed at`.
 
-1. **Read** **git → Commits**, the job's cited sections. `board` → `store-github.md` (Helper, Rounds, Locks).
+1. **Read** **git → Commits**, job's cited sections. `board` → `store-github.md` (Helper, Locks). `pr-flow.md` (When, Forced, Rounds, Files).
 2. **Run the job**, then **remove** → `git worktree remove`, dirty → stop.
 
 ## Land
@@ -48,7 +48,7 @@ Board only.
 
 1. **Claim** → `board claim <n> coding` (`--keep-state`). Exit 3, 4 → skipped.
 2. **Dirty** main checkout, no pick → stop. `carry` → kept. `stash` → `git stash push -m "wa #<n>"`.
-3. **Branches** — sprint branch, then task branch: checked out (`board`: fetch + pull), or `git worktree add` (`board`: fetched; `files`: `-b`, fork point). Checked out elsewhere → skipped, `free` (`keep-state`: `board release <n> coding`).
+3. **Branches** — sprint branch, then task branch: checked out (PR flow, on origin: fetch + pull), or `git worktree add` (`board`: fetched; `files`: `-b`, fork point). Checked out elsewhere → skipped, `free` (`keep-state`: `board release <n> coding`).
 4. **Stack** — blocker branch, `stacked on:` line, close cascade, blocker merged. Conflict → `rebase --abort`, stop.
 
 ## Commit
@@ -57,26 +57,26 @@ Given paths only. Message given → it + body lines, else **git → Commits**.
 
 ## Publish
 
-Board, or `files` + `ready`. **store → Rounds**: push (stacked → `--force-with-lease`), PR, mergeable.
+PR flow, or `ready`. **pr-flow → Rounds**: push (stacked → `--force-with-lease`), PR, mergeable.
 
-- New PR → `--draft` unless `ready`, `--label <type>`, `link-pr`. Exists + body file → `gh pr edit --title --body-file`. `ready` → `gh pr ready`.
-- `blocked` → push only. Nothing to push → `free --reason "BLOCKED: <question>"`.
+- New PR → `--draft` unless `ready`, `--label <type>`, `link-pr` (`board`). Exists + body file → `gh pr edit --title --body-file`. `ready` → `gh pr ready`.
+- `blocked` → push only. Nothing to push, `board` → `free --reason "BLOCKED: <question>"`.
 - Mergeable conflict → `rebase --abort`, stop. Red → stop.
 
 ## Close
 
-1. **Commit** — `board`, or `commit.auto_commit_after_validation`. Clean → skip. Nothing committed + dirty → stop.
-2. **Rebase** — `board`, behind or `CONFLICTING` → onto `origin/<base>`, rebuilt.
+1. **Commit** — PR flow, or `commit.auto_commit_after_validation`. Clean → skip. Nothing committed + dirty → stop.
+2. **Rebase** — PR flow, behind or `CONFLICTING` → onto `origin/<base>`, rebuilt.
 3. **Split** — `commit.steps: on` → **steps → Split**, one `wa-commit-split`.
-4. **Push** — `board`, `--force-with-lease` after rebase or split.
-5. **Land** — `branch.per_task: false` → nothing to land, skip Cleanup. `files`: sprint → merged into its branch (**git → Sprint branch**). Else `close.strategy`: `nothing` → stays, `pr` → push, `merge` → into `close.target` (busy or dirty → stop).
-6. **Cleanup** — `../.wa-worktrees/<key>` → removed. `files`: branch per `close.delete_branch`, `always` + unmerged → stop.
+4. **Push** — PR flow, `--force-with-lease` after rebase or split.
+5. **Land** — local flow. `branch.per_task: false` → nothing to land, skip Cleanup. Sprint → merged into its branch (**git → Sprint branch**). Else `close.strategy`: `nothing` → stays, `pr` → push, `merge` → into `close.target` (busy or dirty → stop).
+6. **Cleanup** — `../.wa-worktrees/<key>` → removed. Local flow: branch per `close.delete_branch`, `always` + unmerged → stop.
 
-Rebase or merge conflict → stop, left in progress. Resumed → continue it, rebuild; red → stop.
+Rebase or merge conflict → stop, left in progress. Resumed → continue, rebuild; red → stop.
 
 ## Sprint
 
-`ship` → `files`: `close.strategy` onto `close.target`; `board`: PR onto `branch.base` (**store → Other**). Then `close.delete_branch`. Always: sprint test branch deleted, after leaving it.
+`ship` → local flow: `close.strategy` onto `close.target`; PR flow: PR onto `branch.base` (**store → Other**). Then `close.delete_branch`. Always: sprint test branch deleted, after leaving it.
 
 ## Test branch
 

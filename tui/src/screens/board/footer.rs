@@ -39,19 +39,22 @@ pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
 pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
 /// `n`: starts a conversation on the open project.
 pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "conversation");
+/// `p`: shows the open project's details and hue. Not offered on the agents panel.
+pub(in crate::screens) const PROJECT: Shortcut = Shortcut::new("p", "projet");
 /// `o`: shows the done steps of the cursor's plan, or hides them.
 pub(in crate::screens) const PLAN: Shortcut = Shortcut::new("o", "plan");
 /// `esc`: empties the selection.
 pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
-const SHORTCUTS: [Slot; 6] = [
+const SHORTCUTS: [Slot; 7] = [
     Slot::Key(OPEN),
     Slot::Next,
     Slot::Plan,
     Slot::Key(NEW_CONVERSATION),
     Slot::Key(SPRINT),
     Slot::Key(CANCEL),
+    Slot::Key(PROJECT),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [Slot; 4] = [
@@ -149,6 +152,7 @@ impl<'a> Footer<'a> {
                 Slot::Next => next.map(|label| Shortcut::new(glyphs::TAB, label)),
                 Slot::Plan => self.planned.then_some(PLAN),
                 Slot::Key(CANCEL) if on_panel => Some(HIDE),
+                Slot::Key(PROJECT) if on_panel => None,
                 Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
                     None => Some(UPDATE),
                     Some(UpdateProgress::Running) => None,

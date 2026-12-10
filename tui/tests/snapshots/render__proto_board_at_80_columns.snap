@@ -1,6 +1,7 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&common::proto_app(), Size::new(80, 24))?"
+assertion_line: 146
+expression: "render::to_text(&common::proto_app(), Size::new(80, 24))"
 ---
 
  (･ᴥ･)  whackagent

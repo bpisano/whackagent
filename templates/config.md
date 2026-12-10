@@ -123,13 +123,14 @@ commit:
                                # per Changes line, each building alone (force push own branch) · off
                                # — round commits kept. Not asked at setup.
                                # (name kept for old configs: it gate the commit /wa-close make)
-                               # github backend: ignored — every round commit + push (board need it)
+                               # PR flow (github / plane backend, or files with a GitHub origin,
+                               #   no key to turn it off): ignored — every round commit + push
                                # no author here, ever: each commit reads git config user.name/email
                                # of the machine running it. Never "Claude", never Co-Authored-By.
 
 branch:
   per_task: false              # /wa-code work on own branch per task instead of current one
-                               # github backend: always true — task file live on task branch
+                               # PR flow: always true
   prefix: "wa/"                # branch name: <prefix><key> → wa/add-apple-login (github: wa/42-add-apple-login)
   base: current                # fork point: current | main | <branch name>
   sprint_prefix: "sprint/"     # task carrying `sprint:` branch off SPRINT branch, not base:
@@ -157,7 +158,7 @@ close:                         # WHERE work land when /wa-close finish a task. T
                                # pr     — push branch + open PR onto target: (`gh pr create`).
                                #   No confirmation: /wa-close say branch → target + PR title, then do it.
                                # merge  — merge branch into target: locally, no push.
-                               # github backend: ignored — task already has its draft PR;
+                               # PR flow: ignored — task already has its draft PR;
                                #   /wa-close rebase, push, mark it ready. YOU merge.
   target: main                 # where pr/merge land. Ignored by `nothing`.
   delete_branch: auto          # auto   — delete only once code live elsewhere (merged into sprint

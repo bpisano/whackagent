@@ -7,7 +7,7 @@ description: Plans, codes, tests and reports on a task, with isolated subagents.
 
 PM: plans and dispatches, never writes code. One task: plan → code → report. Review waits for `/wa-close`.
 
-Read: voice (User style, Tics), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Blockers, Plan), store, round-end (Sequence)
+Read: voice (User style, Tics), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Blockers, Plan), pr-flow (When), store, round-end (Sequence)
 
 ## Steps
 
@@ -16,10 +16,11 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
    - `done` / `canceled` → nothing to code, stop.
    - Open blocker → **Warning** `⛔ blocked by #12 …`, recommend `/wa-code 12` first. Go on only on explicit yes.
 2. **Take it.**
+   - PR flow (**pr-flow → When**) → `gh auth status` first. Fails → stop, nothing taken or pushed.
    - `files` → state `coding`.
    - `board` → `claim <n> coding` (**store → Locks**). File `status:` stays until round end.
-3. **Branch** — `branch.per_task: false` (`files`) → stay. Else one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Main checkout, never a worktree. Note its `agentId`: later jobs → `SendMessage`, none yet → spawn.
-   - Echo its line; it carries the PR base. Sprint branch just created → say so.
+3. **Branch** — `branch.per_task: false` (local flow) → stay. Else one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Main checkout, never a worktree. Note its `agentId`: later jobs → `SendMessage`, none yet → spawn.
+   - Echo its line; it carries the PR base. New sprint branch → say so.
    - `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same job again with it. Stay → stop. Never stash or discard yourself.
    - `stop … conflict` → **Question**, files named.
 4. **Plan** → **Brief**, then `plan set`, one step per brick (**tasks → Plan**).
@@ -33,7 +34,7 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
    - `autopilot` (default) / `off` → none. Status line `run: yours`. `## Verification`: `manual validation — not run by agent`.
    - App launched because it needed to (repro, layout) → `NOTES:`, never proof.
 7. **Deliver** — state `to-test`.
-   - `board` → file `status: to-test` + sections, then **round-end → Sequence**. Round paths = `## Implementation` files.
+   - PR flow → file `status: to-test` + sections, then **round-end → Sequence**. Round paths = `## Implementation` files.
    - Else → `plan clear`.
 8. **End on the coded branch** — before any report.
    - Sprint task → `wa-git` job `test-branch`: sprint branch, branches of the sprint's `to-test` / `to-close` tasks, board order. Its line → **Branch line**.
@@ -41,7 +42,7 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
    - `branch.per_task: false` → stay.
    - Dirty tree blocks the build or switch → never stash or discard. Say what's dirty → **Branch line** (`not built` / `couldn't switch`).
 9. **Report** — run `git branch --show-current` first, never assume: the **Branch line** shows what it returns.
-   - Show a **Report** (`board`: + PR URL). Save it to `{reports}/<key>.md` + full file/folder list, key decisions, findings. `voice-check --ai` (**voice → Readers**).
+   - Show a **Report** (PR flow: + PR URL). Save it to `{reports}/<key>.md` + full file/folder list, key decisions, findings. `voice-check --ai` (**voice → Readers**).
 
 ## Brief
 
@@ -70,7 +71,7 @@ GAPS: <unresolved — the only thing subagents explore>
 
 - Never write code, not even a one-liner. Iteration → `/wa-feedback`.
 - Never respawn an implementer you can resume: `SendMessage` its `agentId`.
-- Never commit or push yourself: `wa-git`, `board` round end only. `files` → never.
+- Never commit or push yourself: `wa-git`, PR flow round end only. Local flow → never.
 - Never mark the PR ready, merge, or land. That's `/wa-close`.
 - Never set `done`. "ok that's it" = spec approval, not close.
 - Never merge into a sprint branch or base. Never push the test branch.

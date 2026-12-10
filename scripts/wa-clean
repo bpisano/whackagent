@@ -31,17 +31,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import session_links
+from wa_config import config_value
 
 git = session_links.git
 SETTLED = {"done", "canceled"}
 TOTALS = ("branches", "worktrees", "derived_data", "bytes")
-
-
-def config_value(text, block, key, default):
-    """`<block>.<key>` from config.md's frontmatter: two-level YAML, read by hand (stdlib only)."""
-    match = re.search(rf"^{block}:\s*(?:#.*)?\n((?:[ \t]+.*\n|[ \t]*#.*\n|\n)*)", text, re.M)
-    found = match and re.search(rf"^[ \t]+{key}:[ \t]*(\"[^\"]*\"|'[^']*'|[^\s#]*)", match.group(1), re.M)
-    return found.group(1).strip("\"'") if found else default
 
 
 class Repo:

@@ -19,7 +19,7 @@ unset CLAUDE_CODE_SESSION_ID
 # Scripts copied beside a fake board: states from $TMP/states.json, `list` slowed by $TMP/slow.
 S="$TMP/scripts"
 mkdir -p "$S" "$TMP/bin" "$TMP/prs"
-cp scripts/wa-clean scripts/board-hook scripts/session_links.py "$S/"
+cp scripts/wa-clean scripts/board-hook scripts/session_links.py scripts/wa_config.py "$S/"
 cat > "$S/github-board" <<EOF
 #!/usr/bin/env bash
 [ "\$1" = list ] || exit 0

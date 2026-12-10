@@ -28,8 +28,8 @@ const TICK: Duration = Duration::from_millis(100);
 
 fn main() -> Result<()> {
     let mut app = App::loading().with_tabs(Tabs {
-        order: Vec::new(),
         open: Some(root("acme-shop")),
+        ..Tabs::default()
     });
     update(&mut app, Msg::Projects(projects(SystemTime::now())));
     let mut terminal = ratatui::init();

@@ -46,11 +46,7 @@ Plugin hooks run `board reconcile`, no GitHub Actions:
 
 ## Rounds
 
-- **Every round ends with commit + push** on the task branch. That push releases the lock. **No push mid-round.**
-- Always `git fetch` + pull first. PR ready → `gh pr ready --undo` first.
-- First coding round: `gh pr create --draft --base <base> --head <branch> --label <type> --assignee @me`, then `link-pr`. Later rounds → title + body rewritten (**pr**), `gh pr edit <pr> --title … --body-file …`.
-- Then `gh pr view --json mergeable`. `CONFLICTING` → rebase on base, rebuild, `push --force-with-lease` (own task branch only). Design call needed → stop, name files.
-- After the push, card still `Coding` or locked → `reconcile.log` says why. Fixed → `board reconcile <n>`.
+**pr-flow → Rounds**. After the push, card still `Coding` or locked → `reconcile.log` says why. Fixed → `board reconcile <n>`.
 
 ## Locks
 

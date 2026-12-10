@@ -7,7 +7,7 @@ description: Applies your notes on a coded task, then re-checks it. Use after /w
 
 Applies the user's notes on a coded task, without losing rules. Ends at `to-test`.
 
-Read: voice (User style, Tics, Learning), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Plan), store, round-end (Sequence), build (Runs)
+Read: voice (User style, Tics, Learning), components (Warning, Question, Report, Branch line, Status line, Next), tasks (Config and paths, States, Ids, Plan), pr-flow (When), store, round-end (Sequence), build (Runs)
 
 ## Steps
 
@@ -55,7 +55,7 @@ Read: voice (User style, Tics, Learning), components (Warning, Question, Report,
    - `autopilot` / `off` → append `round <n>: manual validation — not run by agent`, `run: yours`.
 9. **Log** — append to `## Feedback`: asked (user's words), triage, changes, verify verdict, rule captured, `inline` hunk tags.
    - Refresh `{reports}/<key>.md`, `voice-check --ai` (**voice → Readers**).
-   - `board` → `status: to-test`, then **round-end → Sequence**.
+   - PR flow → `status: to-test`, then **round-end → Sequence**.
    - Else → `plan clear`.
    - Sprint task → `wa-git` job `test-branch`: sprint branch, branches of the sprint's `to-test` / `to-close` tasks, board order. Its line → **Branch line**.
 10. **Report** → **components → Report**, feedback variant: `· round <n>` + **Asked**.
@@ -101,13 +101,13 @@ Bounds broken mid-fix → stop, whole item to the implementer.
 
 ## Never
 
-- Never patch past micro-fix bounds. "Basically one line" is a claim, bounds are the test.
+- Never patch past micro-fix bounds. "Only one line" is a claim, bounds are the test.
 - Never skip review or runtime check because the change is small. Deferred ≠ skipped.
 - Never leave an inline fix unbuilt, untested or untagged.
 - Never code new scope disguised as feedback.
 - Never apply feedback on a branch without the code, never on a test branch outside **Test branch round**.
 - Never claim a check nobody ran.
-- Never set `done`, never close. Never commit or push yourself: `wa-git`, `board` round end and **Test branch round** only. Never mark the PR ready, never merge.
+- Never set `done`, never close. Never commit or push yourself: `wa-git`, PR flow round end and **Test branch round** only. Never mark the PR ready, never merge.
 - Never push mid-round.
 
 ## Ask

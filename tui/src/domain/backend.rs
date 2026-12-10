@@ -16,6 +16,16 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// Its name in the config: `files`, `github`, `plane`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Github => "github",
+            Self::Plane => "plane",
+        }
+    }
+
     /// Whether a board script keeps its tasks, to change them through it.
     #[must_use]
     pub const fn has_board(self) -> bool {

@@ -155,8 +155,8 @@ pub fn projects() -> Vec<Project> {
 /// The prototype's board: its projects, weathr open.
 pub fn proto_app() -> App {
     let mut app = App::loading().with_tabs(Tabs {
-        order: Vec::new(),
         open: Some(root("weathr")),
+        ..Tabs::default()
     });
     update(&mut app, Msg::Projects(projects()));
     app

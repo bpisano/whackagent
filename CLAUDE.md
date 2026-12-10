@@ -11,6 +11,7 @@ Plugin of skills (`skills/`), agents (`agents/`), shared rules (`reference/`). E
   - `components.md` — every shape shown to the user
   - `tasks.md` — config, paths, states, ids, sprints, blockers
   - `git.md` — commits, branches, test branch, stacking
+  - `pr-flow.md` — when tasks land through PRs, rounds, `files` reconcile
   - `store-files.md` / `store-github.md` — task operations per backend
   - `round-end.md` — board round-end sequence shared by wa-code and wa-feedback
 - `reference/` is read at runtime: rules for running a skill only. Rules for writing one → here.

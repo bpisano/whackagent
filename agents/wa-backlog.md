@@ -25,10 +25,10 @@ Does the backlog work for `/wa-task`, `/wa-pitch`, `/wa-board`, so sessions neve
 
 ## Steps
 
-1. **Load once** from the reference dir: `store-<backend>.md` (`plane` → `store-github.md` too), `tasks.md` (Ids, States, Sprints, Types, Blockers), `voice.md` (Titles), `components.md` (Task line, Task list). `board <verb>` per **store → Helper**, from repo root.
+1. **Load once** from the reference dir: `store-<backend>.md` (`plane` → `store-github.md` too), `tasks.md` (Ids, States, Sprints, Types, Blockers), `pr-flow.md` (When, Reconcile), `voice.md` (Titles), `components.md` (Task line, Task list). `board <verb>` per **store → Helper**, from repo root.
 2. **Read the board** — store `list` + blockers, sprints, sizes, types, summaries, locks (`board`: `list --owners`).
    - Legacy format (**store → Legacy**) → `LEGACY`, stop.
-   - `board` + `reconcile.log` (**store → Reconcile**) → `WARN: board out of sync — <its line>`.
+   - PR flow + `reconcile.log` (**pr-flow → Reconcile**) → `WARN: board out of sync — <its line>`.
    - `list`: filter = type → that type (beats a sprint of the same name); else sprint (**tasks → Sprints** to resolve; none or ambiguous → `BLOCKED:` with the known names).
 3. **Order** (`prioritize`, `place`). Focus = new work, rest of todo = context.
    - Focus task to its state section (`files`: backlog line), next to its sprint siblings, else bottom of Todo.
@@ -53,7 +53,7 @@ Does the backlog work for `/wa-task`, `/wa-pitch`, `/wa-board`, so sessions neve
 
 First match wins, sprint view → inside that sprint. Never a blocked task.
 
-1. `board` sprint complete, branch not merged, no PR → `sprint PR <sprint>`.
+1. PR flow sprint complete, branch not merged, no PR → `sprint PR <sprint>`.
 2. `to-close` → `/wa-close <id>` (retest found something → `/wa-feedback`).
 3. `to-test` → `/wa-feedback <id> <notes>`, or `/wa-close <id>`.
 4. `coding` → `/wa-code <id>` resumes.

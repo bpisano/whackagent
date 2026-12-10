@@ -13,9 +13,10 @@ The board scripts link a claim / release to its session in ~/.cache/whackagent/l
 (scripts/session_links.py). After one run by an autopilot worker, post-tool adds the worker's
 agent id to that row: only the hook sees it. /clear moves the links to the new session id.
 
-Calls `<backend>-board reconcile`. Never fails the tool call, never prints: an error lands in
+Calls `<backend>-board reconcile`: `files` too when origin is on GitHub (PR flow), its tasks
+follow their PRs. Never fails the tool call, never prints: an error lands in
 <git-common-dir>/whackagent/reconcile.log, read by /wa-board; the next good run deletes it.
-Projects without `tasks.backend: github | plane` exit at once.
+Other projects exit at once.
 """
 
 import datetime as dt
@@ -31,8 +32,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import session_links
+import wa_config
 
-PUSH = re.compile(r"(^|[;&|(]\s*)git\s+push\b")
+# `rtk git push`: RTK's hook rewrites the command before it runs.
+PUSH = re.compile(r"(^|[;&|(]\s*)(?:rtk\s+(?:proxy\s+)?)?git\s+push\b")
+# A bare redirection operator: the word after it is its file, no refspec.
+REDIRECT = re.compile(r"[0-9&]*[<>]+")
 PR = re.compile(r"\bgh\s+pr\s+(merge|close)\b(.*)")
 LOCK = re.compile(r"\b(?:github|plane)-board[\"']?\s+(claim|release)\b")
 CLEAR_KEPT = 3600
@@ -41,11 +46,14 @@ TAG_WINDOW = 300
 
 
 def backend(root):
-    config = Path(root) / ".whackagent" / "config.md"
-    if not config.exists():
+    """The board script to reconcile with, none when the project has nothing to reconcile."""
+    text = wa_config.config_text(root)
+    if text is None:
         return None
-    match = re.search(r"^\s+backend:\s*([a-z]+)", config.read_text(), re.M)
-    return match.group(1) if match and match.group(1) in ("github", "plane") else None
+    kind = wa_config.config_value(text, "tasks", "backend", "files")
+    if kind == "files":
+        return kind if wa_config.on_github(root) else None
+    return kind if kind in ("github", "plane") else None
 
 
 def pushed_branches(command, current):
@@ -55,7 +63,11 @@ def pushed_branches(command, current):
     except ValueError:
         return [current] if current else []
     words = words[: next((i for i, w in enumerate(words) if w in ("&&", "||", ";", "|")), len(words))]
-    specs = [w for w in words if not w.startswith("-")][1:]  # first one is the remote
+    specs = [
+        w
+        for prev, w in zip([""] + words, words)
+        if not REDIRECT.fullmatch(prev) and not w.startswith("-") and not re.search(r"[<>]", w)
+    ][1:]  # first one is the remote
     names = [s.lstrip("+").split(":")[-1].removeprefix("refs/heads/") for s in specs]
     return [n for n in names if n and n != "HEAD"] or ([current] if current else [])
 

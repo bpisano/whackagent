@@ -7,7 +7,7 @@ description: Brings a project up to the installed plugin version as a task: runs
 
 Run after a plugin update, from a conversation or the TUI row. One task on its own branch: the user's checkout stays clean. Safe to re-run.
 
-Read: voice, components, tasks, git, pr, phrasing, lint, archtest, build, store
+Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, build, store
 
 ## Steps
 
@@ -28,9 +28,9 @@ Read: voice, components, tasks, git, pr, phrasing, lint, archtest, build, store
 8. **Apply** in plan order: migration → its `## Apply` (own branch or commit there → as it says), sync row → its **Sync** step.
    - Failure → stop, rows after it untouched. Task stays `coding`, lock held: say so.
 9. **Stamp** — `whackagent_version: <installed>` at the top of `.whackagent/config.md`, under the header comment. Key there → value replaced, the one value this skill changes.
-10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included.
-    - `board` → push, PR per **store → Rounds** then **wa-close → Board landing** 5. Body (**pr**): what changes for the team, each copied module and moved section named.
-    - `files` → **wa-close → Land**, standalone.
+10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included. `files` PR flow: moved to the main checkout, never committed (**pr-flow → Files**).
+    - PR flow → push, PR per **pr-flow → Rounds** then **wa-close → Board landing** 5. Body (**pr**): what changes for the team, each copied module and moved section named.
+    - Local flow → **wa-close → Land**, standalone.
     - Remove the worktree. Branch stays.
 11. **Report** — the **Plan** rows, each ✅ / ❌ / skipped, PR link, then **Next**.
 

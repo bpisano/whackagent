@@ -17,6 +17,10 @@ pub struct Project {
     root: PathBuf,
     /// Where its task states live.
     pub backend: Backend,
+    /// Its board, as `tasks.project` of its config names it: `bpisano/11` on GitHub, none
+    /// without one.
+    #[serde(default)]
+    pub board: Option<String>,
     /// Its live tasks.
     pub tasks: Vec<Task>,
     /// Claude sessions running in it.
@@ -46,6 +50,7 @@ impl Project {
             name,
             root,
             backend: Backend::default(),
+            board: None,
             tasks: Vec::new(),
             sessions: Vec::new(),
             links: Vec::new(),

@@ -8,7 +8,7 @@ user-invocable: false
 
 Internal: `/wa-close` runs it per task to review, never the user. One verifier pass over the whole diff, ends at `to-close` or back at `to-test`.
 
-Read: voice (User style, Tics), components (Findings, Question), tasks (Config and paths, States), store
+Read: voice (User style, Tics), components (Findings, Question), tasks (Config and paths, States), pr-flow (Rounds, Files), store
 
 ## Steps
 
@@ -27,7 +27,7 @@ Read: voice (User style, Tics), components (Findings, Question), tasks (Config a
    - Keep every `BEHAVIOR:` line of the implementer receipts, hand them back.
 5. **Set state** per **store**.
    - Clean → `to-close`. Commit left to `/wa-close`.
-   - Findings open → `to-test`: not closable. `board` → round end per **store → Rounds**: file `status:` + `## Review`, then `SendMessage` the `wa-git` (it reuses inputs from earlier jobs; add the rest): job `commit` (task file, title, type, autofix paths), then `publish` (type, base, PR number, `build.command`, no body file). The push releases the lock.
+   - Findings open → `to-test`: not closable. PR flow → round end per **pr-flow → Rounds**: file `status:` + `## Review`, then `SendMessage` the `wa-git` (it reuses inputs from earlier jobs; add the rest): job `commit` (task file, title, type, autofix paths), then `publish` (type, base, PR number, `build.command`, no body file). The push releases the lock.
    - Findings open + autofix changed code + sprint task → same `wa-git`, job `test-branch`: sprint branch, branches of its `to-test` / `to-close` tasks, board order.
    - `board`, aborted before any push → `release <n> coding` alone.
 6. **Hand back** to `/wa-close`, no report of its own. One of:
@@ -52,7 +52,7 @@ Resume, rounds 2+ — `SendMessage`, never respawn:
 
 - Never set `done`. That's `/wa-close`.
 - Never land: no merge into sprint or base, no PR opened or marked ready, no branch deleted.
-- Never commit or push, except the `board` round end on open findings.
+- Never commit or push, except the PR flow round end on open findings.
 - Never write code. Findings go to the implementer.
 - Never respawn an implementer or verifier you can resume (**Autofix** → Resume).
 - Never hand back clean with findings open.

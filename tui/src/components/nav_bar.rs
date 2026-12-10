@@ -1,13 +1,13 @@
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
     widgets::Widget,
 };
 
 use super::{Badge, Progress, Shortcut, gap, width_of};
-use crate::theme::{Tone, colors, glyphs, spacing, styles};
+use crate::theme::{Tone, glyphs, spacing, styles};
 
 /// Top line: logo, title and subtitle left; an offer, a notice, the running sync and a shortcut
 /// right.
@@ -37,12 +37,18 @@ impl<'a> NavBar<'a> {
         }
     }
 
-    /// A nav bar titled by the project `name`, in its hue.
+    /// A nav bar titled by the project `name`, in its `hue`.
     #[must_use]
-    pub fn in_project(name: &'a str) -> Self {
+    pub fn in_project(name: &'a str, hue: Color) -> Self {
+        Self::new(name).in_hue(hue)
+    }
+
+    /// Draws the title in `hue`, the open project's.
+    #[must_use]
+    pub const fn in_hue(self, hue: Color) -> Self {
         Self {
-            title_style: styles::project_title(colors::project(name)),
-            ..Self::new(name)
+            title_style: styles::project_title(hue),
+            ..self
         }
     }
 
@@ -136,7 +142,10 @@ impl Widget for NavBar<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::snapshot::{draw, styled};
+    use crate::{
+        components::snapshot::{draw, styled},
+        theme::ProjectHue,
+    };
 
     #[test]
     fn shows_the_logo_and_title() -> anyhow::Result<()> {
@@ -179,15 +188,14 @@ mod tests {
 
     #[test]
     fn shows_the_project_and_task_of_a_conversation() -> anyhow::Result<()> {
-        let nav_bar = NavBar::in_project("whackagent")
+        let nav_bar = NavBar::in_project("whackagent", ProjectHue::Cyan.color())
             .with_subtitle("#16 Embed conversations")
             .with_shortcut(Shortcut::new(glyphs::CONTROL_Z, "quitter"));
         let backend = draw(nav_bar, 60, 1)?;
         insta::assert_snapshot!(backend);
-        let hue = colors::project("whackagent");
         assert!(styled(
             &backend.buffer()[(7, 0)],
-            styles::project_title(hue)
+            styles::project_title(ProjectHue::Cyan.color())
         ));
         assert!(styled(&backend.buffer()[(19, 0)], Tone::Dim));
         assert!(styled(&backend.buffer()[(50, 0)], Tone::Strong));

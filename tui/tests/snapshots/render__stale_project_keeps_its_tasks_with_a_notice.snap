@@ -1,6 +1,7 @@
 ---
 source: tests/render.rs
-expression: "render::to_text(&app, TERMINAL)?"
+assertion_line: 131
+expression: "render::to_text(&app, TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent                      ! board injoignable : gh non connecté · r réessayer   ⠋ synchro ███░░░░░░░  1/3
@@ -30,4 +31,4 @@ expression: "render::to_text(&app, TERMINAL)?"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   p projet   ? aide

@@ -1,13 +1,13 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
     widgets::Widget,
 };
 
 use super::{gap, width_of};
-use crate::theme::{Tone, colors, spacing, styles};
+use crate::theme::{Tone, spacing, styles};
 
 /// How a project tab reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,16 +24,18 @@ pub enum TabState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tab<'a> {
     name: &'a str,
+    hue: Color,
     state: TabState,
     focused: bool,
 }
 
 impl<'a> Tab<'a> {
-    /// A tab for the project `name`.
+    /// A tab for the project `name`, in its `hue`.
     #[must_use]
-    pub const fn new(name: &'a str, state: TabState) -> Self {
+    pub const fn new(name: &'a str, hue: Color, state: TabState) -> Self {
         Self {
             name,
+            hue,
             state,
             focused: false,
         }
@@ -57,7 +59,7 @@ impl<'a> Tab<'a> {
     /// The tab as a line, to compose with other tabs.
     #[must_use]
     pub fn into_line(self) -> Line<'a> {
-        let hue = colors::project(self.name);
+        let hue = self.hue;
         let style = match self.state {
             TabState::Open if self.focused => styles::focused_tab(),
             TabState::Open => styles::open_tab(hue),
@@ -81,29 +83,33 @@ impl Widget for Tab<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::snapshot::{draw, styled};
+    use crate::{
+        components::snapshot::{draw, styled},
+        theme::{ProjectHue, colors},
+    };
+
+    const HUE: Color = ProjectHue::Cyan.color();
 
     #[test]
     fn open_tab_fills_its_hue() -> anyhow::Result<()> {
-        let backend = draw(Tab::new("weathr", TabState::Open), 8, 1)?;
+        let backend = draw(Tab::new("weathr", HUE, TabState::Open), 8, 1)?;
         insta::assert_snapshot!(backend);
-        let hue = colors::project("weathr");
-        assert!(styled(&backend.buffer()[(0, 0)], styles::open_tab(hue)));
-        assert!(styled(&backend.buffer()[(7, 0)], styles::open_tab(hue)));
+        assert!(styled(&backend.buffer()[(0, 0)], styles::open_tab(HUE)));
+        assert!(styled(&backend.buffer()[(7, 0)], styles::open_tab(HUE)));
         Ok(())
     }
 
     #[test]
     fn busy_tab_writes_in_its_hue() -> anyhow::Result<()> {
-        let backend = draw(Tab::new("weathr", TabState::Busy), 8, 1)?;
+        let backend = draw(Tab::new("weathr", HUE, TabState::Busy), 8, 1)?;
         insta::assert_snapshot!(backend);
-        assert_eq!(backend.buffer()[(1, 0)].fg, colors::project("weathr"));
+        assert_eq!(backend.buffer()[(1, 0)].fg, HUE);
         Ok(())
     }
 
     #[test]
     fn quiet_tab_is_dim() -> anyhow::Result<()> {
-        let backend = draw(Tab::new("MacSnow", TabState::Quiet), 9, 1)?;
+        let backend = draw(Tab::new("MacSnow", HUE, TabState::Quiet), 9, 1)?;
         insta::assert_snapshot!(backend);
         assert_eq!(backend.buffer()[(1, 0)].fg, colors::DIM);
         Ok(())
@@ -111,13 +117,13 @@ mod tests {
 
     #[test]
     fn width_pads_the_name() {
-        assert_eq!(Tab::new("weathr", TabState::Quiet).width(), 8);
+        assert_eq!(Tab::new("weathr", HUE, TabState::Quiet).width(), 8);
     }
 
     #[test]
     fn a_focused_tab_fills_white_without_growing() -> anyhow::Result<()> {
-        let tab = Tab::new("weathr", TabState::Open).focused();
-        assert_eq!(tab.width(), Tab::new("weathr", TabState::Open).width());
+        let tab = Tab::new("weathr", HUE, TabState::Open).focused();
+        assert_eq!(tab.width(), Tab::new("weathr", HUE, TabState::Open).width());
         let backend = draw(tab, 8, 1)?;
         insta::assert_snapshot!(backend);
         for x in 0..8 {

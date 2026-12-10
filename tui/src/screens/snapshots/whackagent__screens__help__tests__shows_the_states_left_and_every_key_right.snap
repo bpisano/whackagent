@@ -1,5 +1,6 @@
 ---
 source: src/screens/help.rs
+assertion_line: 364
 expression: backend
 ---
 "                                                                                "
@@ -26,6 +27,7 @@ expression: backend
 "    │                      ⇥       étape suivante                  │            "
 "    │                      o       plan                            │            "
 "    │                      n       conversation                    │            "
+"    │                      p       projet                          │            "
 "    │                      s       sprint                          │            "
 "    │                      x       annuler                         │            "
 "    │                      x       masquer                         │            "
@@ -41,4 +43,3 @@ expression: backend
 "    │                                                              │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "
-"                                                                                "

@@ -29,15 +29,6 @@ pub const MARK: Color = Color::Rgb(111, 168, 255);
 /// Something is in progress.
 pub const RUNNING: Color = Color::Rgb(111, 168, 255);
 
-const PROJECTS: [Color; 6] = [
-    Color::Rgb(108, 197, 217),
-    Color::Rgb(143, 209, 138),
-    Color::Rgb(228, 143, 192),
-    Color::Rgb(229, 192, 123),
-    Color::Rgb(130, 168, 255),
-    Color::Rgb(199, 146, 234),
-];
-
 /// Steps of one question pulse: one cycle per second at the 100 ms tick.
 pub const QUESTION_PULSE_STEPS: usize = 10;
 
@@ -61,33 +52,13 @@ pub const fn question_pulse(step: usize) -> Color {
     QUESTION_PULSE[step]
 }
 
-/// The hue of a project, stable for its name wherever its tab moves.
-#[must_use]
-pub fn project(name: &str) -> Color {
-    let hash = name.bytes().fold(5381_u32, |hash, byte| {
-        hash.wrapping_mul(33) ^ u32::from(byte)
-    });
-    let slot = usize::try_from(hash).unwrap_or_default() % PROJECTS.len();
-    PROJECTS[slot]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_project_keeps_its_hue() {
-        assert_eq!(project("weathr"), project("weathr"));
-    }
-
-    #[test]
     fn the_question_pulse_starts_bright_and_dims_halfway() {
         assert_eq!(question_pulse(0), QUESTION);
         assert_eq!(question_pulse(5), QUESTION_DIM);
-    }
-
-    #[test]
-    fn projects_spread_over_the_palette() {
-        assert_ne!(project("weathr"), project("whackagent"));
     }
 }
