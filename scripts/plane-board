@@ -546,6 +546,7 @@ def op_create(args):
     if args.sprint:
         set_sprint(config, item, args.sprint)
     number = item["sequence_id"]
+    link_session(number, "grilling", "create")
     emit({"number": number, "key": key(config, number), "url": item_url(config, item), "state": "draft"})
 
 
@@ -1231,9 +1232,10 @@ def parser():
     return p
 
 
-def link_session(args):
-    """Links the calling Claude session to the lock, for the TUI. Best effort: the board is written."""
-    error = session_links.record(args.number, args.phase, args.op)
+def link_session(number, phase, event):
+    """Links the calling Claude session to the task it locked, released or created, for the TUI.
+    Best effort: the board is written."""
+    error = session_links.record(number, phase, event)
     if error:
         note(f"plane-board: {error}")
 
@@ -1243,7 +1245,7 @@ def main():
     try:
         args.func(args)
         if args.op in ("claim", "release"):
-            link_session(args)
+            link_session(args.number, args.phase, args.op)
     except Failure as error:
         note(f"plane-board: {error}")
         sys.exit(error.code)

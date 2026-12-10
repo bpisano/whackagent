@@ -101,6 +101,23 @@ impl Project {
             })
     }
 
+    /// The tasks the links of `session` name, by key: those it or its agents claimed, released,
+    /// created, or were opened on.
+    #[must_use]
+    pub fn session_tasks(&self, session: &Session) -> Vec<&Task> {
+        let mut tasks: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                self.links
+                    .iter()
+                    .any(|link| link.session == session.id && link.task == task.key)
+            })
+            .collect();
+        tasks.sort_by(|left, right| left.key.cmp(&right.key));
+        tasks
+    }
+
     /// The whackagent update to offer, none when it is up to date or its update task exists.
     #[must_use]
     pub fn update_offer(&self) -> Option<UpdateOffer<'_>> {
@@ -127,6 +144,30 @@ impl Project {
 mod tests {
     use super::*;
     use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
+
+    #[test]
+    fn a_task_a_session_created_is_among_its_tasks() {
+        let mut project = Project::new("/repo");
+        let task = |number| {
+            Task::new(
+                TaskKey::Number(TaskId(number)),
+                "Add inbox",
+                TaskState::Draft,
+            )
+        };
+        project.tasks = vec![task(14), task(15)];
+        project.links = vec![SessionLink {
+            task: TaskKey::Number(TaskId(15)),
+            event: crate::domain::LinkEvent::Create,
+            ..SessionLink::sample()
+        }];
+        let tasks: Vec<&TaskKey> = project
+            .session_tasks(&Session::sample())
+            .into_iter()
+            .map(|task| &task.key)
+            .collect();
+        assert_eq!(tasks, [&TaskKey::Number(TaskId(15))]);
+    }
 
     #[test]
     fn a_snapshot_never_keeps_the_trouble() -> anyhow::Result<()> {

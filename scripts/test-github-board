@@ -83,11 +83,19 @@ check(run(home, "claim", "15", "coding") == board.EXIT_TAKEN, "taken claim exits
 check(len(rows()) == 2, "taken claim links nothing")
 board.op_claim = lambda args: None
 
+board.load = lambda: {"repo": "bpisano/whackagent"}
+board.rest = lambda *args, **kwargs: {"number": 42, "html_url": "https://github.com/x/42"}
+board.add_to_board = lambda config, number: "item"
+board.set_state_raw = lambda config, ticket, state: None
+board.emit = lambda data: None
+check(run(home, "create", "--title", "Add TUI inbox", "--summary", "s") == 0, "create succeeds")
+check(rows()[-1] == ("s1", 42, "grilling", "create", None), "create links the session to the new task")
+
 os.environ["WA_LINKS_FILE"] = str(blocked / "links.json")
 check(run(home, "claim", "14", "coding") == 0, "unwritable links leave the claim a success")
 
 sys.exit(1 if fail else 0)
 EOF
 status=$?
-[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write, links the session on claim and release"
+[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write, links the session on claim, release and create"
 exit $status
