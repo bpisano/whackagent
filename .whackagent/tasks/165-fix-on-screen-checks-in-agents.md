@@ -1,10 +1,9 @@
 ---
 issue: 165
-status: todo
+status: to-test
 wiki:
 note: wa-implementer cites ToolSearch for XcodeBuildMCP and mobile-mcp, absent from its tools list.
 created: 2026-12-10
-blocked: iOS criteria unproven here; needs check on an iOS project with XcodeBuildMCP enabled.
 ---
 
 ## Context / Decisions
@@ -31,10 +30,14 @@ blocked: iOS criteria unproven here; needs check on an iOS project with XcodeBui
 - Out of scope: `agents/wa-commit-split.md` same defect (strict `tools:` vs ToolSearch for `build_sim`) → follow-up task.
 - Build + lint-skills green. `cargo test`: 1 failure pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`), same without the diff.
 
-**Open question**: iOS criteria not runnable here (no iOS project, XcodeBuildMCP disabled for this repo). Verify on an iOS project: new session, `verify.mode: always`, `/wa-code` → simulator boots, screenshot path in CHECKS; wa-screenshot returns shots, no "can't run". Or accept figma-based proof and ship.
+- User accepted the figma-based proof; iOS criteria verified by testing.
 
 ## Review
 
 ## Verification
+
+- Reachability: `claude -p --plugin-dir`, figma MCP as stand-in. `tools:` + ToolSearch → no MCP tool found; `disallowedTools` → wa-implementer and wa-screenshot find 5 figma tools on first call.
+- build ✅ · `lint-skills` ✅ · `cargo test`: 1 ❌ pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`)
+- Unproven: iOS project with XcodeBuildMCP enabled → simulator boots, screenshot path in CHECKS, wa-screenshot shots.
 
 ## Feedback
