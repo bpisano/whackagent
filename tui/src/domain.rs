@@ -1,5 +1,6 @@
-//! Plain data the screens show: projects, tasks, sessions and the hidden ones, tabs, where ↵ on
-//! a task leads and what ⇥ runs next. No I/O, no style.
+//! Plain data the screens show: projects, tasks, sessions and the hidden ones, where a thread
+//! shows in the inbox, tabs, where ↵ on a task leads and what ⇥ runs next. No I/O but the
+//! local clock, no style.
 
 mod autopilot_batch;
 mod autopilot_progress;
@@ -24,6 +25,7 @@ mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
+mod thread_place;
 mod version;
 
 pub use autopilot_batch::{BatchTask, BatchTaskState};
@@ -49,3 +51,6 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
+#[cfg(test)]
+pub use thread_place::testing;
+pub use thread_place::{ThreadPlace, day_of, today};
