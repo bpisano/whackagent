@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 146
 expression: "render::to_text(&common::proto_app(), Size::new(80, 24))"
 ---
 
@@ -25,4 +24,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(80, 24))"
        #230 Mettre à jour les icônes                                   PR #231
 
 
- ↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   ⇥ merger   n nouvelle demande   s sprint   x annuler   ? aide

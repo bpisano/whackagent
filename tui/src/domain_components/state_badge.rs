@@ -1,4 +1,4 @@
-//! The glyph each task state shows, shared by the board, the agents panel and the legend.
+//! The glyph each task state shows, shared by the board, the inbox and the legend.
 
 use crate::{
     components::Badge,
@@ -8,7 +8,6 @@ use crate::{
 
 pub(crate) const QUESTION: Badge = Badge::new(glyphs::QUESTION, Tone::Question);
 pub(crate) const BLOCKED: Badge = Badge::new(glyphs::BLOCKED, Tone::Danger);
-pub(crate) const BLOCKER: Badge = Badge::new(glyphs::BLOCKER, Tone::Danger);
 pub(crate) const PULL_REQUEST: Badge = Badge::new(glyphs::PULL_REQUEST, Tone::SuccessStrong);
 pub(crate) const TO_CLOSE: Badge = Badge::new(glyphs::TO_CLOSE, Tone::WarningStrong);
 pub(crate) const TO_TEST: Badge = Badge::new(glyphs::TO_TEST, Tone::SuccessStrong);

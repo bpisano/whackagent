@@ -1,16 +1,15 @@
 ---
 source: tests/render.rs
-assertion_line: 27
 expression: "render::to_text(&app, TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent
 
-  weathr    whackagent                                                          ┆  Agents
+  weathr    whackagent                                                          ┆  Inbox
                                                                                 ┆
- Rien en cours.                                                                 ┆  Aucun agent en cours.
+ Rien en cours.                                                                 ┆  Inbox vide.
                                                                                 ┆
- n pour ouvrir une conversation                                                 ┆
+ n pour ouvrir une conversation                                                 ┆  n nouvelle demande
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆
@@ -31,4 +30,4 @@ expression: "render::to_text(&app, TERMINAL)"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   n nouvelle demande   s sprint   x annuler   p projet   ? aide

@@ -1,5 +1,6 @@
 ---
 source: src/screens/board.rs
+assertion_line: 1352
 expression: "snapshot(&app, 80, 6)?"
 ---
 "(･ᴥ･)  whackagent                                                               "
@@ -7,4 +8,4 @@ expression: "snapshot(&app, 80, 6)?"
 " weathr                                                                         "
 "                                                                                "
 "                                                                                "
-"↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide       "
+"↵ conversation   ⇥ close   n nouvelle demande   s sprint   x annuler   ? aide   "

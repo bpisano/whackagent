@@ -1,0 +1,746 @@
+use std::cmp::Reverse;
+
+use chrono::{Datelike, NaiveDate};
+use ratatui::{
+    buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent},
+    layout::{Constraint, Flex, Layout, Rect},
+    text::Span,
+    widgets::{StatefulWidget, Widget},
+};
+
+mod thread_row;
+mod thread_task_row;
+
+use thread_row::ThreadRow;
+use thread_task_row::ThreadTaskRow;
+
+use super::board::NEW_CONVERSATION;
+use crate::{
+    app::{App, Focus, Msg, PanelRow},
+    components::{Badge, Emphasis, EmptyState, Panel, Row, Scroll},
+    domain::{
+        BatchTask, BatchTaskState, PlanStep, Project, Session, SessionId, SessionStatus,
+        SessionTree, Task, TaskState, ThreadPlace, today,
+    },
+    domain_components::{
+        plan_step::{self, PlanStepRow, Stage},
+        state_badge,
+    },
+    theme::{Tone, glyphs, spacing},
+};
+
+const TITLE: &str = "Inbox";
+const RECENTS_TITLE: &str = "Récents";
+const EMPTY: EmptyState = EmptyState::new("Inbox vide.").with_next(NEW_CONVERSATION);
+const LOADING: EmptyState = EmptyState::new("Chargement de l'inbox…");
+const TODAY: &str = "Aujourd'hui";
+const YESTERDAY: &str = "Hier";
+const WEEKDAYS: [&str; 7] = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+const MONTHS: [&str; 12] = [
+    "janv", "févr", "mars", "avr", "mai", "juin", "juil", "août", "sept", "oct", "nov", "déc",
+];
+/// Where what happens in a thread starts: under its title, past its icon.
+const DETAIL_INDENT: u16 = 1 + spacing::ICON_GAP;
+/// Where the steps of a task start: under its number, past its state glyph.
+const STEP_INDENT: u16 = DETAIL_INDENT + 1 + spacing::WORD_GAP;
+/// Lines the empty inbox takes: its reason, a gap, its key.
+const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
+
+/// One line of the inbox: a thread's title, what happens in it (its question, a task it works
+/// on and the steps of its plan, else Claude's last message), the blank line between two
+/// threads, the `Récents` header, a day of `Récents`, or a thread under it.
+#[derive(Debug, Clone, Copy)]
+enum Entry<'a> {
+    Gap,
+    Thread(&'a Project, &'a Session),
+    Question(&'a Session),
+    Message(&'a Session),
+    Task(&'a Task, Option<BatchTaskState>),
+    Step(&'a Task, &'a PlanStep, Stage, bool),
+    Recents { count: usize, unfolded: bool },
+    Day(NaiveDate),
+    Archived(&'a Project, &'a Session),
+}
+
+/// What the inbox does with a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelKey {
+    /// The inbox takes the key, asking for this message if any.
+    Taken(Option<Msg>),
+    /// The inbox leaves the key to the board.
+    Passed,
+}
+
+/// Every project's threads of today, and those still waiting or working: questions, then
+/// blocked, then running, then the rest by last activity. Finished before today or archived, a
+/// thread folds under `Récents` at the bottom, by day.
+///
+/// Drawn as a [`StatefulWidget`], it scrolls from where it was, only to keep the cursor clear of
+/// the edges.
+#[derive(Debug, Clone, Copy)]
+pub struct Inbox<'a> {
+    app: &'a App,
+    today: NaiveDate,
+}
+
+impl<'a> Inbox<'a> {
+    /// The inbox of `app`, today.
+    #[must_use]
+    pub fn new(app: &'a App) -> Self {
+        Self {
+            app,
+            today: today(),
+        }
+    }
+
+    /// The same inbox on `today`.
+    #[cfg(test)]
+    const fn on(self, today: NaiveDate) -> Self {
+        Self { today, ..self }
+    }
+
+    /// What the inbox does with `key` while it has the focus. `x` archives the picked threads,
+    /// else the one under the cursor, never from `Récents`.
+    #[must_use]
+    pub fn on_key(&self, key: KeyEvent) -> PanelKey {
+        let entries = self.entries();
+        let rows: Vec<PanelRow> = entries.iter().filter_map(row).collect();
+        let cursor = self.cursor(&rows);
+        let at = rows.iter().position(|row| Some(row) == cursor);
+        let moved = |step: fn(usize) -> Option<usize>| {
+            let next = rows.get(step(at?)?)?;
+            Some(Msg::SelectPanel(next.clone()))
+        };
+        let under = entries
+            .iter()
+            .find(|entry| cursor.is_some_and(|cursor| row(entry).as_ref() == Some(cursor)));
+        let root = under.and_then(root);
+        let picked = self.app.picked_sessions();
+        let msg = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                Some(moved(|index| index.checked_sub(1)).unwrap_or(Msg::Focus(Focus::Projects)))
+            }
+            KeyCode::Left | KeyCode::Char('h') => Some(Msg::Focus(Focus::Board)),
+            KeyCode::Right | KeyCode::Char('l') => None,
+            KeyCode::Down | KeyCode::Char('j') => moved(|index| index.checked_add(1)),
+            KeyCode::Enter => match under {
+                Some(Entry::Recents { .. }) => Some(Msg::ToggleRecents),
+                Some(entry) => session(entry).map(|session| Msg::OpenSession(session.id.clone())),
+                None => None,
+            },
+            KeyCode::Char(' ') => root.cloned().map(Msg::ToggleSessionSelection),
+            KeyCode::Esc if !picked.is_empty() => Some(Msg::ClearSessionSelection),
+            KeyCode::Char('x') if root.is_some() && !picked.is_empty() => {
+                Some(Msg::HideSessions(picked.iter().cloned().collect()))
+            }
+            KeyCode::Char('x') => root.map(|root| Msg::HideSessions(vec![root.clone()])),
+            _ => return PanelKey::Passed,
+        };
+        PanelKey::Taken(msg)
+    }
+
+    /// The thread the inbox lists first, none while it lists none. `Récents` don't count.
+    #[must_use]
+    pub fn top_session(&self) -> Option<&'a SessionId> {
+        self.entries().iter().find_map(root)
+    }
+
+    /// Threads of the inbox, ranked, each followed by what happens in it, a blank line between
+    /// two. Then the `Récents` header, and once unfolded the threads under it by day, newest
+    /// first.
+    fn entries(self) -> Vec<Entry<'a>> {
+        let mut threads: Vec<(SessionStatus, &Project, &Session)> = self
+            .app
+            .projects()
+            .iter()
+            .flat_map(|project| {
+                project
+                    .sessions
+                    .iter()
+                    .filter(|session| !has_parent_in(session, project))
+                    .map(move |session| {
+                        let status = SessionTree::of(session, &project.sessions).status();
+                        (status, project, session)
+                    })
+            })
+            .collect();
+        threads.sort_by_cached_key(|(rank, project, session)| {
+            (
+                *rank,
+                Reverse((*rank == SessionStatus::Idle).then_some(session.last_active)),
+                project.name().to_lowercase(),
+                project.session_title(session).into_owned(),
+            )
+        });
+        let mut entries = Vec::new();
+        let mut recents = Vec::new();
+        for (status, project, session) in threads {
+            let archived = self.app.hidden().contains(&session.id);
+            match ThreadPlace::of(session, status, archived, self.today) {
+                ThreadPlace::Recents(day) => recents.push((day, project, session)),
+                ThreadPlace::Inbox => {
+                    if !entries.is_empty() {
+                        entries.push(Entry::Gap);
+                    }
+                    entries.push(Entry::Thread(project, session));
+                    entries.extend(details(project, session));
+                }
+            }
+        }
+        if recents.is_empty() {
+            return entries;
+        }
+        if !entries.is_empty() {
+            entries.push(Entry::Gap);
+        }
+        let unfolded = self.app.is_recents_unfolded();
+        entries.push(Entry::Recents {
+            count: recents.len(),
+            unfolded,
+        });
+        if unfolded {
+            recents.sort_by_key(|(day, _, session)| Reverse((*day, session.last_active)));
+            let mut shown_day = None;
+            for (day, project, session) in recents {
+                if shown_day != Some(day) {
+                    entries.push(Entry::Day(day));
+                    shown_day = Some(day);
+                }
+                entries.push(Entry::Archived(project, session));
+            }
+        }
+        entries
+    }
+
+    /// The row under the cursor: the one picked while it is still listed, else the first.
+    fn cursor(self, rows: &[PanelRow]) -> Option<&PanelRow> {
+        let picked = self.app.panel_cursor();
+        rows.iter()
+            .find(|row| Some(*row) == picked)
+            .or_else(|| rows.first())
+    }
+
+    /// How the title of the thread `root` stands out while some threads are picked.
+    fn emphasis(self, root: &SessionId) -> Emphasis {
+        let picked = self.app.picked_sessions();
+        if picked.is_empty() {
+            Emphasis::Plain
+        } else if picked.contains(root) {
+            Emphasis::Marked
+        } else {
+            Emphasis::Muted
+        }
+    }
+
+    /// `Aujourd'hui`, `Hier`, else the weekday and date, such as `Lun 7 déc`.
+    fn day_label(self, day: NaiveDate) -> String {
+        if day == self.today {
+            return TODAY.to_owned();
+        }
+        if self.today.pred_opt() == Some(day) {
+            return YESTERDAY.to_owned();
+        }
+        let weekday = WEEKDAYS[day.weekday().num_days_from_monday() as usize];
+        let month = MONTHS[day.month0() as usize];
+        format!("{weekday} {} {month}", day.day())
+    }
+
+    fn render_entry(self, entry: &Entry, selected: bool, area: Rect, buf: &mut Buffer) {
+        let frame = self.app.frame();
+        let [_, detail] =
+            Layout::horizontal([Constraint::Length(DETAIL_INDENT), Constraint::Fill(1)])
+                .areas(area);
+        match *entry {
+            Entry::Thread(project, session) => {
+                ThreadRow::new(session, project, self.app.hue(project).color(), selected)
+                    .with_emphasis(self.emphasis(&session.id))
+                    .render(area, buf);
+            }
+            Entry::Question(session) => {
+                let question = session.question.as_deref().unwrap_or_default();
+                let row = Row::new(state_badge::question(frame), question)
+                    .flush()
+                    .tight()
+                    .with_title_tone(Tone::Question);
+                Widget::render(row, detail, buf);
+            }
+            Entry::Message(session) => {
+                let message = session.last_message.as_deref().unwrap_or_default();
+                let (icon, tone) = match session.status {
+                    SessionStatus::Question => (state_badge::question(frame), Tone::Normal),
+                    SessionStatus::Blocked => (state_badge::BLOCKED, Tone::Normal),
+                    SessionStatus::Running => (state_badge::running(frame), Tone::Normal),
+                    SessionStatus::Idle => (state_badge::READY, Tone::Dim),
+                };
+                let row = Row::new(icon, message)
+                    .flush()
+                    .tight()
+                    .with_title_tone(tone);
+                Widget::render(row, detail, buf);
+            }
+            Entry::Task(task, batch) => ThreadTaskRow::new(task, batch, frame).render(detail, buf),
+            Entry::Step(task, step, stage, last) => {
+                let [_, steps] =
+                    Layout::horizontal([Constraint::Length(STEP_INDENT), Constraint::Fill(1)])
+                        .areas(area);
+                let guide = if last {
+                    glyphs::TREE_LAST
+                } else {
+                    glyphs::TREE_BRANCH
+                };
+                PlanStepRow::new(step, stage, plan_step::marker(task, frame), guide)
+                    .render(steps, buf);
+            }
+            Entry::Recents { count, unfolded } => {
+                let glyph = if unfolded {
+                    glyphs::UNFOLDED
+                } else {
+                    glyphs::FOLDED
+                };
+                let title = format!("{RECENTS_TITLE} {count}");
+                let header = Row::new(Badge::new(glyph, Tone::Dim), &title)
+                    .flush()
+                    .with_title_tone(Tone::Dim);
+                let header = if selected { header.selected() } else { header };
+                Widget::render(header, area, buf);
+            }
+            Entry::Day(day) => Span::styled(self.day_label(day), Tone::Dim).render(detail, buf),
+            Entry::Archived(project, session) => {
+                ThreadRow::new(session, project, self.app.hue(project).color(), selected)
+                    .archived()
+                    .render(detail, buf);
+            }
+            Entry::Gap => {}
+        }
+    }
+}
+
+impl StatefulWidget for Inbox<'_> {
+    type State = Scroll;
+
+    fn render(self, area: Rect, buf: &mut Buffer, scroll: &mut Self::State) {
+        Panel::new(TITLE).render(area, buf);
+        let mut inner = Panel::inner(area);
+        if self.app.is_loading() {
+            LOADING.render(inner, buf);
+            return;
+        }
+        let entries = self.entries();
+        if !entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Thread(..)))
+        {
+            let [empty, _, rest] = Layout::vertical([
+                Constraint::Length(EMPTY_HEIGHT),
+                Constraint::Length(spacing::SECTION_GAP),
+                Constraint::Fill(1),
+            ])
+            .areas(inner);
+            EMPTY.render(empty, buf);
+            inner = rest;
+        }
+        let rows: Vec<PanelRow> = entries.iter().filter_map(row).collect();
+        let cursor = (self.app.focus() == Focus::Sessions)
+            .then(|| self.cursor(&rows))
+            .flatten();
+        let is_cursor =
+            |entry: &Entry| cursor.is_some_and(|cursor| row(entry).as_ref() == Some(cursor));
+        let cursor_line = entries.iter().position(is_cursor);
+        let top = scroll.follow(cursor_line.map(line), inner.height, line(entries.len()));
+        let shown: Vec<&Entry> = entries
+            .iter()
+            .skip(usize::from(top))
+            .take(usize::from(inner.height))
+            .collect();
+        let slots = Layout::vertical(shown.iter().map(|_| Constraint::Length(1)))
+            .flex(Flex::Start)
+            .split(inner);
+        for (entry, slot) in shown.into_iter().zip(slots.iter()) {
+            self.render_entry(entry, is_cursor(entry), *slot, buf);
+        }
+    }
+}
+
+/// What happens in the thread of `session`: its question while it asks, then the tasks it
+/// works on, each coded one with the steps left in its plan. Neither → Claude's last message.
+fn details<'a>(project: &'a Project, session: &'a Session) -> Vec<Entry<'a>> {
+    let mut details = Vec::new();
+    if session.status == SessionStatus::Question && session.question.is_some() {
+        details.push(Entry::Question(session));
+    }
+    let batch = BatchTask::batch(project, session);
+    let tasks: Vec<(&Task, Option<BatchTaskState>)> = if batch.is_empty() {
+        project
+            .session_tasks(session)
+            .into_iter()
+            .map(|task| (task, None))
+            .collect()
+    } else {
+        batch
+            .into_iter()
+            .map(|task| (task.task, Some(task.state)))
+            .collect()
+    };
+    for (task, batch) in tasks {
+        details.push(Entry::Task(task, batch));
+        let Some(plan) = task
+            .plan
+            .as_ref()
+            .filter(|_| task.state == TaskState::Coding)
+        else {
+            continue;
+        };
+        let steps: Vec<_> = plan_step::shown_steps(plan, false).collect();
+        let last = steps.len().saturating_sub(1);
+        details.extend(
+            steps
+                .into_iter()
+                .enumerate()
+                .map(|(index, (step, stage))| Entry::Step(task, step, stage, index == last)),
+        );
+    }
+    if details.is_empty() && session.last_message.is_some() {
+        details.push(Entry::Message(session));
+    }
+    details
+}
+
+fn line(index: usize) -> u16 {
+    u16::try_from(index).unwrap_or(u16::MAX)
+}
+
+/// The thread `entry` titles, in the inbox or under `Récents`.
+fn session<'a>(entry: &Entry<'a>) -> Option<&'a Session> {
+    match entry {
+        Entry::Thread(_, session) | Entry::Archived(_, session) => Some(*session),
+        _ => None,
+    }
+}
+
+/// The row the cursor stands on at `entry`: a thread's title or the `Récents` header.
+fn row(entry: &Entry) -> Option<PanelRow> {
+    match entry {
+        Entry::Recents { .. } => Some(PanelRow::Recents),
+        _ => session(entry).map(|session| PanelRow::Session(session.id.clone())),
+    }
+}
+
+/// The inbox thread `entry` titles, what `x` archives. None in `Récents`.
+fn root<'a>(entry: &Entry<'a>) -> Option<&'a SessionId> {
+    match entry {
+        Entry::Thread(_, session) => Some(&session.id),
+        _ => None,
+    }
+}
+
+/// Whether `session` is an agent of another session listed in `project`.
+fn has_parent_in(session: &Session, project: &Project) -> bool {
+    session.parent.as_ref().is_some_and(|parent| {
+        project
+            .sessions
+            .iter()
+            .any(|candidate| &candidate.id == parent)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::update,
+        domain::{
+            AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, TaskId, TaskKey,
+            testing::{noon, today},
+        },
+        theme::colors,
+    };
+    use chrono::Days;
+    use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn session(id: &str, title: &str, status: SessionStatus) -> Session {
+        Session {
+            id: SessionId(id.to_owned()),
+            title: title.to_owned(),
+            status,
+            last_active: noon(0),
+            ..Session::sample()
+        }
+    }
+
+    fn inbox(app: &App) -> Inbox<'_> {
+        Inbox::new(app).on(today())
+    }
+
+    fn draw(app: &App, height: u16) -> anyhow::Result<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(44, height))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(inbox(app), frame.area(), &mut Scroll::default());
+        })?;
+        Ok(terminal.backend().clone())
+    }
+
+    fn press(app: &App, code: KeyCode) -> PanelKey {
+        inbox(app).on_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn press_and_apply(app: &mut App, code: KeyCode) {
+        if let PanelKey::Taken(Some(msg)) = press(app, code) {
+            update(app, msg);
+        }
+    }
+
+    fn line(backend: &TestBackend, y: u16) -> String {
+        (0..backend.buffer().area.width)
+            .map(|x| backend.buffer()[(x, y)].symbol())
+            .collect()
+    }
+
+    /// An autopilot coding #12, #13 delivered, #14 blocked, and a grill asking a question.
+    fn whackagent() -> App {
+        let task = |number: u32, title: &str, state: TaskState| {
+            Task::new(TaskKey::Number(TaskId(number)), title, state)
+        };
+        let link = |number: u32, agent: &str, event: LinkEvent, minutes: u64| SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId("p".to_owned()),
+            agent: Some(AgentId(agent.to_owned())),
+            event,
+            at: UNIX_EPOCH + Duration::from_mins(minutes),
+            ..SessionLink::sample()
+        };
+        let step = |title: &str, done: bool| crate::domain::PlanStep {
+            title: title.to_owned(),
+            done,
+        };
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            Task {
+                plan: Some(Plan {
+                    steps: vec![
+                        step("Session data", true),
+                        step("Inbox panel", false),
+                        step("Récents", false),
+                    ],
+                    current: Some(1),
+                }),
+                ..task(12, "Add TUI inbox", TaskState::Coding)
+            },
+            task(13, "Link sessions", TaskState::ToTest),
+            task(14, "Show batch tasks", TaskState::Todo),
+        ];
+        project.links = vec![
+            link(12, "i12", LinkEvent::Claim, 1),
+            link(13, "i13", LinkEvent::Claim, 2),
+            link(14, "i14", LinkEvent::Claim, 3),
+            link(13, "i13", LinkEvent::Release, 4),
+            link(14, "i14", LinkEvent::Release, 5),
+        ];
+        project.sessions = vec![
+            Session {
+                autopilot: Some(AutopilotProgress {
+                    done: 1,
+                    total: 3,
+                    since: UNIX_EPOCH,
+                }),
+                kind: SessionKind::Code,
+                ..session("p", "Coder Context diet", SessionStatus::Running)
+            },
+            Session {
+                kind: SessionKind::Grill,
+                question: Some("Un fil reste-t-il s'il attend ?".to_owned()),
+                ..session("g", "Inbox TUI", SessionStatus::Question)
+            },
+        ];
+        App::new(vec![project])
+    }
+
+    #[test]
+    fn a_question_comes_first_then_the_autopilot_with_its_tasks() -> anyhow::Result<()> {
+        let backend = draw(&whackagent(), 12)?;
+        insta::assert_snapshot!(backend);
+        assert!(line(&backend, 2).contains(glyphs::GRILL));
+        assert_eq!(backend.buffer()[(6, 3)].fg, colors::QUESTION);
+        assert!(line(&backend, 5).contains(glyphs::CODE));
+        assert!(line(&backend, 5).contains("whackagent"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_coded_task_shows_the_steps_left_without_a_bar() -> anyhow::Result<()> {
+        let backend = draw(&whackagent(), 12)?;
+        let text: String = (0..12).map(|y| line(&backend, y)).collect();
+        assert!(text.contains(&format!(
+            "{} {} Inbox panel",
+            glyphs::TREE_BRANCH,
+            glyphs::PLAN_CURRENT
+        )));
+        assert!(text.contains(&format!("{}   Récents", glyphs::TREE_LAST)));
+        assert!(!text.contains("Session data"));
+        assert!(!text.contains(glyphs::PLAN_DONE));
+        Ok(())
+    }
+
+    #[test]
+    fn a_thread_shows_its_last_message_dim_once_idle() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.sessions = vec![Session {
+            last_message: Some("Force unwrap on the missing API key".to_owned()),
+            ..session("c", "App crash at launch", SessionStatus::Idle)
+        }];
+        let backend = draw(&App::new(vec![project]), 6)?;
+        insta::assert_snapshot!(backend);
+        assert!(line(&backend, 2).contains(glyphs::REQUEST));
+        assert_eq!(backend.buffer()[(6, 3)].fg, colors::DIM);
+        Ok(())
+    }
+
+    #[test]
+    fn a_created_task_shows_under_its_request() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(42)),
+            "Add TUI inbox",
+            TaskState::Draft,
+        )];
+        project.links = vec![SessionLink {
+            task: TaskKey::Number(TaskId(42)),
+            event: LinkEvent::Create,
+            ..SessionLink::sample()
+        }];
+        project.sessions = vec![session("s1", "Draft an inbox", SessionStatus::Idle)];
+        let app = App::new(vec![project]);
+        let entries = inbox(&app).entries();
+        assert!(entries.iter().any(
+            |entry| matches!(entry, Entry::Task(task, None) if task.title == "Add TUI inbox")
+        ));
+    }
+
+    #[test]
+    fn says_it_is_empty_and_offers_n() -> anyhow::Result<()> {
+        let backend = draw(&App::new(vec![Project::new("/repo")]), 6)?;
+        insta::assert_snapshot!(backend);
+        Ok(())
+    }
+
+    #[test]
+    fn n_starts_a_request_from_the_board() {
+        assert_eq!(press(&whackagent(), KeyCode::Char('n')), PanelKey::Passed);
+    }
+
+    /// Today a finished thread, yesterday two, three days ago one: those before today fold under
+    /// `Récents`.
+    fn week() -> App {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.sessions = vec![
+            session("t", "Today's fix", SessionStatus::Idle),
+            Session {
+                last_active: noon(1),
+                ..session("y1", "Cache des prévisions", SessionStatus::Idle)
+            },
+            Session {
+                last_active: noon(1),
+                ..session("y2", "Pourquoi le crash", SessionStatus::Question)
+            },
+            Session {
+                last_active: noon(3),
+                ..session("old", "Ajouter le mode sombre", SessionStatus::Idle)
+            },
+        ];
+        App::new(vec![project])
+    }
+
+    fn threads(app: &App) -> Vec<String> {
+        inbox(app)
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Thread(_, session) => Some(session.id.0.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finished_threads_from_before_today_fold_under_recents() -> anyhow::Result<()> {
+        let app = week();
+        assert_eq!(threads(&app), ["y2", "t"]);
+        insta::assert_snapshot!(draw(&app, 8)?);
+        Ok(())
+    }
+
+    #[test]
+    fn unfolded_recents_group_by_day() -> anyhow::Result<()> {
+        let mut app = week();
+        update(&mut app, Msg::SelectPanel(PanelRow::Recents));
+        press_and_apply(&mut app, KeyCode::Enter);
+        let entries = inbox(&app).entries();
+        let days: Vec<NaiveDate> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Day(day) => Some(*day),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(days, [today() - Days::new(1), today() - Days::new(3)]);
+        insta::assert_snapshot!(draw(&app, 10)?);
+        Ok(())
+    }
+
+    #[test]
+    fn x_archives_the_thread_under_recents() {
+        let mut app = week();
+        update(
+            &mut app,
+            Msg::SelectPanel(PanelRow::Session(SessionId("t".to_owned()))),
+        );
+        press_and_apply(&mut app, KeyCode::Char('x'));
+        assert_eq!(threads(&app), ["y2"]);
+        assert!(app.hidden().contains(&SessionId("t".to_owned())));
+    }
+
+    #[test]
+    fn the_cursor_skips_what_happens_in_a_thread() {
+        let mut app = whackagent();
+        press_and_apply(&mut app, KeyCode::Down);
+        assert_eq!(
+            app.panel_cursor(),
+            Some(&PanelRow::Session(SessionId("p".to_owned())))
+        );
+    }
+
+    #[test]
+    fn enter_opens_the_thread_under_the_cursor() {
+        let app = whackagent();
+        assert_eq!(
+            press(&app, KeyCode::Enter),
+            PanelKey::Taken(Some(Msg::OpenSession(SessionId("g".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn up_on_the_first_thread_focuses_the_project_tabs() {
+        assert_eq!(
+            press(&whackagent(), KeyCode::Up),
+            PanelKey::Taken(Some(Msg::Focus(Focus::Projects)))
+        );
+    }
+
+    #[test]
+    fn left_gives_the_keys_back_to_the_tasks() {
+        assert_eq!(
+            press(&whackagent(), KeyCode::Left),
+            PanelKey::Taken(Some(Msg::Focus(Focus::Board)))
+        );
+    }
+
+    #[test]
+    fn days_read_today_yesterday_then_their_date() {
+        let app = App::new(Vec::new());
+        let inbox = inbox(&app);
+        assert_eq!(inbox.day_label(today()), "Aujourd'hui");
+        assert_eq!(inbox.day_label(today() - Days::new(1)), "Hier");
+        assert_eq!(inbox.day_label(today() - Days::new(2)), "Lun 7 déc");
+    }
+}

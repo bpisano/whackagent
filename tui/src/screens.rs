@@ -3,14 +3,14 @@
 mod board;
 mod conversation;
 mod help;
+mod inbox;
 mod project_details;
-mod sessions_panel;
 
 pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
+pub use inbox::{Inbox, PanelKey};
 pub use project_details::ProjectDetails;
-pub use sessions_panel::{PanelKey, SessionsPanel};
 
 use ratatui::{
     buffer::Buffer,
@@ -90,7 +90,7 @@ impl<'a> ActiveScreen<'a> {
             Mode::Board if self.app.field().is_some() => Board::on_field_key(key),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
-                Focus::Sessions => match SessionsPanel::new(self.app).on_key(key) {
+                Focus::Sessions => match Inbox::new(self.app).on_key(key) {
                     PanelKey::Taken(msg) => msg,
                     PanelKey::Passed => Board::new(self.app).on_key(key),
                 },
@@ -183,7 +183,7 @@ mod tests {
         );
     }
 
-    /// A GitHub project with task #12 to do, the sessions panel shown and focused.
+    /// A GitHub project with task #12 to do, the inbox shown and focused.
     fn panel_focused_on_github() -> App {
         let mut project = Project::new("/repo");
         project.backend = Backend::Github;
@@ -214,6 +214,15 @@ mod tests {
         assert_eq!(
             ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Right)),
             Some(Msg::ShiftHue(Side::Right))
+        );
+    }
+
+    #[test]
+    fn n_in_the_inbox_starts_a_request() {
+        let app = panel_focused_on_github();
+        assert_eq!(
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char('n'))),
+            Some(Msg::NewConversation)
         );
     }
 

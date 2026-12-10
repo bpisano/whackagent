@@ -54,7 +54,7 @@ pub enum Focus {
     /// The open project's board.
     #[default]
     Board,
-    /// The agents panel.
+    /// The inbox.
     Sessions,
     /// The project tabs.
     Projects,
@@ -80,12 +80,12 @@ pub enum BoardRow {
     Update,
 }
 
-/// A row the cursor of the agents panel can stand on.
+/// A row the cursor of the inbox can stand on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRow {
-    /// A session or an agent, shown or hidden.
+    /// The thread of a session, in the inbox or under `Récents`.
     Session(SessionId),
-    /// The header of the hidden sessions.
+    /// The header of `Récents`: threads archived or finished before today.
     Recents,
 }
 
@@ -103,7 +103,7 @@ pub enum UpdateProgress<'a> {
 pub enum Subject<'a> {
     /// A task of the open project, opened from the board.
     Task(&'a Task),
-    /// A live session, opened from the agents panel.
+    /// A live session, opened from the inbox.
     Session(&'a Session),
     /// A new conversation in the open project, on no task.
     New,
@@ -227,16 +227,16 @@ pub enum Msg {
     Focus(Focus),
     /// Put the panel cursor on this row.
     SelectPanel(PanelRow),
-    /// Hide these sessions from the agents panel, with every row under them, and empty its
+    /// Hide these sessions from the inbox, with every row under them, and empty its
     /// selection.
     HideSessions(Vec<SessionId>),
-    /// Add this session to the agents panel's selection, or take it out.
+    /// Add this session to the inbox's selection, or take it out.
     ToggleSessionSelection(SessionId),
-    /// Empty the agents panel's selection.
+    /// Empty the inbox's selection.
     ClearSessionSelection,
-    /// Fold or unfold the hidden sessions.
+    /// Fold or unfold `Récents`.
     ToggleRecents,
-    /// Give the keys to the agents panel, its cursor on this session.
+    /// Give the keys to the inbox, its cursor on this session.
     FocusSession(SessionId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
@@ -550,7 +550,7 @@ impl App {
             || self.shows_a_question()
     }
 
-    /// Whether the agents panel shows and lists a session in `status`, those folded under
+    /// Whether the inbox shows and lists a session in `status`, those folded under
     /// `Récents` left out.
     fn panel_shows(&self, status: SessionStatus) -> bool {
         self.shows_sessions_panel()
@@ -562,7 +562,7 @@ impl App {
             })
     }
 
-    /// Whether a pulsing `?` shows: a session asking in the agents panel, on a task of the open
+    /// Whether a pulsing `?` shows: a session asking in the inbox, on a task of the open
     /// board, or on the update row.
     fn shows_a_question(&self) -> bool {
         self.panel_shows(SessionStatus::Question)
@@ -601,13 +601,13 @@ impl App {
         })
     }
 
-    /// Whether the terminal is wide enough for the agents panel beside the board.
+    /// Whether the terminal is wide enough for the inbox beside the board.
     #[must_use]
     pub const fn shows_sessions_panel(&self) -> bool {
         self.width >= spacing::PANEL_MIN_SCREEN_WIDTH
     }
 
-    /// Where the keys go: never the agents panel while it is hidden.
+    /// Where the keys go: never the inbox while it is hidden.
     #[must_use]
     pub const fn focus(&self) -> Focus {
         self.shown(self.focus)
@@ -632,19 +632,19 @@ impl App {
         self.panel_cursor.as_ref()
     }
 
-    /// The sessions picked in the agents panel, empty when none is.
+    /// The sessions picked in the inbox, empty when none is.
     #[must_use]
     pub const fn picked_sessions(&self) -> &BTreeSet<SessionId> {
         &self.picked_sessions
     }
 
-    /// The sessions the user hid from the agents panel: saved, restored at the next launch.
+    /// The sessions the user hid from the inbox: saved, restored at the next launch.
     #[must_use]
     pub const fn hidden(&self) -> &HiddenSessions {
         &self.hidden
     }
 
-    /// Whether the hidden sessions show, folded by default.
+    /// Whether `Récents` shows its threads, folded by default.
     #[must_use]
     pub const fn is_recents_unfolded(&self) -> bool {
         self.recents_unfolded
@@ -942,7 +942,7 @@ impl App {
         }
     }
 
-    /// Gives the keys to the agents panel, its cursor on `id`.
+    /// Gives the keys to the inbox, its cursor on `id`.
     fn focus_session(&mut self, id: SessionId) {
         self.move_focus(Focus::Sessions);
         self.panel_cursor = Some(PanelRow::Session(id));
@@ -957,14 +957,14 @@ impl App {
         self.leave_panel();
     }
 
-    /// Empties the agents panel's selection once the keys left it.
+    /// Empties the inbox's selection once the keys left it.
     fn leave_panel(&mut self) {
         if self.focus() != Focus::Sessions {
             self.picked_sessions.clear();
         }
     }
 
-    /// Hides the sessions `ids` from now, and empties the agents panel's selection.
+    /// Hides the sessions `ids` from now, and empties the inbox's selection.
     fn hide_sessions(&mut self, ids: &[SessionId]) -> Flow {
         let now = SystemTime::now();
         let listed: Vec<&Session> = self
@@ -1900,7 +1900,7 @@ mod tests {
         assert!(!app.is_animating());
     }
 
-    /// A wide screen showing the agents panel with one session in `status`, the launch sync over.
+    /// A wide screen showing the inbox with one session in `status`, the launch sync over.
     fn panel_with(status: SessionStatus) -> App {
         let mut project = Project::new("/repo");
         project.sessions = vec![Session {

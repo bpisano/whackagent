@@ -161,7 +161,10 @@ mod tests {
 
     #[test]
     fn a_paste_goes_raw_when_the_program_asked_no_marks() {
-        assert_eq!(pasted("/tmp/capture.png", false), b"/tmp/capture.png".to_vec());
+        assert_eq!(
+            pasted("/tmp/capture.png", false),
+            b"/tmp/capture.png".to_vec()
+        );
     }
 
     #[test]

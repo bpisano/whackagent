@@ -16,7 +16,7 @@ pub(super) use footer::{
 use sections::Sections;
 use task_list::TaskList;
 
-use super::{ScreenState, SessionsPanel};
+use super::{Inbox, ScreenState};
 use crate::{
     actions::{Action, INSTALL_STEPS},
     app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
@@ -165,12 +165,12 @@ impl<'a> Board<'a> {
             .map(|_| Msg::Release(ReleaseMsg::Install))
     }
 
-    /// `0`: the keys to the agents panel, its cursor on its top session. Nothing while the
-    /// panel hides or lists no session.
+    /// `0`: the keys to the inbox, its cursor on its top thread. Nothing while the inbox hides
+    /// or lists no thread.
     fn top_session(&self) -> Option<Msg> {
         self.app
             .shows_sessions_panel()
-            .then(|| SessionsPanel::new(self.app).top_session())
+            .then(|| Inbox::new(self.app).top_session())
             .flatten()
             .map(|id| Msg::FocusSession(id.clone()))
     }
@@ -312,7 +312,7 @@ impl<'a> Board<'a> {
         nav_bar
     }
 
-    /// The board column, capped at its widest; with the agents panel, the board fills what the
+    /// The board column, capped at its widest; with the inbox, the board fills what the
     /// panel leaves and the panel sits at the right end.
     fn columns(&self, area: Rect) -> (Rect, Option<Rect>) {
         if !self.app.shows_sessions_panel() {
@@ -425,7 +425,7 @@ impl StatefulWidget for Board<'_> {
             }
         }
         if let Some(panel) = panel {
-            SessionsPanel::new(self.app).render(panel, buf, &mut state.sessions);
+            Inbox::new(self.app).render(panel, buf, &mut state.sessions);
         }
         footer.render(footer_area, buf);
     }
@@ -439,7 +439,7 @@ fn tab_index(digit: char) -> Option<usize> {
         .and_then(|digit| digit.checked_sub(1))
 }
 
-/// The agents panel's share of `width`, within its bounds.
+/// The inbox's share of `width`, within its bounds.
 fn panel_width(width: u16) -> u16 {
     let share = (u32::from(width) * u32::from(spacing::PANEL_WIDTH_PERCENT) + 50) / 100;
     u16::try_from(share)

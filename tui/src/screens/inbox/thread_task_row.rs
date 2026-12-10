@@ -1,0 +1,45 @@
+use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+
+use crate::{
+    components::Row,
+    domain::{BatchTaskState, Task},
+    domain_components::state_badge,
+    theme::Tone,
+};
+
+/// One task under its thread: its state, its number, its title. A task of an autopilot's batch
+/// shows where the batch stands on it, any other its board state.
+pub(super) struct ThreadTaskRow<'a> {
+    task: &'a Task,
+    batch: Option<BatchTaskState>,
+    reference: String,
+    frame: usize,
+}
+
+impl<'a> ThreadTaskRow<'a> {
+    pub(super) fn new(task: &'a Task, batch: Option<BatchTaskState>, frame: usize) -> Self {
+        Self {
+            task,
+            batch,
+            reference: task.key.to_string(),
+            frame,
+        }
+    }
+}
+
+impl Widget for ThreadTaskRow<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let (icon, title_tone) = match self.batch {
+            Some(BatchTaskState::Coding) => (state_badge::running(self.frame), Tone::Dim),
+            Some(BatchTaskState::Delivered) => (state_badge::TO_TEST, Tone::Normal),
+            Some(BatchTaskState::Blocked) => (state_badge::BLOCKED, Tone::Normal),
+            None => (state_badge::of_task(self.task, self.frame), Tone::Normal),
+        };
+        Row::new(icon, &self.task.title)
+            .flush()
+            .tight()
+            .with_reference(&self.reference)
+            .with_title_tone(title_tone)
+            .render(area, buf);
+    }
+}

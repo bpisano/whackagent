@@ -1,5 +1,6 @@
 ---
 source: src/screens/board.rs
+assertion_line: 1369
 expression: backend
 ---
 "(･ᴥ･)  whackagent                    v1.1.0 disponible · u installer   ⠋ Mise à jour ██████░░░░  2/3"
@@ -7,4 +8,4 @@ expression: backend
 " weathr                                                                                             "
 "                                                                                                    "
 "                                                                                                    "
-"↵ conversation   ⇥ close   n conversation   s sprint   x annuler   p projet   ? aide                "
+"↵ conversation   ⇥ close   n nouvelle demande   s sprint   x annuler   p projet   ? aide            "

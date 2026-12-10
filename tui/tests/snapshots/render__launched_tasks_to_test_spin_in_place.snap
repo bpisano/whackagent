@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 99
 expression: "render::to_text(&app, LAUNCHED)"
 ---
 
@@ -17,4 +16,4 @@ expression: "render::to_text(&app, LAUNCHED)"
 
 
 
- ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   n nouvelle demande   s sprint   x annuler   p projet   ? aide
