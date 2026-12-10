@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Seeds plugin worktrees with the main checkout's gitignored build outputs.
+"""Seeds plugin worktrees with the main checkout's gitignored build outputs and submodules.
 
-  wa-worktree-seed seed <worktree>   clone each `worktree.share` path from the main checkout
+  wa-worktree-seed seed <worktree>   clone each `worktree.share` path from the main checkout, fill submodules
   wa-worktree-seed detect            list gitignored folders over 100 MB in the main checkout
 
 `seed` clones with `cp -c -R` (APFS clone: instant, no extra disk until a file changes).
-Source missing or target present → skipped silently. A failed clone only warns: the build
-still runs, from scratch. Stdout: `seeded <path>` per clone. Exit 2 on bad usage or outside a repo.
+Source missing or target present → skipped silently. Then fills every empty submodule, recursive,
+at the commit the worktree points to: local clone of the main checkout's submodule, fetch from its
+remote when the commit is missing there. URLs go through `-c`: the shared `.git/config` stays untouched.
+A failed clone or fill only warns: the build still runs, from scratch. Stdout: `seeded <path>` per
+clone or submodule. Exit 2 on bad usage or outside a repo.
 
 `detect` prints `<path>\t<size>`, biggest first, sized by apparent size: folders as git reports
 them ignored (`--directory`), deepest only; one with child folders over 100 MB lists those
@@ -116,6 +119,57 @@ def seed(worktree):
             print(f"wa-worktree-seed: clone failed for {path}: {result.stderr.strip()}", file=sys.stderr)
             continue
         print(f"seeded {path}")
+    fill_submodules(worktree, root)
+
+
+def submodules(repo):
+    """`(name, path)` of each submodule `.gitmodules` declares in `repo`."""
+    result = subprocess.run(
+        ["git", "-C", repo, "config", "-f", ".gitmodules", "-z", "--get-regexp", r"^submodule\..*\.path$"],
+        capture_output=True, text=True)
+    found = []
+    for entry in filter(None, result.stdout.split("\0")):
+        key, _, path = entry.partition("\n")
+        found.append((key[len("submodule."):-len(".path")], path))
+    return found
+
+
+def update(repo, *config, path):
+    """`submodule update` with config passed by `-c` only: the shared `.git/config` is never written."""
+    flags = [arg for pair in config for arg in ("-c", pair)]
+    return subprocess.run(["git", "-C", repo, *flags, "submodule", "update", "--", path],
+                          capture_output=True, text=True)
+
+
+def fill_submodules(worktree, source, prefix=""):
+    """Fills each empty submodule of `worktree` at the commit its tree points to, recursive: a local
+    clone of the same submodule in `source`, then a fetch from its remote when that clone lacks the commit."""
+    for name, path in submodules(worktree):
+        target = os.path.join(worktree, path)
+        if not safe(path) or os.path.lexists(os.path.join(target, ".git")):
+            continue
+        local = os.path.join(source, path)
+        if os.path.lexists(os.path.join(local, ".git")):
+            result = update(worktree, "protocol.file.allow=always", f"submodule.{name}.url={local}", path=path)
+            remote = subprocess.run(["git", "-C", local, "remote", "get-url", "origin"],
+                                    capture_output=True, text=True).stdout.strip()
+            # The clone's origin is the main checkout: later fetches must reach the real remote.
+            if remote and os.path.lexists(os.path.join(target, ".git")):
+                subprocess.run(["git", "-C", target, "remote", "set-url", "origin", remote], capture_output=True)
+            if result.returncode != 0 and remote:
+                result = update(worktree, f"submodule.{name}.url={remote}", path=path)
+        else:
+            result = update(worktree, f"submodule.{name}.active=true", path=path)
+        if result.returncode != 0:
+            # A clone left without its checkout would pass for filled on the next seed.
+            if os.path.isfile(os.path.join(target, ".git")):
+                os.remove(os.path.join(target, ".git"))
+            lines = result.stderr.strip().splitlines()
+            reason = lines[-1] if lines else "submodule update failed"
+            print(f"wa-worktree-seed: submodule {prefix}{path} not filled: {reason}", file=sys.stderr)
+            continue
+        print(f"seeded {prefix}{path}")
+        fill_submodules(target, local, f"{prefix}{path}/")
 
 
 def folder_sizes(path):

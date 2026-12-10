@@ -1,6 +1,6 @@
 ---
 issue: 152
-status: todo
+status: to-test
 wiki:
 note: git worktree add leaves submodules empty; first build red in commit-split and screenshot base worktrees, ~5 min lost per close.
 created: 2026-12-10
@@ -30,8 +30,23 @@ created: 2026-12-10
 
 ## Implementation
 
+- `seed()` ends with `fill_submodules(worktree, root)`: runs even with empty `worktree.share`. Submodules from the worktree's `.gitmodules`; skipped when filled (`<path>/.git`) or outside the repo.
+- Source order:
+  - main checkout's submodule initialized → `git -c protocol.file.allow=always -c submodule.<name>.url=<main/path> submodule update -- <path>`, then clone's `origin` reset to the real remote.
+  - update fails (commit missing) → again with `-c submodule.<name>.url=<remote>` → fetch.
+  - main submodule not initialized → `-c submodule.<name>.active=true`, URL from `.gitmodules`.
+- Nested → recursion, `seeded <prefix/path>`.
+- `submodule update` with `-c` only: main `config --list` unchanged (checked); gitdir under `.git/worktrees/<wt>/modules/`.
+- Failure → `wa-worktree-seed: submodule <path> not filled: <git stderr>`, exit 0, leftover gitfile removed.
+- `protocol.file.allow=always` only for the main-checkout clone; remote fetch keeps user git settings.
+- `reference/build.md` Seed bullet, script docstring.
+
 ## Review
 
 ## Verification
+
+- `scripts/test-wa-worktree-seed` 16/16 ✅, each submodule case checks main `config --list` unchanged: main fill + nested, already filled, offline (no warning), commit only on remote (fetched), remote unreachable (warning, exit 0, no half clone), main submodule deinit'd.
+- Mutation: fill call removed → 10 checks ❌.
+- build ✅ · `cargo test` 823 ✅, 1 ❌ pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`).
 
 ## Feedback

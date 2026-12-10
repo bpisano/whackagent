@@ -7,6 +7,7 @@ Builds the plugin runs itself: worktree setup, Apple build flags. Config `worktr
 Right after a `git worktree add` the plugin builds in, before its first build: `${CLAUDE_PLUGIN_ROOT}/scripts/wa-worktree-seed seed <worktree>`.
 
 - Clones each `worktree.share` path from the main checkout. Missing there, or already in the worktree → skipped.
+- Fills every empty submodule, nested too, at the worktree's commit: local clone of the main checkout's submodule, fetch from its remote when the commit is missing. Shared `.git/config` untouched.
 - Warning on stderr → the build still runs, from scratch. Never stop for it.
 - Worktree without a build (grill, test-branch merge) → never seeded.
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Proves scripts/wa-worktree-seed: `seed` clones each worktree.share path from the main checkout
 # (inline, block list or scalar), skips a missing source or a present target, refuses paths outside the
-# repo; `detect` lists ignored folders over 100 MB only, their big children when any, one level. Hermetic: temp repo, sparse files.
+# repo, fills empty submodules (nested, local clone first, remote fetch fallback, shared config untouched);
+# `detect` lists ignored folders over 100 MB only, their big children when any, one level. Hermetic: temp repo, sparse files.
 # Run before any commit touching scripts/wa-worktree-seed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -128,6 +129,90 @@ sparse "$REPO/cli/.run/DerivedData/Build/Products/App" 20
 got=$(cd "$REPO" && "$SEED" detect | cut -f1 | tr '\n' ' ')
 [ "$got" = "cli/.run/DerivedData cli/.run/maplibre " ] || err "detect one level: got '$got'"
 [ "$fail" = 0 ] && echo "✅ detect stops one level below the ignored folder"
+
+# Submodules: app → lib → deps/nested, remotes are local paths. File protocol allowed for the fixtures
+# and the remote fetch only: seed allows it itself for the main checkout's clone.
+SUB="$TMP/sub"
+allow() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always "$@"; }
+commit_file() { echo "$3" > "$1/$2" && git -C "$1" add "$2" && git -C "$1" commit -q -m "$3"; }
+git init -q "$SUB/nested" && commit_file "$SUB/nested" g nested-v1
+git init -q "$SUB/lib" && commit_file "$SUB/lib" f lib-v1
+allow git -C "$SUB/lib" submodule add -q "$SUB/nested" deps/nested && git -C "$SUB/lib" commit -q -m nested
+git init -q "$SUB/app"
+allow git -C "$SUB/app" submodule add -q "$SUB/lib" lib && git -C "$SUB/app" commit -q -m lib
+allow git -C "$SUB/app" submodule update -q --init --recursive
+APP="$SUB/app"
+# subtree <name> [rev]: a fresh linked worktree of app, its path on stdout
+subtree() { git -C "$APP" worktree add -q --detach "$SUB/$1" "${2:-HEAD}" 2>/dev/null; echo "$SUB/$1"; }
+before=$(git -C "$APP" config --list)
+# config_kept <case>: the main checkout's config identical to before any seed
+config_kept() { [ "$(git -C "$APP" config --list)" = "$before" ] || err "$1: main checkout config changed"; }
+
+# Filled from the main checkout, nested too, origin back on the real remote.
+WT=$(subtree wt-sub)
+out=$("$SEED" seed "$WT" 2>"$TMP/warn"); code=$?
+[ "$code" = 0 ] || err "submodule: exit $code"
+[ "$out" = $'seeded lib\nseeded lib/deps/nested' ] || err "submodule: got '$out'"
+[ "$(cat "$WT/lib/f" 2>/dev/null)" = lib-v1 ] || err "submodule: lib not filled"
+[ "$(cat "$WT/lib/deps/nested/g" 2>/dev/null)" = nested-v1 ] || err "submodule: nested not filled"
+[ "$(git -C "$WT/lib" remote get-url origin)" = "$SUB/lib" ] || err "submodule: origin not the remote"
+[ -s "$TMP/warn" ] && err "submodule: warned '$(cat "$TMP/warn")'"
+config_kept submodule
+[ "$fail" = 0 ] && echo "✅ submodules filled from the main checkout, nested too"
+
+# Already filled: left as is.
+echo mine > "$WT/lib/f"
+out=$("$SEED" seed "$WT"); code=$?
+[ "$code" = 0 ] && [ -z "$out" ] || err "filled: exit $code, got '$out'"
+[ "$(cat "$WT/lib/f")" = mine ] || err "filled: submodule overwritten"
+[ "$fail" = 0 ] && echo "✅ filled submodule left as is"
+
+# No network: remotes gone, commits in the main checkout → filled, nothing fetched.
+mv "$SUB/lib" "$SUB/lib.gone" && mv "$SUB/nested" "$SUB/nested.gone"
+WT=$(subtree wt-offline)
+out=$("$SEED" seed "$WT" 2>"$TMP/warn"); code=$?
+mv "$SUB/lib.gone" "$SUB/lib" && mv "$SUB/nested.gone" "$SUB/nested"
+[ "$code" = 0 ] || err "offline: exit $code"
+[ "$out" = $'seeded lib\nseeded lib/deps/nested' ] || err "offline: got '$out'"
+[ "$(cat "$WT/lib/deps/nested/g" 2>/dev/null)" = nested-v1 ] || err "offline: nested not filled"
+[ -s "$TMP/warn" ] && err "offline: warned '$(cat "$TMP/warn")'"
+config_kept offline
+[ "$fail" = 0 ] && echo "✅ no network, commit local → filled, no fetch"
+
+# Commit only on the remote: the worktree's commit points past the main checkout's submodule → fetched.
+commit_file "$SUB/lib" f lib-v2
+git -C "$APP" update-index --cacheinfo "160000,$(git -C "$SUB/lib" rev-parse HEAD),lib"
+git -C "$APP" commit -q -m bump
+before=$(git -C "$APP" config --list)
+WT=$(subtree wt-remote)
+out=$(allow "$SEED" seed "$WT" 2>"$TMP/warn"); code=$?
+[ "$code" = 0 ] || err "remote: exit $code"
+[ "$(cat "$WT/lib/f" 2>/dev/null)" = lib-v2 ] || err "remote: lib not at the worktree's commit ('$(cat "$TMP/warn")')"
+[ "$(cat "$WT/lib/deps/nested/g" 2>/dev/null)" = nested-v1 ] || err "remote: nested not filled"
+[ "$(cat "$APP/lib/f")" = lib-v1 ] || err "remote: main checkout's submodule moved"
+config_kept remote
+[ "$fail" = 0 ] && echo "✅ commit only on the remote → fetched"
+
+# Unreachable: warning, exit 0, nothing passing for filled.
+mv "$SUB/lib" "$SUB/lib.gone"
+WT=$(subtree wt-down)
+out=$("$SEED" seed "$WT" 2>"$TMP/warn"); code=$?
+mv "$SUB/lib.gone" "$SUB/lib"
+[ "$code" = 0 ] || err "down: exit $code"
+grep -q 'submodule lib not filled' "$TMP/warn" || err "down: no warning ('$(cat "$TMP/warn")')"
+[ -e "$WT/lib/.git" ] && err "down: half clone left"
+config_kept down
+[ "$fail" = 0 ] && echo "✅ submodule unreachable → warning, exit 0"
+
+# Main checkout's submodule uninitialized → cloned from the remote.
+git -C "$APP" submodule deinit -q -f lib
+before=$(git -C "$APP" config --list)
+WT=$(subtree wt-noinit)
+out=$(allow "$SEED" seed "$WT" 2>"$TMP/warn"); code=$?
+[ "$code" = 0 ] || err "noinit: exit $code"
+[ "$(cat "$WT/lib/f" 2>/dev/null)" = lib-v2 ] || err "noinit: lib not filled ('$(cat "$TMP/warn")')"
+config_kept noinit
+[ "$fail" = 0 ] && echo "✅ main checkout's submodule uninitialized → cloned from the remote"
 
 [ "$fail" = 0 ] && echo "✅ wa-worktree-seed"
 exit "$fail"
