@@ -15,7 +15,7 @@ Then run `/wa-setup` in your project.
 
 <p align="center"><img src="docs/flow.jpeg" alt="The flow" width="360"></p>
 
-`/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means. Small agents keep the conversation light: one searches the code and the wiki, one pushes the task to the board, one orders the backlog. That last one shortens titles that run long and puts each task below what it waits on. When a task looks unneeded or too big, it asks you before canceling or splitting it. `/wa-board` and `/wa-pitch` use it too.
+`/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means. Small agents keep the conversation light: one searches the code and the wiki, one orders the backlog. A script pushes the task to the board. That last one shortens titles that run long and puts each task below what it waits on. When a task looks unneeded or too big, it asks you before canceling or splitting it. `/wa-board` and `/wa-pitch` use it too.
 
 `/wa-code` builds it on its own branch. You test the app.
 
@@ -23,7 +23,7 @@ Then run `/wa-setup` in your project.
 
 Both hand the busy work to the same small agents: one searches the code, one writes the draft PR. Scripts run the builds and tests, the commit and the push, so no agent starts just for git. The PR text is written while the commit runs. The main conversation keeps only their answers: a green build is one line, a red one is just the errors, and the full log stays on disk.
 
-`/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute. One small agent per task does the git work: the branch, the commit, the merge or the push. The reviewer reads the diff itself, so the main conversation never holds it.
+`/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute. Scripts do the git work: the branch, the commit, the rebase, the push and the merge. Splitting the history into build steps is the only part an agent still does. The reviewer reads the diff itself, so the main conversation never holds it.
 
 ## Several tasks at once
 

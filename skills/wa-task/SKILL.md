@@ -7,7 +7,7 @@ description: Clarifies an idea or issue with you until it's a clear task, then r
 
 Fuzzy idea → grilled `todo` task, backlog reordered. Always grills: notes are `/wa-draft`.
 
-Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Question, Warning, Glossary rows, Next), store
+Read: tasks, voice (User style, Tics, Titles, Learning), components (Task ref, Question, Warning, Glossary rows, Next), store, round-end (Script)
 
 ## Steps
 
@@ -60,9 +60,9 @@ One `wa-scout` per grill, continued with SendMessage: repo root, `{conventions}`
 
 ## Board landing
 
-`board` only. Ends the grill. `wa-git` gets `<n>`, slug, title, summary, size, type, sprint, blockers, temp file, repo root, `{tasks}`, `branch.*`, `${CLAUDE_PLUGIN_ROOT}/reference/`.
+`board` only. Ends the grill. `round land <repo root> <n>` (**round-end → Script**): slug, title, summary, size, type, sprint + `<branch.sprint_prefix><kebab(sprint)>`, blockers, temp file, `{tasks}`, `branch.prefix`, `branch.base`.
 
-- Pushed → step 7. Fields failed → retry that field (**store → Helper**).
+- Pushed → step 7. `fields failed: <field>` → retry that field (**store → Helper**).
 - Not pushed (push failure included) → lock still held: say so, stop.
 
 ## Release
@@ -81,7 +81,7 @@ When to set `sprint:` (rules → **tasks → Sprints**):
 - Fits an in-flight sprint (same feature/screen) → propose as a **Question**, joining it recommended.
 - Else empty. Sprint of one = noise; `quickwin` almost never.
 - New name = body of work, not first task.
-- `board` → handed to `wa-git` (`set-field` creates it).
+- `board` → handed to `round land` (`set-field` creates it).
 
 ## Backlog pass
 

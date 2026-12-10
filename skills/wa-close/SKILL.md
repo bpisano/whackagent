@@ -7,7 +7,7 @@ description: Finishes tested tasks: reviews them if needed, updates the wiki, co
 
 Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch.
 
-Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check), shots (Upload), components (Warning, Question, Task list, Findings, Branch line, Landing, Glossary rows, Next), tasks (Config and paths, States, Ids, Sprints), pr-flow (When, Forced, Files), store
+Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check), shots (Upload), components (Warning, Question, Task list, Findings, Branch line, Landing, Glossary rows, Next), tasks (Config and paths, States, Ids, Sprints), pr-flow (When, Forced, Files), store, round-end (Script)
 
 ## Steps
 
@@ -15,20 +15,21 @@ Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check)
    - Order: blockers first, stack order, then backlog.
    - Not coded (`draft` to `coding`), `done`, `canceled` → dropped, said. Set empty → stop.
    - Stacked on a blocker neither in the set nor closed (PR ready, merged, `done`) → not closed, **Landing** `⛔`.
-   - Test branch holds `fix(#n)` commits, #n in the set → before step 2, spawn the first task's `wa-git` (step 3 inputs), job `test-branch`: sprint branch, the set's task branches, board order, `fixes`: their shas, oldest first. Its `branch` job follows. Each `moved <sha> → <branch>` → write **git → Sprint test branch → Moving fixes** step 4 to #n's task file. `⛔` / `⚠️` lines → **Landing**.
+   - Test branch holds `fix(#n)` commits, #n in the set → before step 2, `round test-branch`: the set's tasks, board order, `--fixes` their shas oldest first, `--build` / `--test` commands. `moved` lines → #n's task file. `⛔` / `⚠️` lines → **Landing**.
 2. **Each task in order**, steps 3–12. A task stops (findings, conflict, failure) → tasks stacked above it not closed, named under its **Landing** `⛔`. Independent tasks go on.
-3. **Take it** — one `wa-git` per task (first task: the step 1 one, if spawned), job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`, `board` → claim `keep-state`. Note its `agentId`: every later job of the task → `SendMessage`. `branch.per_task: false` (local flow) → stay.
+3. **Take it** — `branch.per_task: false` (local flow) → stay. Else `round take <repo root> <n> --base <base>`: `board` → `--claim keep-state`; `files` → `--branch`; stacked → `--stack` + `--stacked-at`, blocker closed first → its close cascade.
    - Echo its line: the base it names is the task's base.
-   - `skipped` → task stops, say why. `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same job with it. `stop … conflict` → **Question**, files named.
-4. **Review** `to-test` → run **wa-validate** with the `wa-git` `agentId`, scope = cumulative diff.
+   - `skipped` → task stops, say why. `stop … dirty` → per **round-end → Script**. `stop … conflict` → **Question**, files named.
+4. **Review** `to-test` → run **wa-validate**, scope = cumulative diff.
    - Findings open → task stops, back to `to-test` (its step 5), findings numbered under **Landing** `⛔`.
 5. **Check nothing moved** — `to-close`: `git diff --stat` against the state `## Review` recorded. Changed → **wa-validate**, scope = delta.
 6. **Wiki** → *Wiki*, before commit.
 7. **Retest** — per implementer `BEHAVIOR:` line (**wa-validate** step 4): **Landing** `⚠️ retest #<id> : <line>`. No line → none, even if code moved.
 8. **Gate** — local flow + `close.strategy: merge` (no PR gate) → **Warning** + `ok?`, wait. No → task stops at `to-close`, wiki pages left in tree.
-9. **Land** — `SendMessage` the `wa-git`, job `close`: task file, base, paths (`## Implementation`, *Wiki* `PAGES:` paths, `{conventions}/glossary.md` when `GLOSSARY:` rows, task file: `files` PR flow → left out, **pr-flow → Files**), type, `close.*`, `commit.*`, `build.command`, `pr_language`.
+9. **Land** — `round close <repo root> <n>`: base, title, type, paths (`## Implementation`, *Wiki* `PAGES:` paths, `{conventions}/glossary.md` when `GLOSSARY:` rows, task file: `files` PR flow → left out, **pr-flow → Files**), `build.command`, `close.*`, stacked → `--stacked`. `files` → `--branch`; local flow: sprint → `--sprint-branch`, `--commit` per `commit.auto_commit_after_validation`, `branch.per_task: false` → `--no-branch`. `../.wa-worktrees/<key>` exists → `--worktree`.
+   - `commit.steps: on` → `--prepare`, **steps → Split**, then the same call with `--split` or `--split-fallback`.
    - `landed` → next. `steps fallback: <reason>` → **Landing** `⚠️`.
-   - `stop … conflict` → judge it. Mechanical (both sides kept) → resolve, `git add`, resume `close`; build + tests red → design call. Design call → **Question**, files named, task stays `to-close`. `stop … dirty` / `unmerged` → **Question**, say what would be lost.
+   - `stop … conflict … · in progress` → judge it. Mechanical (both sides kept) → resolve, `git add`, same call again; build + tests red → design call. Design call → **Question**, files named, task stays `to-close`. `stop … dirty` / `unmerged` → **Question**, say what would be lost.
    - PR flow, or local flow + `close.strategy: pr` → *PR text*. `gh` fails (local flow) → say so, branch kept.
    - Local flow + `close.strategy: nothing` → **Landing** `⚠️`: branch kept, PR is yours.
    - Failure before push (`board`) → lock held: say so. User leaves it → `release <n> coding --reason "<what failed>"`.
@@ -36,7 +37,7 @@ Read: voice (User style, Tics, Learning), pr (Screenshots), how-it-works (Check)
 10. **Set `done`** — local flow, per **store** (backlog line keeps `· <Sprint>`). PR flow: never (**pr-flow → Reconcile**).
 11. **Sprint complete?** Its last task closed (PR flow: merged) → *Sprint landing*.
 12. **Next branch** — local flow, when `branch.per_task` + `commit.auto_commit_after_validation` + `branch.checkout_next`:
-    - top unblocked `todo` → same `wa-git`, job `branch` with its key. **Branch line**, **Next** `/wa-code <n>`.
+    - top unblocked `todo` → `round take` with its key. **Branch line**, **Next** `/wa-code <n>`.
 13. **Report** — one **Landing** for the set. Rows from *Wiki* → one **Glossary rows** (**voice → Learning**).
 
 ## Wiki
@@ -53,7 +54,7 @@ Subagents, `agentId` kept per task:
 1. **Write** — one `wa-pr-writer`, mode `close`, its inputs handed in, repo root = main checkout, out file `{reports}/<key>/pr-body.md`. Returns title, body with `<!-- shot:<id> -->` markers, `SHOTS:`.
 2. **Shoot** — `SHOTS:` not empty + **pr → Screenshots** applies → one `wa-screenshot` with that request.
 3. **Swap** → **shots → Upload** step 1.
-4. **Publish** — the task's `wa-git`, job `publish`, `ready`: title + body file, base (local flow: `close.target`), PR number. New PR, `files` PR flow → `pr: <n>` in the task file (**pr-flow → Rounds**). Failed on pr-check lines (**how-it-works → Check**) → resume the writer with them, publish again.
+4. **Publish** — `round publish --ready`: title + body file, base (local flow: `close.target`), PR number, `build.command`, stacked → `--stacked`. New PR, `files` PR flow → it writes `pr: <n>`. Failed on pr-check lines (**how-it-works → Check**) → resume the writer with them, publish again.
 5. **Attach** → **shots → Upload** steps 2–3. Never blocks.
 
 ## Sprint landing
@@ -68,15 +69,15 @@ Then:
 2. **Question**: apply `close.strategy` to the sprint branch onto `close.target`; alt = keep the branch, user ships it.
    - PR flow → always a PR onto `branch.base` (**pr-flow**).
    - Sprint PR title + body: read then only `${CLAUDE_PLUGIN_ROOT}/reference/` `pr.md` (Titles, Body), `steps.md` (Sprint PR) for `Changes`.
-3. Last task's `wa-git`, job `sprint`: sprint branch, `ship` on yes, else `keep`, title + body file when it opens a PR. It deletes the sprint test branch either way.
+3. `round sprint`: `--ship` on yes + `close.*`, title + body file and `--milestone` when it opens a PR.
 
 ## Never
 
 - Never land a task the verifier never saw, or with open findings.
 - Never close from the sprint test branch, never merge from it.
-- Never commit, push, merge or delete a branch yourself: the task's `wa-git`.
+- Never commit, push, merge or delete a branch yourself: `round`.
 - PR flow: never `gh pr merge`, never set `done`, never close the issue, never delete the branch.
-- Never resolve a design-call conflict, never `--abort` one unasked. Mechanical: files only, `wa-git` continues.
+- Never resolve a design-call conflict, never `--abort` one unasked. Mechanical: files only, `round close` continues.
 - Never touch a branch or sprint outside the set.
 - Never delete a branch whose work isn't elsewhere, or one with an open PR. Never a remote branch unless asked.
 

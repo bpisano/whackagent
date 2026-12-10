@@ -12,7 +12,7 @@ Read: voice (User style, Tics), components (Findings, Question), tasks (Config a
 
 ## Steps
 
-1. **Take the task** from `/wa-close`: resolved, on its branch, lock held (`board`), its `wa-git` `agentId`. Its `/wa-close` = the user's yes on the spec.
+1. **Take the task** from `/wa-close`: resolved, on its branch, lock held (`board`). Its `/wa-close` = the user's yes on the spec.
 2. **Verify** — one `wa-verifier`, note `agentId`. Hand it the scope, never a hunk: `review.modules` paths, base, branch, `git diff --stat <base>...<branch>` list, task ref, toggles, `archtest.command` (`archtest.tool` ≠ `none`). It runs the diff itself.
    - Scope = cumulative diff: base = the PR base (`branch.base`, sprint branch), + working tree. No task branch → every file in `## Implementation` and each `## Feedback` round, as target files. Delta → base = the state `## Review` recorded.
    - Stacked task → base = the `stacked on:` sha in `## Implementation`.
@@ -27,8 +27,8 @@ Read: voice (User style, Tics), components (Findings, Question), tasks (Config a
    - Keep every `BEHAVIOR:` line of the implementer receipts, hand them back.
 5. **Set state** per **store**.
    - Clean → `to-close`. Commit left to `/wa-close`.
-   - Findings open → `to-test`: not closable. PR flow → round end per **pr-flow → Rounds**: file `status:` + `## Review`, then, in the task branch's folder, `round commit` (title, type, autofix paths; `board`: + the task file, **pr-flow → Files**), then publish, no body file: `board` → `round publish` (base, type, PR number, `build.command`, stacked → `--stacked`); `files` → `SendMessage` the `wa-git` (it reuses inputs from earlier jobs; add the rest): job `publish` (type, base, PR number, `build.command`). The push releases the lock.
-   - Findings open + autofix changed code + sprint task → same `wa-git`, job `test-branch`: sprint branch, branches of its `to-test` / `to-close` tasks, board order.
+   - Findings open → `to-test`: not closable. PR flow → round end per **pr-flow → Rounds**: file `status:` + `## Review`, then, in the task branch's folder, `round commit` (title, type, autofix paths; `board`: + the task file, **pr-flow → Files**), then `round publish` (base, type, PR number, `build.command`, stacked → `--stacked`, no body file). The push releases the lock (`board`).
+   - Findings open + autofix changed code + sprint task → `round test-branch`, `--task` per `to-test` / `to-close` task of the sprint, board order.
    - `board`, aborted before any push → `release <n> coding` alone.
 6. **Hand back** to `/wa-close`, no report of its own. One of:
    - clean

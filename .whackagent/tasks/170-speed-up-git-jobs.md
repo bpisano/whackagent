@@ -1,6 +1,6 @@
 ---
 issue: 170
-status: todo
+status: to-test
 wiki:
 note: wa-git never decides. Land, take with stack, close minus split, test-branch as scripts.
 created: 2026-12-10
@@ -30,8 +30,25 @@ created: 2026-12-10
 
 ## Implementation
 
+stacked on: wa/167-speed-up-round-end @ c77aa20
+
+- Every wa-git job in `scripts/wa-round`: land, take (stack + cascade), close (split resume), publish `--ready`, test-branch (moving fixes), sprint. `agents/wa-git.md` deleted. Spec: reference/round-end.md → Script (782 words).
+- Close around split: `round close … --prepare` → `#42 ready to split · HEAD <sha>` → skill runs wa-commit-split → `close --split wa-split/<key>` or `--split-fallback "<reason>"` (steps.md Split 2–3: equal tree → history replaced, else `steps fallback:` tag) → force push + reconcile.
+- Conflicts: `close` (rebase/merge) stays in progress (`· in progress`), same call continues after resolve; `take`, `publish`, `test-branch` abort.
+- Stacking: `take --stack <blocker>… [--stacked-at <sha>]`, `--unstack <sha>`. Tag always `stacked on <b> @ <sha>`, caller writes `## Implementation`; replaces wa-feedback `restacked @`. Stale remote copy of a force-pushed stacked branch never pulled (cascade test).
+- `take` claims: separate claim step gone (wa-feedback step 3).
+- Every push → `board reconcile <n>`. pr-check before PR text set (publish, sprint). files take/close never call the board.
+- Test branch conflict per git.md → Built: `⚠️ #62 not in — conflicts with #60 (conf.txt)`, exit 0, nothing pushed; hard `stop` only from moving fixes (`⛔ … applies nowhere`). Criterion says "stop with files named" → check.
+- Callers: wa-task, wa-code, wa-feedback, wa-validate, wa-autopilot, wa-close (1067 words); steps.md, build.md, how-it-works, README, CLAUDE.md Release line. No migration.
+- Wiki `.whackagent/wiki/agents.md:18` still cites wa-git → wiki pass.
+
 ## Review
 
 ## Verification
+
+- `scripts/test-wa-round` 25 ✅, 4 runs in a row · `test-wa-build` ✅ · build ✅ 35s (lint-skills, clippy, cargo build)
+- `cargo test`: 1 ❌ pre-existing (`sync::worker::tests::sibling_branch_copies_and_a_merged_task_file_change_no_task`)
+- Fakes only: `gh issue develop` / `edit` / `set-field` / `depend` in land, `gh pr ready`, sprint PR `--milestone`, PR base edit on unstack; plane path shares github code.
+- Not tested: second `--stack` blocker merge, fix landing up a stack chain, files close `--strategy merge` / `pr`, `--delete-branch always` stop on unmerged, test-branch `--delete`.
 
 ## Feedback

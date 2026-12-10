@@ -64,7 +64,7 @@ A `Changes` line about a component or a behavior gets its own image, inside its 
 
 ## Check
 
-From the repo: `pr-check check <body.md> <base-branch>` on the final body. ❌ → fix, rerun. Hook `pr-guard` reruns it at publish (`--body-file` only); `wa-round publish` runs it itself.
+From the repo: `pr-check check <body.md> <base-branch>` on the final body. ❌ → fix, rerun. Hook `pr-guard` reruns it at publish (`--body-file` only); `wa-round publish` and `sprint` run it themselves.
 
 ## Code
 

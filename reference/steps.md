@@ -29,12 +29,12 @@ Task file, wiki pages in the repo, reports → one last commit `docs: <Changes w
 
 ## Split
 
-At `/wa-close`, once, code frozen: after the close commit (and rebase), before push, PR ready, `gh pr create` or sprint merge.
+At `/wa-close`, once, code frozen: between `round close --prepare` (close commit, rebase) and the same call resumed (push, PR ready, sprint merge) (**round-end → Script**).
 
-1. One `wa-commit-split`. Inputs: task file, base (stack point if stacked), `HEAD` sha, `build.command`, `pr_language`, task type.
-2. Returns `STEPS` → check `git diff <old HEAD> <new tip>` empty. Empty → `git reset --hard <new tip>` on the task branch, delete `wa-split/<key>`. Not empty → keep old history, **Warning**.
-3. Returns `FALLBACK` → keep old history, **Warning** with its reason. Never blocks the close.
-4. Pushed before → `--force-with-lease`, own task branch only.
+1. One `wa-commit-split`. Inputs: task file, base (stack point if stacked), `HEAD` sha from the `ready to split` line, `build.command`, `pr_language`, task type, key.
+2. Returns `STEPS` → `--split wa-split/<key>`: tree equal → history replaced, branch deleted. Else old history kept, `steps fallback` → **Warning**.
+3. Returns `FALLBACK` → `--split-fallback "<reason>"`: old history kept, **Warning** with its reason. Never blocks the close.
+4. Pushed before → `--force-with-lease`, own task branch only: the script does it.
 5. Round after close (PR back to draft) → new commits stack, next close splits again.
 
 Tree identical = `## Review` still valid: code unchanged.

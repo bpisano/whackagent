@@ -1,46 +1,80 @@
 #!/usr/bin/env python3
 """whackagent round helper: internal, called by the skills, never by the user.
 
-The plain git and board jobs of a coding round, run without an agent. One line back.
+Every git and board job of a task, run without an agent. Never decides: a dirty tree or a
+conflict comes back as a stop. One line back.
 
+  wa-round land <folder> <n> --slug <slug> --title <t> --summary <s> --file <task file>
+                --tasks <{tasks}> --prefix <branch.prefix> --base <branch.base>
+                [--sprint <name> --sprint-branch <branch>] [--size <s>] [--type <t>] [--blocked-by <n,…>]
+  wa-round take <folder> <n> --base <branch.base> [--branch <name>] [--sprint-branch <branch>]
+                [--worktree <path>] [--claim coding|keep-state|none] [--dirty carry|stash]
+                [--stack <blocker branch>]… [--stacked-at <sha>] [--unstack <sha>]
   wa-round commit <folder> <n> --title <title> [--type <type>] [--message <m>] [--body <line>]…
                   -- <path>…
   wa-round publish <folder> <n> --base <base> [--type <type>] [--pr <pr>]
                    [--title <title>] [--body-file <file>] [--build <build.command>] [--stacked]
-                   [--blocked <question>]
-  wa-round take <folder> <n> --base <base> [--worktree <path>] [--claim coding|keep-state|none]
-                [--dirty carry|stash]
+                   [--blocked <question>] [--ready]
+  wa-round close <folder> <n> --base <base> --title <t> [--type <t>] [--branch <name>] [--commit]
+                 [--prepare | --split <wa-split branch> | --split-fallback <reason>] [--build <cmd>] [--stacked]
+                 [--sprint-branch <b>] [--strategy nothing|pr|merge] [--target <t>]
+                 [--delete-branch auto|always|never] [--no-branch] [--worktree <leftover>] -- <path>…
+  wa-round test-branch <folder> <name> --base <branch> --task <n>=<branch>[:<blocker n>]…
+                       [--sprint] [--fixes <sha,…>] [--build <cmd>] [--test <cmd>]
+                       [--dirty worktree] [--delete <branch>]…
+  wa-round sprint <folder> <sprint branch> --base <branch.base> [--ship] [--strategy …] [--target …]
+                  [--delete-branch …] [--title <t> --body-file <f> --milestone <Sprint>]
 
-commit   the given paths only (new, changed, deleted). Message given, else reference/git.md →
-         Commits: `<prefix>: <title, verb dropped>`. Author = git config. voice-check --human.
-publish  board backends (github, plane), on the current branch. pr-check on the body before any
-         push; fetch + rebase on the remote branch; PR back to draft when ready; push (rejected →
-         rebase + retry once; --stacked → --force-with-lease); first round creates the draft PR +
-         link-pr, later rounds edit it; `board reconcile <n>` (a push from here never reaches
-         board-hook); mergeable, CONFLICTING → rebase on base, rebuild (wa-build), force-push.
-         --blocked → push only; nothing to push → lock freed with the question.
-take     board backends. Task branch from `board get`, lock (`board claim`), then checked out in
-         the folder (main checkout) or in a new worktree, synced with its remote, seeded.
+land     board. Sprint branch pushed when missing, task branch (`board develop`), task file committed
+         alone `Grill #<n> <title>` from a temp worktree, pushed, title + summary + fields + blockers
+         set, `board reconcile <n>`.
+take     task branch (board: `board get`; files: --branch, created off the sprint branch, else base),
+         lock (board), checked out in the folder or a new worktree, synced, seeded. --stack → rebased
+         on the blocker tip (--stacked-at = the recorded stack point), other blockers merged;
+         --unstack → back on its base, PR base edited. Conflict → rebase aborted, stop.
+commit   the given paths only. Message given, else reference/git.md → Commits. voice-check --human.
+publish  board, or files with --ready. pr-check on the body before any push; fetch + rebase on the
+         remote branch; ready PR back to draft (not with --ready); push (rejected → rebase + retry
+         once; --stacked → --force-with-lease); PR created (draft unless --ready) + link-pr, or edited;
+         --ready → `gh pr ready`; `board reconcile <n>`; mergeable, CONFLICTING → rebase on base,
+         rebuild (wa-build), force-push. --blocked → push only; nothing to push → lock freed.
+close    commit (board, or --commit); rebase on base when behind or CONFLICTING (board), rebuilt;
+         --prepare stops there for wa-commit-split, --split / --split-fallback resume after it;
+         push (board, force after rebase or split; --stacked → never pulled, forced) + reconcile; land (files: sprint branch, else
+         --strategy); leftover worktree removed, branch per --delete-branch (files). A conflict here
+         stays in progress: resolved + `git add` → same call continues it.
+test-branch  main checkout. Fixes moved first (reference/git.md → Moving fixes), else built
+         (→ Built): `-B` from base, or merged on top when it holds fix commits. Never pushed.
+sprint   --ship → board: sprint PR onto base; files: --strategy onto --target, then --delete-branch.
+         Always: sprint test branch deleted after leaving it, kept while it holds fixes.
 
 Lines:
   #42 committed <sha> <subject>        #42 nothing to commit
   #42 pushed · PR #140 · mergeable · <url>     #42 pushed · blocked     #42 released: nothing to push
-  #42 on <branch> (base: <base>)
-  #42 skipped: 🔒 <owner> <age> | state <state> | busy at <path>
-  #42 stop at <step>: dirty: <files> | conflict: <files> | pr-check (❌ lines follow) | <what to do>
+  #42 pushed <branch> · fields ok      #42 on <branch> (base: <base>)
+  #42 ready to split · HEAD <sha>      #42 landed <where>
+  test branch: <name> = sprint + #42 · #43        <sprint branch> landed <where> | kept
+  #42 skipped: 🔒 <owner> <age> | state <state> | busy at <path> | nothing to stack on <branch>
+  #42 stop at <step>: dirty: <files> | conflict: <files> | unmerged: <branch> | pr-check | <what>
   #42 failed at <step>: <error line>
-Tags after ` · `: rebased on <base>, not built: <why>, stashed, link-pr failed: <error>,
-card not moved: <error> (also in <git-common-dir>/whackagent/reconcile.log), worktree kept <path>.
+Tags after ` · `: rebased on <base>, not built: <why>, stashed, sprint created, stacked on <branch>
+@ <sha>, unstacked, <k> steps, steps fallback: <reason>, fields failed: <field>: <error>, not
+checked out, deleted <branch>, link-pr failed: <error>, card not moved: <error> (also in
+<git-common-dir>/whackagent/reconcile.log), worktree kept <path>, in progress.
+Lines after the first: `moved <sha> → <branch>`, `⚠️ …`, `⛔ …`, pr-check `❌ …`.
 --remove (commit, publish): the folder, a linked worktree, removed once the job is done.
 Exit 0 done · 1 stop or failed · 2 usage · 3 skipped.
 """
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +83,8 @@ PREFIXES = {"feature": "feat", "improvement": "feat", "bug": "fix", "refactor": 
 VERBS = ("Speed up", "Improve", "Change", "Upgrade", "Remove", "Split", "Move", "Add", "Fix")
 MERGE_STATES = ("MERGEABLE", "CONFLICTING")
 POLLS, POLL_SECONDS = 10, 3
+BOARDS = ("github", "plane")
+FIX = re.compile(r"^fix\(#?([\w-]+)\)")
 
 
 class Stop(Exception):
@@ -88,10 +124,28 @@ def count(cwd, spec):
     return int(git(cwd, "rev-list", "--count", spec))
 
 
+def short(cwd, ref):
+    return git(cwd, "rev-parse", "--short", ref)
+
+
+def is_ancestor(cwd, ancestor, ref):
+    return run(cwd, "git", "merge-base", "--is-ancestor", ancestor, ref).returncode == 0
+
+
 def dirty(cwd):
     """Tracked files with uncommitted changes. Untracked files never block a checkout or rebase."""
     result = run(cwd, "git", "status", "--porcelain", "--untracked-files=no")
     return [line[3:] for line in result.stdout.splitlines() if line.strip()]
+
+
+def need_clean(cwd, step):
+    files = dirty(cwd)
+    if files:
+        raise Stop(step, "dirty: " + ", ".join(files))
+
+
+def unmerged(cwd):
+    return run(cwd, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
 
 
 def current_branch(cwd, step):
@@ -101,19 +155,65 @@ def current_branch(cwd, step):
     return result.stdout.strip()
 
 
-def rebase(cwd, onto, step):
-    """Rebases on `onto`. Conflict → aborted, stop with the files: never resolved here."""
-    files = dirty(cwd)
-    if files:
-        raise Stop(step, "dirty: " + ", ".join(files))
-    result = run(cwd, "git", "rebase", "-q", onto)
+def resolve_base(cwd, base):
+    """`branch.base: current` = where the folder is now."""
+    return current_branch(cwd, "base") if base == "current" else base
+
+
+def tip(cwd, kind, branch):
+    """The ref a branch is read from: the remote copy on a board, the local one with `files`."""
+    remote = f"origin/{branch}"
+    for ref in ((remote, branch) if kind in BOARDS else (branch, remote)):
+        if has_ref(cwd, ref):
+            return ref
+    return None
+
+
+def fetch(cwd, step="fetch"):
+    if run(cwd, "git", "remote", "get-url", "origin").returncode == 0:
+        git(cwd, "fetch", "-q", "--prune", "origin", step=step)
+
+
+def rebase(cwd, onto, step, upstream=None, keep=False):
+    """Rebases on `onto` (`--onto` when `upstream`). Conflict → aborted, stop with the files: never
+    resolved here. `keep` → left in progress for the caller to resolve."""
+    need_clean(cwd, step)
+    argv = ["--onto", onto, upstream] if upstream else [onto]
+    result = run(cwd, "git", "rebase", "-q", *argv)
     if result.returncode == 0:
         return
-    conflicted = run(cwd, "git", "diff", "--name-only", "--diff-filter=U").stdout.split()
+    conflicted = unmerged(cwd)
+    if keep and conflicted:
+        raise Stop(step, "conflict: " + ", ".join(conflicted) + " · in progress")
     run(cwd, "git", "rebase", "--abort")
     if conflicted:
         raise Stop(step, "conflict: " + ", ".join(conflicted))
     raise Stop(step, last_line(result), failed=True)
+
+
+def in_progress(cwd):
+    """A rebase or merge a stop left for the caller: `rebase`, `merge` or None."""
+    for name in ("rebase-merge", "rebase-apply"):
+        if os.path.isdir(git(cwd, "rev-parse", "--path-format=absolute", "--git-path", name)):
+            return "rebase"
+    return "merge" if has_ref(cwd, "MERGE_HEAD") else None
+
+
+def resume(cwd, step):
+    """Continues the rebase or merge the caller resolved. Files still unmerged → stop again."""
+    kind = in_progress(cwd)
+    if not kind:
+        return None
+    conflicted = unmerged(cwd)
+    if conflicted:
+        raise Stop(step, "conflict: " + ", ".join(conflicted) + " · in progress")
+    if kind == "rebase":
+        result = run(cwd, "git", "-c", "core.editor=true", "rebase", "--continue")
+        if result.returncode != 0:
+            raise Stop(step, "conflict: " + (", ".join(unmerged(cwd)) or last_line(result)) + " · in progress")
+    else:
+        git(cwd, "commit", "-q", "--no-edit", step=step)
+    return kind
 
 
 def sync(cwd, branch, step):
@@ -122,9 +222,7 @@ def sync(cwd, branch, step):
     if not has_ref(cwd, remote) or count(cwd, f"HEAD..{remote}") == 0:
         return
     if count(cwd, f"{remote}..HEAD") == 0:
-        files = dirty(cwd)
-        if files:
-            raise Stop(step, "dirty: " + ", ".join(files))
+        need_clean(cwd, step)
         git(cwd, "merge", "-q", "--ff-only", remote, step=step)
     else:
         rebase(cwd, remote, step)
@@ -137,6 +235,10 @@ def toplevel(folder):
     return result.stdout.strip()
 
 
+def main_checkout(cwd):
+    return git(cwd, "worktree", "list", "--porcelain").splitlines()[0][len("worktree "):]
+
+
 def backend(root):
     """`tasks.backend` from the project config, read like board-hook does."""
     path = os.path.join(root, ".whackagent", "config.md")
@@ -147,7 +249,7 @@ def backend(root):
 
 def board_backend(root, step):
     kind = backend(root)
-    if kind not in ("github", "plane"):
+    if kind not in BOARDS:
         raise Stop(step, f"backend {kind} has no board", failed=True, code=2)
     return kind
 
@@ -158,7 +260,7 @@ def board(kind, cwd, *args):
 
 def need_project_scope(kind, cwd, step):
     """store-github → Other: gh without `project` scope stops. Unlisted scopes (env token) pass."""
-    if kind != "github":
+    if kind not in BOARDS:
         return
     status = run(cwd, "gh", "auth", "status")
     scopes = re.search(r"Token scopes:(.*)", status.stdout + status.stderr)
@@ -177,142 +279,28 @@ def label(n):
     return f"#{n}" if n.isdigit() else n
 
 
-# ---------------------------------------------------------------- commit
+def checked_out(root):
+    """Branch → real path of the worktree holding it."""
+    held, path = {}, None
+    for line in git(root, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = os.path.realpath(line[len("worktree "):])
+        elif line.startswith("branch refs/heads/"):
+            held[line[len("branch refs/heads/"):]] = path
+    return held
 
 
-def subject(title, kind):
-    words = title.strip()
-    for verb in VERBS:
-        if words.startswith(verb + " "):
-            words = words[len(verb) + 1:]
-            break
-    if words[:1].isupper() and not words[1:2].isupper():
-        words = words[0].lower() + words[1:]
-    return f"{PREFIXES.get(kind, 'feat')}: {words}"
-
-
-def commit(args):
-    cwd = args.folder
-    if not run(cwd, "git", "config", "user.email").stdout.strip():
-        raise Stop("commit", "no git email: ! git config --global user.email you@example.com")
-    message = args.message or subject(args.title, args.type)
-    body = "\n".join(args.body)
-    check = subprocess.run([os.path.join(HERE, "voice-check"), "--human", "-"], cwd=cwd,
-                           input=message + "\n\n" + body, capture_output=True, text=True)
-    if check.returncode == 1:
-        raise Stop("commit", "voice-check", lines=miss_lines(check.stdout))
-    paths = [p for p in args.paths if os.path.lexists(os.path.join(cwd, p)) or tracked(cwd, p)]
-    if not paths:
-        return f"{label(args.n)} nothing to commit"
-    git(cwd, "add", "-A", "--", *paths, step="commit")
-    if run(cwd, "git", "diff", "--cached", "--quiet", "--", *paths).returncode == 0:
-        return f"{label(args.n)} nothing to commit"
-    git(cwd, "commit", "-q", "-m", message, *(["-m", body] if body else []), "--", *paths, step="commit")
-    return f"{label(args.n)} committed {git(cwd, 'rev-parse', '--short', 'HEAD')} {message}"
-
-
-def tracked(cwd, path):
-    return run(cwd, "git", "ls-files", "--error-unmatch", "--", path).returncode == 0 \
-        or run(cwd, "git", "cat-file", "-e", f"HEAD:{path}").returncode == 0
-
-
-def miss_lines(output):
-    return [line for line in output.splitlines() if line.startswith("❌")]
-
-
-# ---------------------------------------------------------------- publish
-
-
-def publish(args):
-    cwd = args.folder
-    kind = board_backend(toplevel(cwd), "publish")
-    need_project_scope(kind, cwd, "auth")
-    branch = current_branch(cwd, "publish")
-    pr = None if args.blocked else find_pr(cwd, branch, args.pr)
-    if not args.blocked and not pr and not (args.title and args.body_file):
-        raise Stop("pr", "no PR yet: title + body file needed", failed=True)
-    if not args.blocked and args.body_file:
-        pr_check(cwd, args.body_file, args.base)
-    git(cwd, "fetch", "-q", "origin", step="fetch")
-    if not args.stacked:
-        sync(cwd, branch, "pull")
-    if args.blocked and has_ref(cwd, f"origin/{branch}") and count(cwd, f"origin/{branch}..HEAD") == 0:
-        free = board(kind, cwd, "release", args.n, "coding", "--reset-to", "todo", "--unassign", "me",
-                     "--reason", f"BLOCKED: {args.blocked}")
-        if free.returncode != 0:
-            raise Stop("release", last_line(free), failed=True)
-        return f"{label(args.n)} released: nothing to push"
-    if pr and pr["isDraft"] is False:
-        gh(cwd, "pr", "ready", str(pr["number"]), "--undo", step="draft")
-    push(cwd, branch, args.stacked)
-    tags = []
-    if args.blocked:
-        tags += reconcile(kind, cwd, args.n)
-        return " · ".join([f"{label(args.n)} pushed", "blocked", *tags])
-    if pr is None:
-        pr, link = create_pr(kind, cwd, args, branch)
-        tags += link
-    elif args.body_file:
-        title = ["--title", args.title] if args.title else []
-        gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, step="pr")
-    tags += reconcile(kind, cwd, args.n)
-    state = mergeable(cwd, pr["number"])
-    if state == "CONFLICTING":
-        tags = [f"rebased on {args.base}", *rebuilt(cwd, args), *tags]
-        push(cwd, branch, True)
-        state = mergeable(cwd, pr["number"])
-    word = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(state, "mergeable unknown")
-    return " · ".join([f"{label(args.n)} pushed", f"PR #{pr['number']}", word, *tags, pr["url"]])
-
-
-def find_pr(cwd, branch, number):
-    """The round's PR: the given one, which must still be open, else the open PR of the branch."""
-    if number:
-        result = run(cwd, "gh", "pr", "view", str(number), "--json", "number,state,isDraft,url")
-        if result.returncode != 0:
-            raise Stop("pr", f"PR #{number} missing")
-        pr = json.loads(result.stdout)
-        if pr["state"] != "OPEN":
-            raise Stop("pr", f"PR #{number} {pr['state'].lower()}")
-        return pr
-    found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
-                          "--json", "number,isDraft,url", "--limit", "1", step="pr") or "[]")
-    return found[0] if found else None
-
-
-def pr_check(cwd, body_file, base):
-    """What pr-guard checks on a PR body: the guard never sees the PR call made from here."""
-    result = run(cwd, os.path.join(HERE, "pr-check"), "check", body_file, base)
-    if result.returncode == 1:
-        raise Stop("pr-check", "body", lines=miss_lines(result.stdout))
-    if result.returncode != 0:
-        raise Stop("pr-check", last_line(result), failed=True)
-
-
-def push(cwd, branch, force):
-    """Pushes the branch. Rejected (remote moved) → rebase on it, retry once. Force: own branch only."""
-    argv = ["push", "-q", "-u", *(["--force-with-lease"] if force else []), "origin", f"HEAD:refs/heads/{branch}"]
-    result = run(cwd, "git", *argv)
-    if result.returncode == 0:
-        return
-    if force or "rejected" not in result.stderr:
-        raise Stop("push", last_line(result), failed=True)
-    git(cwd, "fetch", "-q", "origin", step="push")
-    rebase(cwd, f"origin/{branch}", "push")
-    git(cwd, *argv, step="push")
-
-
-def create_pr(kind, cwd, args, branch):
-    """First round: the draft PR, then its closing link to the task. Returns (pr, tags)."""
-    labels = ["--label", args.type] if kind == "github" and args.type else []
-    out = gh(cwd, "pr", "create", "--draft", "--base", args.base, "--head", branch, "--title", args.title,
-             "--body-file", args.body_file, *labels, "--assignee", "@me", step="pr")
-    match = re.search(r"https://\S+/pull/(\d+)", out)
-    if not match:
-        raise Stop("pr", f"no PR URL in: {out}", failed=True)
-    pr = {"number": int(match.group(1)), "url": match.group(0)}
-    link = board(kind, cwd, "link-pr", args.n, str(pr["number"]))
-    return pr, [] if link.returncode == 0 else [f"link-pr failed: {last_line(link)}"]
+@contextlib.contextmanager
+def scratch(root, step, *add):
+    """A temp worktree outside the repo, `git worktree add <path> <add…>`, removed on the way out."""
+    path = tempfile.mkdtemp(prefix="wa-round-")
+    os.rmdir(path)
+    git(root, "worktree", "add", "-q", path, *add, step=step)
+    try:
+        yield path
+    finally:
+        run(root, "git", "worktree", "remove", "--force", path)
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def reconcile(kind, cwd, n):
@@ -331,22 +319,22 @@ def reconcile(kind, cwd, n):
     return [f"card not moved: {error}"]
 
 
-def mergeable(cwd, number):
-    """GitHub computes it after a push: UNKNOWN for a few seconds."""
-    for attempt in range(POLLS):
-        state = gh(cwd, "pr", "view", str(number), "--json", "mergeable", "-q", ".mergeable", step="mergeable")
-        if state in MERGE_STATES:
-            return state
-        if attempt < POLLS - 1:
-            time.sleep(POLL_SECONDS)
-    return "UNKNOWN"
+def push(cwd, branch, force):
+    """Pushes the branch. Rejected (remote moved) → rebase on it, retry once. Force: own branch only."""
+    argv = ["push", "-q", "-u", *(["--force-with-lease"] if force else []), "origin", f"HEAD:refs/heads/{branch}"]
+    result = run(cwd, "git", *argv)
+    if result.returncode == 0:
+        return
+    if force or "rejected" not in result.stderr:
+        raise Stop("push", last_line(result), failed=True)
+    git(cwd, "fetch", "-q", "origin", step="push")
+    rebase(cwd, f"origin/{branch}", "push")
+    git(cwd, *argv, step="push")
 
 
-def rebuilt(cwd, args):
-    """CONFLICTING on GitHub: rebase on base; clean → rebuilt before the force-push. Returns tags."""
-    git(cwd, "fetch", "-q", "origin", step="rebase")
-    rebase(cwd, f"origin/{args.base}", "rebase")
-    result = run(cwd, os.path.join(HERE, "wa-build"), "build", cwd, args.n, args.build or "")
+def rebuild(cwd, n, build):
+    """wa-build on the folder. Can't run → tag; red → stop with its lines. Returns tags."""
+    result = run(cwd, os.path.join(HERE, "wa-build"), "build", cwd, n, build or "")
     if result.returncode == 2:
         return [f"not built: {result.stdout.strip().removeprefix('❌ build · ')}"]
     if result.returncode != 0:
@@ -355,20 +343,111 @@ def rebuilt(cwd, args):
     return []
 
 
+def ensure_sprint(cwd, kind, sprint, base):
+    """reference/git.md → Sprint branch: created from base when first needed (board: on the remote)."""
+    if kind in BOARDS:
+        if has_ref(cwd, f"origin/{sprint}"):
+            return []
+        if not has_ref(cwd, f"origin/{base}"):
+            raise Stop("sprint", f"no branch origin/{base}", failed=True)
+        git(cwd, "push", "-q", "origin", f"origin/{base}:refs/heads/{sprint}", step="sprint")
+        return ["sprint created"]
+    if has_ref(cwd, f"refs/heads/{sprint}"):
+        return []
+    if has_ref(cwd, f"origin/{sprint}"):
+        git(cwd, "branch", "-q", "--track", sprint, f"origin/{sprint}", step="sprint")
+        return []
+    git(cwd, "branch", "-q", "--no-track", sprint, base, step="sprint")
+    return ["sprint created"]
+
+
+def miss_lines(output):
+    return [line for line in output.splitlines() if line.startswith("❌")]
+
+
+def pr_check(cwd, body_file, base):
+    """What pr-guard checks on a PR body: the guard never sees the PR call made from here."""
+    result = run(cwd, os.path.join(HERE, "pr-check"), "check", body_file, base)
+    if result.returncode == 1:
+        raise Stop("pr-check", "body", lines=miss_lines(result.stdout))
+    if result.returncode != 0:
+        raise Stop("pr-check", last_line(result), failed=True)
+
+
+# ---------------------------------------------------------------- land
+
+
+def land(args):
+    root = toplevel(args.folder)
+    kind = board_backend(root, "land")
+    need_project_scope(kind, root, "auth")
+    if not os.path.isfile(args.file):
+        raise Stop("Inputs", f"no task file {args.file}", failed=True, code=2)
+    base = resolve_base(root, args.base)
+    fetch(root)
+    tags, fork = [], base
+    if args.sprint_branch:
+        tags += ensure_sprint(root, kind, args.sprint_branch, base)
+        fork = args.sprint_branch
+    branch = f"{args.prefix}{args.n}-{args.slug}"
+    if not has_ref(root, f"origin/{branch}"):
+        made = board(kind, root, "develop", args.n, "--name", branch, "--base", fork)
+        if made.returncode != 0:
+            raise Stop("develop", last_line(made), failed=True)
+        git(root, "fetch", "-q", "origin", branch, step="fetch")
+    tasks = os.path.relpath(args.tasks, root) if os.path.isabs(args.tasks) else args.tasks
+    with scratch(root, "worktree", "--detach", f"origin/{branch}") as path:
+        name = os.path.join(tasks, f"{args.n}-{args.slug}.md")
+        os.makedirs(os.path.dirname(os.path.join(path, name)), exist_ok=True)
+        shutil.copyfile(args.file, os.path.join(path, name))
+        git(path, "add", "--", name, step="commit")
+        if run(path, "git", "diff", "--cached", "--quiet").returncode != 0:
+            git(path, "commit", "-q", "-m", f"Grill {label(args.n)} {args.title}", "--", name, step="commit")
+        result = run(path, "git", "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        if result.returncode != 0:
+            raise Stop("push", last_line(result), failed=True)
+    failed = fields(kind, root, args)
+    tags += reconcile(kind, root, args.n)
+    return " · ".join([f"{label(args.n)} pushed {branch}", *(failed or ["fields ok"]), *tags])
+
+
+def fields(kind, cwd, args):
+    """Title, summary, size, type, sprint, blockers. Each failure → one tag, the others still set."""
+    calls = [("title", ["edit", args.n, "--title", args.title, "--body", args.summary])]
+    calls += [(name, ["set-field", args.n, name, value])
+              for name, value in (("size", args.size), ("type", args.type), ("sprint", args.sprint)) if value]
+    if args.blocked_by:
+        calls.append(("blockers", ["depend", args.n, "--on", args.blocked_by]))
+    failed = []
+    for name, argv in calls:
+        result = board(kind, cwd, *argv)
+        if result.returncode != 0:
+            failed.append(f"fields failed: {name}: {last_line(result)}")
+    return failed
+
+
 # ---------------------------------------------------------------- take
 
 
 def take(args):
     root = toplevel(args.folder)
-    kind = board_backend(root, "take")
-    need_project_scope(kind, root, "auth")
-    got = board(kind, root, "get", args.n)
-    if got.returncode != 0:
-        raise Stop("get", last_line(got), failed=True)
-    ticket = json.loads(got.stdout)
-    branch = ticket.get("branch")
-    if not branch:
-        raise Stop("branch", f"no task branch for {label(args.n)}", failed=True)
+    kind = backend(root)
+    ticket = {}
+    if kind in BOARDS:
+        need_project_scope(kind, root, "auth")
+        got = board(kind, root, "get", args.n)
+        if got.returncode != 0:
+            raise Stop("get", last_line(got), failed=True)
+        ticket = json.loads(got.stdout)
+        branch = ticket.get("branch")
+        if not branch:
+            raise Stop("branch", f"no task branch for {label(args.n)}", failed=True)
+    elif not args.branch:
+        raise Stop("Inputs", "--branch", failed=True, code=2)
+    else:
+        branch = args.branch
+        args.claim = "none"
+    base = resolve_base(root, args.base)
     place = os.path.realpath(args.worktree) if args.worktree else os.path.realpath(root)
     busy = checked_out(root).get(branch)
     if busy and busy != place:
@@ -385,24 +464,60 @@ def take(args):
         if stash:
             git(root, "stash", "push", "-q", "-m", f"wa {label(args.n)}", step="stash")
             tags.append("stashed")
-        git(root, "fetch", "-q", "origin", branch, step="fetch")
-        folder = worktree(root, branch, args.worktree, busy) if args.worktree else checkout(root, branch)
-        sync(folder, branch, "pull")
-    except Stop:
+        fetch(root)
+        fork = base
+        if args.sprint_branch:
+            tags += ensure_sprint(root, kind, args.sprint_branch, base)
+            fork = args.sprint_branch
+        if args.stack and not tip(root, kind, args.stack[0]):
+            raise Skipped(f"nothing to stack on {args.stack[0]}")
+        start = None
+        if kind not in BOARDS:
+            start = tip(root, kind, args.stack[0] if args.stack else fork)
+            if not start:
+                raise Stop("branch", f"no branch {fork}", failed=True)
+        folder = worktree(root, branch, args.worktree, busy, start) if args.worktree else checkout(root, branch, start)
+        if not (args.stack or args.unstack):
+            sync(folder, branch, "pull")
+        if args.stack:
+            tags += restack(folder, kind, fork, args)
+        elif args.unstack:
+            tags += unstack(folder, kind, branch, fork, args.unstack)
+    except (Stop, Skipped):
         free(kind, root, args, ticket)
         raise
-    return " · ".join([f"{label(args.n)} on {branch} (base: {args.base})", *tags])
+    shown = args.stack[0] if args.stack else fork
+    return " · ".join([f"{label(args.n)} on {branch} (base: {shown})", *tags])
 
 
-def checked_out(root):
-    """Branch → real path of the worktree holding it."""
-    held, path = {}, None
-    for line in git(root, "worktree", "list", "--porcelain").splitlines():
-        if line.startswith("worktree "):
-            path = os.path.realpath(line[len("worktree "):])
-        elif line.startswith("branch refs/heads/"):
-            held[line[len("branch refs/heads/"):]] = path
-    return held
+def restack(cwd, kind, fork, args):
+    """reference/git.md → Stacking: own commits onto the first blocker's tip, the others merged."""
+    blocker = tip(cwd, kind, args.stack[0])
+    head = git(cwd, "rev-parse", blocker)
+    if not is_ancestor(cwd, blocker, "HEAD"):
+        point = args.stacked_at or git(cwd, "merge-base", "HEAD", tip(cwd, kind, fork) or fork, step="stack")
+        rebase(cwd, blocker, "stack", upstream=point)
+    tags = [f"stacked on {args.stack[0]} @ {short(cwd, head)}"]
+    for other in args.stack[1:]:
+        ref = tip(cwd, kind, other)
+        if not ref or is_ancestor(cwd, ref, "HEAD"):
+            continue
+        if run(cwd, "git", "merge", "-q", "--no-edit", ref).returncode != 0:
+            files = unmerged(cwd)
+            run(cwd, "git", "merge", "--abort")
+            tags.append(f"not stacked on {other}: conflict ({', '.join(files)})")
+    return tags
+
+
+def unstack(cwd, kind, branch, fork, point):
+    """Blocker merged: own commits back onto the real base, the PR base follows (board)."""
+    rebase(cwd, tip(cwd, kind, fork) or fork, "unstack", upstream=point)
+    if kind in BOARDS:
+        found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
+                              "--json", "number", "--limit", "1", step="pr") or "[]")
+        if found:
+            gh(cwd, "pr", "edit", str(found[0]["number"]), "--base", fork, step="pr")
+    return ["unstacked"]
 
 
 def claim(kind, root, args, ticket):
@@ -441,16 +556,21 @@ def age(since):
     return f"{minutes // 60}h" if minutes < 1440 else f"{minutes // 1440}d"
 
 
-def checkout(root, branch):
+def checkout(root, branch, start=None):
+    """Checks the branch out: local, else tracking its remote, else created off `start`."""
     if current_branch(root, "branch") != branch:
         if has_ref(root, f"refs/heads/{branch}"):
             git(root, "checkout", "-q", branch, step="branch")
-        else:
+        elif has_ref(root, f"origin/{branch}"):
             git(root, "checkout", "-q", "-b", branch, "--track", f"origin/{branch}", step="branch")
+        elif start:
+            git(root, "checkout", "-q", "--no-track", "-b", branch, start, step="branch")
+        else:
+            raise Stop("branch", f"no branch {branch}", failed=True)
     return root
 
 
-def worktree(root, branch, path, busy):
+def worktree(root, branch, path, busy, start=None):
     """The task's worktree: reused when it already holds the branch, else added and seeded."""
     path = os.path.abspath(path)
     if busy:
@@ -459,10 +579,543 @@ def worktree(root, branch, path, busy):
         raise Stop("worktree", f"{path} exists, not on {branch}", failed=True)
     if has_ref(root, f"refs/heads/{branch}"):
         git(root, "worktree", "add", "-q", path, branch, step="worktree")
-    else:
+    elif has_ref(root, f"origin/{branch}"):
         git(root, "worktree", "add", "-q", "--track", "-b", branch, path, f"origin/{branch}", step="worktree")
+    elif start:
+        git(root, "worktree", "add", "-q", "--no-track", "-b", branch, path, start, step="worktree")
+    else:
+        raise Stop("worktree", f"no branch {branch}", failed=True)
     run(root, os.path.join(HERE, "wa-worktree-seed"), "seed", path)
     return path
+
+
+# ---------------------------------------------------------------- commit
+
+
+def subject(title, kind):
+    words = title.strip()
+    for verb in VERBS:
+        if words.startswith(verb + " "):
+            words = words[len(verb) + 1:]
+            break
+    if words[:1].isupper() and not words[1:2].isupper():
+        words = words[0].lower() + words[1:]
+    return f"{PREFIXES.get(kind, 'feat')}: {words}"
+
+
+def commit(args):
+    line, _ = commit_paths(args.folder, args.n, args.message or subject(args.title, args.type), args.body, args.paths)
+    return line
+
+
+def commit_paths(cwd, n, message, body_lines, paths):
+    """Commits the given paths only. Returns (line, committed)."""
+    if not run(cwd, "git", "config", "user.email").stdout.strip():
+        raise Stop("commit", "no git email: ! git config --global user.email you@example.com")
+    body = "\n".join(body_lines)
+    check = subprocess.run([os.path.join(HERE, "voice-check"), "--human", "-"], cwd=cwd,
+                           input=message + "\n\n" + body, capture_output=True, text=True)
+    if check.returncode == 1:
+        raise Stop("commit", "voice-check", lines=miss_lines(check.stdout))
+    paths = [p for p in paths if os.path.lexists(os.path.join(cwd, p)) or tracked(cwd, p)]
+    if not paths:
+        return f"{label(n)} nothing to commit", False
+    git(cwd, "add", "-A", "--", *paths, step="commit")
+    if run(cwd, "git", "diff", "--cached", "--quiet", "--", *paths).returncode == 0:
+        return f"{label(n)} nothing to commit", False
+    git(cwd, "commit", "-q", "-m", message, *(["-m", body] if body else []), "--", *paths, step="commit")
+    return f"{label(n)} committed {short(cwd, 'HEAD')} {message}", True
+
+
+def tracked(cwd, path):
+    return run(cwd, "git", "ls-files", "--error-unmatch", "--", path).returncode == 0 \
+        or run(cwd, "git", "cat-file", "-e", f"HEAD:{path}").returncode == 0
+
+
+# ---------------------------------------------------------------- publish
+
+
+def publish(args):
+    cwd = args.folder
+    kind = backend(toplevel(cwd))
+    if kind not in BOARDS and not args.ready:
+        raise Stop("publish", f"backend {kind} has no board", failed=True, code=2)
+    need_project_scope(kind, cwd, "auth")
+    branch = current_branch(cwd, "publish")
+    pr = None if args.blocked else find_pr(cwd, branch, args.pr)
+    if not args.blocked and not pr and not (args.title and args.body_file):
+        raise Stop("pr", "no PR yet: title + body file needed", failed=True)
+    if not args.blocked and args.body_file:
+        pr_check(cwd, args.body_file, args.base)
+    git(cwd, "fetch", "-q", "origin", step="fetch")
+    if not args.stacked:
+        sync(cwd, branch, "pull")
+    if args.blocked and has_ref(cwd, f"origin/{branch}") and count(cwd, f"origin/{branch}..HEAD") == 0:
+        free = board(kind, cwd, "release", args.n, "coding", "--reset-to", "todo", "--unassign", "me",
+                     "--reason", f"BLOCKED: {args.blocked}")
+        if free.returncode != 0:
+            raise Stop("release", last_line(free), failed=True)
+        return f"{label(args.n)} released: nothing to push"
+    if pr and pr["isDraft"] is False and not args.ready:
+        gh(cwd, "pr", "ready", str(pr["number"]), "--undo", step="draft")
+    push(cwd, branch, args.stacked)
+    tags = []
+    if args.blocked:
+        tags += reconcile(kind, cwd, args.n)
+        return " · ".join([f"{label(args.n)} pushed", "blocked", *tags])
+    if pr is None:
+        pr, link = create_pr(kind, cwd, args, branch)
+        tags += link
+    elif args.body_file:
+        title = ["--title", args.title] if args.title else []
+        gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, step="pr")
+    if args.ready and pr.get("isDraft"):
+        gh(cwd, "pr", "ready", str(pr["number"]), step="ready")
+    if kind in BOARDS:
+        tags += reconcile(kind, cwd, args.n)
+    state = mergeable(cwd, pr["number"])
+    if state == "CONFLICTING":
+        git(cwd, "fetch", "-q", "origin", step="rebase")
+        rebase(cwd, f"origin/{args.base}", "rebase")
+        tags = [f"rebased on {args.base}", *rebuild(cwd, args.n, args.build), *tags]
+        push(cwd, branch, True)
+        state = mergeable(cwd, pr["number"])
+    word = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(state, "mergeable unknown")
+    return " · ".join([f"{label(args.n)} pushed", f"PR #{pr['number']}", word, *tags, pr["url"]])
+
+
+def find_pr(cwd, branch, number):
+    """The round's PR: the given one, which must still be open, else the open PR of the branch."""
+    if number:
+        result = run(cwd, "gh", "pr", "view", str(number), "--json", "number,state,isDraft,url")
+        if result.returncode != 0:
+            raise Stop("pr", f"PR #{number} missing")
+        pr = json.loads(result.stdout)
+        if pr["state"] != "OPEN":
+            raise Stop("pr", f"PR #{number} {pr['state'].lower()}")
+        return pr
+    found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
+                          "--json", "number,isDraft,url", "--limit", "1", step="pr") or "[]")
+    return found[0] if found else None
+
+
+def create_pr(kind, cwd, args, branch, extra=(), link=True):
+    """First round: the PR (draft unless --ready), then its closing link to the task (board).
+    Returns (pr, tags)."""
+    labels = ["--label", args.type] if kind == "github" and getattr(args, "type", None) else []
+    draft = [] if getattr(args, "ready", False) else ["--draft"]
+    out = gh(cwd, "pr", "create", *draft, "--base", args.base, "--head", branch, "--title", args.title,
+             "--body-file", args.body_file, *labels, *extra, "--assignee", "@me", step="pr")
+    match = re.search(r"https://\S+/pull/(\d+)", out)
+    if not match:
+        raise Stop("pr", f"no PR URL in: {out}", failed=True)
+    pr = {"number": int(match.group(1)), "url": match.group(0), "isDraft": not getattr(args, "ready", False)}
+    if kind not in BOARDS or not link:
+        return pr, []
+    linked = board(kind, cwd, "link-pr", args.n, str(pr["number"]))
+    return pr, [] if linked.returncode == 0 else [f"link-pr failed: {last_line(linked)}"]
+
+
+def mergeable(cwd, number):
+    """GitHub computes it after a push: UNKNOWN for a few seconds."""
+    for attempt in range(POLLS):
+        state = gh(cwd, "pr", "view", str(number), "--json", "mergeable", "-q", ".mergeable", step="mergeable")
+        if state in MERGE_STATES:
+            return state
+        if attempt < POLLS - 1:
+            time.sleep(POLL_SECONDS)
+    return "UNKNOWN"
+
+
+# ---------------------------------------------------------------- close
+
+
+def close(args):
+    cwd = args.folder
+    root = toplevel(cwd)
+    kind = backend(root)
+    on_board = kind in BOARDS
+    if on_board:
+        need_project_scope(kind, cwd, "auth")
+    resumed = resume(cwd, "resume")
+    if resumed == "merge":
+        return finish_land(args, kind, root, args.branch or "", [])
+    branch = current_branch(cwd, "close") if on_board or args.no_branch else (args.branch or "")
+    if not branch:
+        raise Stop("Inputs", "--branch", failed=True, code=2)
+    if not on_board and not args.no_branch and current_branch(cwd, "close") != branch:
+        raise Stop("close", f"not on {branch}", failed=True)
+    tags, force = [], args.stacked
+    finishing = args.split or args.split_fallback
+    if resumed == "rebase":
+        tags += [f"rebased on {args.base}", *rebuild(cwd, args.n, args.build)]
+        force = True
+    elif not finishing:
+        committed = False
+        if on_board or args.commit:
+            _, committed = commit_paths(cwd, args.n, subject(args.title, args.type), [], args.paths)
+        if not committed:
+            need_clean(cwd, "commit")
+        if on_board:
+            git(cwd, "fetch", "-q", "origin", step="fetch")
+            if not args.stacked:
+                sync(cwd, branch, "pull")
+            if count(cwd, f"HEAD..origin/{args.base}") or conflicting(cwd, branch):
+                rebase(cwd, f"origin/{args.base}", "rebase", keep=True)
+                tags += [f"rebased on {args.base}", *rebuild(cwd, args.n, args.build)]
+                force = True
+    if args.prepare:
+        return " · ".join([f"{label(args.n)} ready to split · HEAD {short(cwd, 'HEAD')}", *tags])
+    if finishing:
+        tags += split_done(cwd, args)
+        force = True
+    if args.no_branch:
+        return " · ".join([f"{label(args.n)} landed {branch}", *tags])
+    if on_board:
+        push(cwd, branch, force)
+        tags += reconcile(kind, cwd, args.n) + drop_worktree(root, args.worktree)
+        return " · ".join([f"{label(args.n)} landed {branch}", "pushed", *tags])
+    return finish_land(args, kind, root, branch, tags)
+
+
+def conflicting(cwd, branch):
+    found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
+                          "--json", "mergeable", "--limit", "1", step="pr") or "[]")
+    return bool(found) and found[0].get("mergeable") == "CONFLICTING"
+
+
+def split_done(cwd, args):
+    """reference/steps.md → Split 2–3: the steps replace the history only when the tree is equal."""
+    base = f"origin/{args.base}" if has_ref(cwd, f"origin/{args.base}") else args.base
+    if args.split_fallback:
+        return [f"steps fallback: {args.split_fallback}"]
+    if not has_ref(cwd, args.split):
+        return [f"steps fallback: no branch {args.split}"]
+    files = run(cwd, "git", "diff", "--name-only", "HEAD", args.split).stdout.split()
+    if files:
+        git(cwd, "branch", "-q", "-D", args.split, step="split")
+        return [f"steps fallback: tree differs ({', '.join(files)})"]
+    git(cwd, "reset", "-q", "--hard", args.split, step="split")
+    git(cwd, "branch", "-q", "-D", args.split, step="split")
+    return [f"{count(cwd, f'{base}..HEAD')} steps"]
+
+
+def finish_land(args, kind, root, branch, tags):
+    """`files`: the branch lands per sprint / close.strategy, then cleanup."""
+    cwd = args.folder
+    if not branch:
+        raise Stop("Inputs", "--branch", failed=True, code=2)
+    where, merged = branch, False
+    if has_ref(cwd, "MERGE_HEAD"):
+        raise Stop("merge", "conflict: " + ", ".join(unmerged(cwd)) + " · in progress")
+    into = args.sprint_branch or (args.target if args.strategy == "merge" else None)
+    if into:
+        merge_into(cwd, root, into, branch)
+        where, merged = into, True
+    elif args.strategy == "pr":
+        push(cwd, branch, False)
+        tags.append("pushed")
+    else:
+        tags.append("branch kept")
+    tags += cleanup(cwd, root, args, branch, merged)
+    return " · ".join([f"{label(args.n)} landed {where}", *tags])
+
+
+def merge_into(cwd, root, into, branch):
+    """`branch` merged into `into`, checked out in the folder. Conflict → left in progress."""
+    busy = checked_out(root).get(into)
+    if busy and busy != os.path.realpath(cwd):
+        raise Stop("merge", f"{into} busy at {busy}")
+    need_clean(cwd, "merge")
+    checkout(cwd, into)
+    if is_ancestor(cwd, branch, into):
+        return
+    if run(cwd, "git", "merge", "-q", "--no-ff", "--no-edit", branch).returncode != 0:
+        files = unmerged(cwd)
+        if not files:
+            run(cwd, "git", "merge", "--abort")
+            raise Stop("merge", f"merge of {branch} into {into} failed", failed=True)
+        raise Stop("merge", "conflict: " + ", ".join(files) + " · in progress")
+
+
+def drop_worktree(root, path):
+    """The task's leftover worktree (autopilot). Dirty → kept, said."""
+    if not path or os.path.realpath(path) not in checked_out(root).values():
+        return []
+    return [] if run(root, "git", "worktree", "remove", path).returncode == 0 else [f"worktree kept {path}"]
+
+
+def cleanup(cwd, root, args, branch, merged):
+    """Leftover worktree removed; branch deleted per close.delete_branch. Never a remote branch."""
+    tags = drop_worktree(root, args.worktree)
+    policy = args.delete_branch
+    if policy == "never" or (policy == "auto" and not merged):
+        return tags
+    if current_branch(cwd, "cleanup") == branch:
+        return tags
+    if run(cwd, "git", "branch", "-q", "-d", branch).returncode != 0:
+        raise Stop("cleanup", f"unmerged: {branch}")
+    return tags + [f"deleted {branch}"]
+
+
+# ---------------------------------------------------------------- test branch
+
+
+def parse_tasks(specs):
+    """`<n>=<branch>[:<blocker n>]` → [(n, branch, blocker)], board order kept."""
+    tasks = []
+    for spec in specs:
+        n, _, rest = spec.partition("=")
+        branch, _, blocker = rest.partition(":")
+        if not n or not branch:
+            raise Stop("Inputs", f"--task {spec}", failed=True, code=2)
+        tasks.append((n, branch, blocker or None))
+    return tasks
+
+
+def test_branch(args):
+    root = toplevel(args.folder)
+    kind = backend(root)
+    fetch(root)
+    base = tip(root, kind, args.base)
+    if not base:
+        raise Stop("test-branch", f"no branch {args.base}", failed=True)
+    tasks = parse_tasks(args.task)
+    lines = []
+    if args.fixes:
+        moved = move_fixes(root, kind, args, tasks, base)
+        lines += moved
+        if any(line.startswith("moved ") for line in moved):
+            return "\n".join([built_line(args, tasks), *lines])
+    name = args.n
+    held, foreign = [], []
+    if has_ref(root, f"refs/heads/{name}"):
+        for line in git(root, "log", "--first-parent", "--no-merges", "--format=%s", f"{base}..{name}").splitlines():
+            (held if FIX.match(line) else foreign).append(line)
+    if foreign:
+        return f"test branch: {name} · not built: foreign commits"
+    files = dirty(root)
+    here = run(root, "git", "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    tags = []
+    if files and (args.dirty != "worktree" or here == name):
+        raise Stop("test-branch", "dirty: " + ", ".join(files))
+    if files:
+        with scratch(root, "worktree", *([name] if held else ["--detach", base])) as path:
+            if not held:
+                git(path, "checkout", "-q", "--no-track", "-B", name, base, step="test-branch")
+            merged, warn = merge_tasks(path, kind, tasks, base, held, name)
+        tags.append("not checked out")
+    else:
+        if held:
+            checkout(root, name)
+        else:
+            git(root, "checkout", "-q", "--no-track", "-B", name, base, step="test-branch")
+        merged, warn = merge_tasks(root, kind, tasks, base, held, name)
+    tags += delete_branches(root, args.delete)
+    first = " · ".join([built_line(args, [t for t in tasks if t[0] in merged]), *tags])
+    return "\n".join([first, *lines, *warn])
+
+
+def built_line(args, tasks):
+    names = " · ".join(label(n) for n, _, _ in tasks)
+    if args.sprint:
+        return f"test branch: {args.n} = sprint" + (f" + {names}" if names else "")
+    return f"test branch: {args.n} = {names or 'nothing'}"
+
+
+def merge_tasks(cwd, kind, tasks, base, held, name):
+    """reference/git.md → Built: each branch merged --no-ff, board order. Conflict → aborted, ⚠️."""
+    merged, warn = [], []
+    for n, branch, _ in tasks:
+        ref = tip(cwd, kind, branch)
+        if not ref:
+            warn.append(f"⚠️ {label(n)} not in — no branch {branch}")
+            continue
+        if is_ancestor(cwd, ref, "HEAD"):
+            merged.append(n)
+            continue
+        if run(cwd, "git", "merge", "-q", "--no-ff", "--no-edit", ref).returncode == 0:
+            merged.append(n)
+            continue
+        files = unmerged(cwd)
+        run(cwd, "git", "merge", "--abort")
+        if held and branch in git(cwd, "log", "--merges", "--first-parent", "--format=%s", f"{base}..HEAD"):
+            merged.append(n)
+            warn.append(f"⚠️ {label(n)} stale")
+            continue
+        warn.append(f"⚠️ {label(n)} not in — " + clash(cwd, kind, tasks, merged, base, files))
+    return merged, warn
+
+
+def clash(cwd, kind, tasks, merged, base, files):
+    """Which task already in touched the conflicting file: `conflicts with #42 (<file>)`."""
+    for n, branch, _ in tasks:
+        if n not in merged:
+            continue
+        touched = run(cwd, "git", "diff", "--name-only", f"{base}...{tip(cwd, kind, branch)}").stdout.split()
+        for path in files:
+            if path in touched:
+                return f"conflicts with {label(n)} ({path})"
+    return f"conflicts ({', '.join(files)})"
+
+
+def delete_branches(root, branches):
+    tags = []
+    for branch in branches:
+        if has_ref(root, f"refs/heads/{branch}") and branch not in checked_out(root):
+            git(root, "branch", "-q", "-D", branch, step="delete")
+            tags.append(f"deleted {branch}")
+    return tags
+
+
+def move_fixes(root, kind, args, tasks, base):
+    """reference/git.md → Moving fixes, steps 1–3 and 5. Returns the `moved` / ⚠️ lines."""
+    branches = {n: branch for n, branch, _ in tasks}
+    above = {}
+    for n, _, blocker in tasks:
+        if blocker in branches:
+            above.setdefault(blocker, n)
+    level, lines, kept = {}, [], []
+    for sha in [s for s in args.fixes.split(",") if s]:
+        title = git(root, "log", "-1", "--format=%s", sha, step="fixes")
+        match = FIX.match(title)
+        owner = match.group(1) if match else None
+        if owner not in branches:
+            kept.append(sha)
+            lines.append(f"⚠️ {title} : stays on {args.n}")
+            continue
+        chain = [owner]
+        while chain[-1] in above:
+            chain.append(above[chain[-1]])
+        for i in range(level.get(owner, 0), len(chain)):
+            outcome = apply_fix(root, kind, branches[chain[i]], chain[i], sha, args)
+            if outcome:
+                level[owner] = i
+                if outcome == "moved":
+                    lines.append(f"moved {short(root, sha)} → {branches[chain[i]]}")
+                break
+        else:
+            raise Stop("fixes", f"{title} applies nowhere", lines=[f"⛔ {title} : applies nowhere"])
+    if any(line.startswith("moved ") for line in lines):
+        replace_test_branch(root, kind, args, tasks, base, kept)
+    return lines
+
+
+def apply_fix(root, kind, branch, n, sha, args):
+    """One fix on one branch: `moved`, `there` (already in), or None (conflict or red, undone)."""
+    held = checked_out(root).get(branch)
+    with contextlib.ExitStack() as stack:
+        if held:
+            folder = held
+        elif has_ref(root, f"refs/heads/{branch}"):
+            folder = stack.enter_context(scratch(root, "fixes", branch))
+        else:
+            folder = stack.enter_context(scratch(root, "fixes", "--track", "-b", branch, f"origin/{branch}"))
+        need_clean(folder, "fixes")
+        sync(folder, branch, "fixes")
+        if git(folder, "cherry", "HEAD", sha, f"{sha}^", step="fixes").startswith("-"):
+            return "there"
+        if run(folder, "git", "cherry-pick", "-n", sha).returncode != 0 or not green(folder, n, args):
+            run(folder, "git", "reset", "-q", "--hard")
+            return None
+        git(folder, "commit", "-q", "-C", sha, step="fixes")
+        return "moved"
+
+
+def green(folder, n, args):
+    for kind, command in (("build", args.build), ("test", args.test)):
+        if run(folder, os.path.join(HERE, "wa-build"), kind, folder, n, command or "").returncode == 1:
+            return False
+    return True
+
+
+def replace_test_branch(root, kind, args, tasks, base, kept):
+    """Step 5: scratch rebuild from the local task branches + kept fixes must equal the test tree."""
+    name = args.n
+    with scratch(root, "fixes", "--detach", base) as path:
+        for n, branch, _ in tasks:
+            ref = branch if has_ref(path, f"refs/heads/{branch}") else tip(path, kind, branch)
+            if ref and not is_ancestor(path, ref, "HEAD") and \
+                    run(path, "git", "merge", "-q", "--no-ff", "--no-edit", ref).returncode != 0:
+                run(path, "git", "merge", "--abort")
+                raise Stop("fixes", f"scratch rebuild: {label(n)} conflicts",
+                           lines=[f"⛔ {label(n)} conflicts in the scratch rebuild · {name} kept"])
+        for sha in kept:
+            if run(path, "git", "cherry-pick", sha).returncode != 0:
+                run(path, "git", "cherry-pick", "--abort")
+                raise Stop("fixes", f"scratch rebuild: {short(root, sha)} conflicts",
+                           lines=[f"⛔ {short(root, sha)} conflicts in the scratch rebuild · {name} kept"])
+        if run(path, "git", "diff", "--quiet", "HEAD", name).returncode != 0:
+            raise Stop("fixes", f"scratch tree differs from {name}",
+                       lines=[f"⛔ scratch rebuild differs from {name} · fixes moved, {name} kept"])
+        new = git(path, "rev-parse", "HEAD")
+    if checked_out(root).get(name) == os.path.realpath(root):
+        git(root, "reset", "-q", "--keep", new, step="fixes")
+    else:
+        git(root, "branch", "-q", "-f", name, new, step="fixes")
+
+
+# ---------------------------------------------------------------- sprint
+
+
+def sprint(args):
+    root = toplevel(args.folder)
+    kind = backend(root)
+    base = resolve_base(root, args.base)
+    fetch(root)
+    branch = args.n
+    if not tip(root, kind, branch):
+        raise Stop("sprint", f"no branch {branch}", failed=True)
+    tags = drop_test_branch(root, kind, branch, base)
+    if not args.ship:
+        line = f"{branch} kept"
+    elif kind in BOARDS:
+        need_project_scope(kind, root, "auth")
+        if not (args.title and args.body_file):
+            raise Stop("Inputs", "--title + --body-file", failed=True, code=2)
+        pr_check(root, args.body_file, base)
+        args.base, args.ready = base, True
+        milestone = ["--milestone", args.milestone] if args.milestone else []
+        pr, _ = create_pr(kind, root, args, branch, milestone, link=False)
+        line = f"{branch} landed: PR #{pr['number']} · {pr['url']}"
+    else:
+        merged = False
+        if args.strategy == "merge":
+            merge_into(root, root, args.target, branch)
+            line, merged = f"{branch} landed {args.target}", True
+        elif args.strategy == "pr":
+            if not (args.title and args.body_file):
+                raise Stop("Inputs", "--title + --body-file", failed=True, code=2)
+            pr_check(root, args.body_file, args.target)
+            git(root, "push", "-q", "-u", "origin", f"{branch}:refs/heads/{branch}", step="push")
+            args.base, args.ready = args.target, True
+            pr, _ = create_pr(kind, root, args, branch, link=False)
+            line = f"{branch} landed: PR #{pr['number']} · {pr['url']}"
+        else:
+            line = f"{branch} landed nowhere · branch kept"
+        args.worktree = None
+        tags += cleanup(root, root, args, branch, merged)
+    return " · ".join([line, *tags])
+
+
+def drop_test_branch(root, kind, branch, base):
+    """The sprint test branch goes once the sprint lands: left first, kept while it holds fixes."""
+    test = f"{branch}-test"
+    if not has_ref(root, f"refs/heads/{test}"):
+        return []
+    ref = tip(root, kind, branch)
+    if git(root, "log", "--first-parent", "--no-merges", "--format=%h", f"{ref}..{test}"):
+        return [f"{test} kept: unmoved fixes"]
+    busy = checked_out(root).get(test)
+    if busy and busy != os.path.realpath(root):
+        return [f"{test} kept: busy at {busy}"]
+    if busy:
+        if dirty(root):
+            return [f"{test} kept: dirty"]
+        away = branch if has_ref(root, f"refs/heads/{branch}") else base
+        checkout(root, away)
+    git(root, "branch", "-q", "-D", test, step="test branch")
+    return [f"deleted {test}"]
 
 
 # ---------------------------------------------------------------- main
@@ -470,17 +1123,48 @@ def worktree(root, branch, path, busy):
 
 def removed(folder):
     """--remove: the job's worktree goes once it is done. Dirty or untracked files → kept, said."""
-    trees = git(folder, "worktree", "list", "--porcelain").splitlines()
-    main_checkout = trees[0][len("worktree "):]
-    if os.path.realpath(main_checkout) == os.path.realpath(folder):
+    main = main_checkout(folder)
+    if os.path.realpath(main) == os.path.realpath(folder):
         return ""
-    result = run(main_checkout, "git", "worktree", "remove", folder)
+    result = run(main, "git", "worktree", "remove", folder)
     return "" if result.returncode == 0 else f" · worktree kept {folder}"
+
+
+def landing_args(s):
+    s.add_argument("--strategy", choices=["nothing", "pr", "merge"], default="nothing")
+    s.add_argument("--target", default="main")
+    s.add_argument("--delete-branch", choices=["auto", "always", "never"], default="auto")
 
 
 def parser():
     p = argparse.ArgumentParser(prog="wa-round", description="whackagent round helper (internal)")
     sub = p.add_subparsers(dest="job", required=True)
+
+    s = sub.add_parser("land")
+    s.add_argument("folder")
+    s.add_argument("n")
+    for flag in ("--slug", "--title", "--summary", "--file", "--tasks", "--prefix", "--base"):
+        s.add_argument(flag, required=True)
+    s.add_argument("--sprint")
+    s.add_argument("--sprint-branch")
+    s.add_argument("--size")
+    s.add_argument("--type")
+    s.add_argument("--blocked-by")
+    s.set_defaults(func=land)
+
+    s = sub.add_parser("take")
+    s.add_argument("folder")
+    s.add_argument("n")
+    s.add_argument("--base", required=True)
+    s.add_argument("--branch")
+    s.add_argument("--sprint-branch")
+    s.add_argument("--worktree")
+    s.add_argument("--claim", choices=["coding", "keep-state", "none"], default="coding")
+    s.add_argument("--dirty", choices=["carry", "stash"])
+    s.add_argument("--stack", action="append", default=[])
+    s.add_argument("--stacked-at")
+    s.add_argument("--unstack")
+    s.set_defaults(func=take)
 
     s = sub.add_parser("commit")
     s.add_argument("folder")
@@ -504,17 +1188,54 @@ def parser():
     s.add_argument("--build", default="")
     s.add_argument("--stacked", action="store_true")
     s.add_argument("--blocked")
+    s.add_argument("--ready", action="store_true")
     s.add_argument("--remove", action="store_true")
     s.set_defaults(func=publish)
 
-    s = sub.add_parser("take")
+    s = sub.add_parser("close")
     s.add_argument("folder")
     s.add_argument("n")
     s.add_argument("--base", required=True)
+    s.add_argument("--title", required=True)
+    s.add_argument("--type", choices=sorted(PREFIXES))
+    s.add_argument("--branch")
+    s.add_argument("--commit", action="store_true")
+    step = s.add_mutually_exclusive_group()
+    step.add_argument("--prepare", action="store_true")
+    step.add_argument("--split")
+    step.add_argument("--split-fallback")
+    s.add_argument("--build", default="")
+    s.add_argument("--stacked", action="store_true")
+    s.add_argument("--sprint-branch")
+    landing_args(s)
+    s.add_argument("--no-branch", action="store_true")
     s.add_argument("--worktree")
-    s.add_argument("--claim", choices=["coding", "keep-state", "none"], default="coding")
-    s.add_argument("--dirty", choices=["carry", "stash"])
-    s.set_defaults(func=take)
+    s.add_argument("paths", nargs="*")
+    s.set_defaults(func=close)
+
+    s = sub.add_parser("test-branch")
+    s.add_argument("folder")
+    s.add_argument("n", metavar="name")
+    s.add_argument("--base", required=True)
+    s.add_argument("--task", action="append", default=[])
+    s.add_argument("--sprint", action="store_true")
+    s.add_argument("--fixes")
+    s.add_argument("--build", default="")
+    s.add_argument("--test", default="")
+    s.add_argument("--dirty", choices=["worktree"])
+    s.add_argument("--delete", action="append", default=[])
+    s.set_defaults(func=test_branch)
+
+    s = sub.add_parser("sprint")
+    s.add_argument("folder")
+    s.add_argument("n", metavar="sprint_branch")
+    s.add_argument("--base", required=True)
+    s.add_argument("--ship", action="store_true")
+    landing_args(s)
+    s.add_argument("--title")
+    s.add_argument("--body-file")
+    s.add_argument("--milestone")
+    s.set_defaults(func=sprint)
     return p
 
 

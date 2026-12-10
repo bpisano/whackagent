@@ -19,11 +19,10 @@ Read: voice (User style, Tics, Learning), components (Warning, Question, Report,
 2. **Get on the right branch** — `branch.per_task: false` → stay.
    - Code on `<branch.prefix><key>`, you're elsewhere → say which, switch only on yes.
    - On a test branch holding one task → switch, no ask. Dirty → `carry`: tweaked values are feedback.
-   - `board`, not stacked → `round take <repo root> <n> --base <base>` (**round-end → Script**): lock + branch, step 3 done. `skipped` → say it, stop.
-   - `files` or stacked → one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Note its `agentId`: later jobs → `SendMessage`. `restacked @ <sha>` → update the `stacked on:` line.
-   - Echo the line. `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same call again (`take`: `--dirty`). `stop … conflict` → **Question**, files named.
+   - Else `round take <repo root> <n> --base <base>` (**round-end → Script**): `board` → lock + branch, step 3 done; `files` → `--branch`; sprint → `--sprint-branch`; stacked → `--stack` + `--stacked-at`. `skipped` → say it, stop.
+   - Echo the line. `stop … dirty` → per **round-end → Script**. `stop … conflict` → **Question**, files named.
    - Blocker with stacked dependents → say they go stale until their next round.
-3. **Lock** — `board`, stacked → `claim <n> coding` (**store → Locks**).
+3. **Lock** — held since step 2 (`board`).
    - PR ready → `gh pr ready --undo` before touching code.
 4. **Triage** each note, one line each, bucket said out loud:
    - **defect** — misses criteria → fix, criteria unchanged.
@@ -57,7 +56,7 @@ Read: voice (User style, Tics, Learning), components (Warning, Question, Report,
    - Refresh `{reports}/<key>.md`, `voice-check --ai` (**voice → Readers**).
    - PR flow → `status: to-test`, then **round-end → Sequence**.
    - Else → `plan clear`.
-   - Sprint task → `wa-git` job `test-branch`: sprint branch, branches of the sprint's `to-test` / `to-close` tasks, board order. Its line → **Branch line**.
+   - Sprint task → `round test-branch` (**round-end → Script**), `--task` per `to-test` / `to-close` task of the sprint, board order. Its lines → **Branch line**.
 10. **Report** → **components → Report**, feedback variant: `· round <n>` + **Asked**.
 
 ## Test branch round
@@ -107,7 +106,7 @@ Bounds broken mid-fix → stop, whole item to the implementer.
 - Never code new scope disguised as feedback.
 - Never apply feedback on a branch without the code, never on a test branch outside **Test branch round**.
 - Never claim a check nobody ran.
-- Never set `done`, never close. Never commit or push yourself: `round` or `wa-git`, PR flow round end and **Test branch round** only. Never mark the PR ready, never merge.
+- Never set `done`, never close. Never commit or push yourself: `round`, PR flow round end and **Test branch round** only. Never mark the PR ready, never merge.
 - Never push mid-round.
 
 ## Ask

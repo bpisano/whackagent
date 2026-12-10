@@ -18,11 +18,9 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
 2. **Take it** — main checkout, never a worktree. File `status:` stays until round end.
    - PR flow (**pr-flow → When**) → `gh auth status` first. Fails → stop, nothing taken or pushed.
    - `files` → state `coding`.
-   - `board`, not stacked → `round take <repo root> <n> --base <base>` (**round-end → Script**): lock + branch, step 3 done. `skipped` → say it, stop.
-   - `board`, stacked → `claim <n> coding` (**store → Locks**).
-3. **Branch** — `branch.per_task: false` (local flow) → stay. `files` or stacked → one `wa-git`, job `branch`: repo root, `<n>` or key, backend, `branch.*`, sprint, task file, `${CLAUDE_PLUGIN_ROOT}/reference/`. Note its `agentId`: later jobs → `SendMessage`, none yet → spawn.
-   - Echo the line; it carries the PR base. Sprint branch just created → say so.
-   - `stop … dirty` → **Warning**: carry over, stash or stay? Pick → same call again with it (`take`: `--dirty`). Stay → stop. Never stash or discard yourself.
+3. **Branch** — `branch.per_task: false` (local flow) → stay. Else `round take <repo root> <n> --base <base>` (**round-end → Script**): `board` → lock + branch; `files` → `--branch`; sprint → `--sprint-branch`; stacked → `--stack`.
+   - `skipped` → say it, stop. Echo the line; it carries the PR base. `sprint created` → say so.
+   - `stop … dirty` → per **round-end → Script**. Stay → stop.
    - `stop … conflict` → **Question**, files named.
 4. **Plan** → **Brief**, then `plan set`, one step per brick (**tasks → Plan**).
 5. **Code** — one `wa-implementer` for the whole task, bricks one at a time (parallel builds collide).
@@ -38,7 +36,7 @@ Read: voice (User style, Tics), components (Warning, Question, Report, Branch li
    - PR flow → file `status: to-test` + sections, then **round-end → Sequence**. Round paths = `## Implementation` files.
    - Else → `plan clear`.
 8. **End on the coded branch** — before any report.
-   - Sprint task → `wa-git` job `test-branch`: sprint branch, branches of the sprint's `to-test` / `to-close` tasks, board order. Its line → **Branch line**.
+   - Sprint task → `round test-branch` (**round-end → Script**), `--task` per `to-test` / `to-close` task of the sprint, board order. Its lines → **Branch line**.
    - Else → task branch; moved off it → check it back out.
    - `branch.per_task: false` → stay.
    - Dirty tree blocks the build or switch → never stash or discard. Say what's dirty → **Branch line** (`not built` / `couldn't switch`).
@@ -72,7 +70,7 @@ GAPS: <unresolved — the only thing subagents explore>
 
 - Never write code, not even a one-liner. Iteration → `/wa-feedback`.
 - Never respawn an implementer you can resume: `SendMessage` its `agentId`.
-- Never commit or push yourself: `round` or `wa-git`, PR flow round end only. Local flow → never.
+- Never commit or push yourself: `round`, PR flow round end only. Local flow → never.
 - Never mark the PR ready, merge, or land. That's `/wa-close`.
 - Never set `done`. "ok that's it" = spec approval, not close.
 - Never merge into a sprint branch or base. Never push the test branch.
