@@ -36,6 +36,7 @@ pub struct ScreenState {
     tabs: TabScroll,
     tasks: Scroll,
     sessions: Scroll,
+    thread: Scroll,
 }
 
 /// The screen the app's mode asks for.
@@ -110,7 +111,7 @@ impl StatefulWidget for ActiveScreen<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let area = screen_area(area);
         if self.app.mode() == Mode::Conversation {
-            Conversation::new(self.app, self.terminal).render(area, buf);
+            Conversation::new(self.app, self.terminal).render(area, buf, &mut state.thread);
             state.links.clear();
             return;
         }

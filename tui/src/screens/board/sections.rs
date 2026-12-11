@@ -109,39 +109,6 @@ impl<'a> Sections<'a> {
         }
         rows
     }
-
-    /// Index in [`Sections::rows`] of each section's first row: the update row, each sprint,
-    /// each step of the tasks in no sprint, the done section, then its own sprints and steps
-    /// when `unfolded`.
-    pub(super) fn starts(&self, unfolded: bool) -> Vec<usize> {
-        let mut starts = Vec::new();
-        let mut next = 0;
-        let mut add = |len: usize| {
-            if len > 0 {
-                starts.push(next);
-                next += len;
-            }
-        };
-        let sizes = |group: &Group| -> Vec<usize> {
-            group
-                .sprints
-                .iter()
-                .map(|sprint| sprint.steps.iter().map(Vec::len).sum())
-                .chain(group.loose.iter().map(Vec::len))
-                .collect()
-        };
-        if self.update.is_some() {
-            add(1);
-        }
-        sizes(&self.live).into_iter().for_each(&mut add);
-        if self.done_count > 0 {
-            add(1);
-            if unfolded {
-                sizes(&self.done).into_iter().for_each(&mut add);
-            }
-        }
-        starts
-    }
 }
 
 /// `tasks` by step, closest to the end first: what waits on the user tops the list.
@@ -221,11 +188,10 @@ mod tests {
     }
 
     #[test]
-    fn the_update_row_comes_first_and_is_its_own_section() {
+    fn the_update_row_comes_first() {
         let project = behind(project(vec![task(1, TaskState::Todo)]));
         let sections = Sections::of(&project);
         assert_eq!(sections.rows(false), [BoardRow::Update, row(1)]);
-        assert_eq!(sections.starts(false), [0, 1]);
     }
 
     #[test]

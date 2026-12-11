@@ -21,7 +21,9 @@ use super::{Inbox, ScreenState};
 use crate::{
     actions::{Action, INSTALL_STEPS},
     app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
-    components::{Badge, EmptyState, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState},
+    components::{
+        Badge, EmptyState, ListMove, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState,
+    },
     domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
@@ -61,6 +63,13 @@ impl<'a> Board<'a> {
     /// cursor's.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
+        if let Some(to) = ListMove::from_key(key) {
+            let moved = self.moved(to).map(Msg::Select);
+            return match to {
+                ListMove::Up => Some(moved.unwrap_or(Msg::Focus(Focus::Projects))),
+                ListMove::Down | ListMove::SectionUp | ListMove::SectionDown => moved,
+            };
+        }
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
@@ -69,20 +78,13 @@ impl<'a> Board<'a> {
             KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
             KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
-            KeyCode::Char('}') => self.section_near(Side::Right).map(Msg::Select),
-            KeyCode::Char('{') => self.section_near(Side::Left).map(Msg::Select),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
             KeyCode::Char('0') => self.top_session(),
             KeyCode::Right | KeyCode::Char('l') => self
                 .app
                 .shows_sessions_panel()
                 .then_some(Msg::Focus(Focus::Sessions)),
-            KeyCode::Down | KeyCode::Char('j') => self.row_near(1).map(Msg::Select),
-            KeyCode::Up | KeyCode::Char('k') => Some(
-                self.row_near(-1)
-                    .map_or(Msg::Focus(Focus::Projects), Msg::Select),
-            ),
-            KeyCode::Enter => self.row_near(0).and_then(|row| match row {
+            KeyCode::Enter => self.cursor().and_then(|row| match row {
                 BoardRow::Task(task) => Some(Msg::Open(task)),
                 BoardRow::DoneSection => Some(Msg::ToggleDone),
                 BoardRow::Update => match self.app.update_progress() {
@@ -169,7 +171,7 @@ impl<'a> Board<'a> {
 
     /// The task under the cursor, none on the done section.
     fn cursor_task(&self) -> Option<&'a Task> {
-        let BoardRow::Task(key) = self.row_near(0)? else {
+        let BoardRow::Task(key) = self.cursor()? else {
             return None;
         };
         self.app
@@ -216,45 +218,24 @@ impl<'a> Board<'a> {
         })
     }
 
-    /// The row `offset` rows from the cursor's.
-    fn row_near(&self, offset: isize) -> Option<BoardRow> {
-        let rows = self.rows();
-        let row = self.cursor_row(&rows)?.checked_add_signed(offset)?;
-        rows.get(row).cloned()
-    }
-
-    /// First row of the next section on the right, or of the section before on the left: of
-    /// the cursor's own section when it sits past that first row.
-    fn section_near(&self, side: Side) -> Option<BoardRow> {
-        let sections = self.sections.as_ref()?;
-        let unfolded = self.app.is_done_unfolded();
-        let rows = sections.rows(unfolded);
-        let cursor = self.cursor_row(&rows)?;
-        let starts = sections.starts(unfolded);
-        let start = match side {
-            Side::Right => starts.into_iter().find(|&start| start > cursor),
-            Side::Left => starts.into_iter().rev().find(|&start| start < cursor),
-        }?;
-        rows.get(start).cloned()
-    }
-
-    fn rows(&self) -> Vec<BoardRow> {
-        self.sections.as_ref().map_or_else(Vec::new, |sections| {
-            sections.rows(self.app.is_done_unfolded())
-        })
-    }
-
-    /// Row of the cursor: on the first row until the user moves it, or once its row is gone.
-    fn cursor_row(&self, rows: &[BoardRow]) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
+    /// The row of the cursor: the first row until the user moves it, or once its row is gone.
+    fn cursor(&self) -> Option<BoardRow> {
+        let rows = self.sections.as_ref()?.rows(self.app.is_done_unfolded());
         let cursor = self.app.cursor();
-        Some(
-            rows.iter()
-                .position(|row| Some(row) == cursor)
-                .unwrap_or_default(),
-        )
+        rows.iter()
+            .find(|row| Some(*row) == cursor)
+            .or_else(|| rows.first())
+            .cloned()
+    }
+
+    /// The row `to` moves the cursor to, as the list draws its rows.
+    fn moved(&self, to: ListMove) -> Option<BoardRow> {
+        let list = task_list::list(
+            self.sections.as_ref()?,
+            self.app.is_done_unfolded(),
+            self.app.unfolded_plans(),
+        );
+        list.moved(&self.cursor()?, to).cloned()
     }
 
     /// The nav bar, titled in the open project's hue, offering a newer release with `offer`.
@@ -337,8 +318,7 @@ impl StatefulWidget for Board<'_> {
     type State = ScreenState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let on_update =
-            self.app.focus() == Focus::Board && self.row_near(0) == Some(BoardRow::Update);
+        let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
         let next_step = self.next_step();
         let footer = Footer::new(self.app, self.release_purpose().is_some())
             .on_update(on_update)
@@ -387,7 +367,7 @@ impl StatefulWidget for Board<'_> {
             },
             Some((project, sections)) => {
                 let cursor = (self.app.focus() == Focus::Board)
-                    .then(|| self.row_near(0))
+                    .then(|| self.cursor())
                     .flatten();
                 TaskList::new(
                     project,

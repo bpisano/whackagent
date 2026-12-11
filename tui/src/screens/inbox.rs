@@ -4,7 +4,7 @@ use chrono::{Datelike, NaiveDate};
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
-    layout::{Constraint, Flex, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     text::Span,
     widgets::{StatefulWidget, Widget},
 };
@@ -17,7 +17,7 @@ use super::board::NEW_CONVERSATION;
 use super::thread_tasks::{Marks, TaskLine};
 use crate::{
     app::{App, Focus, Msg, PanelRow},
-    components::{Badge, Emphasis, EmptyState, Panel, Row, Scroll},
+    components::{Badge, Emphasis, EmptyState, List, ListLine, ListMove, Panel, Row, Scroll},
     domain::{
         Project, Session, SessionId, SessionStatus, SessionTree, ThreadAction, ThreadLevel,
         ThreadPlace, today,
@@ -111,23 +111,23 @@ impl<'a> Inbox<'a> {
         let entries = self.entries();
         let rows: Vec<PanelRow> = entries.iter().filter_map(row).collect();
         let cursor = self.cursor(&rows);
-        let at = rows.iter().position(|row| Some(row) == cursor);
-        let moved = |step: fn(usize) -> Option<usize>| {
-            let next = rows.get(step(at?)?)?;
-            Some(Msg::SelectPanel(next.clone()))
-        };
+        if let Some(to) = ListMove::from_key(key) {
+            let moved = cursor
+                .and_then(|cursor| list(&entries).moved(cursor, to).cloned())
+                .map(Msg::SelectPanel);
+            return PanelKey::Taken(match to {
+                ListMove::Up => Some(moved.unwrap_or(Msg::Focus(Focus::Projects))),
+                ListMove::Down | ListMove::SectionUp | ListMove::SectionDown => moved,
+            });
+        }
         let under = entries
             .iter()
             .find(|entry| cursor.is_some_and(|cursor| row(entry).as_ref() == Some(cursor)));
         let root = under.and_then(root);
         let picked = self.app.picked_sessions();
         let msg = match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                Some(moved(|index| index.checked_sub(1)).unwrap_or(Msg::Focus(Focus::Projects)))
-            }
             KeyCode::Left | KeyCode::Char('h') => Some(Msg::Focus(Focus::Board)),
             KeyCode::Right | KeyCode::Char('l') => None,
-            KeyCode::Down | KeyCode::Char('j') => moved(|index| index.checked_add(1)),
             KeyCode::Enter => match under {
                 Some(Entry::Recents { .. }) => Some(Msg::ToggleRecents),
                 Some(entry) => session(entry).map(|session| Msg::OpenSession(session.id.clone())),
@@ -373,19 +373,14 @@ impl StatefulWidget for Inbox<'_> {
             .flatten();
         let is_cursor =
             |entry: &Entry| cursor.is_some_and(|cursor| row(entry).as_ref() == Some(cursor));
-        let cursor_line = entries.iter().position(is_cursor);
-        let top = scroll.follow(cursor_line.map(line), inner.height, line(entries.len()));
-        let shown: Vec<&Entry> = entries
-            .iter()
-            .skip(usize::from(top))
-            .take(usize::from(inner.height))
-            .collect();
-        let slots = Layout::vertical(shown.iter().map(|_| Constraint::Length(1)))
-            .flex(Flex::Start)
-            .split(inner);
-        for (entry, slot) in shown.into_iter().zip(slots.iter()) {
-            self.render_entry(entry, is_cursor(entry), *slot, buf);
+        let list = list(&entries);
+        let mut page = list.page(inner);
+        for (entry, y) in entries.iter().zip(0..) {
+            let slot = Rect::new(inner.x, y, inner.width, 1);
+            self.render_entry(entry, is_cursor(entry), slot, &mut page);
         }
+        list.viewport(page, Vec::new(), cursor)
+            .show(inner, buf, scroll);
     }
 }
 
@@ -415,8 +410,18 @@ fn fade_at_rest(level: ThreadLevel, area: Rect, buf: &mut Buffer) {
     }
 }
 
-fn line(index: usize) -> u16 {
-    u16::try_from(index).unwrap_or(u16::MAX)
+/// The inbox line by line, its threads as sections: blank lines around them.
+fn list(entries: &[Entry]) -> List<PanelRow> {
+    List::new(
+        entries
+            .iter()
+            .map(|entry| match (entry, row(entry)) {
+                (Entry::Gap, _) => ListLine::Blank,
+                (_, Some(row)) => ListLine::Row(row),
+                (_, None) => ListLine::Text,
+            })
+            .collect(),
+    )
 }
 
 /// The thread `entry` titles, in the inbox or under `Récents`.
@@ -999,6 +1004,24 @@ mod tests {
             press(&whackagent(), KeyCode::Up),
             PanelKey::Taken(Some(Msg::Focus(Focus::Projects)))
         );
+    }
+
+    /// The threads the cursor goes through while `code` is pressed until it stops.
+    fn walk(app: &mut App, code: KeyCode) -> Vec<String> {
+        let mut seen = Vec::new();
+        while let PanelKey::Taken(Some(Msg::SelectPanel(PanelRow::Session(id)))) = press(app, code)
+        {
+            seen.push(id.0.clone());
+            update(app, Msg::SelectPanel(PanelRow::Session(id)));
+        }
+        seen
+    }
+
+    #[test]
+    fn braces_move_from_thread_to_thread() {
+        let mut app = levels();
+        assert_eq!(walk(&mut app, KeyCode::Char('}')), ["code", "ask", "rest"]);
+        assert_eq!(walk(&mut app, KeyCode::Char('{')), ["ask", "code", "test"]);
     }
 
     #[test]

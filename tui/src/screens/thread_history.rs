@@ -53,21 +53,6 @@ impl<'a> HistoryLine<'a> {
         lines
     }
 
-    /// The first of `lines` to show in `height` rows so the entry at `cursor` shows whole.
-    pub(super) fn first_shown(lines: &[Self], cursor: usize, height: u16) -> usize {
-        let Some(start) = lines
-            .iter()
-            .position(|line| matches!(line, Self::Entry(_, index) if *index == cursor))
-        else {
-            return 0;
-        };
-        let end = lines[start + 1..]
-            .iter()
-            .position(|line| !matches!(line, Self::Task(..)))
-            .map_or(lines.len(), |next| start + 1 + next);
-        end.saturating_sub(usize::from(height)).min(start)
-    }
-
     /// Draws the line in `area`, the entry at `cursor` marked when the history has the keys.
     pub(super) fn render(self, area: Rect, cursor: Option<usize>, buf: &mut Buffer) {
         match self {
