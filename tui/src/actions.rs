@@ -28,13 +28,13 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, JobId, Launch, NextStep, TaskId, TaskKey},
+    domain::{Backend, JobId, Launch, NextStep, StepNote, TaskId, TaskKey},
     sources::{
         BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PluginRoots, PrBranches,
         ProjectConfig, PullRequests, RunError, Runner, SourceError,
     },
 };
-use set_aside::{Hold, close_reason, listed, reason, task_of};
+use set_aside::{Hold, close_reason, listed, notes, reason, task_of};
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
@@ -82,6 +82,18 @@ pub enum ActionError {
     /// The project's config can't be read.
     #[error(transparent)]
     Config(#[from] ConfigError),
+}
+
+impl ActionError {
+    /// What the user hears about it, part by part: each pull request the merge pass held, the
+    /// ones sent to a `/wa-close` that started left out; else why it failed.
+    #[must_use]
+    pub fn notes(&self) -> Vec<StepNote> {
+        match self {
+            Self::SetAside { aside, unlaunched } => notes(aside, unlaunched.as_ref()),
+            other => vec![StepNote::Notice(other.to_string())],
+        }
+    }
 }
 
 /// Runs actions with real or fake processes.
@@ -338,8 +350,8 @@ mod tests {
     use crate::{
         app::{App, Flow, update},
         domain::{
-            Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task, TaskId,
-            TaskKey, TaskState,
+            HeldPr, Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task,
+            TaskId, TaskKey, TaskState,
         },
         screens::ActiveScreen,
         sources::testing::{FakeRunner, plugin_folder},
@@ -794,7 +806,7 @@ mod tests {
         refusal: &'static str,
         mergeable: &'static str,
         close_fails: bool,
-    ) -> (Vec<String>, Vec<String>) {
+    ) -> (Vec<ActionError>, Vec<String>) {
         let stacked = Task {
             blockers: vec!["#43".to_owned()],
             ..to_close(45, 61)
@@ -851,9 +863,18 @@ mod tests {
         let errors = requests
             .iter()
             .filter_map(|request| actions.run(request).err())
-            .map(|error| error.to_string())
             .collect();
         (errors, runner.calls())
+    }
+
+    /// What `errors` say, one line each.
+    fn said(errors: &[ActionError]) -> Vec<String> {
+        errors.iter().map(ToString::to_string).collect()
+    }
+
+    /// What the user hears of `errors`, part by part.
+    fn heard(errors: &[ActionError]) -> Vec<StepNote> {
+        errors.iter().flat_map(ActionError::notes).collect()
     }
 
     #[test]
@@ -864,9 +885,10 @@ mod tests {
             false,
         );
         assert_eq!(
-            errors,
+            said(&errors),
             ["PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45"]
         );
+        assert_eq!(heard(&errors), []);
         assert_eq!(
             calls,
             [
@@ -890,11 +912,15 @@ mod tests {
             "CONFLICTING",
             true,
         );
+        let notice = [
+            "PR #59 en conflit → /wa-close #43",
+            "PR #61 empilée sur #59 → /wa-close #45",
+            "/wa-close non lancé : claude failed: not logged in",
+        ];
+        assert_eq!(said(&errors), [notice.join(" · ")]);
         assert_eq!(
-            errors,
-            [
-                "PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45 · /wa-close non lancé : claude failed: not logged in"
-            ]
+            heard(&errors),
+            notice.map(|part| StepNote::Notice(part.to_owned()))
         );
         assert!(calls.contains(&"gh pr merge 60 --merge @ /repo/weathr".to_owned()));
     }
@@ -916,14 +942,16 @@ mod tests {
             Ok(github(command))
         }));
         let actions = Actions::new(runner.clone(), no_plugin());
-        let errors: Vec<String> = requests
+        let errors: Vec<ActionError> = requests
             .iter()
             .filter_map(|request| actions.run(request).err())
-            .map(|error| error.to_string())
             .collect();
         assert_eq!(
-            errors,
-            ["PR #57 non mergée : HTTP 502 · PR #58 non tentée après #57"]
+            heard(&errors),
+            [
+                StepNote::Notice("PR #57 non mergée : HTTP 502".to_owned()),
+                StepNote::Notice("PR #58 non tentée après #57".to_owned()),
+            ]
         );
         assert_eq!(
             runner.calls(),
@@ -939,9 +967,20 @@ mod tests {
             false,
         );
         assert_eq!(
-            errors,
+            said(&errors),
             [
                 "PR #59 non mergée : GraphQL: Required status check \"build\" is failing · PR #61 empilée sur #59"
+            ]
+        );
+        assert_eq!(
+            heard(&errors),
+            [
+                StepNote::Held(HeldPr {
+                    pr: 59,
+                    task: TaskKey::Number(TaskId(43)),
+                    reason: "GraphQL: Required status check \"build\" is failing".to_owned(),
+                }),
+                StepNote::Notice("PR #61 empilée sur #59".to_owned()),
             ]
         );
         assert!(calls.iter().all(|call| !call.starts_with("claude")));

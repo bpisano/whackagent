@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::{
-    domain::TaskKey,
+    domain::{HeldPr, StepNote, TaskKey},
     sources::{RunError, SourceError},
 };
 
@@ -50,6 +50,21 @@ impl SetAside {
             Hold::Unreached(at) => format!("PR #{} non tentée après #{at}", self.pr),
         }
     }
+
+    /// What the user hears about it: a refusal with a task as a held pull request a thread may
+    /// tell, the rest as a part of the notice. None for one sent to a `/wa-close` that started,
+    /// whose session tells it.
+    pub(super) fn note(&self, close_started: bool) -> Option<StepNote> {
+        match (&self.hold, &self.task) {
+            (Hold::Refused(reason), Some(task)) => Some(StepNote::Held(HeldPr {
+                pr: self.pr,
+                task: task.clone(),
+                reason: reason.clone(),
+            })),
+            _ if close_started && self.closed().is_some() => None,
+            _ => Some(StepNote::Notice(self.to_string())),
+        }
+    }
 }
 
 impl fmt::Display for SetAside {
@@ -83,6 +98,16 @@ pub(super) fn close_reason(aside: &[SetAside]) -> String {
         .map(SetAside::held)
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// What the user hears about the pull requests of `aside`, then why `/wa-close` didn't start
+/// when it didn't.
+pub(super) fn notes(aside: &[SetAside], unlaunched: Option<&RunError>) -> Vec<StepNote> {
+    aside
+        .iter()
+        .filter_map(|held| held.note(unlaunched.is_none()))
+        .chain(unlaunched.map(|error| StepNote::Notice(format!("{CLOSE_UNLAUNCHED}{error}"))))
+        .collect()
 }
 
 /// Why `gh` failed, as it says it.

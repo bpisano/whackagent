@@ -19,8 +19,8 @@ use crate::{
     components::Edit,
     domain::{
         BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
-        Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
-        ThreadEvents,
+        Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote, Tabs, Task,
+        TaskKey, ThreadEvents,
     },
     theme::{ProjectHue, spacing},
 };
@@ -308,14 +308,14 @@ pub enum Msg {
     Act(Action),
     /// An action failed: why, in the user's words.
     ActionFailed(String),
-    /// The next `step` of the project at `root` failed: why, in the user's words.
+    /// The next `step` of the project at `root` failed: why, part by part.
     StepFailed {
         /// The project it ran on.
         root: PathBuf,
         /// What ⇥ ran.
         step: NextStep,
-        /// Why, in the user's words.
-        why: String,
+        /// Why: the held pull requests a thread tells, the rest in the user's words.
+        why: Vec<StepNote>,
     },
     /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
     /// didn't name its job.
@@ -355,6 +355,8 @@ pub enum Flow {
     SaveTabs,
     /// Save [`App::hidden`], then draw.
     SaveHidden,
+    /// Save [`App::thread_events`], then draw.
+    SaveThreadEvents,
     /// Restore the terminal and exit.
     Quit,
     /// Take the user to a session away from the UI thread, then draw.
@@ -402,6 +404,7 @@ pub struct App {
     picked_sessions: BTreeSet<SessionId>,
     hidden: HiddenSessions,
     thread_events: ThreadEvents,
+    thread_events_seen: bool,
     recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
@@ -450,6 +453,7 @@ impl App {
             picked_sessions: BTreeSet::new(),
             hidden: HiddenSessions::new(),
             thread_events: ThreadEvents::new(),
+            thread_events_seen: false,
             recents_unfolded: false,
             notice: None,
             conversation: None,
@@ -692,6 +696,12 @@ impl App {
     #[must_use]
     pub const fn thread_events(&self) -> &ThreadEvents {
         &self.thread_events
+    }
+
+    /// Whether opening a thread marked what it was told as seen since the last call: the
+    /// thread events then need saving.
+    pub const fn take_seen_thread_events(&mut self) -> bool {
+        std::mem::replace(&mut self.thread_events_seen, false)
     }
 
     /// Whether `Récents` shows its threads, folded by default.
@@ -1313,12 +1323,37 @@ impl App {
         self.end_launches(|_, launched| launched.has_expired(now));
     }
 
-    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were.
-    fn step_failed(&mut self, root: &Path, step: &NextStep, why: String) {
-        self.notice = Some(why);
+    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were:
+    /// a held pull request on the `/wa-close` thread of its task, the rest in the notice, none
+    /// when nothing is left. [`Flow::SaveThreadEvents`] when a thread was told.
+    fn step_failed(&mut self, root: &Path, step: &NextStep, why: Vec<StepNote>) -> Flow {
+        let now = SystemTime::now();
+        let project = self
+            .projects()
+            .iter()
+            .find(|project| project.root() == root);
+        let mut told = Vec::new();
+        let mut said = Vec::new();
+        for note in why {
+            match note {
+                StepNote::Held(held) => match project.and_then(|project| held.thread_in(project)) {
+                    Some(thread) => told.push((thread.clone(), held)),
+                    None => said.push(held.to_string()),
+                },
+                StepNote::Notice(text) => said.push(text),
+            }
+        }
+        self.notice = (!said.is_empty()).then(|| said.join(" · "));
         self.end_launches(|launched_in, launched| {
             launched_in == root && step.moves(&launched.real)
         });
+        if told.is_empty() {
+            return Flow::Continue;
+        }
+        for (thread, held) in told {
+            self.thread_events.add(thread, held, now);
+        }
+        Flow::SaveThreadEvents
     }
 
     /// Puts back as the sync last showed them the launched tasks `ended` picks.
@@ -1467,6 +1502,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
                 let (target, owner) = (owner.target(), owner.id.clone());
+                app.thread_events_seen |= app.thread_events.see(&owner);
                 app.enter_conversation(&target, SubjectKey::Session(owner));
                 return Flow::Open(target);
             }
@@ -1504,7 +1540,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
-        Msg::StepFailed { root, step, why } => app.step_failed(&root, &step, why),
+        Msg::StepFailed { root, step, why } => return app.step_failed(&root, &step, why),
         Msg::UpdateStarted { root, job } => match job {
             Some(job) => {
                 app.updates.insert(root, UpdateJob::Starting(job));
@@ -2486,11 +2522,87 @@ mod tests {
             Msg::StepFailed {
                 root: PathBuf::from("/repo/weathr"),
                 step,
-                why: "claude --bg a échoué".to_owned(),
+                why: vec![StepNote::Notice("claude --bg a échoué".to_owned())],
             },
         );
         assert_eq!(shown(&app), weathr(TaskState::ToTest)[0].tasks.first());
         assert_eq!(app.notice(), Some("claude --bg a échoué"));
+        Ok(())
+    }
+
+    /// Weathr with #12 to close, closed earlier by the `/wa-close` thread `close`, ⇥ run on it.
+    fn closed_by_a_thread() -> anyhow::Result<(App, NextStep)> {
+        let mut projects = weathr(TaskState::ToClose);
+        projects[0].sessions = vec![Session {
+            id: SessionId("close".to_owned()),
+            command: Some("/wa-close".to_owned()),
+            status: SessionStatus::Idle,
+            ..Session::sample()
+        }];
+        projects[0].links = vec![crate::domain::SessionLink {
+            task: TaskKey::Number(TaskId(12)),
+            session: SessionId("close".to_owned()),
+            ..crate::domain::SessionLink::sample()
+        }];
+        let step = NextStep::of(&projects[0].tasks, crate::domain::Backend::Github)
+            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        Ok((app, step))
+    }
+
+    fn held(task: u32) -> StepNote {
+        StepNote::Held(crate::domain::HeldPr {
+            pr: 140,
+            task: TaskKey::Number(TaskId(task)),
+            reason: "checks en échec".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_pr_refused_goes_to_the_close_thread_of_its_task_not_the_notice() -> anyhow::Result<()> {
+        let (mut app, step) = closed_by_a_thread()?;
+        let flow = update(
+            &mut app,
+            Msg::StepFailed {
+                root: PathBuf::from("/repo/weathr"),
+                step,
+                why: vec![held(12)],
+            },
+        );
+        let close = SessionId("close".to_owned());
+        assert_eq!(flow, Flow::SaveThreadEvents);
+        assert_eq!(app.notice(), None);
+        assert!(app.thread_events().unseen(&close));
+        update(&mut app, Msg::OpenSession(close.clone()));
+        assert!(!app.thread_events().unseen(&close));
+        assert_eq!(app.thread_events().of(&close).count(), 1);
+        assert!(app.take_seen_thread_events());
+        update(&mut app, Msg::OpenSession(close.clone()));
+        assert!(!app.take_seen_thread_events());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pr_refused_with_no_close_thread_stays_in_the_notice() -> anyhow::Result<()> {
+        let (mut app, step) = closed_by_a_thread()?;
+        let flow = update(
+            &mut app,
+            Msg::StepFailed {
+                root: PathBuf::from("/repo/weathr"),
+                step,
+                why: vec![
+                    held(99),
+                    StepNote::Notice("PR #141 non tentée après #140".to_owned()),
+                ],
+            },
+        );
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(
+            app.notice(),
+            Some("PR #140 non mergée : checks en échec · PR #141 non tentée après #140")
+        );
+        assert!(app.thread_events().is_empty());
         Ok(())
     }
 

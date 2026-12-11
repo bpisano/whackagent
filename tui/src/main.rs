@@ -1,6 +1,6 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action and install threads, the relaunch after an install, saved tabs and hidden
-//! sessions, `--render` and `--version` dispatch.
+//! wiring, action and install threads, the relaunch after an install, saved tabs, hidden
+//! sessions and thread events, `--render` and `--version` dispatch.
 
 use std::{
     collections::VecDeque,
@@ -28,7 +28,7 @@ use whackagent::{
     actions::{self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request},
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
-    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey},
+    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents},
     hidden_sessions::HiddenSessionsFile,
     hyperlinks,
     preferences::Preferences,
@@ -38,6 +38,7 @@ use whackagent::{
     sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
+    thread_events::ThreadEventsFile,
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
@@ -60,9 +61,11 @@ fn main() -> Result<()> {
             let home = home()?;
             let preferences = Preferences::in_home(&home);
             let hidden = HiddenSessionsFile::in_home(&home);
+            let thread_events = ThreadEventsFile::in_home(&home);
             let app = App::loading()
                 .with_tabs(saved_tabs(&preferences)?)
-                .with_hidden(saved_hidden(&hidden)?);
+                .with_hidden(saved_hidden(&hidden)?)
+                .with_thread_events(saved_thread_events(&thread_events)?);
             let (sender, inbox) = mpsc::channel();
             let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
             let actions = Actions::new(Arc::new(SystemRunner), plugins.clone());
@@ -80,6 +83,7 @@ fn main() -> Result<()> {
                 inbox: &inbox,
                 preferences: &preferences,
                 hidden: &hidden,
+                thread_events: &thread_events,
                 actions: &actions,
                 installer: &installer,
                 linker: &linker,
@@ -195,12 +199,22 @@ fn saved_hidden(file: &HiddenSessionsFile) -> Result<HiddenSessions> {
     }
 }
 
+/// What the threads were told; none from a file an older build wrote.
+fn saved_thread_events(file: &ThreadEventsFile) -> Result<ThreadEvents> {
+    match file.load() {
+        Ok(events) => Ok(events.unwrap_or_default()),
+        Err(SavedFileError::Format(_)) => Ok(ThreadEvents::default()),
+        Err(error) => Err(error).context("reading the thread events"),
+    }
+}
+
 /// What the event loop talks to besides the terminal.
 struct LoopIo<'a> {
     worker: &'a Worker,
     inbox: &'a Receiver<Msg>,
     preferences: &'a Preferences,
     hidden: &'a HiddenSessionsFile,
+    thread_events: &'a ThreadEventsFile,
     actions: &'a Actions,
     installer: &'a ReleaseInstaller,
     linker: &'a JobLinker,
@@ -222,6 +236,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
         inbox,
         preferences,
         hidden,
+        thread_events,
         actions,
         installer,
         linker,
@@ -273,9 +288,10 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                     Flow::Refresh => worker.refresh(),
                     Flow::SaveTabs => save_tabs(&mut app, preferences),
                     Flow::SaveHidden => save_hidden(&mut app, hidden),
+                    Flow::SaveThreadEvents => save_thread_events(&mut app, thread_events),
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
-                    Flow::Open(target) => start(&app, target, linker, outbox),
+                    Flow::Open(target) => open(&mut app, target, thread_events, linker, outbox),
                     Flow::Attach(job) => {
                         let size = conversation_size(terminal, &app)?;
                         match actions::attach(&job, size) {
@@ -313,7 +329,8 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                 None => event::read().context("reading a key")?,
             };
             stale_frame |= read_event(event, &app, &mut msgs, &mut typed);
-            ready = !typed.is_empty() || event::poll(Duration::ZERO).context("waiting for a key")?;
+            ready =
+                !typed.is_empty() || event::poll(Duration::ZERO).context("waiting for a key")?;
         }
     }
 }
@@ -349,6 +366,20 @@ fn typed_keys(text: &str) -> impl Iterator<Item = KeyEvent> + '_ {
             letter => KeyCode::Char(letter),
         })
     })
+}
+
+/// Takes the user to `target`, what its thread was told saved as seen first.
+fn open(
+    app: &mut App,
+    target: SessionTarget,
+    thread_events: &ThreadEventsFile,
+    linker: &JobLinker,
+    outbox: &Sender<Msg>,
+) {
+    if app.take_seen_thread_events() {
+        save_thread_events(app, thread_events);
+    }
+    start(app, target, linker, outbox);
 }
 
 /// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
@@ -419,7 +450,7 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             Action::Next(step) => Msg::StepFailed {
                 root: request.root.clone(),
                 step: step.clone(),
-                why: error.to_string(),
+                why: error.notes(),
             },
             _ => Msg::ActionFailed(error.to_string()),
         });
@@ -508,6 +539,16 @@ fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
         update(
             app,
             Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Saves what the threads were told: a failure shows as a notice, the TUI keeps running.
+fn save_thread_events(app: &mut App, file: &ThreadEventsFile) {
+    if let Err(error) = file.save(app.thread_events()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("événements des fils non enregistrés : {error}")),
         );
     }
 }
