@@ -154,7 +154,8 @@ impl<'a> Inbox<'a> {
                     .filter(|session| !has_parent_in(session, project))
                     .map(move |session| {
                         let status = SessionTree::of(session, &project.sessions).status();
-                        let level = ThreadLevel::of(project, session, status);
+                        let level =
+                            ThreadLevel::of(project, session, status, self.app.thread_events());
                         (level, status, project, session)
                     })
             })

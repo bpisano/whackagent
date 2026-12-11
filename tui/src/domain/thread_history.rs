@@ -1,7 +1,8 @@
 use std::{cmp::Reverse, collections::BTreeMap, time::SystemTime};
 
 use super::{
-    PrState, Project, PullRequest, Session, SessionId, SessionLink, StateChange, Task, TaskState,
+    HeldPr, PrState, Project, PullRequest, Session, SessionId, SessionLink, StateChange, Task,
+    TaskState, ThreadEvents,
 };
 
 /// Who did what an entry of a thread's history tells.
@@ -12,6 +13,8 @@ pub enum HistorySource<'a> {
     /// A pull request merged outside Claude, by the board's merge pass or on GitHub: no
     /// conversation.
     PullRequest(&'a PullRequest),
+    /// A pull request the merge pass held, which the thread was told about.
+    Held(&'a HeldPr),
 }
 
 /// A task an entry touched, and where it moved it: none when it left it in its state.
@@ -23,7 +26,7 @@ pub struct TouchedTask<'a> {
     pub change: Option<StateChange>,
 }
 
-/// One session, or one merged pull request, that touched some of a thread's tasks.
+/// One session, or one merged or held pull request, that touched some of a thread's tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry<'a> {
     /// Who.
@@ -37,9 +40,10 @@ pub struct HistoryEntry<'a> {
 impl<'a> HistoryEntry<'a> {
     /// What happened to the tasks of the thread of `session` in `project`, newest first: one
     /// entry per session of this machine its links show touching them, one per pull request of
-    /// theirs merged with no session moving its task to done.
+    /// theirs merged with no session moving its task to done, one per held pull request of
+    /// `events` it was told.
     #[must_use]
-    pub fn history(project: &'a Project, session: &Session) -> Vec<Self> {
+    pub fn history(project: &'a Project, session: &Session, events: &'a ThreadEvents) -> Vec<Self> {
         let tasks: Vec<&Task> = project
             .thread_tasks(session)
             .into_iter()
@@ -56,6 +60,18 @@ impl<'a> HistoryEntry<'a> {
             .filter_map(|(id, links)| Self::of_session(project, id, &links, &tasks))
             .collect();
         history.extend(Self::merges(project, &tasks));
+        history.extend(events.of(&session.id).map(|event| {
+            Self {
+                source: HistorySource::Held(&event.held),
+                at: event.at,
+                tasks: project
+                    .tasks
+                    .iter()
+                    .filter(|task| task.key == event.held.task)
+                    .map(|task| TouchedTask { task, change: None })
+                    .collect(),
+            }
+        }));
         history.sort_by_key(|entry| Reverse(entry.at));
         history
     }
@@ -149,6 +165,8 @@ mod tests {
     use super::*;
     use crate::domain::{AgentId, AutopilotProgress, LinkEvent, SessionKind, TaskId, TaskKey};
 
+    static NO_EVENTS: ThreadEvents = ThreadEvents::new();
+
     fn key(number: u32) -> TaskKey {
         TaskKey::Number(TaskId(number))
     }
@@ -203,6 +221,7 @@ mod tests {
                 let who = match entry.source {
                     HistorySource::Session(session) => session.id.0.clone(),
                     HistorySource::PullRequest(pr) => format!("PR {}", pr.number),
+                    HistorySource::Held(held) => held.to_string(),
                 };
                 let tasks = entry
                     .tasks
@@ -246,7 +265,7 @@ mod tests {
     #[test]
     fn each_session_shows_newest_first_with_where_it_moved_the_task() {
         let project = feedback_project();
-        let history = HistoryEntry::history(&project, &project.sessions[1]);
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
         assert_eq!(
             summary(&history),
             [
@@ -274,7 +293,7 @@ mod tests {
             },
             moved(134, "feedback", TaskState::Coding, TaskState::ToTest, 6),
         ]);
-        let history = HistoryEntry::history(&project, &project.sessions[1]);
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
         assert_eq!(
             summary(&history)[0],
             ("feedback".to_owned(), vec![(key(134), None)])
@@ -288,7 +307,7 @@ mod tests {
         project
             .links
             .push(link(134, "feedback", LinkEvent::Touch, 5));
-        let history = HistoryEntry::history(&project, &project.sessions[1]);
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
         assert_eq!(
             summary(&history)[0],
             ("feedback".to_owned(), vec![(key(134), None)])
@@ -320,7 +339,7 @@ mod tests {
             worker(link(13, "p", LinkEvent::Claim, 2)),
             worker(moved(13, "p", TaskState::Todo, TaskState::ToTest, 3)),
         ];
-        let history = HistoryEntry::history(&project, &project.sessions[0]);
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
         assert_eq!(
             summary(&history),
             [(
@@ -339,7 +358,7 @@ mod tests {
         project.tasks = vec![Task::new(key(139), "Speed up builds", TaskState::Draft)];
         project.sessions = vec![session("ask", SessionKind::Request, None)];
         project.links = vec![link(139, "ask", LinkEvent::Create, 1)];
-        let history = HistoryEntry::history(&project, &project.sessions[0]);
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
         assert_eq!(
             history[0].tasks[0].change,
             Some(StateChange {
@@ -365,7 +384,7 @@ mod tests {
             TaskState::ToClose,
             7,
         ));
-        let history = HistoryEntry::history(&project, &project.sessions[1]);
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
         assert_eq!(
             summary(&history)[0],
             (
@@ -391,7 +410,7 @@ mod tests {
         project
             .links
             .push(moved(134, "close", TaskState::ToClose, TaskState::Done, 9));
-        let history = HistoryEntry::history(&project, &project.sessions[1]);
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
         assert_eq!(
             summary(&history)[0],
             (
@@ -406,7 +425,29 @@ mod tests {
     fn a_session_no_longer_known_drops_out() {
         let mut project = feedback_project();
         project.sessions.retain(|session| session.id.0 != "grill");
-        let history = HistoryEntry::history(&project, &project.sessions[0]);
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
         assert_eq!(history.len(), 2);
+    }
+
+    #[test]
+    fn a_held_pr_the_thread_was_told_shows_with_its_task() {
+        let project = feedback_project();
+        let mut events = ThreadEvents::new();
+        let held = HeldPr {
+            pr: 140,
+            task: key(134),
+            reason: "checks en échec".to_owned(),
+        };
+        events.add(project.sessions[1].id.clone(), held.clone(), at(9));
+        events.add(SessionId("other".to_owned()), held, at(10));
+        let history = HistoryEntry::history(&project, &project.sessions[1], &events);
+        assert_eq!(
+            summary(&history)[0],
+            (
+                "PR #140 non mergée : checks en échec".to_owned(),
+                vec![(key(134), None)]
+            )
+        );
+        assert_eq!(history.len(), 4);
     }
 }

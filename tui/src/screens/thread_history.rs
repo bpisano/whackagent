@@ -10,15 +10,15 @@ use ratatui::{
 use crate::{
     components::{Badge, Row},
     domain::{
-        HistoryEntry, HistorySource, Session, SessionKind, StateChange, TouchedTask, command_name,
+        CLOSE, HistoryEntry, HistorySource, Session, SessionKind, StateChange, TouchedTask,
+        command_name,
     },
     domain_components::state_badge,
     theme::{Tone, glyphs, spacing},
 };
 
-/// The command whose request the history shows beside it.
+/// The command whose request the history shows beside it, as `/wa-close` does.
 const FEEDBACK: &str = "wa-feedback";
-const CLOSE: &str = "wa-close";
 /// Where a task hangs under its entry: past the entry's icon, under its text.
 const TASK_INDENT: u16 = 1 + spacing::ICON_GAP;
 const ARROW: Badge = Badge::new(glyphs::STATE_ARROW, Tone::Faint);
@@ -78,8 +78,8 @@ impl<'a> HistoryLine<'a> {
     }
 }
 
-/// The icon and words of an entry: its command, the request in gray for a request or a feedback,
-/// the pull request for a merge.
+/// The icon and words of an entry: its command, the request in gray for a request, a feedback or
+/// a close, the pull request for a merge, why it was held for a held one.
 fn render_entry(entry: &HistoryEntry, selected: bool, area: Rect, buf: &mut Buffer) {
     let pull_request;
     let row = match entry.source {
@@ -87,6 +87,10 @@ fn render_entry(entry: &HistoryEntry, selected: bool, area: Rect, buf: &mut Buff
         HistorySource::PullRequest(pr) => {
             pull_request = format!("PR #{}", pr.number);
             Row::new(Badge::new(glyphs::CLOSE, Tone::Normal), &pull_request)
+        }
+        HistorySource::Held(held) => {
+            pull_request = held.to_string();
+            Row::new(Badge::new(glyphs::BLOCKED, Tone::Danger), &pull_request)
         }
     }
     .flush();
@@ -110,10 +114,12 @@ fn session_row(session: &Session) -> Row<'_> {
     let request = session.request.as_deref().unwrap_or(&session.title);
     match (session.command.as_deref(), name) {
         (None, _) => Row::new(icon, request).with_title_tone(Tone::Dim),
-        (Some(command), Some(FEEDBACK)) if session.request.is_some() => Row::new(icon, request)
-            .with_reference(command)
-            .with_reference_tone(Tone::Normal)
-            .with_title_tone(Tone::Dim),
+        (Some(command), Some(FEEDBACK | CLOSE)) if session.request.is_some() => {
+            Row::new(icon, request)
+                .with_reference(command)
+                .with_reference_tone(Tone::Normal)
+                .with_title_tone(Tone::Dim)
+        }
         (Some(command), _) => Row::new(icon, command),
     }
 }

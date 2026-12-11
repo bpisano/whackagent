@@ -25,6 +25,7 @@ mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
+mod thread_events;
 mod thread_history;
 mod thread_level;
 mod thread_place;
@@ -55,8 +56,9 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
+pub use thread_events::{CLOSE, HeldPr, StepNote, ThreadEvent, ThreadEvents};
 pub use thread_history::{HistoryEntry, HistorySource, TouchedTask};
 pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;
-pub use thread_place::{ThreadPlace, day_of, today};
+pub use thread_place::{RECENTS_KEPT, ThreadPlace, day_of, today};

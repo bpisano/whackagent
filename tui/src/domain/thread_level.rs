@@ -1,9 +1,10 @@
-use super::{BatchTaskState, Mark, Project, Session, SessionStatus, TaskState};
+use super::{BatchTaskState, Mark, Project, Session, SessionStatus, TaskState, ThreadEvents};
 
 /// How much a thread of the inbox asks of the user, most first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThreadLevel {
-    /// It asks, is blocked, or holds a task to test, blocked or interrupted.
+    /// It asks, is blocked, holds a task to test, blocked or interrupted, or was told something
+    /// the user hasn't opened it on yet.
     Attention,
     /// It works.
     Running,
@@ -12,9 +13,15 @@ pub enum ThreadLevel {
 }
 
 impl ThreadLevel {
-    /// The level of the thread of `session` in `project`, ranked `status` with its agents.
+    /// The level of the thread of `session` in `project`, ranked `status` with its agents, told
+    /// `events`.
     #[must_use]
-    pub fn of(project: &Project, session: &Session, status: SessionStatus) -> Self {
+    pub fn of(
+        project: &Project,
+        session: &Session,
+        status: SessionStatus,
+        events: &ThreadEvents,
+    ) -> Self {
         let waits_on_user = project.thread_tasks(session).iter().any(|(task, batch)| {
             task.state == TaskState::ToTest
                 || matches!(
@@ -25,7 +32,7 @@ impl ThreadLevel {
         });
         match status {
             SessionStatus::Question | SessionStatus::Blocked => Self::Attention,
-            _ if waits_on_user => Self::Attention,
+            _ if waits_on_user || events.unseen(&session.id) => Self::Attention,
             SessionStatus::Running => Self::Running,
             SessionStatus::Idle => Self::Idle,
         }
@@ -35,7 +42,7 @@ impl ThreadLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{LinkEvent, SessionId, SessionLink, Task, TaskId, TaskKey};
+    use crate::domain::{HeldPr, LinkEvent, SessionId, SessionLink, Task, TaskId, TaskKey};
 
     /// A project whose session `s` created one task in `state`, marked `mark`.
     fn project(state: TaskState, mark: Option<Mark>) -> Project {
@@ -66,7 +73,7 @@ mod tests {
         let project = project(TaskState::Todo, None);
         for status in [SessionStatus::Question, SessionStatus::Blocked] {
             assert_eq!(
-                ThreadLevel::of(&project, &session(), status),
+                ThreadLevel::of(&project, &session(), status, &ThreadEvents::new()),
                 ThreadLevel::Attention
             );
         }
@@ -80,7 +87,12 @@ mod tests {
             project(TaskState::Coding, Some(Mark::Interrupted)),
         ] {
             assert_eq!(
-                ThreadLevel::of(&project, &session(), SessionStatus::Idle),
+                ThreadLevel::of(
+                    &project,
+                    &session(),
+                    SessionStatus::Idle,
+                    &ThreadEvents::new()
+                ),
                 ThreadLevel::Attention
             );
         }
@@ -90,11 +102,45 @@ mod tests {
     fn otherwise_it_runs_or_rests() {
         let project = project(TaskState::Coding, Some(Mark::Working));
         assert_eq!(
-            ThreadLevel::of(&project, &session(), SessionStatus::Running),
+            ThreadLevel::of(
+                &project,
+                &session(),
+                SessionStatus::Running,
+                &ThreadEvents::new()
+            ),
             ThreadLevel::Running
         );
         assert_eq!(
-            ThreadLevel::of(&project, &session(), SessionStatus::Idle),
+            ThreadLevel::of(
+                &project,
+                &session(),
+                SessionStatus::Idle,
+                &ThreadEvents::new()
+            ),
+            ThreadLevel::Idle
+        );
+    }
+
+    #[test]
+    fn a_thread_told_of_a_held_pr_asks_for_attention_until_opened() {
+        let project = project(TaskState::Done, None);
+        let mut events = ThreadEvents::new();
+        events.add(
+            session().id,
+            HeldPr {
+                pr: 140,
+                task: TaskKey::Number(TaskId(1)),
+                reason: "checks en échec".to_owned(),
+            },
+            std::time::UNIX_EPOCH,
+        );
+        assert_eq!(
+            ThreadLevel::of(&project, &session(), SessionStatus::Idle, &events),
+            ThreadLevel::Attention
+        );
+        events.see(&session().id);
+        assert_eq!(
+            ThreadLevel::of(&project, &session(), SessionStatus::Idle, &events),
             ThreadLevel::Idle
         );
     }

@@ -13,11 +13,9 @@ use super::{
     thread_tasks::{Marks, TaskLine},
 };
 use crate::{
-    app::{App, Msg, Subject, ThreadFocus, ThreadCursor},
+    app::{App, Msg, Subject, ThreadCursor, ThreadFocus},
     components::{Badge, NavBar, Panel, Shortcut},
-    domain::{
-        HistoryEntry, HistorySource, NextStep, Project, Session, Task, TaskKey, ThreadLevel,
-    },
+    domain::{HistoryEntry, HistorySource, NextStep, Project, Session, Task, TaskKey, ThreadLevel},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -83,7 +81,7 @@ impl<'a> Conversation<'a> {
             );
         }
         let (project, session) = self.thread()?;
-        let history = HistoryEntry::history(project, session);
+        let history = HistoryEntry::history(project, session, self.app.thread_events());
         let (rows, at) = self.cursor(project, session, history.len())?;
         let walk = |to: usize| rows.get(to).cloned().map(Msg::SelectThreadCursor);
         match (key.code, &rows[at]) {
@@ -97,7 +95,7 @@ impl<'a> Conversation<'a> {
                     Some(Msg::ToggleThreadFocus)
                 }
                 HistorySource::Session(entry) => Some(Msg::OpenSession(entry.id.clone())),
-                HistorySource::PullRequest(_) => None,
+                HistorySource::PullRequest(_) | HistorySource::Held(_) => None,
             },
             _ => None,
         }
@@ -122,9 +120,9 @@ impl<'a> Conversation<'a> {
             return None;
         }
         let cursor = match self.app.thread_cursor() {
-            Some(ThreadCursor::History(index)) => {
-                Some(ThreadCursor::History((*index).min(entries.saturating_sub(1))))
-            }
+            Some(ThreadCursor::History(index)) => Some(ThreadCursor::History(
+                (*index).min(entries.saturating_sub(1)),
+            )),
             cursor => cursor.cloned(),
         };
         let at = rows
@@ -137,7 +135,7 @@ impl<'a> Conversation<'a> {
     /// The row of the thread on screen under the cursor.
     fn cursor_row(&self) -> Option<ThreadCursor> {
         let (project, session) = self.thread()?;
-        let entries = HistoryEntry::history(project, session).len();
+        let entries = HistoryEntry::history(project, session, self.app.thread_events()).len();
         let (mut rows, at) = self.cursor(project, session, entries)?;
         Some(rows.swap_remove(at))
     }
@@ -246,7 +244,7 @@ impl<'a> Conversation<'a> {
             Constraint::Fill(1),
         ])
         .areas(below);
-        let history = HistoryEntry::history(project, session);
+        let history = HistoryEntry::history(project, session, self.app.thread_events());
         if history.is_empty() || history_area.is_empty() {
             return;
         }
@@ -911,14 +909,23 @@ mod tests {
         thread = open_thread(project, "t");
         press(&mut thread, SHIFT_TAB);
         press(&mut thread, SHIFT_TAB);
-        update(&mut thread, Msg::ToggleSelection(TaskKey::Number(TaskId(140))));
-        update(&mut thread, Msg::ToggleSelection(TaskKey::Number(TaskId(136))));
+        update(
+            &mut thread,
+            Msg::ToggleSelection(TaskKey::Number(TaskId(140))),
+        );
+        update(
+            &mut thread,
+            Msg::ToggleSelection(TaskKey::Number(TaskId(136))),
+        );
         press(&mut thread, SHIFT_TAB);
         let picked = thread
             .selection()
             .map(|selection| selection.tasks().cloned().collect::<Vec<_>>());
         assert_eq!(picked, Some(vec![TaskKey::Number(TaskId(136))]));
-        update(&mut thread, Msg::ToggleSelection(TaskKey::Number(TaskId(136))));
+        update(
+            &mut thread,
+            Msg::ToggleSelection(TaskKey::Number(TaskId(136))),
+        );
         let step = NextStep::of(&thread.projects()[0].tasks[..1], Backend::default());
         assert_eq!(
             Conversation::new(&thread, None).on_key(TAB),
