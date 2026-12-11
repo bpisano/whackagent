@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Color,
     text::Span,
-    widgets::Widget,
+    widgets::{StatefulWidget, Widget},
 };
 use tui_term::widget::PseudoTerminal;
 
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     app::{App, Msg, Subject, ThreadCursor, ThreadFocus},
-    components::{Badge, NavBar, Panel, Shortcut},
+    components::{Badge, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
     domain::{HistoryEntry, HistorySource, NextStep, Project, Session, Task, TaskKey, ThreadLevel},
     theme::{Tone, glyphs, spacing},
 };
@@ -28,6 +28,8 @@ const WALK_HISTORY: Shortcut = Shortcut::new(glyphs::UP_DOWN, "historique");
 const STARTING: &str = "démarrage de la session…";
 const NEW: &str = "nouvelle conversation";
 const NO_TASKS: &str = "Aucune tâche";
+/// Blank lines between a thread's tasks and its history.
+const HISTORY_GAP: u16 = 2 * spacing::SECTION_GAP;
 
 /// A conversation: the nav bar, then its `claude attach` screen, its thread's tasks beside it in
 /// a side panel, what happened to them under them.
@@ -84,11 +86,17 @@ impl<'a> Conversation<'a> {
         }
         let (project, session) = self.app.thread()?;
         let history = HistoryEntry::history(project, session, self.app.thread_events());
-        let (rows, at) = self.cursor(project, session, history.len())?;
-        let walk = |to: usize| rows.get(to).cloned().map(Msg::SelectThreadCursor);
-        match (key.code, &rows[at]) {
-            (KeyCode::Up | KeyCode::Char('k'), _) => walk(at.saturating_sub(1)),
-            (KeyCode::Down | KeyCode::Char('j'), _) => walk((at + 1).min(rows.len() - 1)),
+        let cursor = self.cursor(project, session, history.len())?;
+        if let Some(to) = ListMove::from_key(key) {
+            let tasks = TaskLine::of(project, session);
+            let list = list(&tasks, &HistoryLine::of(&history));
+            let moved = match to {
+                ListMove::Up | ListMove::Down => list.moved(&cursor, to).or(Some(&cursor)),
+                ListMove::SectionUp | ListMove::SectionDown => list.moved(&cursor, to),
+            };
+            return moved.cloned().map(Msg::SelectThreadCursor);
+        }
+        match (key.code, &cursor) {
             (KeyCode::Char(' '), ThreadCursor::Task(key)) => board::pick(self.task(key)),
             (KeyCode::Tab, ThreadCursor::Task(key)) => self.next_step(key).map(board::run_next),
             (KeyCode::Enter, ThreadCursor::Task(key)) => Some(Msg::Open(key.clone())),
@@ -103,43 +111,33 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    /// The rows of the thread of `session` the cursor walks, its tasks then its `entries`
-    /// history entries, and where it stands among them: on the last entry past the history's
-    /// end, on the first row when its task left the thread.
-    fn cursor(
-        &self,
-        project: &Project,
-        session: &Session,
-        entries: usize,
-    ) -> Option<(Vec<ThreadCursor>, usize)> {
+    /// The row of the thread of `session` under the cursor, among its tasks then its `entries`
+    /// history entries: on the last entry past the history's end, on the first row when its
+    /// task left the thread.
+    fn cursor(&self, project: &Project, session: &Session, entries: usize) -> Option<ThreadCursor> {
         let rows: Vec<ThreadCursor> = project
             .thread_tasks(session)
             .into_iter()
             .map(|(task, _)| ThreadCursor::Task(task.key.clone()))
             .chain((0..entries).map(ThreadCursor::History))
             .collect();
-        if rows.is_empty() {
-            return None;
-        }
         let cursor = match self.app.thread_cursor() {
             Some(ThreadCursor::History(index)) => Some(ThreadCursor::History(
                 (*index).min(entries.saturating_sub(1)),
             )),
             cursor => cursor.cloned(),
         };
-        let at = rows
-            .iter()
-            .position(|row| Some(row) == cursor.as_ref())
-            .unwrap_or(0);
-        Some((rows, at))
+        rows.iter()
+            .find(|row| Some(*row) == cursor.as_ref())
+            .or_else(|| rows.first())
+            .cloned()
     }
 
     /// The row of the thread on screen under the cursor.
     fn cursor_row(&self) -> Option<ThreadCursor> {
         let (project, session) = self.app.thread()?;
         let entries = HistoryEntry::history(project, session, self.app.thread_events()).len();
-        let (mut rows, at) = self.cursor(project, session, entries)?;
-        Some(rows.swap_remove(at))
+        self.cursor(project, session, entries)
     }
 
     /// The task `key` of the open project: the thread's, once its tasks took the keys.
@@ -203,9 +201,16 @@ impl<'a> Conversation<'a> {
         vec![WALK_HISTORY, OPEN, TO_CLAUDE, leave, DETACH]
     }
 
-    /// The thread's tasks, then its history under them while it has any, `cursor` marked while
-    /// they have the keys. No task yet, or no session known → `Aucune tâche`.
-    fn render_tasks(&self, cursor: Option<&ThreadCursor>, area: Rect, buf: &mut Buffer) {
+    /// The thread's tasks, then its history under them while it has any, scrolled as one from
+    /// where `scroll` was to keep `cursor` clear of the edges, marked while they have the keys.
+    /// No task yet, or no session known → `Aucune tâche`.
+    fn render_tasks(
+        &self,
+        cursor: Option<&ThreadCursor>,
+        area: Rect,
+        buf: &mut Buffer,
+        scroll: &mut Scroll,
+    ) {
         let panel = Panel::untitled();
         panel.render(area, buf);
         let content = panel.inner(area);
@@ -215,11 +220,11 @@ impl<'a> Conversation<'a> {
             Span::styled(NO_TASKS, Tone::Dim).render(content, buf);
             return;
         };
-        let [tasks_area, below] = Layout::vertical([
-            Constraint::Length(u16::try_from(tasks.len()).unwrap_or(u16::MAX)),
-            Constraint::Fill(1),
-        ])
-        .areas(content);
+        let history = HistoryEntry::history(project, session, self.app.thread_events());
+        let history_lines = HistoryLine::of(&history);
+        let list = list(&tasks, &history_lines);
+        let mut page = list.page(content);
+        let mut rows = page.area.rows();
         let on_tasks = self.app.thread_focus() == ThreadFocus::Tasks;
         let marks = Marks {
             cursor: match cursor {
@@ -228,28 +233,25 @@ impl<'a> Conversation<'a> {
             },
             selection: self.app.selection(),
         };
-        for (line, row) in tasks.into_iter().zip(tasks_area.rows()) {
-            line.render(row, self.app.frame(), ThreadLevel::Attention, marks, buf);
+        for (line, row) in tasks.into_iter().zip(&mut rows) {
+            line.render(
+                row,
+                self.app.frame(),
+                ThreadLevel::Attention,
+                marks,
+                &mut page,
+            );
         }
-        let [_, history_area] = Layout::vertical([
-            Constraint::Length(2 * spacing::SECTION_GAP),
-            Constraint::Fill(1),
-        ])
-        .areas(below);
-        let history = HistoryEntry::history(project, session, self.app.thread_events());
-        if history.is_empty() || history_area.is_empty() {
-            return;
-        }
-        let lines = HistoryLine::of(&history);
-        let entry = match cursor {
-            Some(ThreadCursor::History(index)) => Some(*index),
+        let marked = match cursor {
+            Some(ThreadCursor::History(index)) if on_tasks => Some(*index),
             _ => None,
         };
-        let first = HistoryLine::first_shown(&lines, entry.unwrap_or(0), history_area.height);
-        let marked = entry.filter(|_| on_tasks);
-        for (line, row) in lines[first..].iter().zip(history_area.rows()) {
-            line.render(row, marked, buf);
+        let below_gap = rows.skip(usize::from(HISTORY_GAP));
+        for (line, row) in history_lines.into_iter().zip(below_gap) {
+            line.render(row, marked, &mut page);
         }
+        list.viewport(page, Vec::new(), cursor)
+            .show(content, buf, scroll);
     }
 
     fn layout(area: Rect) -> [Rect; 3] {
@@ -262,8 +264,10 @@ impl<'a> Conversation<'a> {
     }
 }
 
-impl Widget for Conversation<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+impl StatefulWidget for Conversation<'_> {
+    type State = Scroll;
+
+    fn render(self, area: Rect, buf: &mut Buffer, scroll: &mut Self::State) {
         let [nav, _, body] = Self::layout(area);
         let conversation = self.app.conversation();
         let title = conversation.map_or("", |(project, _)| project.name());
@@ -297,8 +301,26 @@ impl Widget for Conversation<'_> {
         if let Some(terminal) = self.terminal {
             PseudoTerminal::new(terminal).render(terminal_area, buf);
         }
-        self.render_tasks(cursor.as_ref(), tasks_area, buf);
+        self.render_tasks(cursor.as_ref(), tasks_area, buf, scroll);
     }
+}
+
+/// The thread panel line by line: the thread's `tasks`, then its `history` under a gap while it
+/// has any. Its sections: the tasks, then each history entry.
+fn list(tasks: &[TaskLine], history: &[HistoryLine]) -> List<ThreadCursor> {
+    let tasks = tasks.iter().map(|line| match line {
+        TaskLine::Task(task, _) => ListLine::Row(ThreadCursor::Task(task.key.clone())),
+        TaskLine::Step(..) => ListLine::Text,
+    });
+    let gap = (0..HISTORY_GAP)
+        .filter(|_| !history.is_empty())
+        .map(|_| ListLine::Blank);
+    let history = history.iter().map(|line| match line {
+        HistoryLine::Entry(_, index) => ListLine::Row(ThreadCursor::History(*index)),
+        HistoryLine::Task(..) => ListLine::Text,
+        HistoryLine::Gap => ListLine::Blank,
+    });
+    List::new(tasks.chain(gap).chain(history).collect())
 }
 
 #[cfg(test)]
@@ -355,7 +377,11 @@ mod tests {
         update(&mut app, Msg::Open(TaskKey::Number(TaskId(16))));
         let mut terminal = Terminal::new(TestBackend::new(90, 3))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, None), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
@@ -369,7 +395,11 @@ mod tests {
         parser.process(b"> Bonjour\r\n  Que veux-tu faire ?");
         let mut terminal = Terminal::new(TestBackend::new(50, 5))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, Some(parser.screen())),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
@@ -382,7 +412,11 @@ mod tests {
         parser.process(b"> \x1b[2mTry \"fix lint errors\"\x1b[0m");
         let mut terminal = Terminal::new(TestBackend::new(50, 3))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, Some(parser.screen())),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         let buffer = terminal.backend().buffer();
         assert!(!buffer[(0, 2)].modifier.contains(Modifier::DIM));
@@ -398,7 +432,11 @@ mod tests {
         parser.process(b"No session matching 'deadbeef'.");
         let mut terminal = Terminal::new(TestBackend::new(80, 4))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, Some(parser.screen())), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, Some(parser.screen())),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
@@ -444,7 +482,11 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(90, 1))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, None), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         let nav: String = (0..90)
             .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_owned())
@@ -541,7 +583,11 @@ mod tests {
         parser.process(b"> Merge #139 on main\r\n  Done.");
         let mut terminal = Terminal::new(TestBackend::new(width, 8))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(app, Some(parser.screen())), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(app, Some(parser.screen())),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         Ok(terminal.backend().clone())
     }
@@ -713,7 +759,11 @@ mod tests {
         let width = spacing::PANEL_MIN_SCREEN_WIDTH;
         let mut terminal = Terminal::new(TestBackend::new(width, 18))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, None), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
@@ -732,6 +782,68 @@ mod tests {
     const ENTER: KeyEvent = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     const SPACE: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
     const TAB: KeyEvent = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+
+    /// What pressing `key` again and again in `app` asks for, until it moves no more.
+    fn walk(app: &mut App, key: KeyEvent) -> Vec<Msg> {
+        std::iter::from_fn(|| press(app, key)).collect()
+    }
+
+    #[test]
+    fn braces_jump_from_the_tasks_to_each_history_entry_and_back() {
+        let mut app = history_thread();
+        press(&mut app, SHIFT_TAB);
+        assert_eq!(
+            walk(&mut app, KeyEvent::from(KeyCode::Char('}'))),
+            [
+                history_row(0),
+                history_row(1),
+                history_row(2),
+                history_row(3)
+            ]
+        );
+        assert_eq!(
+            walk(&mut app, KeyEvent::from(KeyCode::Char('{'))),
+            [
+                history_row(2),
+                history_row(1),
+                history_row(0),
+                task_row(134)
+            ]
+        );
+        press(&mut app, DOWN);
+        assert_eq!(
+            press(&mut app, KeyEvent::from(KeyCode::Char('{'))),
+            Some(task_row(134)),
+            "from inside the tasks, to their first"
+        );
+    }
+
+    #[test]
+    fn down_past_the_tasks_scrolls_them_away_with_the_history() -> anyhow::Result<()> {
+        let mut app = history_thread();
+        press(&mut app, SHIFT_TAB);
+        press(&mut app, DOWN);
+        press(&mut app, DOWN);
+        let mut terminal = Terminal::new(TestBackend::new(spacing::PANEL_MIN_SCREEN_WIDTH, 8))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
+        })?;
+        let lines: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(usize::from(spacing::PANEL_MIN_SCREEN_WIDTH))
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect();
+        assert!(lines[2].contains("#135 Cut the wiki"), "{lines:#?}");
+        assert!(lines.iter().all(|line| !line.contains("Trim the brief")));
+        assert!(lines[5].contains("PR #61"), "the cursor, clear of the edge");
+        Ok(())
+    }
 
     #[test]
     fn arrows_walk_the_tasks_then_the_history_and_back() {
@@ -818,7 +930,11 @@ mod tests {
         let width = spacing::PANEL_MIN_SCREEN_WIDTH;
         let mut terminal = Terminal::new(TestBackend::new(width, 18))?;
         terminal.draw(|frame| {
-            frame.render_widget(Conversation::new(&app, None), frame.area());
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
