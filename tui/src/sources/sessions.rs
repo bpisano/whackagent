@@ -13,11 +13,13 @@ use super::{
     transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{
-    AutopilotProgress, JobId, Running, Session, SessionId, SessionStatus, TitleSource,
+    AutopilotProgress, JobId, RECENTS_KEPT, Running, Session, SessionId, SessionKind, SessionStatus,
+    TitleSource, command_name,
 };
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
-const IDLE_KEPT: Duration = Duration::from_hours(48);
+const TRANSCRIPT: &str = ".jsonl";
+const AGENT_TRANSCRIPT: &str = "agent-";
 const AGENT_META: &str = ".meta.json";
 const IMPLEMENTER: &str = "wa-implementer";
 const AUTOPILOT: &str = "wa-autopilot";
@@ -99,12 +101,21 @@ pub enum SessionError {
     },
 }
 
-/// Running Claude sessions and their active agents, from `~/.claude`.
+/// The session an ended transcript tells, as of when it was last written.
+#[derive(Clone)]
+struct EndedTranscript {
+    modified: SystemTime,
+    session: Option<Session>,
+}
+
+/// Running Claude sessions and their active agents, then the sessions ended lately, from
+/// `~/.claude`.
 #[derive(Clone)]
 pub struct SessionsSource {
     claude_home: PathBuf,
     processes: Arc<dyn Processes>,
     scans: HashMap<PathBuf, TranscriptScan>,
+    ended: HashMap<PathBuf, EndedTranscript>,
 }
 
 impl SessionsSource {
@@ -115,10 +126,12 @@ impl SessionsSource {
             claude_home: claude_home.into(),
             processes,
             scans: HashMap::new(),
+            ended: HashMap::new(),
         }
     }
 
-    /// Live sessions, then the agents each one runs, in the project `project_of` maps a cwd to.
+    /// Live sessions, then the agents each one runs, then the sessions that ended in the last
+    /// days, in the project `project_of` maps a cwd to.
     ///
     /// # Errors
     /// [`SessionError::Read`] when the sessions folder or a transcript can't be read.
@@ -129,10 +142,12 @@ impl SessionsSource {
         let now = SystemTime::now();
         let mut sessions = Vec::new();
         let mut scanned = HashSet::new();
+        let mut live = HashSet::new();
         for file in self.session_files()? {
             if !self.processes.is_alive(file.pid) {
                 continue;
             }
+            live.insert(file.session_id.clone());
             let project = project_of(&file.cwd);
             let folder = transcript::folder(&self.claude_home, &file.cwd);
             let transcript_path = folder.join(format!("{}.jsonl", file.session_id.0));
@@ -140,8 +155,7 @@ impl SessionsSource {
             let status = status_of(&file.status, &transcript);
             let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
             let last_active = modified(&transcript_path).or(file.modified);
-            let long_idle = last_active
-                .is_some_and(|at| now.duration_since(at).is_ok_and(|idle| idle > IDLE_KEPT));
+            let long_idle = last_active.is_some_and(|at| is_old(at, now));
             if status == SessionStatus::Idle && agents.active.is_empty() && long_idle {
                 continue;
             }
@@ -152,6 +166,7 @@ impl SessionsSource {
                 Some(title) => (title.to_owned(), TitleSource::Conversation),
                 None => (folder_name(&file.cwd), TitleSource::Folder),
             };
+            let kind = SessionKind::of_command(scan.first_command());
             let runs_autopilot = scan
                 .command()
                 .is_some_and(|command| command.ends_with(AUTOPILOT));
@@ -172,6 +187,13 @@ impl SessionsSource {
                         job: job.clone(),
                         parent: Some(file.session_id.clone()),
                         last_active: None,
+                        kind: SessionKind::Request,
+                        command: None,
+                        request: None,
+                        last_message: None,
+                        question: None,
+                        ended: false,
+                        named_tasks: Vec::new(),
                     }),
             );
             sessions.push(Session {
@@ -193,10 +215,73 @@ impl SessionsSource {
                 job,
                 parent: None,
                 last_active,
+                kind,
+                command: scan.first_command().map(short_command),
+                request: scan.request().map(str::to_owned),
+                last_message: transcript.last_message(),
+                question: transcript.question(),
+                ended: false,
+                named_tasks: scan.tasks().to_vec(),
             });
         }
         self.scans.retain(|path, _| scanned.contains(path));
+        sessions.extend(self.ended(&live, now)?.into_iter().map(|session| Session {
+            project: project_of(&session.cwd),
+            ..session
+        }));
         Ok(sessions)
+    }
+
+    /// The sessions not in `live` whose transcript moved in the last [`RECENTS_KEPT`], as of `now`.
+    /// An ended session's transcript no longer changes: each is read once. One that can't be
+    /// read, deleted mid-list say, is left out rather than failing the live sessions with it.
+    fn ended(
+        &mut self,
+        live: &HashSet<SessionId>,
+        now: SystemTime,
+    ) -> Result<Vec<Session>, SessionError> {
+        let Some(folders) = paths_ending(&self.claude_home.join("projects"), "")? else {
+            self.ended.clear();
+            return Ok(Vec::new());
+        };
+        let mut read = HashMap::new();
+        for folder in folders.iter().filter(|folder| folder.is_dir()) {
+            let Ok(Some(paths)) = paths_ending(folder, TRANSCRIPT) else {
+                continue;
+            };
+            for path in paths {
+                let Some(id) = path
+                    .file_name()
+                    .and_then(|name| name.to_str()?.strip_suffix(TRANSCRIPT))
+                    .filter(|id| !id.starts_with(AGENT_TRANSCRIPT))
+                    .map(|id| SessionId(id.to_owned()))
+                else {
+                    continue;
+                };
+                let Some(modified) = modified(&path).filter(|at| !is_old(*at, now)) else {
+                    continue;
+                };
+                if live.contains(&id) {
+                    continue;
+                }
+                let ended = match self.ended.remove(&path) {
+                    Some(known) if known.modified == modified => known,
+                    _ => {
+                        let Ok(session) = ended_session(&path, id, modified) else {
+                            continue;
+                        };
+                        EndedTranscript { modified, session }
+                    }
+                };
+                read.insert(path, ended);
+            }
+        }
+        self.ended = read;
+        Ok(self
+            .ended
+            .values()
+            .filter_map(|ended| ended.session.clone())
+            .collect())
     }
 
     /// Every session whose process still runs here, idle for days or not, and how it runs.
@@ -241,7 +326,7 @@ impl SessionsSource {
 
     fn session_files(&self) -> Result<Vec<SessionFile>, SessionError> {
         let folder = self.claude_home.join("sessions");
-        let Some(paths) = json_files(&folder, ".json")? else {
+        let Some(paths) = paths_ending(&folder, ".json")? else {
             return Ok(Vec::new());
         };
         Ok(paths
@@ -256,6 +341,58 @@ impl SessionsSource {
             })
             .collect())
     }
+}
+
+/// The session `id` whose transcript at `path` was last written at `modified`, its process
+/// ended. None when its turns name no folder.
+fn ended_session(
+    path: &Path,
+    id: SessionId,
+    modified: SystemTime,
+) -> Result<Option<Session>, SessionError> {
+    let transcript = read_tail(path)?;
+    let Some(cwd) = transcript.cwd() else {
+        return Ok(None);
+    };
+    let mut scan = TranscriptScan::default();
+    let scan = scan.update(path).map_err(|source| SessionError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let (title, title_source) = match scan.title() {
+        Some(title) => (title.to_owned(), TitleSource::Conversation),
+        None => (folder_name(&cwd), TitleSource::Folder),
+    };
+    Ok(Some(Session {
+        id,
+        title,
+        title_source,
+        status: status_of("", &transcript),
+        pid: 0,
+        project: cwd.clone(),
+        cwd,
+        job: None,
+        autopilot: None,
+        parent: None,
+        last_active: Some(modified),
+        kind: SessionKind::of_command(scan.first_command()),
+        command: scan.first_command().map(short_command),
+        request: scan.request().map(str::to_owned),
+        last_message: transcript.last_message(),
+        question: transcript.question(),
+        ended: true,
+        named_tasks: scan.tasks().to_vec(),
+    }))
+}
+
+/// The slash `command` as the user knows it: `/whackagent:wa-code` → `/wa-code`.
+fn short_command(command: &str) -> String {
+    format!("/{}", command_name(command))
+}
+
+/// Whether `at` is longer ago than a session shows, as of `now`.
+fn is_old(at: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(at).is_ok_and(|age| age > RECENTS_KEPT)
 }
 
 /// When `path` last changed, none when it can't be told.
@@ -291,7 +428,7 @@ fn status_of(claude_status: &str, transcript: &Transcript) -> SessionStatus {
 /// Agents not finished whose transcript moved in the last minutes, `(id, description, status)`,
 /// and every implementer the session ran.
 fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
-    let Some(metas) = json_files(folder, AGENT_META)? else {
+    let Some(metas) = paths_ending(folder, AGENT_META)? else {
         return Ok(Agents::default());
     };
     let mut agents = Agents::default();
@@ -366,8 +503,8 @@ fn autopilot(implementers: &[Implementer]) -> Option<AutopilotProgress> {
     })
 }
 
-/// Files of `folder` ending in `suffix`, none when the folder doesn't exist.
-fn json_files(folder: &Path, suffix: &str) -> Result<Option<Vec<PathBuf>>, SessionError> {
+/// Entries of `folder` ending in `suffix`, none when the folder doesn't exist.
+fn paths_ending(folder: &Path, suffix: &str) -> Result<Option<Vec<PathBuf>>, SessionError> {
     let read_error = |source| SessionError::Read {
         path: folder.to_path_buf(),
         source,
@@ -454,6 +591,68 @@ mod tests {
         Ok(())
     }
 
+    fn ended_transcript(home: &Path, age: Duration) -> anyhow::Result<()> {
+        let folder = transcript::folder(home, Path::new("/repo"));
+        fs::create_dir_all(&folder)?;
+        let path = folder.join("e1.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","cwd":"/repo","message":{"content":"<command-name>/whackagent:wa-task</command-name>"}}"#,
+                "\n",
+                r#"{"type":"ai-title","aiTitle":"Add TUI inbox","sessionId":"e1"}"#,
+                "\n",
+                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a thread stay while it waits?"}]}}"#,
+                "\n",
+            ),
+        )?;
+        fs::File::options()
+            .append(true)
+            .open(path)?
+            .set_modified(SystemTime::now() - age)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ended_session_shows_from_its_transcript() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        ended_transcript(home.path(), Duration::from_hours(30))?;
+        let sessions = list(home.path())?;
+        let [session] = sessions.as_slice() else {
+            anyhow::bail!("expected one session, got {sessions:?}");
+        };
+        assert_eq!(session.title, "Add TUI inbox");
+        assert_eq!(session.kind, SessionKind::Grill);
+        assert_eq!(session.status, SessionStatus::Question);
+        assert_eq!(
+            session.question.as_deref(),
+            Some("Does a thread stay while it waits?")
+        );
+        assert!(session.ended);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_ended_transcript_leaves_the_others() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        ended_transcript(home.path(), Duration::from_hours(30))?;
+        fs::create_dir(transcript::folder(home.path(), Path::new("/repo")).join("e2.jsonl"))?;
+        let sessions = list(home.path())?;
+        let [session] = sessions.as_slice() else {
+            anyhow::bail!("expected one session, got {sessions:?}");
+        };
+        assert_eq!(session.id, SessionId("e1".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_ended_8_days_ago_is_left_out() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        ended_transcript(home.path(), Duration::from_hours(8 * 24))?;
+        assert_eq!(list(home.path())?, Vec::new());
+        Ok(())
+    }
+
     #[test]
     fn a_session_shows_its_conversation_title() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
@@ -490,6 +689,13 @@ mod tests {
                 job: None,
                 parent: None,
                 last_active: modified(&home.path().join("sessions/42.json")),
+                kind: SessionKind::Request,
+                command: None,
+                request: None,
+                last_message: None,
+                question: None,
+                ended: false,
+                named_tasks: Vec::new(),
             }]
         );
         Ok(())
@@ -515,18 +721,18 @@ mod tests {
     }
 
     #[test]
-    fn a_session_idle_for_47_hours_shows() -> anyhow::Result<()> {
+    fn a_session_idle_for_6_days_shows() -> anyhow::Result<()> {
         assert_eq!(
-            statuses_after("idle", Duration::from_hours(47))?,
+            statuses_after("idle", Duration::from_hours(6 * 24))?,
             vec![SessionStatus::Idle]
         );
         Ok(())
     }
 
     #[test]
-    fn a_session_idle_for_49_hours_is_left_out() -> anyhow::Result<()> {
+    fn a_session_idle_for_8_days_is_left_out() -> anyhow::Result<()> {
         assert_eq!(
-            statuses_after("idle", Duration::from_hours(49))?,
+            statuses_after("idle", Duration::from_hours(8 * 24))?,
             Vec::new()
         );
         Ok(())

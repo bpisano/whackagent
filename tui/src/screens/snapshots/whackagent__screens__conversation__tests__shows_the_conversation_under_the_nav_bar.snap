@@ -5,6 +5,6 @@ expression: terminal.backend()
 ---
 "(･ᴥ･)  whackagent  #16 Embed conversctrl+z quitter"
 "                                                  "
-"> Bonjour                                         "
-"  Que veux-tu faire ?█                            "
-"                                                  "
+"> Bonjour       ┆  Aucune tâche                   "
+"  Que veux-tu   ┆                                 "
+"                ┆                                 "

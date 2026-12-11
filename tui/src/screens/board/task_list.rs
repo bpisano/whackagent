@@ -12,9 +12,9 @@ use super::{
 };
 use crate::{
     app::{BoardRow, UpdateProgress},
-    components::{Badge, Emphasis, PlacedLink, Row, SprintBracket, Viewport},
+    components::{Badge, Emphasis, List, ListLine, PlacedLink, Row, SprintBracket},
     domain::{Blockers, Project, Selection, Task, TaskKey, UpdateOffer},
-    domain_components::{Columns, TaskRow, state_badge},
+    domain_components::{Columns, TaskRow, picked_emphasis, state_badge},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -37,18 +37,41 @@ enum Block<'a> {
 }
 
 impl Block<'_> {
-    /// Lines it takes, the tasks keyed in `unfolded` showing their whole plan.
-    fn height(&self, unfolded: &BTreeSet<TaskKey>) -> u16 {
+    /// Its lines as drawn, the tasks keyed in `unfolded` showing their whole plan.
+    fn lines(&self, unfolded: &BTreeSet<TaskKey>) -> Vec<ListLine<BoardRow>> {
         match self {
-            Self::Sprint { sprint, .. } => sprint
-                .steps
-                .iter()
-                .map(|step| tasks_height(step, unfolded))
-                .fold(2, u16::saturating_add),
-            Self::Loose(steps) => steps_height(steps, unfolded),
-            Self::Update(..) | Self::DoneHeader { .. } => 1,
+            Self::Update(..) => vec![ListLine::Row(BoardRow::Update)],
+            Self::Sprint { sprint, .. } => std::iter::once(ListLine::Text)
+                .chain(task_lines(sprint.steps.iter().flatten(), unfolded))
+                .chain(std::iter::once(ListLine::Text))
+                .collect(),
+            Self::Loose(steps) => joined(
+                steps
+                    .iter()
+                    .map(|step| task_lines(step.iter(), unfolded).collect()),
+            ),
+            Self::DoneHeader { .. } => vec![ListLine::Row(BoardRow::DoneSection)],
         }
     }
+}
+
+/// The lines of `tasks`, each task's row then the lines its plan takes below, the tasks keyed
+/// in `unfolded` showing their whole plan.
+fn task_lines<'a>(
+    tasks: impl Iterator<Item = &'a &'a Task>,
+    unfolded: &BTreeSet<TaskKey>,
+) -> impl Iterator<Item = ListLine<BoardRow>> {
+    tasks.flat_map(|task| {
+        let below = TaskRow::height(task, unfolded.contains(&task.key)).saturating_sub(1);
+        std::iter::once(ListLine::Row(BoardRow::Task(task.key.clone())))
+            .chain((0..below).map(|_| ListLine::Text))
+    })
+}
+
+/// `parts` one after the other, `STEP_GAP` blank lines between two.
+fn joined(parts: impl Iterator<Item = Vec<ListLine<BoardRow>>>) -> Vec<ListLine<BoardRow>> {
+    let gap = vec![ListLine::Blank; usize::from(spacing::STEP_GAP)];
+    parts.collect::<Vec<_>>().join(gap.as_slice())
 }
 
 /// A project's tasks by sprint and step, the done ones folded under a section at the bottom,
@@ -116,26 +139,45 @@ impl<'a> TaskList<'a> {
             ..self
         }
     }
+}
 
-    fn blocks(&self) -> Vec<Block<'_>> {
-        let mut blocks: Vec<Block> = self
-            .sections
-            .update
-            .map(|offer| Block::Update(offer, self.update_progress))
-            .into_iter()
-            .collect();
-        blocks.extend(group_blocks(&self.sections.live, true));
-        if self.sections.done_count > 0 {
-            blocks.push(Block::DoneHeader {
-                count: self.sections.done_count,
-                unfolded: self.unfolded,
-            });
-            if self.unfolded {
-                blocks.extend(group_blocks(&self.sections.done, false));
-            }
+/// The list of `sections` line by line, as drawn: its done tasks while `unfolded`, the plans
+/// of the tasks keyed in `unfolded_plans` whole.
+pub(super) fn list(
+    sections: &Sections,
+    unfolded: bool,
+    unfolded_plans: Option<&BTreeSet<TaskKey>>,
+) -> List<BoardRow> {
+    let unfolded_plans = unfolded_plans.unwrap_or(&FOLDED);
+    List::new(joined(
+        blocks(sections, unfolded, None)
+            .iter()
+            .map(|block| block.lines(unfolded_plans)),
+    ))
+}
+
+/// The blocks of `sections`, the update offer's at `progress`, the done tasks' while `unfolded`.
+fn blocks<'a>(
+    sections: &'a Sections<'a>,
+    unfolded: bool,
+    progress: Option<UpdateProgress<'a>>,
+) -> Vec<Block<'a>> {
+    let mut blocks: Vec<Block> = sections
+        .update
+        .map(|offer| Block::Update(offer, progress))
+        .into_iter()
+        .collect();
+    blocks.extend(group_blocks(&sections.live, true));
+    if sections.done_count > 0 {
+        blocks.push(Block::DoneHeader {
+            count: sections.done_count,
+            unfolded,
+        });
+        if unfolded {
+            blocks.extend(group_blocks(&sections.done, false));
         }
-        blocks
     }
+    blocks
 }
 
 fn group_blocks<'a>(group: &'a Group<'a>, numbered: bool) -> Vec<Block<'a>> {
@@ -154,27 +196,22 @@ impl StatefulWidget for TaskList<'_> {
     type State = ScreenState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let blocks = self.blocks();
-        let gaps = count(blocks.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
-        let height = blocks
-            .iter()
-            .map(|block| block.height(self.unfolded_plans))
-            .fold(gaps, u16::saturating_add);
+        let blocks = blocks(self.sections, self.unfolded, self.update_progress);
+        let list = list(self.sections, self.unfolded, Some(self.unfolded_plans));
         let mut page = Page {
-            buffer: Viewport::page(area, height),
+            buffer: list.page(area),
             links: Vec::new(),
             tasks: self.tasks,
             cursor: self.cursor,
             selection: self.selection,
             unfolded_plans: self.unfolded_plans,
-            cursor_line: None,
             frame: self.frame,
             columns: self.columns,
         };
         let slots = Layout::vertical(
             blocks
                 .iter()
-                .map(|block| Constraint::Length(block.height(self.unfolded_plans))),
+                .map(|block| Constraint::Length(count(block.lines(self.unfolded_plans).len()))),
         )
         .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
@@ -182,11 +219,14 @@ impl StatefulWidget for TaskList<'_> {
         for (block, slot) in blocks.iter().zip(slots.iter()) {
             page.draw_block(block, *slot);
         }
-        page.show(area, buf, state);
+        let links =
+            list.viewport(page.buffer, page.links, self.cursor)
+                .show(area, buf, &mut state.tasks);
+        state.links.extend(links);
     }
 }
 
-/// The whole list drawn off screen, then shown from the line that keeps the cursor in view.
+/// The whole list drawn off screen.
 struct Page<'a> {
     buffer: Buffer,
     links: Vec<PlacedLink>,
@@ -194,26 +234,17 @@ struct Page<'a> {
     cursor: Option<&'a BoardRow>,
     selection: Option<&'a Selection>,
     unfolded_plans: &'a BTreeSet<TaskKey>,
-    cursor_line: Option<u16>,
     frame: usize,
     columns: Columns,
 }
 
 impl Page<'_> {
     fn emphasis(&self, task: &Task) -> Emphasis {
-        match self.selection {
-            None => Emphasis::Plain,
-            Some(selection) if selection.contains(&task.key) => Emphasis::Marked,
-            Some(_) => Emphasis::Muted,
-        }
+        picked_emphasis(self.selection, &task.key)
     }
 
-    fn is_cursor(&mut self, row: &BoardRow, line: u16) -> bool {
-        let selected = self.cursor == Some(row);
-        if selected {
-            self.cursor_line = Some(line);
-        }
-        selected
+    fn is_cursor(&self, row: &BoardRow) -> bool {
+        self.cursor == Some(row)
     }
 
     fn draw_block(&mut self, block: &Block, area: Rect) {
@@ -226,7 +257,7 @@ impl Page<'_> {
                     Some(UpdateProgress::Asking(_)) => state_badge::question(self.frame),
                 };
                 let mut row = Row::new(badge, &label);
-                if self.is_cursor(&BoardRow::Update, area.y) {
+                if self.is_cursor(&BoardRow::Update) {
                     row = row.selected();
                 }
                 StatefulWidget::render(row, inset(area), &mut self.buffer, &mut self.links);
@@ -245,7 +276,7 @@ impl Page<'_> {
                 let title = format!("{DONE_TITLE} {count}");
                 let mut header =
                     Row::new(Badge::new(glyph, Tone::Dim), &title).with_title_tone(Tone::Dim);
-                if self.is_cursor(&BoardRow::DoneSection, area.y) {
+                if self.is_cursor(&BoardRow::DoneSection) {
                     header = header.selected();
                 }
                 StatefulWidget::render(header, inset(area), &mut self.buffer, &mut self.links);
@@ -295,7 +326,7 @@ impl Page<'_> {
         }))
         .split(area);
         for ((task, step), slot) in rows.iter().zip(slots.iter()) {
-            let selected = self.is_cursor(&BoardRow::Task(task.key.clone()), slot.y);
+            let selected = self.is_cursor(&BoardRow::Task(task.key.clone()));
             TaskRow::new(
                 task,
                 self.columns,
@@ -308,17 +339,6 @@ impl Page<'_> {
             .with_unfolded_plan(self.unfolded_plans.contains(&task.key))
             .render(*slot, &mut self.buffer, &mut self.links);
         }
-    }
-
-    /// Shows the lines that fit in `area`, from where the list was scrolled, moved only to keep
-    /// the cursor's row clear of the edges.
-    fn show(self, area: Rect, buf: &mut Buffer, state: &mut ScreenState) {
-        let links = Viewport::new(self.buffer, self.links, self.cursor_line).show(
-            area,
-            buf,
-            &mut state.tasks,
-        );
-        state.links.extend(links);
     }
 }
 
@@ -341,14 +361,6 @@ fn inset(area: Rect) -> Rect {
 /// `2`: the label of the step at 1-based `place`.
 fn step_label(place: usize) -> String {
     place.to_string()
-}
-
-fn steps_height(steps: &[Vec<&Task>], unfolded: &BTreeSet<TaskKey>) -> u16 {
-    let gaps = count(steps.len().saturating_sub(1)).saturating_mul(spacing::STEP_GAP);
-    steps
-        .iter()
-        .map(|step| tasks_height(step, unfolded))
-        .fold(gaps, u16::saturating_add)
 }
 
 fn tasks_height(tasks: &[&Task], unfolded: &BTreeSet<TaskKey>) -> u16 {

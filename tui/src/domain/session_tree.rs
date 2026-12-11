@@ -2,7 +2,7 @@ use std::{iter, time::SystemTime};
 
 use super::{Session, SessionStatus};
 
-/// A session and its agents at work, ranked in the agents panel as one.
+/// A session and its agents at work, ranked in the inbox as one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionTree<'a> {
     /// The session.

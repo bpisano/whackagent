@@ -1,34 +1,33 @@
 ---
 source: tests/render.rs
-assertion_line: 34
 expression: "render::to_text(&app, TERMINAL)"
 ---
 
  (･ᴥ･)  whackagent
 
-                                                                                ┆  Agents
+                                                                                ┆  Inbox
                                                                                 ┆
- Rien┌──────────────────────────────────────────────────────────────┐           ┆  Aucun agent en cours.
+ Rien┌──────────────────────────────────────────────────────────────┐           ┆  Inbox vide.
      │ Aide                                                         │           ┆
- n po│ États                      Sélection                         │           ┆
+ n po│ États                      Sélection                         │           ┆  n nouvelle demande
      │ ?  question                espace  sélectionner              │           ┆
      │ ✗  bloquée                 esc     vider                     │           ┆
      │   PR à merger             Actions                           │           ┆
      │   à clôturer              ↵       conversation              │           ┆
      │ ●  à tester                ⇥       étape suivante            │           ┆
      │ ⠋  en cours                o       plan                      │           ┆
-     │ ○  to do                   n       conversation              │           ┆
+     │ ○  to do                   n       nouvelle demande          │           ┆
      │ ✎  idée                    p       projet                    │           ┆
      │ ‖  interrompue             s       sprint                    │           ┆
      │ ⊗  tenue ailleurs          x       annuler                   │           ┆
-     │ ⊗  abandonnée              x       masquer                   │           ┆
+     │ ⊗  abandonnée              x       archiver                  │           ┆
      │ ↑  non poussé              R       libérer                   │           ┆
      │ Naviguer                   u       nouvelle version          │           ┆
      │ ↑ ↓  ligne                 Autres                            │           ┆
-     │ →    agents                r       rafraîchir                │           ┆
-     │ 0    agent du haut         q       quitter                   │           ┆
+     │ →    inbox                 r       rafraîchir                │           ┆
+     │ 0    fil du haut           q       quitter                   │           ┆
      │ { }  section               Souris                            │           ┆
      │ …                          ⌘ clic  sur un #n ouvre la PR     │           ┆
      │ esc fermer                                                   │           ┆
      └──────────────────────────────────────────────────────────────┘
- ↵ conversation   n conversation   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   n nouvelle demande   s sprint   x annuler   p projet   ? aide

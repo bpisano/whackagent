@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 239
 expression: "render::to_text(&app, Size::new(80, 24))"
 ---
 
@@ -25,4 +24,4 @@ expression: "render::to_text(&app, Size::new(80, 24))"
 
 
 
- ↵ conversation   ⇥ close   n conversation   s sprint   x annuler   ? aide
+ ↵ conversation   ⇥ close   n nouvelle demande   s sprint   x annuler   ? aide

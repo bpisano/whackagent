@@ -6,13 +6,13 @@ pub const SCREEN_MARGIN: u16 = 1;
 pub const SECTION_GAP: u16 = 1;
 /// Widest the board grows.
 pub const BOARD_MAX_WIDTH: u16 = 100;
-/// Narrowest screen that shows the agents panel next to the board.
+/// Narrowest screen that shows the inbox next to the board.
 pub const PANEL_MIN_SCREEN_WIDTH: u16 = 102;
-/// Share of the screen width the agents panel takes, in percent, within its bounds below.
+/// Share of the screen width the inbox takes, in percent, within its bounds below.
 pub const PANEL_WIDTH_PERCENT: u16 = 33;
-/// Narrowest the agents panel gets, divider and padding included.
+/// Narrowest the inbox gets, divider and padding included.
 pub const PANEL_MIN_WIDTH: u16 = 34;
-/// Widest the agents panel grows, divider and padding included.
+/// Widest the inbox grows, divider and padding included.
 pub const PANEL_MAX_WIDTH: u16 = 64;
 /// Between the board and the panel's divider.
 pub const PANEL_GAP: u16 = 3;

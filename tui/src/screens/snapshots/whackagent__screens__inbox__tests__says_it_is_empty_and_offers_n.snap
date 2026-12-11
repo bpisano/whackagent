@@ -1,0 +1,11 @@
+---
+source: src/screens/inbox.rs
+assertion_line: 635
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆  Inbox vide.                              "
+"┆                                           "
+"┆  n nouvelle demande                       "
+"┆                                           "

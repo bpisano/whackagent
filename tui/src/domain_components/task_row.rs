@@ -10,10 +10,13 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::state_badge;
+use super::{
+    plan_step::{self, PlanStepRow},
+    state_badge,
+};
 use crate::{
     components::{Badge, Emphasis, Link, PlacedLink, Row},
-    domain::{Blockers, Holder, Mark, Plan, PlanStep, Task},
+    domain::{Blockers, Holder, Mark, Plan, Selection, Task, TaskKey},
     theme::{Tone, glyphs, spacing, styles},
 };
 
@@ -22,18 +25,16 @@ const ORPHAN_LABEL: &str = "abandonnée";
 const MINUTE: Duration = Duration::from_mins(1);
 const HOUR: Duration = Duration::from_hours(1);
 const DAY: Duration = Duration::from_hours(24);
-const CURRENT_STEP: Badge = Badge::new(glyphs::PLAN_CURRENT, Tone::Normal);
-/// Holds the marker's cell on a step not running, so every step title lines up.
-const UNMARKED: Badge = Badge::new(" ", Tone::Dim);
 /// Cells a state glyph or a step marker takes.
 const GLYPH_WIDTH: u16 = 1;
 
-/// Where a step of a plan stands against the running one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Done,
-    Current,
-    Upcoming,
+/// How the task `key` stands out while `selection` holds the picked tasks.
+pub(crate) fn picked_emphasis(selection: Option<&Selection>, key: &TaskKey) -> Emphasis {
+    match selection {
+        None => Emphasis::Plain,
+        Some(selection) if selection.contains(key) => Emphasis::Marked,
+        Some(_) => Emphasis::Muted,
+    }
 }
 
 /// Widths of the number, plan and PR number columns, so titles, plans and PR labels line up
@@ -163,7 +164,7 @@ impl<'a> TaskRow<'a> {
         let steps = task
             .plan
             .as_ref()
-            .map_or(0, |plan| shown_steps(plan, unfolded).count());
+            .map_or(0, |plan| plan_step::shown_steps(plan, unfolded).count());
         1 + u16::try_from(steps).unwrap_or(u16::MAX)
     }
 
@@ -174,16 +175,6 @@ impl<'a> TaskRow<'a> {
     fn link(&self) -> Option<Link<'_>> {
         let pr = self.task.pr.as_ref().filter(|_| !self.is_done())?;
         Some(Link::new(self.pr_number.as_deref()?, &pr.url))
-    }
-
-    /// What stands before the running step: the session stopped, asks, is blocked, or works.
-    fn marker(&self) -> Badge<'static> {
-        match self.task.mark {
-            Some(Mark::Interrupted) => state_badge::INTERRUPTED,
-            Some(Mark::Asking) => state_badge::question(self.frame),
-            Some(Mark::Blocked) => state_badge::BLOCKED,
-            _ => CURRENT_STEP,
-        }
     }
 
     /// The steps `plan` shows, each on a faint tree guide: done ones dim and crossed out, the
@@ -202,29 +193,18 @@ impl<'a> TaskRow<'a> {
             Constraint::Fill(1),
         ])
         .areas(area);
-        let steps: Vec<(&PlanStep, Stage)> = shown_steps(plan, self.unfolded).collect();
+        let steps: Vec<_> = plan_step::shown_steps(plan, self.unfolded).collect();
         let lines = Layout::vertical(steps.iter().map(|_| Constraint::Length(1))).split(area);
+        let marker = plan_step::marker(self.task, self.frame);
         for (place, ((step, stage), line)) in steps.iter().zip(lines.iter()).enumerate() {
             let guide = if place + 1 == steps.len() {
                 glyphs::TREE_LAST
             } else {
                 glyphs::TREE_BRANCH
             };
-            let row = match stage {
-                Stage::Done => Row::new(UNMARKED, &step.title)
-                    .with_title_tone(Tone::Dim)
-                    .crossed_out(),
-                Stage::Current => Row::new(self.marker(), &step.title),
-                Stage::Upcoming => Row::new(UNMARKED, &step.title).with_title_tone(Tone::Dim),
-            };
-            Widget::render(
-                row.with_guide(guide)
-                    .tight()
-                    .flush()
-                    .with_emphasis(self.emphasis),
-                *line,
-                buf,
-            );
+            PlanStepRow::new(step, *stage, marker, guide)
+                .with_emphasis(self.emphasis)
+                .render(*line, buf);
         }
     }
 }
@@ -305,16 +285,6 @@ impl StatefulWidget for TaskRow<'_> {
     }
 }
 
-/// The steps `plan` shows: the running one and the ones after it, the done ones first while
-/// `unfolded`. A plan all done shows its steps only unfolded.
-fn shown_steps(plan: &Plan, unfolded: bool) -> impl Iterator<Item = (&PlanStep, Stage)> {
-    plan.done()
-        .filter(move |_| unfolded)
-        .map(|step| (step, Stage::Done))
-        .chain(plan.current_step().map(|step| (step, Stage::Current)))
-        .chain(plan.upcoming().iter().map(|step| (step, Stage::Upcoming)))
-}
-
 /// `5/12`: the step `plan` stands on, over its step count.
 fn plan_count(plan: &Plan) -> String {
     format!(
@@ -373,7 +343,7 @@ mod tests {
 
     use super::*;
     use crate::components::snapshot::styled;
-    use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
+    use crate::domain::{PlanStep, PrState, PullRequest, TaskId, TaskKey, TaskState};
     use ratatui::style::Modifier;
 
     fn claimed(ago: Duration) -> Holder {

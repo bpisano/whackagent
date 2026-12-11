@@ -1,14 +1,13 @@
-//! The glyph each task state shows, shared by the board, the agents panel and the legend.
+//! The glyph each task state shows, shared by the board, the inbox and the legend.
 
 use crate::{
     components::Badge,
-    domain::{Mark, Task, TaskState},
+    domain::{Mark, Task, TaskState, ThreadAction},
     theme::{Tone, colors, glyphs},
 };
 
 pub(crate) const QUESTION: Badge = Badge::new(glyphs::QUESTION, Tone::Question);
 pub(crate) const BLOCKED: Badge = Badge::new(glyphs::BLOCKED, Tone::Danger);
-pub(crate) const BLOCKER: Badge = Badge::new(glyphs::BLOCKER, Tone::Danger);
 pub(crate) const PULL_REQUEST: Badge = Badge::new(glyphs::PULL_REQUEST, Tone::SuccessStrong);
 pub(crate) const TO_CLOSE: Badge = Badge::new(glyphs::TO_CLOSE, Tone::WarningStrong);
 pub(crate) const TO_TEST: Badge = Badge::new(glyphs::TO_TEST, Tone::SuccessStrong);
@@ -20,6 +19,8 @@ pub(crate) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warn
 pub(crate) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
 pub(crate) const ORPHAN: Badge = Badge::new(glyphs::HELD, Tone::Danger);
 pub(crate) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
+pub(crate) const FINISHED: Badge = Badge::new(glyphs::FINISHED, Tone::Dim);
+pub(crate) const CANCELED: Badge = Badge::new(glyphs::BLOCKED, Tone::Dim);
 
 /// The spinner of work in progress at animation `frame`.
 pub(crate) const fn running(frame: usize) -> Badge<'static> {
@@ -32,6 +33,18 @@ pub(crate) const fn question(frame: usize) -> Badge<'static> {
         glyphs::QUESTION,
         Tone::QuestionPulse(frame % colors::QUESTION_PULSE_STEPS),
     )
+}
+
+/// The glyph of what a thread waits on the user for, at animation `frame`: the question pulses,
+/// a held pull request blocks like a blocker, the rest shows the state it left its task in.
+pub(crate) const fn of_action(action: ThreadAction, frame: usize) -> Badge<'static> {
+    match action {
+        ThreadAction::Question => question(frame),
+        ThreadAction::Blocked | ThreadAction::Held => BLOCKED,
+        ThreadAction::ToClose => TO_CLOSE,
+        ThreadAction::ToTest => TO_TEST,
+        ThreadAction::Todo => READY,
+    }
 }
 
 /// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
@@ -53,6 +66,20 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
         return PULL_REQUEST;
     }
     state
+}
+
+/// The glyph of `state` alone, no session or pull request around it: a task's moves in its
+/// thread's history. Work in progress doesn't spin there, and done shows.
+pub(crate) const fn of_state(state: TaskState) -> Badge<'static> {
+    match state {
+        TaskState::Draft => IDEA,
+        TaskState::Grilling | TaskState::Coding => RUNNING,
+        TaskState::Todo => READY,
+        TaskState::ToTest => TO_TEST,
+        TaskState::ToClose => TO_CLOSE,
+        TaskState::Done => FINISHED,
+        TaskState::Canceled => CANCELED,
+    }
 }
 
 const fn of_mark(mark: &Mark, frame: usize) -> Badge<'static> {

@@ -3,14 +3,16 @@
 mod board;
 mod conversation;
 mod help;
+mod inbox;
 mod project_details;
-mod sessions_panel;
+mod thread_history;
+mod thread_tasks;
 
 pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
+pub use inbox::{Inbox, PanelKey};
 pub use project_details::ProjectDetails;
-pub use sessions_panel::{PanelKey, SessionsPanel};
 
 use ratatui::{
     buffer::Buffer,
@@ -34,6 +36,7 @@ pub struct ScreenState {
     tabs: TabScroll,
     tasks: Scroll,
     sessions: Scroll,
+    thread: Scroll,
 }
 
 /// The screen the app's mode asks for.
@@ -66,15 +69,15 @@ impl<'a> ActiveScreen<'a> {
 
     /// Where the conversation's terminal goes in a window of `window`.
     #[must_use]
-    pub fn conversation_area(window: Rect) -> Rect {
-        Conversation::terminal_area(screen_area(window))
+    pub fn conversation_area(&self, window: Rect) -> Rect {
+        Conversation::new(self.app, None).terminal_area(screen_area(window))
     }
 
     /// The conversation's terminal size in a window of `window`: never under one cell, which
     /// a terminal can't have.
     #[must_use]
-    pub fn conversation_size(window: Size) -> Size {
-        let area = Self::conversation_area(Rect::from((Position::ORIGIN, window)));
+    pub fn conversation_size(&self, window: Size) -> Size {
+        let area = self.conversation_area(Rect::from((Position::ORIGIN, window)));
         Size::new(area.width.max(1), area.height.max(1))
     }
 
@@ -90,7 +93,7 @@ impl<'a> ActiveScreen<'a> {
             Mode::Board if self.app.field().is_some() => Board::on_field_key(key),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
-                Focus::Sessions => match SessionsPanel::new(self.app).on_key(key) {
+                Focus::Sessions => match Inbox::new(self.app).on_key(key) {
                     PanelKey::Taken(msg) => msg,
                     PanelKey::Passed => Board::new(self.app).on_key(key),
                 },
@@ -108,7 +111,7 @@ impl StatefulWidget for ActiveScreen<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let area = screen_area(area);
         if self.app.mode() == Mode::Conversation {
-            Conversation::new(self.app, self.terminal).render(area, buf);
+            Conversation::new(self.app, self.terminal).render(area, buf, &mut state.thread);
             state.links.clear();
             return;
         }
@@ -143,7 +146,7 @@ mod tests {
     use super::*;
     use crate::{
         app::{PanelRow, Side, update},
-        components::Link,
+        components::{Link, Panel},
         domain::{
             Backend, Project, Session, SessionId, SessionStatus, SessionTarget, Task, TaskId,
             TaskKey, TaskState,
@@ -177,13 +180,14 @@ mod tests {
 
     #[test]
     fn the_conversation_keeps_the_screen_margin() {
+        let app = App::new(Vec::new());
         assert_eq!(
-            ActiveScreen::conversation_area(Rect::new(0, 0, 120, 40)),
-            Rect::new(1, 3, 118, 36)
+            ActiveScreen::new(&app).conversation_area(Rect::new(0, 0, 120, 40)),
+            Rect::new(1, 3, 118 - spacing::PANEL_GAP - Panel::width(118), 36)
         );
     }
 
-    /// A GitHub project with task #12 to do, the sessions panel shown and focused.
+    /// A GitHub project with task #12 to do, the inbox shown and focused.
     fn panel_focused_on_github() -> App {
         let mut project = Project::new("/repo");
         project.backend = Backend::Github;
@@ -214,6 +218,15 @@ mod tests {
         assert_eq!(
             ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Right)),
             Some(Msg::ShiftHue(Side::Right))
+        );
+    }
+
+    #[test]
+    fn n_in_the_inbox_starts_a_request() {
+        let app = panel_focused_on_github();
+        assert_eq!(
+            ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char('n'))),
+            Some(Msg::NewConversation)
         );
     }
 
@@ -320,8 +333,9 @@ mod tests {
 
     #[test]
     fn a_window_too_short_still_gives_the_conversation_a_row() {
+        let app = App::new(Vec::new());
         assert_eq!(
-            ActiveScreen::conversation_size(Size::new(120, 0)),
+            ActiveScreen::new(&app).conversation_size(Size::new(120, 0)),
             Size::new(1, 1)
         );
     }

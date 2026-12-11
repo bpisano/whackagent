@@ -10,6 +10,10 @@ pub const TAB: &str = "⇥";
 pub const COMMAND: &str = "⌘";
 /// Control-Z, leaving a conversation. Six columns.
 pub const CONTROL_Z: &str = "ctrl+z";
+/// Up and down arrow keys, walking a list. Two columns.
+pub const UP_DOWN: &str = "↑↓";
+/// Shift-Tab, moving the keys across a thread. Nine columns.
+pub const SHIFT_TAB: &str = "shift+tab";
 /// Between a text field label and its value.
 pub const PROMPT: &str = "›";
 /// End of a cut text.
@@ -77,6 +81,22 @@ pub const CHEVRON_LEFT: &str = "‹";
 pub const CHEVRON_RIGHT: &str = "›";
 /// A dot of a project's hue.
 pub const SWATCH: &str = "●";
+/// A request thread: Nerd Font `nf-fa-comment`.
+pub const REQUEST: &str = "\u{f075}";
+/// A thread coding tasks: Nerd Font `nf-fa-laptop`.
+pub const CODE: &str = "\u{f109}";
+/// A thread grilling a task: Nerd Font `nf-oct-checklist`.
+pub const GRILL: &str = "\u{f4a0}";
+/// A `/wa-feedback` in a thread's history: Nerd Font `nf-md-sync`.
+pub const FEEDBACK: &str = "\u{f04e6}";
+/// A `/wa-close`, or a pull request merged, in a thread's history: Nerd Font
+/// `nf-oct-git_pull_request`.
+pub const CLOSE: &str = "\u{f407}";
+/// A task done, in a thread's history.
+pub const FINISHED: &str = "✓";
+/// Between the state a task left and the one it took.
+pub const STATE_ARROW: &str = "→";
+
 /// A folded section.
 pub const FOLDED: &str = "▸";
 /// An unfolded section.

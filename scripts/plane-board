@@ -546,6 +546,7 @@ def op_create(args):
     if args.sprint:
         set_sprint(config, item, args.sprint)
     number = item["sequence_id"]
+    link_session(number, "grilling", "create")
     emit({"number": number, "key": key(config, number), "url": item_url(config, item), "state": "draft"})
 
 
@@ -768,6 +769,7 @@ def op_branch(args):
 
 
 def op_claim(args):
+    """Takes the lock: the state it moved the card from and to, none when it kept it."""
     phase = args.phase
     if args.keep_state and phase != "coding":
         raise Failure("--keep-state only applies to the coding lock", EXIT_USAGE)
@@ -805,6 +807,7 @@ def op_claim(args):
     comment(config, item["id"], f"🔒 {label} — {agent} · {now}")
     state = ticket["state"] if args.keep_state else phase
     emit({"number": args.number, "key": ticket["key"], "phase": phase, "state": state, "taken": False, "agent": agent, "since": now})
+    return None if args.keep_state else (ticket["state"], phase)
 
 
 def taken(config, number, phase, sha):
@@ -1231,9 +1234,10 @@ def parser():
     return p
 
 
-def link_session(args):
-    """Links the calling Claude session to the lock, for the TUI. Best effort: the board is written."""
-    error = session_links.record(args.number, args.phase, args.op)
+def link_session(number, phase, event, moved=None):
+    """Links the calling Claude session to the task it locked, released or created, for the TUI.
+    Best effort: the board is written."""
+    error = session_links.record(number, phase, event, moved)
     if error:
         note(f"plane-board: {error}")
 
@@ -1241,9 +1245,9 @@ def link_session(args):
 def main():
     args = parser().parse_args()
     try:
-        args.func(args)
+        moved = args.func(args)
         if args.op in ("claim", "release"):
-            link_session(args)
+            link_session(args.number, args.phase, args.op, moved)
     except Failure as error:
         note(f"plane-board: {error}")
         sys.exit(error.code)

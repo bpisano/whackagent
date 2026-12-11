@@ -1,5 +1,6 @@
 ---
 source: src/screens/board.rs
+assertion_line: 1140
 expression: toolbar
 ---
 "(･ᴥ･)  whackagent                                                                                                       "
@@ -8,4 +9,4 @@ expression: toolbar
 "                                                                                                                        "
 "│ 1 ⊗  #194 Ajouter les badges de jours de visite               abandonnée · alice-mbp · 3 j PR #195                    "
 "                                                                                                                        "
-"↵ conversation   ⇥ merger   n conversation   s sprint   x annuler   R libérer   p projet   ? aide                       "
+"↵ conversation   ⇥ merger   n nouvelle demande   s sprint   x annuler   R libérer   p projet   ? aide                   "

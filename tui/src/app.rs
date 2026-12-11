@@ -6,7 +6,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use ratatui::crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 
 mod field;
 mod release;
@@ -18,8 +18,9 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep, Project, Selection,
-        Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
+        Backend, BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark,
+        NextStep, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote,
+        Tabs, Task, TaskKey, ThreadEvents,
     },
     theme::{ProjectHue, spacing},
 };
@@ -54,10 +55,20 @@ pub enum Focus {
     /// The open project's board.
     #[default]
     Board,
-    /// The agents panel.
+    /// The inbox.
     Sessions,
     /// The project tabs.
     Projects,
+}
+
+/// Where the keys go in a thread: its conversation, or its `Tâches` beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThreadFocus {
+    /// The conversation: every key but `shift+tab` and `ctrl+z` is Claude's.
+    #[default]
+    Conversation,
+    /// The thread's tasks.
+    Tasks,
 }
 
 /// A way along the tab bar, or along the hues.
@@ -80,12 +91,12 @@ pub enum BoardRow {
     Update,
 }
 
-/// A row the cursor of the agents panel can stand on.
+/// A row the cursor of the inbox can stand on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRow {
-    /// A session or an agent, shown or hidden.
+    /// The thread of a session, in the inbox or under `Récents`.
     Session(SessionId),
-    /// The header of the hidden sessions.
+    /// The header of `Récents`: threads archived or finished before today.
     Recents,
 }
 
@@ -98,12 +109,21 @@ pub enum UpdateProgress<'a> {
     Asking(&'a SessionId),
 }
 
+/// A row the cursor of a thread's `Tâches` panel can stand on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadCursor {
+    /// One of its tasks.
+    Task(TaskKey),
+    /// The entry of its history at this index, newest first.
+    History(usize),
+}
+
 /// What the conversation on screen is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject<'a> {
     /// A task of the open project, opened from the board.
     Task(&'a Task),
-    /// A live session, opened from the agents panel.
+    /// A live session, opened from the inbox.
     Session(&'a Session),
     /// A new conversation in the open project, on no task.
     New,
@@ -115,6 +135,36 @@ enum SubjectKey {
     Task(TaskKey),
     Session(SessionId),
     New,
+}
+
+/// The session whose thread the conversation on screen shows, or how to find it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ThreadSession {
+    /// Known: opened from the inbox, resumed, or found since.
+    Known(SessionId),
+    /// The session running this background job, once the sync lists it.
+    Job(JobId),
+    /// The newest session the sync lists in `cwd` started after it was asked for at `since`:
+    /// none of those `listed` then, none quiet since before.
+    Started {
+        cwd: PathBuf,
+        since: SystemTime,
+        listed: BTreeSet<SessionId>,
+    },
+}
+
+/// A new conversation on no task the user opened: its job is stopped once they leave it
+/// without sending anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NewRequest {
+    /// The project it runs in.
+    root: PathBuf,
+    /// Where that project's task states live.
+    backend: Backend,
+    /// Its background job, once started.
+    job: Option<JobId>,
+    /// Whether the user pressed Enter in it: they may have sent a message.
+    sent: bool,
 }
 
 /// A background job this TUI started for a task, until the sync shows it ended.
@@ -227,19 +277,23 @@ pub enum Msg {
     Focus(Focus),
     /// Put the panel cursor on this row.
     SelectPanel(PanelRow),
-    /// Hide these sessions from the agents panel, with every row under them, and empty its
+    /// Hide these sessions from the inbox, with every row under them, and empty its
     /// selection.
     HideSessions(Vec<SessionId>),
-    /// Add this session to the agents panel's selection, or take it out.
+    /// Add this session to the inbox's selection, or take it out.
     ToggleSessionSelection(SessionId),
-    /// Empty the agents panel's selection.
+    /// Empty the inbox's selection.
     ClearSessionSelection,
-    /// Fold or unfold the hidden sessions.
+    /// Fold or unfold `Récents`.
     ToggleRecents,
-    /// Give the keys to the agents panel, its cursor on this session.
+    /// Give the keys to the inbox, its cursor on this session.
     FocusSession(SessionId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
+    /// Give the keys of the thread on screen to its tasks, or back to its conversation.
+    ToggleThreadFocus,
+    /// Put the cursor of the thread's tasks on this row.
+    SelectThreadCursor(ThreadCursor),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
@@ -284,14 +338,14 @@ pub enum Msg {
     Act(Action),
     /// An action failed: why, in the user's words.
     ActionFailed(String),
-    /// The next `step` of the project at `root` failed: why, in the user's words.
+    /// The next `step` of the project at `root` failed: why, part by part.
     StepFailed {
         /// The project it ran on.
         root: PathBuf,
         /// What ⇥ ran.
         step: NextStep,
-        /// Why, in the user's words.
-        why: String,
+        /// Why: the held pull requests a thread tells, the rest in the user's words.
+        why: Vec<StepNote>,
     },
     /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
     /// didn't name its job.
@@ -331,6 +385,8 @@ pub enum Flow {
     SaveTabs,
     /// Save [`App::hidden`], then draw.
     SaveHidden,
+    /// Save [`App::thread_events`], then draw.
+    SaveThreadEvents,
     /// Restore the terminal and exit.
     Quit,
     /// Take the user to a session away from the UI thread, then draw.
@@ -347,6 +403,9 @@ pub enum Flow {
     Mouse(MouseEvent),
     /// Close the conversation's `claude attach`, never its job, then draw.
     Detach,
+    /// Close the conversation's `claude attach`, then run this action away from the UI thread,
+    /// then draw.
+    DetachThen(Request),
     /// Run this action away from the UI thread, then draw.
     Act(Request),
     /// Install the release with this tag away from the UI thread, then draw.
@@ -377,12 +436,20 @@ pub struct App {
     panel_cursor: Option<PanelRow>,
     picked_sessions: BTreeSet<SessionId>,
     hidden: HiddenSessions,
+    thread_events: ThreadEvents,
+    thread_events_seen: bool,
     recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
+    thread: Option<ThreadSession>,
+    thread_focus: ThreadFocus,
+    thread_cursor: Option<ThreadCursor>,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
+    new_request: Option<NewRequest>,
+    left_unstarted: Vec<NewRequest>,
+    dropped_jobs: BTreeSet<JobId>,
     updates: BTreeMap<PathBuf, UpdateJob>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
     new_release: Option<String>,
@@ -422,12 +489,20 @@ impl App {
             panel_cursor: None,
             picked_sessions: BTreeSet::new(),
             hidden: HiddenSessions::new(),
+            thread_events: ThreadEvents::new(),
+            thread_events_seen: false,
             recents_unfolded: false,
             notice: None,
             conversation: None,
+            thread: None,
+            thread_focus: ThreadFocus::Conversation,
+            thread_cursor: None,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
+            new_request: None,
+            left_unstarted: Vec::new(),
+            dropped_jobs: BTreeSet::new(),
             updates: BTreeMap::new(),
             launched: BTreeMap::new(),
             new_release: None,
@@ -457,6 +532,15 @@ impl App {
     #[must_use]
     pub fn with_hidden(self, hidden: HiddenSessions) -> Self {
         Self { hidden, ..self }
+    }
+
+    /// The app with what the threads were told, as saved.
+    #[must_use]
+    pub fn with_thread_events(self, thread_events: ThreadEvents) -> Self {
+        Self {
+            thread_events,
+            ..self
+        }
     }
 
     /// Projects, in tab order.
@@ -533,11 +617,15 @@ impl App {
 
     /// Whether something on screen moves: the first sync after launch or a refresh, a task in
     /// progress on the open board, its lock held here included, or the `?` of a session waiting.
-    /// Nothing does under a conversation: it redraws when Claude prints.
+    /// Under a conversation, only the thread's tasks in progress or asking move.
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
-            return false;
+            return self.thread_tasks().iter().any(|(task, batch)| {
+                *batch == Some(BatchTaskState::Coding)
+                    || task.is_in_progress()
+                    || task.mark == Some(Mark::Asking)
+            });
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
@@ -550,7 +638,7 @@ impl App {
             || self.shows_a_question()
     }
 
-    /// Whether the agents panel shows and lists a session in `status`, those folded under
+    /// Whether the inbox shows and lists a session in `status`, those folded under
     /// `Récents` left out.
     fn panel_shows(&self, status: SessionStatus) -> bool {
         self.shows_sessions_panel()
@@ -562,7 +650,7 @@ impl App {
             })
     }
 
-    /// Whether a pulsing `?` shows: a session asking in the agents panel, on a task of the open
+    /// Whether a pulsing `?` shows: a session asking in the inbox, on a task of the open
     /// board, or on the update row.
     fn shows_a_question(&self) -> bool {
         self.panel_shows(SessionStatus::Question)
@@ -601,13 +689,13 @@ impl App {
         })
     }
 
-    /// Whether the terminal is wide enough for the agents panel beside the board.
+    /// Whether the terminal is wide enough for the inbox beside the board.
     #[must_use]
     pub const fn shows_sessions_panel(&self) -> bool {
         self.width >= spacing::PANEL_MIN_SCREEN_WIDTH
     }
 
-    /// Where the keys go: never the agents panel while it is hidden.
+    /// Where the keys go: never the inbox while it is hidden.
     #[must_use]
     pub const fn focus(&self) -> Focus {
         self.shown(self.focus)
@@ -632,19 +720,31 @@ impl App {
         self.panel_cursor.as_ref()
     }
 
-    /// The sessions picked in the agents panel, empty when none is.
+    /// The sessions picked in the inbox, empty when none is.
     #[must_use]
     pub const fn picked_sessions(&self) -> &BTreeSet<SessionId> {
         &self.picked_sessions
     }
 
-    /// The sessions the user hid from the agents panel: saved, restored at the next launch.
+    /// The sessions the user hid from the inbox: saved, restored at the next launch.
     #[must_use]
     pub const fn hidden(&self) -> &HiddenSessions {
         &self.hidden
     }
 
-    /// Whether the hidden sessions show, folded by default.
+    /// What the threads were told outside their sessions.
+    #[must_use]
+    pub const fn thread_events(&self) -> &ThreadEvents {
+        &self.thread_events
+    }
+
+    /// Whether opening a thread marked what it was told as seen since the last call: the
+    /// thread events then need saving.
+    pub const fn take_seen_thread_events(&mut self) -> bool {
+        std::mem::replace(&mut self.thread_events_seen, false)
+    }
+
+    /// Whether `Récents` shows its threads, folded by default.
     #[must_use]
     pub const fn is_recents_unfolded(&self) -> bool {
         self.recents_unfolded
@@ -754,20 +854,64 @@ impl App {
         self.attach_failed
     }
 
-    /// The project and subject of the conversation on screen.
+    /// The project and subject of the conversation on screen: its thread's session once known,
+    /// whatever it was opened on.
     #[must_use]
     pub fn conversation(&self) -> Option<(&Project, Subject<'_>)> {
+        if let Some((project, session)) = self.thread() {
+            return Some((project, Subject::Session(session)));
+        }
         match self.conversation.as_ref()? {
             SubjectKey::Task(key) => Some((self.open_project()?, Subject::Task(self.task(key)?))),
-            SubjectKey::Session(id) => self.projects().iter().find_map(|project| {
-                project
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == *id)
-                    .map(|session| (project, Subject::Session(session)))
-            }),
+            SubjectKey::Session(_) => None,
             SubjectKey::New => Some((self.open_project()?, Subject::New)),
         }
+    }
+
+    /// The project and session of the thread on screen, none before its session is known.
+    #[must_use]
+    pub fn thread(&self) -> Option<(&Project, &Session)> {
+        let Some(ThreadSession::Known(id)) = &self.thread else {
+            return None;
+        };
+        self.projects().iter().find_map(|project| {
+            project
+                .sessions
+                .iter()
+                .find(|session| session.id == *id)
+                .map(|session| (project, session))
+        })
+    }
+
+    /// The tasks the thread on screen works on: none before its session is known.
+    #[must_use]
+    pub fn thread_tasks(&self) -> Vec<(&Task, Option<BatchTaskState>)> {
+        self.thread()
+            .map_or_default(|(project, session)| project.thread_tasks(session))
+    }
+
+    /// Whether the thread on screen lists tasks in its panel, its history under them: the
+    /// panel is empty without any.
+    #[must_use]
+    pub fn shows_thread_tasks(&self) -> bool {
+        !self.thread_tasks().is_empty()
+    }
+
+    /// Where the keys go in the thread on screen: never its panel while it is empty.
+    #[must_use]
+    pub fn thread_focus(&self) -> ThreadFocus {
+        if self.shows_thread_tasks() {
+            self.thread_focus
+        } else {
+            ThreadFocus::Conversation
+        }
+    }
+
+    /// The row of the thread's tasks under the cursor, none before they took the keys: a task
+    /// gone from the thread, or past the last entry when the history shrank.
+    #[must_use]
+    pub const fn thread_cursor(&self) -> Option<&ThreadCursor> {
+        self.thread_cursor.as_ref()
     }
 
     /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it. A job
@@ -866,12 +1010,21 @@ impl App {
             true
         });
         let listed = || projects.iter().flat_map(|project| &project.sessions);
+        let dropped: Vec<&Session> = listed()
+            .filter(|session| self.dropped_jobs.contains(&job_of(session)))
+            .collect();
+        for session in &dropped {
+            self.hidden.drop_session(session, SystemTime::now());
+            self.dropped_jobs.remove(&job_of(session));
+        }
         let hidden_changed = self
             .hidden
-            .after_sync(listed(), self.launch == Launch::Synced);
+            .after_sync(listed(), self.launch == Launch::Synced)
+            || !dropped.is_empty();
         self.picked_sessions
             .retain(|id| !self.hidden.contains(id) && listed().any(|session| session.id == *id));
         self.projects = Some(projects);
+        self.bind_thread();
         if self.open_project().is_none() {
             self.open = self
                 .projects()
@@ -942,7 +1095,7 @@ impl App {
         }
     }
 
-    /// Gives the keys to the agents panel, its cursor on `id`.
+    /// Gives the keys to the inbox, its cursor on `id`.
     fn focus_session(&mut self, id: SessionId) {
         self.move_focus(Focus::Sessions);
         self.panel_cursor = Some(PanelRow::Session(id));
@@ -957,14 +1110,14 @@ impl App {
         self.leave_panel();
     }
 
-    /// Empties the agents panel's selection once the keys left it.
+    /// Empties the inbox's selection once the keys left it.
     fn leave_panel(&mut self) {
         if self.focus() != Focus::Sessions {
             self.picked_sessions.clear();
         }
     }
 
-    /// Hides the sessions `ids` from now, and empties the agents panel's selection.
+    /// Hides the sessions `ids` from now, and empties the inbox's selection.
     fn hide_sessions(&mut self, ids: &[SessionId]) -> Flow {
         let now = SystemTime::now();
         let listed: Vec<&Session> = self
@@ -1008,13 +1161,74 @@ impl App {
         }
     }
 
-    /// Shows the conversation of `subject` when `target` opens inside the TUI.
+    /// Shows the conversation of `subject` when `target` opens inside the TUI, its thread on
+    /// the session it opens.
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
         if target.takes_terminal() {
+            if let Some(request) = self.new_request.take_if(|request| request.job.is_none()) {
+                self.left_unstarted.push(request);
+            }
             self.mode = Mode::Conversation;
+            self.thread = self.thread_session(target, &subject);
+            self.bind_thread();
             self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
+            self.thread_focus = ThreadFocus::Conversation;
+            self.thread_cursor = None;
             self.attach_failed = None;
+        }
+    }
+
+    /// How to find the session `target` opens for `subject`: a new one is the newest in its
+    /// folder from now on.
+    fn thread_session(
+        &self,
+        target: &SessionTarget,
+        subject: &SubjectKey,
+    ) -> Option<ThreadSession> {
+        if let SubjectKey::Session(id) = subject {
+            return Some(ThreadSession::Known(id.clone()));
+        }
+        match target {
+            SessionTarget::Resume { session, .. } => Some(ThreadSession::Known(session.clone())),
+            SessionTarget::Attach { job } => Some(ThreadSession::Job(job.clone())),
+            SessionTarget::Start { cwd, .. } => Some(ThreadSession::Started {
+                cwd: cwd.clone(),
+                since: SystemTime::now(),
+                listed: self
+                    .projects()
+                    .iter()
+                    .flat_map(|project| &project.sessions)
+                    .map(|session| session.id.clone())
+                    .collect(),
+            }),
+            SessionTarget::Focus { .. } | SessionTarget::Unknown => None,
+        }
+    }
+
+    /// Binds the thread on screen to its session once the sync lists it.
+    fn bind_thread(&mut self) {
+        let sessions = || {
+            self.projects()
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .filter(|session| session.parent.is_none())
+        };
+        let found = match &self.thread {
+            None | Some(ThreadSession::Known(_)) => return,
+            Some(ThreadSession::Job(job)) => {
+                sessions().find(|session| session.job.as_ref() == Some(job))
+            }
+            Some(ThreadSession::Started { cwd, since, listed }) => sessions()
+                .filter(|session| {
+                    session.cwd == *cwd
+                        && !listed.contains(&session.id)
+                        && session.last_active.is_none_or(|at| at >= *since)
+                })
+                .max_by_key(|session| session.last_active),
+        };
+        if let Some(session) = found {
+            self.thread = Some(ThreadSession::Known(session.id.clone()));
         }
     }
 
@@ -1038,28 +1252,145 @@ impl App {
         let Some(project) = self.open_project() else {
             return Flow::Continue;
         };
+        let (root, backend) = (project.root().to_path_buf(), project.backend);
         let target = SessionTarget::Start {
-            cwd: project.root().to_path_buf(),
+            cwd: root.clone(),
             prompt: None,
         };
         self.enter_conversation(&target, SubjectKey::New);
+        self.new_request = Some(NewRequest {
+            root,
+            backend,
+            job: None,
+            sent: false,
+        });
         Flow::Open(target)
     }
 
-    /// Remembers `job` for the task `target` was opened on, and attaches it while its
-    /// conversation is still on screen.
+    /// Whether `session` is a new request the user left without sending anything: its job was
+    /// stopped, its thread isn't listed.
+    #[must_use]
+    pub fn is_dropped(&self, session: &Session) -> bool {
+        self.hidden.is_dropped(&session.id) || self.dropped_jobs.contains(&job_of(session))
+    }
+
+    /// Notes that the user pressed `key` in the conversation on screen.
+    fn pressed(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Enter
+            && self.conversation == Some(SubjectKey::New)
+            && let Some(request) = &mut self.new_request
+        {
+            request.sent = true;
+        }
+    }
+
+    /// Leaves the conversation on screen: a new request whose job runs and the user sent nothing
+    /// in also has its job stopped. One left before its job started is stopped once it does.
+    fn detach(&mut self) -> Flow {
+        let new = self.conversation == Some(SubjectKey::New);
+        self.leave_conversation();
+        let request = self
+            .new_request
+            .take_if(|request| new && request.job.is_some());
+        request
+            .and_then(|request| self.drop_unsent(request))
+            .map_or(Flow::Detach, Flow::DetachThen)
+    }
+
+    /// The action stopping the job of `request` when the user sent nothing in it, its thread
+    /// dropped from the inbox.
+    fn drop_unsent(&mut self, request: NewRequest) -> Option<Request> {
+        let job = request.job.filter(|_| !request.sent)?;
+        self.dropped_jobs.insert(job.clone());
+        Some(Request {
+            root: request.root,
+            backend: request.backend,
+            action: Action::Stop(job),
+        })
+    }
+
+    /// Remembers `job` for the task or new request `target` was opened on, and attaches it
+    /// while its conversation is still on screen: its thread then binds to `job`'s session, not
+    /// the newest in its folder. A new request already left has `job` stopped.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
         let shown = self.is_starting();
         let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
-            return Flow::Continue;
+            return self.stop_left_unstarted(target, job);
         };
-        if let SubjectKey::Task(key) = subject {
-            self.jobs.insert(key, StartedJob::Starting(job.clone()));
+        match subject {
+            SubjectKey::Task(key) => {
+                self.jobs.insert(key, StartedJob::Starting(job.clone()));
+            }
+            SubjectKey::New => {
+                let request = self.new_request.take().map(|request| NewRequest {
+                    job: Some(job.clone()),
+                    ..request
+                });
+                if !shown {
+                    return request
+                        .and_then(|request| self.drop_unsent(request))
+                        .map_or(Flow::Continue, Flow::Act);
+                }
+                self.new_request = request;
+            }
+            SubjectKey::Session(_) => {}
         }
         if shown {
+            if matches!(self.thread, Some(ThreadSession::Started { .. })) {
+                self.thread = Some(ThreadSession::Job(job.clone()));
+                self.bind_thread();
+            }
             Flow::Attach(job)
         } else {
             Flow::Continue
+        }
+    }
+
+    /// Stops `job` when it belongs to a new request in `target`'s folder left before its job
+    /// started, another one opened since.
+    fn stop_left_unstarted(&mut self, target: &SessionTarget, job: JobId) -> Flow {
+        let SessionTarget::Start { cwd, prompt: None } = target else {
+            return Flow::Continue;
+        };
+        let Some(index) = self
+            .left_unstarted
+            .iter()
+            .position(|request| request.root == *cwd)
+        else {
+            return Flow::Continue;
+        };
+        let request = NewRequest {
+            job: Some(job),
+            ..self.left_unstarted.remove(index)
+        };
+        self.drop_unsent(request).map_or(Flow::Continue, Flow::Act)
+    }
+
+    /// Gives the keys of the thread on screen to its tasks while they show, the cursor on the
+    /// first one and the thread's project open for the board's keys, else to Claude. Picks
+    /// left on the board outside the thread are dropped: the panel neither shows nor runs them.
+    fn toggle_thread_focus(&mut self) {
+        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
+            let Some((project, session)) = self.thread() else {
+                return;
+            };
+            let root = project.root().to_path_buf();
+            let tasks: Vec<TaskKey> = project
+                .thread_tasks(session)
+                .into_iter()
+                .map(|(task, _)| task.key.clone())
+                .collect();
+            if let Some(selection) = self.selections.get_mut(&root) {
+                selection.retain(|key| tasks.contains(key));
+                if selection.is_empty() {
+                    self.selections.remove(&root);
+                }
+            }
+            self.thread_cursor = tasks.first().cloned().map(ThreadCursor::Task);
+            self.open = Some(root);
+            self.thread_focus = ThreadFocus::Tasks;
+        } else {
+            self.thread_focus = ThreadFocus::Conversation;
         }
     }
 
@@ -1068,6 +1399,7 @@ impl App {
             self.mode = Mode::Board;
         }
         self.conversation = None;
+        self.thread = None;
         self.attach_failed = None;
     }
 
@@ -1156,10 +1488,17 @@ impl App {
     }
 
     /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
-    /// its draft back.
+    /// its draft back, a new request that never started is forgotten.
     fn open_failed(&mut self, why: String) {
         self.notice = Some(why);
         self.leave_conversation();
+        if self
+            .starting
+            .as_ref()
+            .is_some_and(|(_, subject)| *subject == SubjectKey::New)
+        {
+            self.new_request.take_if(|request| request.job.is_none());
+        }
         let grill = self.starting.take_if(|(target, _)| {
             matches!(
                 target,
@@ -1199,12 +1538,37 @@ impl App {
         self.end_launches(|_, launched| launched.has_expired(now));
     }
 
-    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were.
-    fn step_failed(&mut self, root: &Path, step: &NextStep, why: String) {
-        self.notice = Some(why);
+    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were:
+    /// a held pull request on the `/wa-close` thread of its task, the rest in the notice, none
+    /// when nothing is left. [`Flow::SaveThreadEvents`] when a thread was told.
+    fn step_failed(&mut self, root: &Path, step: &NextStep, why: Vec<StepNote>) -> Flow {
+        let now = SystemTime::now();
+        let project = self
+            .projects()
+            .iter()
+            .find(|project| project.root() == root);
+        let mut told = Vec::new();
+        let mut said = Vec::new();
+        for note in why {
+            match note {
+                StepNote::Held(held) => match project.and_then(|project| held.thread_in(project)) {
+                    Some(thread) => told.push((thread.clone(), held)),
+                    None => said.push(held.to_string()),
+                },
+                StepNote::Notice(text) => said.push(text),
+            }
+        }
+        self.notice = (!said.is_empty()).then(|| said.join(" · "));
         self.end_launches(|launched_in, launched| {
             launched_in == root && step.moves(&launched.real)
         });
+        if told.is_empty() {
+            return Flow::Continue;
+        }
+        for (thread, held) in told {
+            self.thread_events.add(thread, held, now);
+        }
+        Flow::SaveThreadEvents
     }
 
     /// Puts back as the sync last showed them the launched tasks `ended` picks.
@@ -1291,6 +1655,11 @@ impl App {
     }
 }
 
+/// The background job `session` runs in, or ran in once ended.
+fn job_of(session: &Session) -> JobId {
+    session.job.clone().unwrap_or_else(|| session.id.job())
+}
+
 /// What ↵ says on a lock held here that no known session holds: the way out.
 fn no_session_known(key: &TaskKey) -> String {
     let task = match key {
@@ -1353,15 +1722,21 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
                 let (target, owner) = (owner.target(), owner.id.clone());
+                app.thread_events_seen |= app.thread_events.see(&owner);
                 app.enter_conversation(&target, SubjectKey::Session(owner));
                 return Flow::Open(target);
             }
         }
+        Msg::ToggleThreadFocus => app.toggle_thread_focus(),
+        Msg::SelectThreadCursor(row) => app.thread_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => app.open_failed(why),
         Msg::Attached { target, job } => return app.attached(&target, job),
-        Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
+        Msg::Input(key) if app.attach_failed.is_none() => {
+            app.pressed(key);
+            return Flow::Input(key);
+        }
         Msg::Mouse(event) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
             return Flow::Mouse(event);
         }
@@ -1375,10 +1750,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             }
             app.attach_failed = Some(code);
         }
-        Msg::Detach => {
-            app.leave_conversation();
-            return Flow::Detach;
-        }
+        Msg::Detach => return app.detach(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
         Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
@@ -1388,7 +1760,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
-        Msg::StepFailed { root, step, why } => app.step_failed(&root, &step, why),
+        Msg::StepFailed { root, step, why } => return app.step_failed(&root, &step, why),
         Msg::UpdateStarted { root, job } => match job {
             Some(job) => {
                 app.updates.insert(root, UpdateJob::Starting(job));
@@ -1405,7 +1777,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 mod tests {
     use super::*;
     use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
-    use std::time::{Instant, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     #[test]
     fn a_done_task_is_never_picked() {
@@ -1503,6 +1875,219 @@ mod tests {
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Attach { job })
         );
+    }
+
+    /// A new request in `/repo`, its job `5f0c1d2e` attached.
+    fn new_request_attached() -> App {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        if let Flow::Open(target) = update(&mut app, Msg::NewConversation) {
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: new_job(),
+                },
+            );
+        }
+        app
+    }
+
+    fn new_job() -> JobId {
+        SessionId("5f0c1d2e".to_owned()).job()
+    }
+
+    fn stop_new_job() -> Request {
+        Request {
+            root: PathBuf::from("/repo"),
+            backend: Backend::default(),
+            action: Action::Stop(new_job()),
+        }
+    }
+
+    #[test]
+    fn a_new_request_left_without_a_message_stops_its_job_and_drops_its_thread() {
+        let mut app = new_request_attached();
+        let session = Session {
+            id: SessionId("5f0c1d2e-255f".to_owned()),
+            job: Some(new_job()),
+            ..Session::sample()
+        };
+        assert!(!app.is_dropped(&session));
+        assert_eq!(
+            update(&mut app, Msg::Detach),
+            Flow::DetachThen(stop_new_job())
+        );
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.is_dropped(&session));
+        assert!(app.is_dropped(&Session {
+            job: None,
+            ended: true,
+            ..session
+        }));
+    }
+
+    #[test]
+    fn a_new_request_with_a_message_keeps_its_job() {
+        let mut app = new_request_attached();
+        update(&mut app, Msg::Input(KeyEvent::from(KeyCode::Char('h'))));
+        update(&mut app, Msg::Input(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert!(!app.is_dropped(&Session {
+            job: Some(new_job()),
+            ..Session::sample()
+        }));
+    }
+
+    #[test]
+    fn a_new_request_left_before_its_job_starts_stops_it_once_started() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: new_job()
+                }
+            ),
+            Flow::Act(stop_new_job())
+        );
+    }
+
+    #[test]
+    fn a_dropped_thread_stays_dropped_after_a_restart() {
+        let mut app = new_request_attached();
+        update(&mut app, Msg::Detach);
+        let ended = Session {
+            id: SessionId("5f0c1d2e-255f".to_owned()),
+            job: None,
+            ended: true,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![ended.clone()];
+        assert_eq!(
+            update(&mut app, Msg::Projects(vec![project.clone()])),
+            Flow::SaveHidden
+        );
+        let restarted = App::new(vec![project]).with_hidden(app.hidden().clone());
+        assert!(restarted.is_dropped(&ended));
+    }
+
+    #[test]
+    fn two_new_requests_left_before_their_jobs_start_stop_both() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::NewConversation);
+        update(&mut app, Msg::Detach);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target: target.clone(),
+                    job: new_job()
+                }
+            ),
+            Flow::Attach(new_job())
+        );
+        let second = SessionId("7a1b2c3d".to_owned()).job();
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: second.clone()
+                }
+            ),
+            Flow::Act(Request {
+                action: Action::Stop(second.clone()),
+                ..stop_new_job()
+            })
+        );
+        assert!(app.is_dropped(&Session {
+            job: Some(second),
+            ..Session::sample()
+        }));
+        assert_eq!(
+            update(&mut app, Msg::Detach),
+            Flow::DetachThen(stop_new_job())
+        );
+    }
+
+    #[test]
+    fn a_new_request_left_for_a_thread_before_its_job_starts_stops_it_once_started() {
+        let ended = Session {
+            ended: true,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![ended.clone()];
+        let mut app = App::new(vec![project]);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        update(&mut app, Msg::Detach);
+        assert!(matches!(
+            update(&mut app, Msg::OpenSession(ended.id)),
+            Flow::Open(SessionTarget::Resume { .. })
+        ));
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: new_job()
+                }
+            ),
+            Flow::Act(stop_new_job())
+        );
+    }
+
+    #[test]
+    fn a_new_request_that_failed_to_start_stops_no_later_job() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::NewConversation);
+        update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        update(&mut app, Msg::Detach);
+        update(
+            &mut app,
+            Msg::Attached {
+                target: target.clone(),
+                job: new_job(),
+            },
+        );
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: SessionId("7a1b2c3d".to_owned()).job()
+                }
+            ),
+            Flow::Continue
+        );
+    }
+
+    #[test]
+    fn an_existing_thread_left_without_a_message_keeps_its_job() {
+        let background = Session {
+            job: Some(new_job()),
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![background.clone()];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::OpenSession(background.id.clone()));
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert!(!app.is_dropped(&background));
     }
 
     #[test]
@@ -1900,7 +2485,7 @@ mod tests {
         assert!(!app.is_animating());
     }
 
-    /// A wide screen showing the agents panel with one session in `status`, the launch sync over.
+    /// A wide screen showing the inbox with one session in `status`, the launch sync over.
     fn panel_with(status: SessionStatus) -> App {
         let mut project = Project::new("/repo");
         project.sessions = vec![Session {
@@ -2034,6 +2619,117 @@ mod tests {
         let mut app = App::new(vec![project]);
         update(&mut app, Msg::OpenSession(Session::sample().id));
         assert_eq!(app.mode(), Mode::Board);
+    }
+
+    /// The sync's projects of `app` with `sessions` listed and `links` written.
+    fn synced(app: &App, sessions: &[Session], links: Vec<SessionLink>) -> Msg {
+        let mut projects = app.projects().to_vec();
+        projects[0].sessions = sessions.to_vec();
+        projects[0].links = links;
+        Msg::Projects(projects)
+    }
+
+    /// A background session `id` in `/repo`, active now.
+    fn started(id: &str) -> Session {
+        Session {
+            id: SessionId(id.to_owned()),
+            job: Some(SessionId(id.to_owned()).job()),
+            last_active: Some(SystemTime::now()),
+            ..Session::sample()
+        }
+    }
+
+    /// A link of the session `id` creating task `#14`.
+    fn created_14(id: &str) -> SessionLink {
+        SessionLink {
+            session: SessionId(id.to_owned()),
+            event: LinkEvent::Create,
+            ..SessionLink::sample()
+        }
+    }
+
+    #[test]
+    fn a_new_conversation_shows_an_empty_thread_then_follows_its_new_session() {
+        let mut app = with_task_14(Vec::new());
+        let older = started("old");
+        let sync = synced(&app, std::slice::from_ref(&older), Vec::new());
+        update(&mut app, sync);
+        update(&mut app, Msg::NewConversation);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::New)
+        );
+        assert!(!app.shows_thread_tasks());
+        update(&mut app, Msg::ToggleThreadFocus);
+        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        let new = started("new");
+        let busier = Session {
+            last_active: Some(SystemTime::now() + Duration::from_secs(60)),
+            ..older
+        };
+        let sync = synced(&app, &[busier, new.clone()], vec![created_14("new")]);
+        update(&mut app, sync);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&new))
+        );
+        let tasks: Vec<&TaskKey> = app
+            .thread_tasks()
+            .iter()
+            .map(|(task, _)| &task.key)
+            .collect();
+        assert_eq!(tasks, vec![&task_14()]);
+        update(&mut app, Msg::Detach);
+        update(&mut app, Msg::OpenSession(new.id.clone()));
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&new))
+        );
+    }
+
+    #[test]
+    fn a_task_with_no_session_shows_an_empty_thread_then_follows_its_new_session() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::Open(task_14()));
+        assert!(matches!(
+            app.conversation(),
+            Some((_, Subject::Task(task))) if task.key == task_14()
+        ));
+        assert!(!app.shows_thread_tasks());
+        let new = started("new");
+        let sync = synced(&app, std::slice::from_ref(&new), vec![created_14("new")]);
+        update(&mut app, sync);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&new))
+        );
+        assert_eq!(app.thread_tasks().len(), 1);
+        assert_eq!(app.conversation_task(), Some(&task_14()));
+    }
+
+    #[test]
+    fn a_task_with_a_session_opens_its_thread() {
+        let ended = Session {
+            ended: true,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task {
+            target: Some(SessionTarget::Resume {
+                session: ended.id.clone(),
+                cwd: PathBuf::from("/repo"),
+            }),
+            ..Task::new(task_14(), "Link sessions", TaskState::Coding)
+        }];
+        project.links = vec![SessionLink::sample()];
+        project.sessions = vec![ended.clone()];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&ended))
+        );
+        assert_eq!(app.thread_tasks().len(), 1);
     }
 
     #[test]
@@ -2367,11 +3063,87 @@ mod tests {
             Msg::StepFailed {
                 root: PathBuf::from("/repo/weathr"),
                 step,
-                why: "claude --bg a échoué".to_owned(),
+                why: vec![StepNote::Notice("claude --bg a échoué".to_owned())],
             },
         );
         assert_eq!(shown(&app), weathr(TaskState::ToTest)[0].tasks.first());
         assert_eq!(app.notice(), Some("claude --bg a échoué"));
+        Ok(())
+    }
+
+    /// Weathr with #12 to close, closed earlier by the `/wa-close` thread `close`, ⇥ run on it.
+    fn closed_by_a_thread() -> anyhow::Result<(App, NextStep)> {
+        let mut projects = weathr(TaskState::ToClose);
+        projects[0].sessions = vec![Session {
+            id: SessionId("close".to_owned()),
+            command: Some("/wa-close".to_owned()),
+            status: SessionStatus::Idle,
+            ..Session::sample()
+        }];
+        projects[0].links = vec![crate::domain::SessionLink {
+            task: TaskKey::Number(TaskId(12)),
+            session: SessionId("close".to_owned()),
+            ..crate::domain::SessionLink::sample()
+        }];
+        let step =
+            NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        Ok((app, step))
+    }
+
+    fn held(task: u32) -> StepNote {
+        StepNote::Held(crate::domain::HeldPr {
+            pr: 140,
+            task: TaskKey::Number(TaskId(task)),
+            reason: "checks en échec".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_pr_refused_goes_to_the_close_thread_of_its_task_not_the_notice() -> anyhow::Result<()> {
+        let (mut app, step) = closed_by_a_thread()?;
+        let flow = update(
+            &mut app,
+            Msg::StepFailed {
+                root: PathBuf::from("/repo/weathr"),
+                step,
+                why: vec![held(12)],
+            },
+        );
+        let close = SessionId("close".to_owned());
+        assert_eq!(flow, Flow::SaveThreadEvents);
+        assert_eq!(app.notice(), None);
+        assert!(app.thread_events().unseen(&close));
+        update(&mut app, Msg::OpenSession(close.clone()));
+        assert!(!app.thread_events().unseen(&close));
+        assert_eq!(app.thread_events().of(&close).count(), 1);
+        assert!(app.take_seen_thread_events());
+        update(&mut app, Msg::OpenSession(close.clone()));
+        assert!(!app.take_seen_thread_events());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pr_refused_with_no_close_thread_stays_in_the_notice() -> anyhow::Result<()> {
+        let (mut app, step) = closed_by_a_thread()?;
+        let flow = update(
+            &mut app,
+            Msg::StepFailed {
+                root: PathBuf::from("/repo/weathr"),
+                step,
+                why: vec![
+                    held(99),
+                    StepNote::Notice("PR #141 non tentée après #140".to_owned()),
+                ],
+            },
+        );
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(
+            app.notice(),
+            Some("PR #140 non mergée : checks en échec · PR #141 non tentée après #140")
+        );
+        assert!(app.thread_events().is_empty());
         Ok(())
     }
 

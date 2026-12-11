@@ -30,19 +30,21 @@ enum Slot {
 pub(in crate::screens) const SPRINT: Shortcut = Shortcut::new("s", "sprint");
 /// `x`: cancels the targets.
 pub(in crate::screens) const CANCEL: Shortcut = Shortcut::new("x", "annuler");
-/// `x` while the agents panel has the keys: hides the picked sessions, else the cursor's.
+/// `x` while the inbox has the keys: hides the picked sessions, else the cursor's.
 /// Takes the place of [`CANCEL`] there.
-pub(in crate::screens) const HIDE: Shortcut = Shortcut::new("x", "masquer");
+pub(in crate::screens) const HIDE: Shortcut = Shortcut::new("x", "archiver");
 /// `R`: releases the cursor's lock.
 pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
 /// ↵: opens the cursor's conversation.
 pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conversation");
 /// `n`: starts a conversation on the open project.
-pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "conversation");
-/// `p`: shows the open project's details and hue. Not offered on the agents panel.
+pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "nouvelle demande");
+/// `p`: shows the open project's details and hue. Not offered on the inbox.
 pub(in crate::screens) const PROJECT: Shortcut = Shortcut::new("p", "projet");
 /// `o`: shows the done steps of the cursor's plan, or hides them.
 pub(in crate::screens) const PLAN: Shortcut = Shortcut::new("o", "plan");
+/// `espace`: picks the cursor's task, or puts it back.
+pub(in crate::screens) const PICK: Shortcut = Shortcut::new("espace", "sélectionner");
 /// `esc`: empties the selection.
 pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
@@ -124,7 +126,7 @@ impl<'a> Footer<'a> {
         })
     }
 
-    /// How many sessions are picked while the agents panel has the keys, else how many tasks,
+    /// How many sessions are picked while the inbox has the keys, else how many tasks,
     /// none when nothing is.
     fn picked_count(&self) -> Option<usize> {
         let sessions = self.app.picked_sessions().len();
@@ -244,7 +246,7 @@ fn prompt(purpose: &Purpose) -> Vec<Cow<'static, str>> {
 }
 
 /// What ⇥ offers: `coder`, `suivant · 3` for a mix.
-fn next_label(step: &NextStep) -> Cow<'static, str> {
+pub(in crate::screens) fn next_label(step: &NextStep) -> Cow<'static, str> {
     step.label().map_or_else(
         || Cow::Owned(format!("suivant · {}", step.task_count())),
         Cow::Borrowed,

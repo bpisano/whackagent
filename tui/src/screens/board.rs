@@ -11,16 +11,19 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PLAN, PROJECT, RELEASE, SPRINT,
+    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT, RELEASE, SPRINT,
+    next_label,
 };
 use sections::Sections;
 use task_list::TaskList;
 
-use super::{ScreenState, SessionsPanel};
+use super::{Inbox, ScreenState};
 use crate::{
     actions::{Action, INSTALL_STEPS},
     app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
-    components::{Badge, EmptyState, NavBar, Progress, Shortcut, Tab, TabBar, TabState},
+    components::{
+        Badge, EmptyState, ListMove, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState,
+    },
     domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
@@ -60,6 +63,13 @@ impl<'a> Board<'a> {
     /// cursor's.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
+        if let Some(to) = ListMove::from_key(key) {
+            let moved = self.moved(to).map(Msg::Select);
+            return match to {
+                ListMove::Up => Some(moved.unwrap_or(Msg::Focus(Focus::Projects))),
+                ListMove::Down | ListMove::SectionUp | ListMove::SectionDown => moved,
+            };
+        }
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('r') => Some(Msg::Refresh),
@@ -68,20 +78,13 @@ impl<'a> Board<'a> {
             KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
             KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
-            KeyCode::Char('}') => self.section_near(Side::Right).map(Msg::Select),
-            KeyCode::Char('{') => self.section_near(Side::Left).map(Msg::Select),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
             KeyCode::Char('0') => self.top_session(),
             KeyCode::Right | KeyCode::Char('l') => self
                 .app
                 .shows_sessions_panel()
                 .then_some(Msg::Focus(Focus::Sessions)),
-            KeyCode::Down | KeyCode::Char('j') => self.row_near(1).map(Msg::Select),
-            KeyCode::Up | KeyCode::Char('k') => Some(
-                self.row_near(-1)
-                    .map_or(Msg::Focus(Focus::Projects), Msg::Select),
-            ),
-            KeyCode::Enter => self.row_near(0).and_then(|row| match row {
+            KeyCode::Enter => self.cursor().and_then(|row| match row {
                 BoardRow::Task(task) => Some(Msg::Open(task)),
                 BoardRow::DoneSection => Some(Msg::ToggleDone),
                 BoardRow::Update => match self.app.update_progress() {
@@ -92,22 +95,13 @@ impl<'a> Board<'a> {
                     }
                 },
             }),
-            KeyCode::Char(' ') => self
-                .cursor_task()
-                .filter(|task| task.state.is_live())
-                .map(|task| Msg::ToggleSelection(task.key.clone())),
+            KeyCode::Char(' ') => pick(self.cursor_task()),
             KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
             KeyCode::Char('o') => self
                 .cursor_task()
                 .filter(|task| task.plan.is_some())
                 .map(|task| Msg::TogglePlan(task.key.clone())),
-            KeyCode::Tab => self.next_step().map(|step| {
-                if step.merges().is_empty() {
-                    Msg::Act(Action::Next(step))
-                } else {
-                    Msg::OpenField(Purpose::Next(step))
-                }
-            }),
+            KeyCode::Tab => self.next_step().map(run_next),
             KeyCode::Char('n') => self.app.open_project().map(|_| Msg::NewConversation),
             KeyCode::Char('p') => (self.app.focus() == Focus::Board)
                 .then(|| self.project_details())
@@ -165,19 +159,19 @@ impl<'a> Board<'a> {
             .map(|_| Msg::Release(ReleaseMsg::Install))
     }
 
-    /// `0`: the keys to the agents panel, its cursor on its top session. Nothing while the
-    /// panel hides or lists no session.
+    /// `0`: the keys to the inbox, its cursor on its top thread. Nothing while the inbox hides
+    /// or lists no thread.
     fn top_session(&self) -> Option<Msg> {
         self.app
             .shows_sessions_panel()
-            .then(|| SessionsPanel::new(self.app).top_session())
+            .then(|| Inbox::new(self.app).top_session())
             .flatten()
             .map(|id| Msg::FocusSession(id.clone()))
     }
 
     /// The task under the cursor, none on the done section.
     fn cursor_task(&self) -> Option<&'a Task> {
-        let BoardRow::Task(key) = self.row_near(0)? else {
+        let BoardRow::Task(key) = self.cursor()? else {
             return None;
         };
         self.app
@@ -189,25 +183,12 @@ impl<'a> Board<'a> {
 
     /// The picked tasks, else the cursor's live task.
     fn targets(&self) -> Option<Vec<TaskKey>> {
-        match self.app.selection() {
-            Some(selection) => Some(selection.tasks().cloned().collect()),
-            None => self
-                .cursor_task()
-                .filter(|task| task.state.is_live())
-                .map(|task| vec![task.key.clone()]),
-        }
+        targets(self.app, self.cursor_task())
     }
 
     /// What ⇥ runs on [`Self::targets`], none when none of them has a next step.
     fn next_step(&self) -> Option<NextStep> {
-        let project = self.app.open_project()?;
-        let targets = self.targets()?;
-        NextStep::of(
-            project
-                .tasks
-                .iter()
-                .filter(|task| targets.contains(&task.key)),
-        )
+        next_step(self.app, self.cursor_task())
     }
 
     /// The [`Self::targets`] the project can change: every one in task files, only the
@@ -237,45 +218,24 @@ impl<'a> Board<'a> {
         })
     }
 
-    /// The row `offset` rows from the cursor's.
-    fn row_near(&self, offset: isize) -> Option<BoardRow> {
-        let rows = self.rows();
-        let row = self.cursor_row(&rows)?.checked_add_signed(offset)?;
-        rows.get(row).cloned()
-    }
-
-    /// First row of the next section on the right, or of the section before on the left: of
-    /// the cursor's own section when it sits past that first row.
-    fn section_near(&self, side: Side) -> Option<BoardRow> {
-        let sections = self.sections.as_ref()?;
-        let unfolded = self.app.is_done_unfolded();
-        let rows = sections.rows(unfolded);
-        let cursor = self.cursor_row(&rows)?;
-        let starts = sections.starts(unfolded);
-        let start = match side {
-            Side::Right => starts.into_iter().find(|&start| start > cursor),
-            Side::Left => starts.into_iter().rev().find(|&start| start < cursor),
-        }?;
-        rows.get(start).cloned()
-    }
-
-    fn rows(&self) -> Vec<BoardRow> {
-        self.sections.as_ref().map_or_else(Vec::new, |sections| {
-            sections.rows(self.app.is_done_unfolded())
-        })
-    }
-
-    /// Row of the cursor: on the first row until the user moves it, or once its row is gone.
-    fn cursor_row(&self, rows: &[BoardRow]) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
+    /// The row of the cursor: the first row until the user moves it, or once its row is gone.
+    fn cursor(&self) -> Option<BoardRow> {
+        let rows = self.sections.as_ref()?.rows(self.app.is_done_unfolded());
         let cursor = self.app.cursor();
-        Some(
-            rows.iter()
-                .position(|row| Some(row) == cursor)
-                .unwrap_or_default(),
-        )
+        rows.iter()
+            .find(|row| Some(*row) == cursor)
+            .or_else(|| rows.first())
+            .cloned()
+    }
+
+    /// The row `to` moves the cursor to, as the list draws its rows.
+    fn moved(&self, to: ListMove) -> Option<BoardRow> {
+        let list = task_list::list(
+            self.sections.as_ref()?,
+            self.app.is_done_unfolded(),
+            self.app.unfolded_plans(),
+        );
+        list.moved(&self.cursor()?, to).cloned()
     }
 
     /// The nav bar, titled in the open project's hue, offering a newer release with `offer`.
@@ -311,7 +271,7 @@ impl<'a> Board<'a> {
         nav_bar
     }
 
-    /// The board column, capped at its widest; with the agents panel, the board fills what the
+    /// The board column, capped at its widest; with the inbox, the board fills what the
     /// panel leaves and the panel sits at the right end.
     fn columns(&self, area: Rect) -> (Rect, Option<Rect>) {
         if !self.app.shows_sessions_panel() {
@@ -323,7 +283,7 @@ impl<'a> Board<'a> {
         let [column, _, panel] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(spacing::PANEL_GAP),
-            Constraint::Length(panel_width(area.width)),
+            Constraint::Length(Panel::width(area.width)),
         ])
         .areas(area);
         (column, Some(panel))
@@ -358,8 +318,7 @@ impl StatefulWidget for Board<'_> {
     type State = ScreenState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let on_update =
-            self.app.focus() == Focus::Board && self.row_near(0) == Some(BoardRow::Update);
+        let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
         let next_step = self.next_step();
         let footer = Footer::new(self.app, self.release_purpose().is_some())
             .on_update(on_update)
@@ -408,7 +367,7 @@ impl StatefulWidget for Board<'_> {
             },
             Some((project, sections)) => {
                 let cursor = (self.app.focus() == Focus::Board)
-                    .then(|| self.row_near(0))
+                    .then(|| self.cursor())
                     .flatten();
                 TaskList::new(
                     project,
@@ -424,10 +383,49 @@ impl StatefulWidget for Board<'_> {
             }
         }
         if let Some(panel) = panel {
-            SessionsPanel::new(self.app).render(panel, buf, &mut state.sessions);
+            Inbox::new(self.app).render(panel, buf, &mut state.sessions);
         }
         footer.render(footer_area, buf);
     }
+}
+
+/// The tasks of the open project the actions take: the picked ones, else `cursor` while it is
+/// live.
+fn targets(app: &App, cursor: Option<&Task>) -> Option<Vec<TaskKey>> {
+    match app.selection() {
+        Some(selection) => Some(selection.tasks().cloned().collect()),
+        None => cursor
+            .filter(|task| task.state.is_live())
+            .map(|task| vec![task.key.clone()]),
+    }
+}
+
+/// What ⇥ runs on the [`targets`] of `cursor` in the open project, none when none of them has
+/// a next step.
+pub(super) fn next_step(app: &App, cursor: Option<&Task>) -> Option<NextStep> {
+    let project = app.open_project()?;
+    let targets = targets(app, cursor)?;
+    NextStep::of(
+        project
+            .tasks
+            .iter()
+            .filter(|task| targets.contains(&task.key)),
+    )
+}
+
+/// What ⇥ sends to run `step`: a step merging pull requests asks first.
+pub(super) fn run_next(step: NextStep) -> Msg {
+    if step.merges().is_empty() {
+        Msg::Act(Action::Next(step))
+    } else {
+        Msg::OpenField(Purpose::Next(step))
+    }
+}
+
+/// What `espace` sends on `task`: pick it or take it out, while it is live.
+pub(super) fn pick(task: Option<&Task>) -> Option<Msg> {
+    task.filter(|task| task.state.is_live())
+        .map(|task| Msg::ToggleSelection(task.key.clone()))
 }
 
 /// Tab index of a digit key, `1` being the first tab.
@@ -436,14 +434,6 @@ fn tab_index(digit: char) -> Option<usize> {
         .to_digit(10)
         .and_then(|digit| usize::try_from(digit).ok())
         .and_then(|digit| digit.checked_sub(1))
-}
-
-/// The agents panel's share of `width`, within its bounds.
-fn panel_width(width: u16) -> u16 {
-    let share = (u32::from(width) * u32::from(spacing::PANEL_WIDTH_PERCENT) + 50) / 100;
-    u16::try_from(share)
-        .unwrap_or(u16::MAX)
-        .clamp(spacing::PANEL_MIN_WIDTH, spacing::PANEL_MAX_WIDTH)
 }
 
 /// Why a project shows no task: nothing cached, and its trouble with what to do when `r`
@@ -633,13 +623,6 @@ mod tests {
         ));
         assert_ne!(buffer[(4, 5)].bg, crate::theme::colors::SELECTION);
         Ok(())
-    }
-
-    #[test]
-    fn the_panel_takes_its_share_of_the_screen_within_bounds() {
-        assert_eq!(panel_width(102), spacing::PANEL_MIN_WIDTH);
-        assert_eq!(panel_width(158), 52);
-        assert_eq!(panel_width(400), spacing::PANEL_MAX_WIDTH);
     }
 
     #[test]

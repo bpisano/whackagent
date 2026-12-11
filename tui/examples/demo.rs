@@ -15,8 +15,8 @@ use whackagent::{
     app::{App, Flow, Msg, update},
     domain::{
         AgentId, AutopilotProgress, Backend, LinkEvent, LockPhase, PrState, Project, PullRequest,
-        Session, SessionId, SessionLink, SessionStatus, Tabs, Task, TaskId, TaskKey, TaskState,
-        TitleSource,
+        Session, SessionId, SessionKind, SessionLink, SessionStatus, Tabs, Task, TaskId, TaskKey,
+        TaskState, TitleSource,
     },
     screens::{ActiveScreen, ScreenState},
 };
@@ -117,6 +117,13 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         autopilot: None,
         parent: None,
         last_active: None,
+        kind: SessionKind::Request,
+        command: None,
+        request: None,
+        last_message: None,
+        question: None,
+        ended: false,
+        named_tasks: Vec::new(),
     }
 }
 
@@ -128,6 +135,7 @@ fn claim(session: &str, agent: &str, number: u32, at: SystemTime) -> SessionLink
         agent: Some(AgentId(agent.to_owned())),
         phase: LockPhase::Coding,
         event: LinkEvent::Claim,
+        change: None,
         cwd: root("acme-shop"),
         at,
         running: None,

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use whackagent::{
     app::{App, Msg, update},
     domain::{
-        Backend, PrState, Project, PullRequest, Session, SessionId, SessionStatus, Tabs, Task,
-        TaskId, TaskKey, TaskState, TitleSource,
+        Backend, PrState, Project, PullRequest, Session, SessionId, SessionKind, SessionStatus,
+        Tabs, Task, TaskId, TaskKey, TaskState, TitleSource,
     },
 };
 
@@ -49,6 +49,13 @@ fn session(name: &str, status: SessionStatus) -> Session {
         parent: None,
         last_active: None,
         job: None,
+        kind: SessionKind::Request,
+        command: None,
+        request: None,
+        last_message: None,
+        question: None,
+        ended: false,
+        named_tasks: Vec::new(),
     }
 }
 

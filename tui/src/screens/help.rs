@@ -9,8 +9,8 @@ use ratatui::{
 };
 
 use super::board::{
-    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PLAN, PROJECT, RELEASE,
-    SPRINT,
+    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
+    RELEASE, SPRINT,
 };
 use crate::{
     app::Msg,
@@ -45,15 +45,15 @@ const STATES: [(Badge, &str); STATE_COUNT as usize] = [
 
 const NAVIGATE: [Shortcut; 7] = [
     Shortcut::new("↑ ↓", "ligne"),
-    Shortcut::new("→", "agents"),
-    Shortcut::new("0", "agent du haut"),
+    Shortcut::new("→", "inbox"),
+    Shortcut::new("0", "fil du haut"),
     Shortcut::new("{ }", "section"),
     Shortcut::new("1-9", "projet"),
     Shortcut::new("[ ]", "projet voisin"),
     Shortcut::new("( )", "déplacer le projet"),
 ];
 
-const SELECT: [Shortcut; 2] = [Shortcut::new("espace", "sélectionner"), CLEAR_SELECTION];
+const SELECT: [Shortcut; 2] = [PICK, CLEAR_SELECTION];
 
 const INSTALL_LABEL: &str = "nouvelle version";
 

@@ -6,11 +6,17 @@ use std::{
 
 use serde_json::Value;
 
+use crate::domain::{TaskKey, command_name};
+
 const TAIL_BYTES: u64 = 256 * 1024;
 const BLOCKED: &str = "BLOCKED";
 const QUESTION_TOOL: &str = "AskUserQuestion";
 const COMMAND_OPEN: &str = "<command-name>";
 const COMMAND_CLOSE: &str = "</command-name>";
+const ARGS_OPEN: &str = "<command-args>";
+const ARGS_CLOSE: &str = "</command-args>";
+/// What every user turn's line holds: a scan still looking for the user's first words reads it.
+const USER_TURN: &str = r#""user""#;
 const AI_TITLE: &str = "ai-title";
 const CUSTOM_TITLE: &str = "custom-title";
 
@@ -54,22 +60,56 @@ impl Transcript {
     /// The last turn is Claude asking: an open `AskUserQuestion`, or a text line ending in `?`,
     /// which whackagent's Question shape puts on its first line, before `→` and `Alt:`.
     pub(super) fn asks_user(&self) -> bool {
-        let Some(last) = self
-            .turns
+        self.asking().any(|part| match part["type"].as_str() {
+            Some("tool_use") => part["name"] == QUESTION_TOOL,
+            Some("text") => part["text"].as_str().and_then(asking_line).is_some(),
+            _ => false,
+        })
+    }
+
+    /// What Claude asks in its last turn: the first question of its `AskUserQuestion`, else its
+    /// last line ending in `?`, bold and italics left out.
+    pub(super) fn question(&self) -> Option<String> {
+        self.asking().find_map(|part| {
+            let line = match part["type"].as_str() {
+                Some("tool_use") if part["name"] == QUESTION_TOOL => {
+                    part["input"]["questions"][0]["question"].as_str()
+                }
+                Some("text") => part["text"].as_str().and_then(asking_line),
+                _ => None,
+            }?;
+            Some(plain(line).to_owned()).filter(|line| !line.is_empty())
+        })
+    }
+
+    /// The first line of Claude's last text, bold and italics left out.
+    pub(super) fn last_message(&self) -> Option<String> {
+        self.turns
+            .iter()
+            .filter(|turn| turn["type"] == "assistant")
+            .flat_map(|turn| content(turn).iter().rev())
+            .filter_map(|part| part["text"].as_str())
+            .find_map(|text| text.lines().map(plain).find(|line| !line.is_empty()))
+            .map(str::to_owned)
+    }
+
+    /// The folder the conversation ran in, as its turns say.
+    pub(super) fn cwd(&self) -> Option<PathBuf> {
+        self.turns
+            .iter()
+            .find_map(|turn| turn["cwd"].as_str())
+            .map(PathBuf::from)
+    }
+
+    /// The parts of the last turn, newest first, when Claude wrote it: answered, it asks nothing.
+    fn asking(&self) -> impl Iterator<Item = &Value> {
+        self.turns
             .iter()
             .find(|turn| turn["type"] == "assistant" || turn["type"] == "user")
-        else {
-            return false;
-        };
-        last["type"] == "assistant"
-            && content(last)
-                .iter()
-                .rev()
-                .any(|part| match part["type"].as_str() {
-                    Some("tool_use") => part["name"] == QUESTION_TOOL,
-                    Some("text") => part["text"].as_str().is_some_and(asks),
-                    _ => false,
-                })
+            .filter(|last| last["type"] == "assistant")
+            .map_or(&[][..], content)
+            .iter()
+            .rev()
     }
 
     /// Claude's last text starts with `BLOCKED`.
@@ -87,15 +127,19 @@ impl Transcript {
     }
 }
 
-/// What a transcript says about its whole conversation, read up to `offset`: the user's last
-/// slash command and the conversation title. The transcript only grows: each scan reads the lines
+/// What a transcript says about its whole conversation, read up to `offset`: the user's first
+/// and last slash commands, what they asked first and the conversation title. The transcript only grows: each scan reads the lines
 /// added since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TranscriptScan {
     offset: u64,
+    first_command: Option<String>,
     command: Option<String>,
+    opened: bool,
+    request: Option<String>,
     ai_title: Option<String>,
     custom_title: Option<String>,
+    tasks: Vec<TaskKey>,
 }
 
 impl TranscriptScan {
@@ -121,6 +165,17 @@ impl TranscriptScan {
         Ok(self)
     }
 
+    /// The user's first slash command: what the session was started for.
+    pub(super) fn first_command(&self) -> Option<&str> {
+        self.first_command.as_deref()
+    }
+
+    /// What the user asked first, in their words: their first command's arguments, task
+    /// references left out, else the first line of their first message.
+    pub(super) fn request(&self) -> Option<&str> {
+        self.request.as_deref()
+    }
+
     /// The user's last slash command.
     pub(super) fn command(&self) -> Option<&str> {
         self.command.as_deref()
@@ -129,6 +184,11 @@ impl TranscriptScan {
     /// The conversation title Claude shows: the user's `/rename` first, else Claude's own.
     pub(super) fn title(&self) -> Option<&str> {
         self.custom_title.as_deref().or(self.ai_title.as_deref())
+    }
+
+    /// The tasks the user's `/wa-*` commands name at the head of their arguments, oldest first.
+    pub(super) fn tasks(&self) -> &[TaskKey] {
+        &self.tasks
     }
 
     /// Reads whole lines only: a line still being written is read at the next scan.
@@ -149,6 +209,7 @@ impl TranscriptScan {
         if ![COMMAND_OPEN, AI_TITLE, CUSTOM_TITLE]
             .iter()
             .any(|mark| line.contains(mark))
+            && (self.opened || !line.contains(USER_TURN))
         {
             return;
         }
@@ -158,7 +219,19 @@ impl TranscriptScan {
         let text = |field: &str| turn[field].as_str().map(str::to_owned);
         match turn["type"].as_str() {
             Some("user") => {
+                if !self.opened {
+                    self.open(&turn);
+                }
                 if let Some(command) = command_of(&turn) {
+                    if command_name(&command).starts_with("wa-") {
+                        let args = tagged(&turn, ARGS_OPEN, ARGS_CLOSE).unwrap_or_default();
+                        for key in head_tasks(&args) {
+                            if !self.tasks.contains(&key) {
+                                self.tasks.push(key);
+                            }
+                        }
+                    }
+                    self.first_command.get_or_insert_with(|| command.clone());
                     self.command = Some(command);
                 }
             }
@@ -169,16 +242,105 @@ impl TranscriptScan {
             _ => {}
         }
     }
+
+    /// Keeps what the user's first command or message asks, once one comes.
+    fn open(&mut self, turn: &Value) {
+        if command_of(turn).is_some() {
+            self.opened = true;
+            self.request =
+                tagged(turn, ARGS_OPEN, ARGS_CLOSE).and_then(|args| without_tasks(&args));
+        } else if let Some(text) = typed_text(turn) {
+            self.opened = true;
+            self.request = Some(text);
+        }
+    }
+}
+
+/// The text between `open` and `close` in a user turn.
+fn tagged(turn: &Value, open: &str, close: &str) -> Option<String> {
+    turn["message"]["content"]
+        .as_str()?
+        .split_once(open)?
+        .1
+        .split_once(close)
+        .map(|(text, _)| text.to_owned())
+}
+
+/// The first line the user typed in a turn: none for a tool result, a command or what Claude
+/// Code adds on its own.
+fn typed_text(turn: &Value) -> Option<String> {
+    if turn["isMeta"].as_bool() == Some(true) {
+        return None;
+    }
+    let message = &turn["message"]["content"];
+    let text = message.as_str().or_else(|| {
+        message
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")?["text"]
+            .as_str()
+    })?;
+    if text.trim_start().starts_with('<') {
+        return None;
+    }
+    text.lines()
+        .map(plain)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+/// `args` with the task references it starts with left out: `134 brief trop long` →
+/// `brief trop long`, `#131,#133 PR #140 en conflit` → `PR #140 en conflit`. None when nothing
+/// else is left.
+fn without_tasks(args: &str) -> Option<String> {
+    let is_task = |reference: &str| {
+        let number = reference.trim_start_matches('#');
+        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+    };
+    let words: Vec<&str> = args
+        .split_whitespace()
+        .skip_while(|word| word.trim_end_matches(',').split(',').all(is_task))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// The slash command a user turn carries.
 fn command_of(turn: &Value) -> Option<String> {
-    turn["message"]["content"]
-        .as_str()?
-        .split_once(COMMAND_OPEN)?
-        .1
-        .split_once(COMMAND_CLOSE)
-        .map(|(command, _)| command.to_owned())
+    tagged(turn, COMMAND_OPEN, COMMAND_CLOSE)
+}
+
+/// The tasks a command's `args` name at their head: the numbers they start with
+/// (`#131,#133 PR #140` → #131, #133), else their first word as slugs (`add-login`).
+fn head_tasks(args: &str) -> Vec<TaskKey> {
+    fn pieces(word: &str) -> impl Iterator<Item = &str> {
+        word.split(',').filter(|piece| !piece.is_empty())
+    }
+    let is_number = |piece: &&str| {
+        let digits = piece.strip_prefix('#').unwrap_or(piece);
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    };
+    let is_slug = |piece: &&str| {
+        piece
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let numbers: Vec<TaskKey> = args
+        .split_whitespace()
+        .take_while(|word| {
+            pieces(word).next().is_some() && pieces(word).all(|piece| is_number(&piece))
+        })
+        .flat_map(pieces)
+        .map(TaskKey::from_blocker)
+        .collect();
+    if !numbers.is_empty() {
+        return numbers;
+    }
+    args.split_whitespace()
+        .take(1)
+        .flat_map(pieces)
+        .filter(is_slug)
+        .map(TaskKey::from_blocker)
+        .collect()
 }
 
 /// Where Claude keeps the transcripts of sessions run in `cwd`:
@@ -192,20 +354,28 @@ pub(super) fn folder(claude_home: &Path, cwd: &Path) -> PathBuf {
     claude_home.join("projects").join(encoded)
 }
 
-/// A line of `text` ends with `?`, bold, italics and spaces after it left out. Lines inside
-/// ``` fences are code, never a question.
-fn asks(text: &str) -> bool {
+/// The last line of `text` ending with `?`, bold, italics and spaces after it left out. Lines
+/// inside fences of three backticks are code, never a question.
+fn asking_line(text: &str) -> Option<&str> {
     let mut in_code = false;
-    text.lines().any(|line| {
+    let mut asking = None;
+    for line in text.lines() {
         if line.trim_start().starts_with("```") {
             in_code = !in_code;
-            return false;
-        }
-        !in_code
+        } else if !in_code
             && line
                 .trim_end_matches(['*', '_', ' ', '\t', '\r'])
                 .ends_with('?')
-    })
+        {
+            asking = Some(line);
+        }
+    }
+    asking
+}
+
+/// `line` without the spaces, bold and italics marks around it.
+fn plain(line: &str) -> &str {
+    line.trim().trim_matches(['*', '_']).trim()
 }
 
 fn content(turn: &Value) -> &[Value] {
@@ -272,6 +442,58 @@ mod tests {
     }
 
     #[test]
+    fn the_question_is_its_asking_line() {
+        let text = assistant(
+            r#"{"type":"text","text":"**Where does the token live?**\n→ **Keychain** (recommended)"}"#,
+        );
+        assert_eq!(
+            Transcript::parse(&text).question().as_deref(),
+            Some("Where does the token live?")
+        );
+    }
+
+    #[test]
+    fn the_question_tool_gives_its_first_question() {
+        let text = assistant(
+            r#"{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Keep the cache?"}]}}"#,
+        );
+        assert_eq!(
+            Transcript::parse(&text).question().as_deref(),
+            Some("Keep the cache?")
+        );
+    }
+
+    #[test]
+    fn an_answered_question_is_no_question() {
+        let text = assistant(r#"{"type":"text","text":"On garde le cache ?"}"#)
+            + "\n"
+            + r#"{"type":"user","message":{"content":"oui"}}"#;
+        assert_eq!(Transcript::parse(&text).question(), None);
+    }
+
+    #[test]
+    fn the_last_message_is_the_first_line_of_claudes_last_text() {
+        let text = assistant(r#"{"type":"text","text":"Old news."}"#)
+            + "\n"
+            + &assistant(r#"{"type":"text","text":"\n**PR #146 drafted.**\nNext: test it."}"#)
+            + "\n"
+            + &assistant(r#"{"type":"tool_use","name":"Bash","input":{}}"#);
+        assert_eq!(
+            Transcript::parse(&text).last_message().as_deref(),
+            Some("PR #146 drafted.")
+        );
+    }
+
+    #[test]
+    fn the_cwd_is_the_one_its_turns_name() {
+        let text = r#"{"type":"user","cwd":"/Users/me/weathr","message":{"content":"hi"}}"#;
+        assert_eq!(
+            Transcript::parse(text).cwd(),
+            Some(PathBuf::from("/Users/me/weathr"))
+        );
+    }
+
+    #[test]
     fn blocked_text_says_blocked() {
         let text = assistant(r#"{"type":"text","text":"BLOCKED: which backend?"}"#);
         assert!(Transcript::parse(&text).says_blocked());
@@ -297,6 +519,108 @@ mod tests {
             TranscriptScan::default().update(&path)?.command(),
             Some("/whackagent:wa-feedback")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_command_is_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(
+            &path,
+            user("/whackagent:wa-task") + &user("/whackagent:wa-code"),
+        )?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        assert_eq!(scan.first_command(), Some("/whackagent:wa-task"));
+        assert_eq!(scan.command(), Some("/whackagent:wa-code"));
+        Ok(())
+    }
+
+    fn scan_of(lines: &[&str]) -> anyhow::Result<TranscriptScan> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        Ok(scan)
+    }
+
+    #[test]
+    fn a_command_asks_its_arguments_task_references_left_out() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            r#"{"type":"user","message":{"content":"<command-name>/wa-feedback</command-name>\n<command-args>#134 brief trop long</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"et autre chose"}}"#,
+        ])?;
+        assert_eq!(scan.request(), Some("brief trop long"));
+        let bare = scan_of(&[
+            r#"{"type":"user","message":{"content":"<command-name>/wa-task</command-name>\n<command-args>150</command-args>"}}"#,
+        ])?;
+        assert_eq!(bare.request(), None);
+        Ok(())
+    }
+
+    fn command_line(command: &str, args: &str) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":"<command-name>{command}</command-name>\n<command-args>{args}</command-args>"}}}}"#
+        )
+    }
+
+    #[test]
+    fn every_wa_command_keeps_the_tasks_its_head_names() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            &command_line("/whackagent:wa-feedback", "#134 brief trop long"),
+            &command_line("/wa-close", "#131,#133 PR #140 en conflit"),
+            &command_line("/wa-task", "12,13"),
+            &command_line("/wa-code", "ajouter-sheet-circuit"),
+            &command_line("/wa-validate", "#134"),
+            &command_line("/rename", "foo"),
+        ])?;
+        let number = |id| TaskKey::Number(crate::domain::TaskId(id));
+        assert_eq!(
+            scan.tasks(),
+            [
+                number(134),
+                number(131),
+                number(133),
+                number(12),
+                number(13),
+                TaskKey::Slug("ajouter-sheet-circuit".to_owned()),
+            ]
+        );
+        assert_eq!(scan.request(), Some("brief trop long"));
+        Ok(())
+    }
+
+    #[test]
+    fn another_command_names_no_task() -> anyhow::Result<()> {
+        let scan = scan_of(&[&command_line("/rename", "foo")])?;
+        assert_eq!(scan.tasks(), []);
+        Ok(())
+    }
+
+    #[test]
+    fn a_close_sent_by_the_merge_pass_asks_what_held_its_prs() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            r#"{"type":"user","message":{"content":"<command-name>/wa-close</command-name>\n<command-args>#131,#133 PR #140 en conflit · PR #141 empilée sur #140</command-args>"}}"#,
+        ])?;
+        assert_eq!(
+            scan.request(),
+            Some("PR #140 en conflit · PR #141 empilée sur #140")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_asks_the_first_line_the_user_typed() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            r#"{"type":"user","isMeta":true,"message":{"content":"Caveat: local commands"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"\n**Builds de worktree trop lents**\nvoir #139"}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/wa-code</command-name>"}}"#,
+        ])?;
+        assert_eq!(scan.request(), Some("Builds de worktree trop lents"));
+        assert_eq!(scan.first_command(), Some("/wa-code"));
         Ok(())
     }
 

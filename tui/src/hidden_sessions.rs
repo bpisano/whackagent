@@ -1,4 +1,4 @@
-//! The sessions the user hid from the agents panel, saved beside the tabs and restored at launch.
+//! The sessions the user hid from the inbox, saved beside the tabs and restored at launch.
 
 use std::path::Path;
 

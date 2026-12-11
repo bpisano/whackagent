@@ -475,10 +475,12 @@ def op_create(args):
         set_sprint(config, number, args.sprint)
     if args.type:
         set_type(config, number, args.type)
+    link_session(number, "grilling", "create")
     emit({"number": number, "url": issue["html_url"], "state": "draft"})
 
 
 def op_claim(args):
+    """Takes the lock: the state it moved the card from and to, none when it kept it."""
     phase = args.phase
     if args.keep_state and phase != "coding":
         raise Failure("--keep-state only applies to the coding lock", EXIT_USAGE)
@@ -519,6 +521,7 @@ def op_claim(args):
     comment(config, args.number, f"🔒 **{label}** — `{agent}` · {now}")
     state = ticket["state"] if args.keep_state else phase
     emit({"number": args.number, "phase": phase, "state": state, "taken": False, "agent": agent, "since": now})
+    return None if args.keep_state else (ticket["state"], phase)
 
 
 def taken(config, number, phase, sha):
@@ -1270,9 +1273,10 @@ def stamp_board(op):
         pass
 
 
-def link_session(args):
-    """Links the calling Claude session to the lock, for the TUI. Best effort, like the stamp."""
-    error = session_links.record(args.number, args.phase, args.op)
+def link_session(number, phase, event, moved=None):
+    """Links the calling Claude session to the task it locked, released or created, for the TUI.
+    Best effort, like the stamp."""
+    error = session_links.record(number, phase, event, moved)
     if error:
         note(f"github-board: {error}")
 
@@ -1281,14 +1285,14 @@ def main():
     args = parser().parse_args()
     try:
         try:
-            args.func(args)
+            moved = args.func(args)
         except StaleCache:
             load(refresh=True)  # Project changed under the cache: rebuild once, rerun
-            args.func(args)
+            moved = args.func(args)
         if args.op in WRITES:
             stamp_board(args.op)
         if args.op in ("claim", "release"):
-            link_session(args)
+            link_session(args.number, args.phase, args.op, moved)
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)

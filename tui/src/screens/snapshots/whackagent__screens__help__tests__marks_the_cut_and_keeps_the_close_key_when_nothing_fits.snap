@@ -16,7 +16,7 @@ expression: backend
 "    │   à clôturer              ↵       conversation              │            "
 "    │ ●  à tester                ⇥       étape suivante            │            "
 "    │ ⠋  en cours                o       plan                      │            "
-"    │ ○  to do                   n       conversation              │            "
+"    │ ○  to do                   n       nouvelle demande          │            "
 "    │ ✎  idée                    p       projet                    │            "
 "    │ ‖  interrompue             s       sprint                    │            "
 "    │ ⊗  tenue ailleurs          x       annuler                   │            "

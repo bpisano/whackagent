@@ -41,7 +41,7 @@ pub enum LinkError {
 }
 
 /// Links jobs to their tasks where the board hook links sessions: ↵ on the task finds the job
-/// again after a restart, the agents panel names it after the task.
+/// again after a restart, the inbox names it after the task.
 #[derive(Clone)]
 pub struct JobLinker {
     sessions: SessionsSource,
@@ -80,6 +80,7 @@ impl JobLinker {
             agent: None,
             phase: LockPhase::Coding,
             event: LinkEvent::Open,
+            change: None,
             cwd: job.cwd.clone(),
             at: SystemTime::now(),
             running: Some(Running::Background {
