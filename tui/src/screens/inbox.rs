@@ -19,7 +19,8 @@ use crate::{
     app::{App, Focus, Msg, PanelRow},
     components::{Badge, Emphasis, EmptyState, Panel, Row, Scroll},
     domain::{
-        Project, Session, SessionId, SessionStatus, SessionTree, ThreadLevel, ThreadPlace, today,
+        Project, Session, SessionId, SessionStatus, SessionTree, ThreadAction, ThreadLevel,
+        ThreadPlace, today,
     },
     domain_components::state_badge,
     theme::{Tone, glyphs, spacing},
@@ -55,6 +56,15 @@ enum Entry<'a> {
     Archived(&'a Project, &'a Session),
 }
 
+/// A top thread of the inbox with what ranks it.
+struct RankedThread<'a> {
+    level: ThreadLevel,
+    action: Option<ThreadAction>,
+    status: SessionStatus,
+    project: &'a Project,
+    session: &'a Session,
+}
+
 /// What the inbox does with a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelKey {
@@ -64,10 +74,10 @@ pub enum PanelKey {
     Passed,
 }
 
-/// Every project's threads of today, and those still waiting or working: those asking for
-/// attention (questions first, then blocked), then running, then the rest by last activity, two
-/// blank lines between two levels. Finished before today or archived, a thread folds under
-/// `Récents` at the bottom, by day.
+/// Every project's threads of today, and those still waiting on the user or working: those
+/// waiting first, the most urgent action first, then running, then the rest by last activity,
+/// two blank lines between two levels. At rest since before today or archived, a thread folds
+/// under `Récents` at the bottom, by day.
 ///
 /// Drawn as a [`StatefulWidget`], it scrolls from where it was, only to keep the cursor clear of
 /// the edges.
@@ -143,7 +153,7 @@ impl<'a> Inbox<'a> {
     /// two of a level, two between levels. Then the `Récents` header, and once unfolded the
     /// threads under it by day, newest first.
     fn entries(self) -> Vec<Entry<'a>> {
-        let mut threads: Vec<(ThreadLevel, SessionStatus, &Project, &Session)> = self
+        let mut threads: Vec<RankedThread> = self
             .app
             .projects()
             .iter()
@@ -154,27 +164,42 @@ impl<'a> Inbox<'a> {
                     .filter(|session| !has_parent_in(session, project))
                     .map(move |session| {
                         let status = SessionTree::of(session, &project.sessions).status();
-                        let level =
-                            ThreadLevel::of(project, session, status, self.app.thread_events());
-                        (level, status, project, session)
+                        let action =
+                            ThreadAction::of(project, session, status, self.app.thread_events());
+                        RankedThread {
+                            level: ThreadLevel::waiting_on(action, status),
+                            action,
+                            status,
+                            project,
+                            session,
+                        }
                     })
             })
             .collect();
-        threads.sort_by_cached_key(|(level, status, project, session)| {
+        threads.sort_by_cached_key(|thread| {
             (
-                *level,
-                *status,
-                Reverse((*status == SessionStatus::Idle).then_some(session.last_active)),
-                project.name().to_lowercase(),
-                project.session_title(session).into_owned(),
+                thread.level,
+                thread.action,
+                thread.status,
+                Reverse(
+                    (thread.status == SessionStatus::Idle).then_some(thread.session.last_active),
+                ),
+                thread.project.name().to_lowercase(),
+                thread.project.session_title(thread.session).into_owned(),
             )
         });
         let mut entries = Vec::new();
         let mut recents = Vec::new();
         let mut shown_level = None;
-        for (level, status, project, session) in threads {
+        for RankedThread {
+            level,
+            project,
+            session,
+            ..
+        } in threads
+        {
             let archived = self.app.hidden().contains(&session.id);
-            match ThreadPlace::of(session, status, archived, self.today) {
+            match ThreadPlace::of(session, level, archived, self.today) {
                 ThreadPlace::Recents(day) => recents.push((day, project, session)),
                 ThreadPlace::Inbox => {
                     if shown_level.is_some_and(|shown| shown != level) {
@@ -394,7 +419,7 @@ fn line(index: usize) -> u16 {
 /// The thread `entry` titles, in the inbox or under `Récents`.
 fn session<'a>(entry: &Entry<'a>) -> Option<&'a Session> {
     match entry {
-        Entry::Thread(_, session, _) | Entry::Archived(_, session) => Some(*session),
+        Entry::Thread(_, session, ..) | Entry::Archived(_, session) => Some(*session),
         _ => None,
     }
 }
@@ -410,7 +435,7 @@ fn row(entry: &Entry) -> Option<PanelRow> {
 /// The inbox thread `entry` titles, what `x` archives. None in `Récents`.
 fn root<'a>(entry: &Entry<'a>) -> Option<&'a SessionId> {
     match entry {
-        Entry::Thread(_, session, _) => Some(&session.id),
+        Entry::Thread(_, session, ..) => Some(&session.id),
         _ => None,
     }
 }
@@ -431,8 +456,8 @@ mod tests {
     use crate::{
         app::update,
         domain::{
-            AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, Task, TaskId,
-            TaskKey, TaskState,
+            AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, StateChange,
+            Task, TaskId, TaskKey, TaskState,
             testing::{noon, today},
         },
         theme::colors,
@@ -484,9 +509,6 @@ mod tests {
 
     /// An autopilot coding #12, #13 delivered, #14 blocked, and a grill asking a question.
     fn whackagent() -> App {
-        let task = |number: u32, title: &str, state: TaskState| {
-            Task::new(TaskKey::Number(TaskId(number)), title, state)
-        };
         let link = |number: u32, agent: &str, event: LinkEvent, minutes: u64| SessionLink {
             task: TaskKey::Number(TaskId(number)),
             session: SessionId("p".to_owned()),
@@ -545,10 +567,9 @@ mod tests {
     fn a_question_comes_first_then_the_autopilot_with_its_tasks() -> anyhow::Result<()> {
         let backend = draw(&whackagent(), 12)?;
         insta::assert_snapshot!(backend);
-        assert!(line(&backend, 2).contains(glyphs::GRILL));
         assert_eq!(backend.buffer()[(6, 3)].fg, colors::QUESTION);
-        assert!(line(&backend, 5).contains(glyphs::CODE));
-        assert!(line(&backend, 5).contains("whackagent"));
+        assert!(line(&backend, 6).contains(glyphs::CODE));
+        assert!(line(&backend, 6).contains("whackagent"));
         Ok(())
     }
 
@@ -577,34 +598,49 @@ mod tests {
         let backend = draw(&App::new(vec![project]), 6)?;
         insta::assert_snapshot!(backend);
         assert!(line(&backend, 2).contains(glyphs::REQUEST));
-        for x in 2..42 {
-            for y in [2, 3] {
-                let cell = &backend.buffer()[(x, y)];
-                if cell.symbol() != " " {
-                    assert_eq!(cell.fg, colors::FAINT, "{x},{y}");
-                }
-            }
-        }
+        assert_all_faint(&backend, &[2, 3]);
         Ok(())
     }
 
-    /// A thread holding a task to test, two running, one at rest.
+    /// Session `by` moved task `number` from `from` to `to`.
+    fn moved(number: u32, by: &str, from: TaskState, to: TaskState) -> SessionLink {
+        SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId(by.to_owned()),
+            event: LinkEvent::State,
+            change: Some(StateChange {
+                from: Some(from),
+                to,
+            }),
+            ..SessionLink::sample()
+        }
+    }
+
+    /// Session `by` only shows task `number`, moving nothing.
+    fn shown(number: u32, by: &str) -> SessionLink {
+        SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId(by.to_owned()),
+            event: LinkEvent::Open,
+            ..SessionLink::sample()
+        }
+    }
+
+    fn task(number: u32, title: &str, state: TaskState) -> Task {
+        Task::new(TaskKey::Number(TaskId(number)), title, state)
+    }
+
+    /// A thread that left a task to test, two running, one at rest.
     fn levels() -> App {
         let mut project = Project::new("/Users/me/Dev/weathr");
-        let task = |number: u32, title: &str, state: TaskState| {
-            Task::new(TaskKey::Number(TaskId(number)), title, state)
-        };
-        let created = |number: u32, session: &str| SessionLink {
-            task: TaskKey::Number(TaskId(number)),
-            session: SessionId(session.to_owned()),
-            event: LinkEvent::Create,
-            ..SessionLink::sample()
-        };
         project.tasks = vec![
             task(7, "Cache forecasts", TaskState::ToTest),
             task(8, "Dark mode", TaskState::Coding),
         ];
-        project.links = vec![created(7, "test"), created(8, "code")];
+        project.links = vec![
+            moved(7, "test", TaskState::Coding, TaskState::ToTest),
+            moved(8, "code", TaskState::Todo, TaskState::Coding),
+        ];
         project.sessions = vec![
             Session {
                 last_message: Some("Done for today".to_owned()),
@@ -639,7 +675,104 @@ mod tests {
         for (y, text) in [(13, "Why"), (13, "weathr"), (14, "○"), (14, "Done")] {
             assert_eq!(fg(y, text), Some(colors::FAINT), "{text}");
         }
+        for y in [4, 5, 8, 11, 12] {
+            assert!(
+                line(&backend, y).trim_start_matches('┆').trim().is_empty(),
+                "{y}"
+            );
+        }
         Ok(())
+    }
+
+    /// Every glyph of lines `ys` is in the faintest gray.
+    fn assert_all_faint(backend: &TestBackend, ys: &[u16]) {
+        for x in 2..42 {
+            for &y in ys {
+                let cell = &backend.buffer()[(x, y)];
+                if cell.symbol() != " " {
+                    assert_eq!(cell.fg, colors::FAINT, "{x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_autopilot_that_left_its_tasks_to_test_goes_on_top() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![task(13, "Link sessions", TaskState::ToTest)];
+        project.links = vec![SessionLink {
+            agent: Some(AgentId("i13".to_owned())),
+            ..moved(13, "p", TaskState::Coding, TaskState::ToTest)
+        }];
+        project.sessions = vec![
+            Session {
+                autopilot: Some(AutopilotProgress {
+                    done: 1,
+                    total: 1,
+                    since: UNIX_EPOCH,
+                }),
+                kind: SessionKind::Code,
+                ..session("p", "Coder Context diet", SessionStatus::Idle)
+            },
+            session("r", "Slow launch", SessionStatus::Running),
+        ];
+        let app = App::new(vec![project]);
+        assert_eq!(threads(&app), ["p", "r"]);
+        let backend = draw(&app, 10)?;
+        let title = cell(&backend, 2, "Coder Context diet");
+        assert!(title.is_some_and(|cell| cell.modifier.contains(Modifier::BOLD)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_thread_showing_a_task_it_did_not_move_stays_dim() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![task(7, "Cache forecasts", TaskState::ToTest)];
+        project.links = vec![
+            moved(7, "code", TaskState::Coding, TaskState::ToTest),
+            shown(7, "test"),
+        ];
+        project.sessions = vec![session("test", "Test branch", SessionStatus::Idle)];
+        let app = App::new(vec![project]);
+        assert_all_faint(&draw(&app, 6)?, &[2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_thread_whose_task_merged_rests_all_faint() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![task(7, "Cache forecasts", TaskState::Done)];
+        project.links = vec![moved(7, "code", TaskState::Coding, TaskState::ToTest)];
+        project.sessions = vec![session("code", "Code forecasts", SessionStatus::Idle)];
+        let app = App::new(vec![project]);
+        assert_all_faint(&draw(&app, 6)?, &[2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_to_test_from_yesterday_stays_on_top_an_idle_thread_folds() {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.tasks = vec![task(7, "Cache forecasts", TaskState::ToTest)];
+        project.links = vec![moved(7, "t", TaskState::Coding, TaskState::ToTest)];
+        project.sessions = vec![
+            Session {
+                last_active: noon(1),
+                ..session("t", "Code forecasts", SessionStatus::Idle)
+            },
+            Session {
+                last_active: noon(1),
+                ..session("y", "Why the crash", SessionStatus::Idle)
+            },
+        ];
+        let app = App::new(vec![project]);
+        assert_eq!(threads(&app), ["t"]);
+        assert!(inbox(&app).entries().iter().any(|entry| matches!(
+            entry,
+            Entry::Recents {
+                count: 1,
+                unfolded: false
+            }
+        )));
     }
 
     /// The first cell of `text` on line `y`, none when the line doesn't show it.
@@ -715,7 +848,7 @@ mod tests {
             .entries()
             .iter()
             .filter_map(|entry| match entry {
-                Entry::Thread(_, session, _) => Some(session.id.0.clone()),
+                Entry::Thread(_, session, ..) => Some(session.id.0.clone()),
                 _ => None,
             })
             .collect()
