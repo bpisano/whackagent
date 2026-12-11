@@ -150,6 +150,10 @@ impl Actions {
             }
             Action::Next(step) => self.next(step, root)?,
             Action::Update => self.launch(UPDATE, root)?,
+            Action::Stop(job) => {
+                background::stop(&*self.runner, job, root)?;
+                None
+            }
         };
         Ok(job)
     }

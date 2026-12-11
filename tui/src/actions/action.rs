@@ -1,4 +1,4 @@
-use crate::domain::{LockPhase, NextStep, TaskId, TaskKey};
+use crate::domain::{JobId, LockPhase, NextStep, TaskId, TaskKey};
 
 /// What the user asks for on tasks of the open project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub enum Action {
     Next(NextStep),
     /// One background `/wa-update`, bringing the project to the installed plugin version.
     Update,
+    /// Stop this background job: a new request the user left without sending anything.
+    Stop(JobId),
 }
 
 impl Action {
@@ -37,7 +39,7 @@ impl Action {
         match self {
             Self::SetSprint { .. } | Self::Cancel { .. } | Self::Release { .. } => true,
             Self::Next(step) => !step.merges().is_empty(),
-            Self::Update => false,
+            Self::Update | Self::Stop(_) => false,
         }
     }
 }

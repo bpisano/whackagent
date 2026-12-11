@@ -314,10 +314,10 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                     }
                     Flow::Act(request) => act(actions, request, (*outbox).clone()),
                     Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
-                    Flow::Detach => {
-                        if let Some(Err(error)) = conversation.take().map(PtySession::close) {
-                            update(&mut app, Msg::OpenFailed(error.to_string()));
-                        }
+                    Flow::Detach => detach(&mut app, &mut conversation),
+                    Flow::DetachThen(request) => {
+                        detach(&mut app, &mut conversation);
+                        act(actions, request, (*outbox).clone());
                     }
                 }
             }
@@ -561,6 +561,13 @@ fn drive(
 ) {
     if let Some(Err(error)) = conversation.as_mut().map(step) {
         fail(app, conversation, error);
+    }
+}
+
+/// Closes the conversation's `claude attach`, saying why when it can't.
+fn detach(app: &mut App, conversation: &mut Option<PtySession>) {
+    if let Some(Err(error)) = conversation.take().map(PtySession::close) {
+        update(app, Msg::OpenFailed(error.to_string()));
     }
 }
 
