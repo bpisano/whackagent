@@ -53,3 +53,12 @@ Thread panel acts on its tasks like the board (#155).
 - One cursor walks tasks and history entries (`ThreadCursor`).
 - `shift+tab` into the panel opens the thread's project: board selection, `Open`, `Act` work on its tasks. Board picks outside the thread dropped on entry.
 - `espace` picks (shared `board::pick`), `⇥` runs the next step (shared `board::run_next`). Merges stay on the board: `⇥` on picks with a PR to merge starts the rest only.
+
+## Lists
+
+Board, inbox, thread panel scroll + jump alike (#185): shared `components/list.rs`.
+
+- `List` of lines: blank, text, row. Cursor stands on rows only. Blank line = section edge.
+- `↑↓` / `jk` row by row, `{` `}` section to section (`ListMove::from_key`). Board: task blocks. Inbox: thread to thread. Thread panel: tasks ↔ history entries.
+- Scroll keeps cursor 2 lines off edges, like board always did.
+- Thread panel = one page: tasks, then history. `↓` past tasks scrolls them away.
