@@ -59,4 +59,4 @@ pub use thread_history::{HistoryEntry, HistorySource, TouchedTask};
 pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;
-pub use thread_place::{ThreadPlace, day_of, today};
+pub use thread_place::{RECENTS_KEPT, ThreadPlace, day_of, today};

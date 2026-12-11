@@ -13,13 +13,11 @@ use super::{
     transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{
-    AutopilotProgress, JobId, Running, Session, SessionId, SessionKind, SessionStatus, TitleSource,
-    command_name,
+    AutopilotProgress, JobId, RECENTS_KEPT, Running, Session, SessionId, SessionKind, SessionStatus,
+    TitleSource, command_name,
 };
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
-/// How long a session quiet or ended still shows: the inbox keeps 7 days of `Récents`.
-const KEPT: Duration = Duration::from_hours(7 * 24);
 const TRANSCRIPT: &str = ".jsonl";
 const AGENT_TRANSCRIPT: &str = "agent-";
 const AGENT_META: &str = ".meta.json";
@@ -232,7 +230,7 @@ impl SessionsSource {
         Ok(sessions)
     }
 
-    /// The sessions not in `live` whose transcript moved in the last [`KEPT`], as of `now`.
+    /// The sessions not in `live` whose transcript moved in the last [`RECENTS_KEPT`], as of `now`.
     /// An ended session's transcript no longer changes: each is read once. One that can't be
     /// read, deleted mid-list say, is left out rather than failing the live sessions with it.
     fn ended(
@@ -391,7 +389,7 @@ fn short_command(command: &str) -> String {
 
 /// Whether `at` is longer ago than a session shows, as of `now`.
 fn is_old(at: SystemTime, now: SystemTime) -> bool {
-    now.duration_since(at).is_ok_and(|age| age > KEPT)
+    now.duration_since(at).is_ok_and(|age| age > RECENTS_KEPT)
 }
 
 /// When `path` last changed, none when it can't be told.

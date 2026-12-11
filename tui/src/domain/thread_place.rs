@@ -1,8 +1,11 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Local, NaiveDate};
 
 use super::{Session, SessionStatus};
+
+/// How long a thread quiet or ended still shows under `Récents`.
+pub const RECENTS_KEPT: Duration = Duration::from_hours(7 * 24);
 
 /// Where the thread of a session shows in the inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
