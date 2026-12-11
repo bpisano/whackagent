@@ -2,7 +2,7 @@ use std::{fmt, path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AutopilotProgress, SessionTarget};
+use super::{AutopilotProgress, SessionTarget, TaskKey};
 
 /// `claude --bg` names a background session by the start of its id.
 const JOB_ID_LENGTH: usize = 8;
@@ -151,6 +151,9 @@ pub struct Session {
     /// Its process ended: it shows from its transcript, for some days.
     #[serde(default)]
     pub ended: bool,
+    /// The tasks its user's `/wa-*` commands name at the head of their arguments.
+    #[serde(default)]
+    pub named_tasks: Vec<TaskKey>,
 }
 
 impl Session {
@@ -194,6 +197,7 @@ impl Session {
             last_message: None,
             question: None,
             ended: false,
+            named_tasks: Vec::new(),
         }
     }
 }

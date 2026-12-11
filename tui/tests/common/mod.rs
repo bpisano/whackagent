@@ -55,6 +55,7 @@ fn session(name: &str, status: SessionStatus) -> Session {
         last_message: None,
         question: None,
         ended: false,
+        named_tasks: Vec::new(),
     }
 }
 

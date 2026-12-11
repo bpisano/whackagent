@@ -101,17 +101,19 @@ impl Project {
             })
     }
 
-    /// The tasks the links of `session` name, by key: those it or its agents claimed, released,
-    /// created, or were opened on.
+    /// The tasks `session` works on, by key: those its links name (it or its agents claimed,
+    /// released, created, or were opened on them) and those its `/wa-*` commands name.
     #[must_use]
     pub fn session_tasks(&self, session: &Session) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
             .filter(|task| {
-                self.links
-                    .iter()
-                    .any(|link| link.session == session.id && link.task == task.key)
+                session.named_tasks.contains(&task.key)
+                    || self
+                        .links
+                        .iter()
+                        .any(|link| link.session == session.id && link.task == task.key)
             })
             .collect();
         tasks.sort_by(|left, right| left.key.cmp(&right.key));
@@ -119,7 +121,7 @@ impl Project {
     }
 
     /// The tasks the thread of `session` works on, by key: its autopilot's batch, each with
-    /// where the batch stands on it, else the tasks its links name.
+    /// where the batch stands on it, else the tasks its links and its `/wa-*` commands name.
     #[must_use]
     pub fn thread_tasks(&self, session: &Session) -> Vec<(&Task, Option<BatchTaskState>)> {
         let batch = BatchTask::batch(self, session);
@@ -185,6 +187,59 @@ mod tests {
             .map(|task| &task.key)
             .collect();
         assert_eq!(tasks, [&TaskKey::Number(TaskId(15))]);
+    }
+
+    fn named(keys: &[TaskKey]) -> Session {
+        Session {
+            named_tasks: keys.to_vec(),
+            ..Session::sample()
+        }
+    }
+
+    fn task_keys<'a>(project: &'a Project, session: &Session) -> Vec<&'a TaskKey> {
+        project
+            .session_tasks(session)
+            .into_iter()
+            .map(|task| &task.key)
+            .collect()
+    }
+
+    #[test]
+    fn a_task_its_command_names_is_among_its_tasks_without_link() {
+        let mut project = Project::new("/repo");
+        let slug = TaskKey::Slug("ajouter-sheet-circuit".to_owned());
+        project.tasks = vec![Task::new(
+            slug.clone(),
+            "Ajouter sheet circuit",
+            TaskState::Todo,
+        )];
+        assert_eq!(
+            task_keys(&project, &named(std::slice::from_ref(&slug))),
+            [&slug]
+        );
+    }
+
+    #[test]
+    fn named_and_linked_tasks_are_both_its_tasks_sorted() {
+        let mut project = with_task_14();
+        let named_key = TaskKey::Number(TaskId(134));
+        project.tasks.push(Task::new(
+            named_key.clone(),
+            "Shorten brief",
+            TaskState::Todo,
+        ));
+        assert_eq!(
+            task_keys(&project, &named(std::slice::from_ref(&named_key))),
+            [&TaskKey::Number(TaskId(14)), &named_key]
+        );
+    }
+
+    #[test]
+    fn a_name_matching_no_task_links_nothing() {
+        let mut project = with_task_14();
+        project.links.clear();
+        let session = named(&[TaskKey::Slug("nope".to_owned())]);
+        assert_eq!(project.session_tasks(&session), Vec::<&Task>::new());
     }
 
     #[test]

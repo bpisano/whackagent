@@ -165,6 +165,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         last_message: None,
         question: None,
         ended: false,
+        named_tasks: Vec::new(),
     }
 }
 
