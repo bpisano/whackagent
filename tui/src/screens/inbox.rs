@@ -686,8 +686,10 @@ mod tests {
         assert!(attention.is_some_and(|cell| cell.modifier.contains(Modifier::BOLD)));
         assert_eq!(fg(2, glyphs::TO_TEST), Some(colors::SUCCESS));
         assert_eq!(fg(3, "Cache"), Some(colors::FOREGROUND));
+        let hue = app.hue(&app.projects()[0]).color();
+        assert_eq!(fg(2, "weathr"), Some(hue));
         assert_eq!(fg(6, "Code dark mode"), Some(colors::DIM));
-        assert_eq!(fg(6, "weathr"), Some(colors::DIM));
+        assert_eq!(fg(6, "weathr"), Some(hue));
         assert_eq!(fg(7, "Dark"), Some(colors::DIM));
         assert_eq!(fg(10, "⠋"), Some(colors::RUNNING));
         assert_eq!(fg(10, "Reading"), Some(colors::DIM));
@@ -855,6 +857,21 @@ mod tests {
                 unfolded: false
             }
         )));
+    }
+
+    #[test]
+    fn a_selected_running_thread_keeps_its_project_color() -> anyhow::Result<()> {
+        let mut app = levels();
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::FocusSession(SessionId("code".to_owned())));
+        let backend = draw(&app, 16)?;
+        let project = cell(&backend, 6, "weathr");
+        assert_eq!(project.map(|cell| cell.bg), Some(colors::SELECTION));
+        assert_eq!(
+            project.map(|cell| cell.fg),
+            Some(app.hue(&app.projects()[0]).color())
+        );
+        Ok(())
     }
 
     /// The first cell of `text` on line `y`, none when the line doesn't show it.
