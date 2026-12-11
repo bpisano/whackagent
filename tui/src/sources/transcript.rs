@@ -274,14 +274,16 @@ fn typed_text(turn: &Value) -> Option<String> {
 }
 
 /// `args` with the task references it starts with left out: `134 brief trop long` →
-/// `brief trop long`. None when nothing else is left.
+/// `brief trop long`, `#131,#133 PR #140 en conflit` → `PR #140 en conflit`. None when nothing
+/// else is left.
 fn without_tasks(args: &str) -> Option<String> {
+    let is_task = |reference: &str| {
+        let number = reference.trim_start_matches('#');
+        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+    };
     let words: Vec<&str> = args
         .split_whitespace()
-        .skip_while(|word| {
-            let number = word.trim_start_matches('#').trim_end_matches(',');
-            !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
-        })
+        .skip_while(|word| word.trim_end_matches(',').split(',').all(is_task))
         .collect();
     (!words.is_empty()).then(|| words.join(" "))
 }
@@ -505,6 +507,18 @@ mod tests {
             r#"{"type":"user","message":{"content":"<command-name>/wa-task</command-name>\n<command-args>150</command-args>"}}"#,
         ])?;
         assert_eq!(bare.request(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_close_sent_by_the_merge_pass_asks_what_held_its_prs() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            r#"{"type":"user","message":{"content":"<command-name>/wa-close</command-name>\n<command-args>#131,#133 PR #140 en conflit · PR #141 empilée sur #140</command-args>"}}"#,
+        ])?;
+        assert_eq!(
+            scan.request(),
+            Some("PR #140 en conflit · PR #141 empilée sur #140")
+        );
         Ok(())
     }
 

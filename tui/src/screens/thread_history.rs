@@ -16,7 +16,7 @@ use crate::{
     theme::{Tone, glyphs, spacing},
 };
 
-/// The command whose request the history shows beside it.
+/// The command whose request the history shows beside it, as `/wa-close` does.
 const FEEDBACK: &str = "wa-feedback";
 const CLOSE: &str = "wa-close";
 /// Where a task hangs under its entry: past the entry's icon, under its text.
@@ -110,10 +110,12 @@ fn session_row(session: &Session) -> Row<'_> {
     let request = session.request.as_deref().unwrap_or(&session.title);
     match (session.command.as_deref(), name) {
         (None, _) => Row::new(icon, request).with_title_tone(Tone::Dim),
-        (Some(command), Some(FEEDBACK)) if session.request.is_some() => Row::new(icon, request)
-            .with_reference(command)
-            .with_reference_tone(Tone::Normal)
-            .with_title_tone(Tone::Dim),
+        (Some(command), Some(FEEDBACK | CLOSE)) if session.request.is_some() => {
+            Row::new(icon, request)
+                .with_reference(command)
+                .with_reference_tone(Tone::Normal)
+                .with_title_tone(Tone::Dim)
+        }
         (Some(command), _) => Row::new(icon, command),
     }
 }

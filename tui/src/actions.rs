@@ -34,7 +34,7 @@ use crate::{
         ProjectConfig, PullRequests, RunError, Runner, SourceError,
     },
 };
-use set_aside::{Hold, listed, reason, task_of};
+use set_aside::{Hold, close_reason, listed, reason, task_of};
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
@@ -175,8 +175,9 @@ impl Actions {
     ///
     /// A PR `gh` refuses is set aside with every one stacked on it. One refused for a conflict
     /// has its task, and the tasks stacked on it, sent to one `/wa-close` at the end, blocker
-    /// first; any other refusal is only reported. A PR whose branches `gh` doesn't give stops
-    /// the pass: the ones after it might be stacked on it, they are set aside unmerged.
+    /// first, what held them after; any other refusal is only reported. A PR whose branches
+    /// `gh` doesn't give stops the pass: the ones after it might be stacked on it, they are set
+    /// aside unmerged.
     fn merge_all(&self, prs: &[u32], root: &Path) -> Result<(), ActionError> {
         if prs.is_empty() {
             return Ok(());
@@ -193,13 +194,15 @@ impl Actions {
                         pr,
                         head: None,
                         hold: Hold::Refused(reason(error)),
-                        close: None,
+                        task: None,
+                        close: false,
                     });
                     aside.extend(prs[at + 1..].iter().map(|&next| SetAside {
                         pr: next,
                         head: None,
                         hold: Hold::Unreached(pr),
-                        close: None,
+                        task: None,
+                        close: false,
                     }));
                     break;
                 }
@@ -210,12 +213,13 @@ impl Actions {
                 .iter()
                 .find(|below| below.head.as_ref() == Some(&branches.base_ref_name));
             if let Some(below) = below {
-                let close = below.close.as_ref().and(task);
+                let close = below.close;
                 aside.push(SetAside {
                     pr,
                     head,
                     hold: Hold::Stacked(below.pr),
-                    close,
+                    close: close && task.is_some(),
+                    task,
                 });
                 continue;
             }
@@ -241,23 +245,25 @@ impl Actions {
                         pr,
                         head,
                         hold: Hold::Conflict,
-                        close: task,
+                        close: task.is_some(),
+                        task,
                     });
                 }
                 Err(error) => aside.push(SetAside {
                     pr,
                     head,
                     hold: Hold::Refused(reason(error)),
-                    close: None,
+                    task,
+                    close: false,
                 }),
             }
         }
-        let resolved: Vec<TaskKey> = aside.iter().filter_map(|held| held.close.clone()).collect();
+        let resolved: Vec<TaskKey> = aside.iter().filter_map(SetAside::closed).cloned().collect();
         let unlaunched = if resolved.is_empty() {
             None
         } else {
-            self.launch(&Launch::Close(resolved).to_string(), root)
-                .err()
+            let command = format!("{} {}", Launch::Close(resolved), close_reason(&aside));
+            self.launch(&command, root).err()
         };
         if aside.is_empty() {
             Ok(())
@@ -872,7 +878,7 @@ mod tests {
                 "gh pr view 60 --json headRefName,baseRefName @ /repo/weathr",
                 "gh pr merge 60 --merge @ /repo/weathr",
                 "gh pr view 61 --json headRefName,baseRefName @ /repo/weathr",
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-close #43,#45 @ /repo/weathr"#,
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-close #43,#45 PR #59 en conflit · PR #61 empilée sur #59 @ /repo/weathr"#,
             ]
         );
     }
