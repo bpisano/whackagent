@@ -68,7 +68,6 @@ fn weathr_launched(launched: &[TaskState]) -> anyhow::Result<App> {
             .tasks
             .iter()
             .filter(|task| launched.contains(&task.state)),
-        project.backend,
     )
     .ok_or_else(|| anyhow::anyhow!("no next step"))?;
     let mut app = App::new(vec![project]);

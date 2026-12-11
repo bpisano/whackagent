@@ -410,7 +410,6 @@ pub(super) fn next_step(app: &App, cursor: Option<&Task>) -> Option<NextStep> {
             .tasks
             .iter()
             .filter(|task| targets.contains(&task.key)),
-        project.backend,
     )
 }
 
@@ -893,14 +892,14 @@ mod tests {
         let mut app = weathr_then_quiet();
         pick(&mut app, &[194, 220, 120]);
         let (launched, merged): (Vec<String>, Vec<u32>) = match press(&app, KeyCode::Tab) {
-            Some(Msg::Act(Action::Next(step))) => (
+            Some(Msg::OpenField(Purpose::Next(step))) => (
                 step.launches().iter().map(ToString::to_string).collect(),
                 step.merges().to_vec(),
             ),
             _ => (Vec::new(), Vec::new()),
         };
-        assert_eq!(launched, ["/wa-close #194,#120"]);
-        assert_eq!(merged, Vec::<u32>::new());
+        assert_eq!(launched, ["/wa-close #120"]);
+        assert_eq!(merged, [195]);
     }
 
     #[test]

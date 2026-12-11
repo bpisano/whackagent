@@ -3033,8 +3033,8 @@ mod tests {
     fn launched(state: TaskState) -> anyhow::Result<App> {
         let mut app = App::new(weathr(state));
         update(&mut app, Msg::Progress(None));
-        let step = NextStep::of(&weathr(state)[0].tasks, crate::domain::Backend::Github)
-            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let step =
+            NextStep::of(&weathr(state)[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
         let flow = update(&mut app, Msg::Act(Action::Next(step)));
         assert!(matches!(flow, Flow::Act(_)));
         Ok(app)
@@ -3056,11 +3056,8 @@ mod tests {
     #[test]
     fn a_failed_launch_puts_its_tasks_back_with_a_notice() -> anyhow::Result<()> {
         let mut app = launched(TaskState::ToTest)?;
-        let step = NextStep::of(
-            &weathr(TaskState::ToTest)[0].tasks,
-            crate::domain::Backend::Github,
-        )
-        .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let step = NextStep::of(&weathr(TaskState::ToTest)[0].tasks)
+            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
         update(
             &mut app,
             Msg::StepFailed {
@@ -3088,8 +3085,8 @@ mod tests {
             session: SessionId("close".to_owned()),
             ..crate::domain::SessionLink::sample()
         }];
-        let step = NextStep::of(&projects[0].tasks, crate::domain::Backend::Github)
-            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let step =
+            NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
         let mut app = App::new(projects);
         update(&mut app, Msg::Progress(None));
         Ok((app, step))
@@ -3156,11 +3153,8 @@ mod tests {
         projects[0].tasks[0].target = target;
         let mut app = App::new(projects);
         update(&mut app, Msg::Progress(None));
-        let step = NextStep::of(
-            &weathr(TaskState::Draft)[0].tasks,
-            crate::domain::Backend::Github,
-        )
-        .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let step = NextStep::of(&weathr(TaskState::Draft)[0].tasks)
+            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
         let flow = update(&mut app, Msg::Act(Action::Next(step)));
         Ok((app, flow))
     }

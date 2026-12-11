@@ -954,7 +954,7 @@ mod tests {
         let backend = draw_thread(&app)?;
         assert!(row_styled(&backend, 2, styles::MARKED_TITLE));
         insta::assert_snapshot!(backend);
-        let step = NextStep::of(&app.projects()[0].tasks, Backend::default());
+        let step = NextStep::of(&app.projects()[0].tasks);
         assert!(step.is_some());
         assert_eq!(
             Conversation::new(&app, None).on_key(TAB),
@@ -967,7 +967,7 @@ mod tests {
     fn tab_without_a_pick_runs_the_next_step_of_the_cursors_task() {
         let mut app = to_test_thread();
         press(&mut app, SHIFT_TAB);
-        let step = NextStep::of(&app.projects()[0].tasks[..1], Backend::default());
+        let step = NextStep::of(&app.projects()[0].tasks[..1]);
         assert!(step.is_some());
         assert_eq!(
             Conversation::new(&app, None).on_key(TAB),
@@ -1047,7 +1047,7 @@ mod tests {
             &mut thread,
             Msg::ToggleSelection(TaskKey::Number(TaskId(136))),
         );
-        let step = NextStep::of(&thread.projects()[0].tasks[..1], Backend::default());
+        let step = NextStep::of(&thread.projects()[0].tasks[..1]);
         assert_eq!(
             Conversation::new(&thread, None).on_key(TAB),
             step.map(|step| Msg::Act(Action::Next(step))),
@@ -1075,7 +1075,7 @@ mod tests {
         press(&mut app, SPACE);
         press(&mut app, DOWN);
         press(&mut app, SPACE);
-        let step = NextStep::of(&app.projects()[0].tasks[..1], Backend::Github);
+        let step = NextStep::of(&app.projects()[0].tasks[..1]);
         assert_eq!(
             Conversation::new(&app, None).on_key(TAB),
             step.map(|step| Msg::Act(Action::Next(step)))

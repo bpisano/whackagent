@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::{Backend, Task, TaskKey, TaskState};
+use super::{Task, TaskKey, TaskState};
 
 /// What the footer offers merging the pull requests as.
 const MERGE_LABEL: &str = "merger";
@@ -60,20 +60,20 @@ pub struct NextStep {
 }
 
 impl NextStep {
-    /// The next step of `tasks` kept on `backend`, none when none of them has one.
+    /// The next step of `tasks`, none when none of them has one.
     ///
     /// A draft is grilled in a session of its own; one task to do is coded, several go to one
-    /// autopilot; tasks to test and to close go to one close, except on a board where a task
-    /// to close with an open pull request has it merged. Work already going on, done or
-    /// canceled is left alone.
+    /// autopilot; tasks to test and to close go to one close, except a task to close with an
+    /// open pull request, which has it merged. Work already going on, done or canceled is left
+    /// alone.
     #[must_use]
-    pub fn of<'a>(tasks: impl IntoIterator<Item = &'a Task>, backend: Backend) -> Option<Self> {
+    pub fn of<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Option<Self> {
         let (mut drafts, mut todo, mut close, mut merged) = (vec![], vec![], vec![], vec![]);
         for task in tasks.into_iter().filter(|task| !task.is_in_progress()) {
             match task.state {
                 TaskState::Draft => drafts.push(task.key.clone()),
                 TaskState::Todo => todo.push(task.key.clone()),
-                TaskState::ToClose if backend.has_board() && task.has_pr_to_merge() => {
+                TaskState::ToClose if task.has_pr_to_merge() => {
                     merged.push(task);
                 }
                 TaskState::ToTest | TaskState::ToClose => close.push(task.key.clone()),
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_draft_is_grilled() {
-        let step = NextStep::of(&[task(12, TaskState::Draft)], Backend::Github);
+        let step = NextStep::of(&[task(12, TaskState::Draft)]);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-task #12".to_owned()])
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn each_draft_is_grilled_in_its_own_session() {
         let tasks = [task(12, TaskState::Draft), task(13, TaskState::Draft)];
-        let step = NextStep::of(&tasks, Backend::Files);
+        let step = NextStep::of(&tasks);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-task #12".to_owned(), "/wa-task #13".to_owned()])
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn one_task_to_do_is_coded() {
-        let step = NextStep::of(&[task(12, TaskState::Todo)], Backend::Github);
+        let step = NextStep::of(&[task(12, TaskState::Todo)]);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-code #12".to_owned()])
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn several_tasks_to_do_go_to_one_autopilot() {
         let tasks = [task(12, TaskState::Todo), task(13, TaskState::Todo)];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-autopilot #12,#13".to_owned()])
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn tasks_to_test_go_to_one_close() {
         let tasks = [task(12, TaskState::ToTest), task(13, TaskState::ToTest)];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-close #12,#13".to_owned()])
@@ -284,9 +284,9 @@ mod tests {
     }
 
     #[test]
-    fn on_a_board_a_task_to_close_has_its_open_pr_merged() {
+    fn a_task_to_close_has_its_open_pr_merged() {
         let tasks = [with_pr(task(41, TaskState::ToClose), 57, PrState::Open)];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57][..]));
         assert_eq!(step.as_ref().map(commands), Some(Vec::new()));
         assert_eq!(step.and_then(|step| step.label()), Some("merger"));
@@ -296,38 +296,60 @@ mod tests {
     fn without_merges_keeps_only_the_sessions_to_start() {
         let merge = with_pr(task(41, TaskState::ToClose), 57, PrState::Open);
         let tasks = [task(12, TaskState::ToTest), merge.clone()];
-        let step = NextStep::of(&tasks, Backend::Github).and_then(NextStep::without_merges);
+        let step = NextStep::of(&tasks).and_then(NextStep::without_merges);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-close #12".to_owned()])
         );
         assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
-        let merging = NextStep::of(&[merge], Backend::Github);
+        let merging = NextStep::of(&[merge]);
         assert_eq!(merging.and_then(NextStep::without_merges), None);
     }
 
     #[test]
-    fn with_task_files_a_task_to_close_joins_the_close() {
-        let tasks = [
-            task(12, TaskState::ToTest),
-            with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
-        ];
-        let step = NextStep::of(&tasks, Backend::Files);
+    fn a_task_to_close_with_a_draft_pr_joins_the_close() {
+        let tasks = [with_pr(task(41, TaskState::ToClose), 57, PrState::Draft)];
+        let step = NextStep::of(&tasks);
         assert_eq!(
             step.as_ref().map(commands),
-            Some(vec!["/wa-close #12,#41".to_owned()])
+            Some(vec!["/wa-close #41".to_owned()])
         );
         assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
     }
 
     #[test]
-    fn on_a_board_a_task_to_close_without_open_pr_joins_the_close() {
-        let tasks = [with_pr(task(41, TaskState::ToClose), 57, PrState::Merged)];
-        let step = NextStep::of(&tasks, Backend::Github);
+    fn a_task_to_close_without_a_pr_joins_the_close() {
+        let step = NextStep::of(&[task(41, TaskState::ToClose)]);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec!["/wa-close #41".to_owned()])
         );
+        assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_task_to_close_without_open_pr_joins_the_close() {
+        let tasks = [with_pr(task(41, TaskState::ToClose), 57, PrState::Merged)];
+        let step = NextStep::of(&tasks);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-close #41".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_task_to_test_and_an_open_pr_close_then_merge() {
+        let tasks = [
+            task(12, TaskState::ToTest),
+            with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
+        ];
+        let step = NextStep::of(&tasks);
+        assert_eq!(
+            step.as_ref().map(commands),
+            Some(vec!["/wa-close #12".to_owned()])
+        );
+        assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57][..]));
+        assert_eq!(step.and_then(|step| step.label()), None);
     }
 
     #[test]
@@ -337,7 +359,7 @@ mod tests {
             task(43, TaskState::Todo),
             task(44, TaskState::ToTest),
         ];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(
             step.as_ref().map(commands),
             Some(vec![
@@ -362,13 +384,13 @@ mod tests {
             task(15, TaskState::Canceled),
             held,
         ];
-        assert_eq!(NextStep::of(&tasks, Backend::Github), None);
+        assert_eq!(NextStep::of(&tasks), None);
     }
 
     #[test]
     fn a_skipped_task_leaves_the_others_their_step() {
         let tasks = [task(12, TaskState::Todo), task(13, TaskState::Coding)];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(
             step.map(|step| commands(&step)),
             Some(vec!["/wa-code #12".to_owned()])
@@ -384,7 +406,7 @@ mod tests {
             ),
             with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
         ];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57, 58][..]));
         assert_eq!(step.map(|step| step.task_count()), Some(2));
     }
@@ -398,8 +420,29 @@ mod tests {
             ),
             with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
         ];
-        let step = NextStep::of(&tasks, Backend::Github);
+        let step = NextStep::of(&tasks);
         assert_eq!(step.as_ref().map(NextStep::merges), Some(&[58, 57][..]));
+    }
+
+    #[test]
+    fn a_stacked_pr_of_slug_tasks_is_merged_after_the_one_it_builds_on() {
+        let slugged = |slug: &str, pr: u32| {
+            with_pr(
+                Task::new(
+                    TaskKey::Slug(slug.to_owned()),
+                    "Ajouter la connexion",
+                    TaskState::ToClose,
+                ),
+                pr,
+                PrState::Open,
+            )
+        };
+        let tasks = [
+            blocked_by(slugged("add-logout", 58), "add-login"),
+            slugged("add-login", 57),
+        ];
+        let step = NextStep::of(&tasks);
+        assert_eq!(step.as_ref().map(NextStep::merges), Some(&[57, 58][..]));
     }
 
     #[test]
@@ -410,7 +453,7 @@ mod tests {
             with_pr(task(41, TaskState::ToClose), 57, PrState::Open),
             task(13, TaskState::Todo),
         );
-        let step = NextStep::of([&draft, &todo, &merged], Backend::Github);
+        let step = NextStep::of([&draft, &todo, &merged]);
         let moved = |task: &Task| step.as_ref().is_some_and(|step| step.moves(task));
         assert!(moved(&draft) && moved(&todo) && moved(&merged));
         assert!(!moved(&alone));

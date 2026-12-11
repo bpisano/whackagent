@@ -1,6 +1,5 @@
 ---
 source: src/screens/board.rs
-assertion_line: 1098
 expression: "snapshot(&app, 120, 6)?"
 ---
 "(･ᴥ･)  whackagent                                                                                                       "
@@ -8,4 +7,4 @@ expression: "snapshot(&app, 120, 6)?"
 " weathr    MacSnow                                                                                                      "
 "                                                                                                                        "
 "                                                                                                                        "
-"↵ conversation   ⇥ close   n nouvelle demande   s sprint   x annuler   p projet   ? aide                                "
+"↵ conversation   ⇥ merger   n nouvelle demande   s sprint   x annuler   p projet   ? aide                               "

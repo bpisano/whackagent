@@ -1202,7 +1202,7 @@ mod tests {
             root: PathBuf::from("/repo/weathr"),
             backend: Backend::Github,
             action: Action::Next(
-                NextStep::of(&[in_state(12, TaskState::ToTest)], Backend::Github)
+                NextStep::of(&[in_state(12, TaskState::ToTest)])
                     .ok_or_else(|| anyhow::anyhow!("a task to test has a next step"))?,
             ),
         };
