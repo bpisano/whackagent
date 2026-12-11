@@ -1,12 +1,12 @@
 ---
 source: src/screens/inbox.rs
-assertion_line: 574
 expression: backend
 ---
 "┆  Inbox                                    "
 "┆                                           "
-"┆    Inbox TUI                 whackagent  "
+"┆  ?  Inbox TUI                 whackagent  "
 "┆     ? Un fil reste-t-il s'il attend ?     "
+"┆                                           "
 "┆                                           "
 "┆    Coder Context diet        whackagent  "
 "┆     ⠋ #12 Add TUI inbox                   "
@@ -14,4 +14,3 @@ expression: backend
 "┆       └─   Récents                        "
 "┆     ● #13 Link sessions                   "
 "┆     ✗ #14 Show batch tasks                "
-"┆                                           "

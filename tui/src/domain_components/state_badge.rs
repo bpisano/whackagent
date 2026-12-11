@@ -2,7 +2,7 @@
 
 use crate::{
     components::Badge,
-    domain::{Mark, Task, TaskState},
+    domain::{Mark, Task, TaskState, ThreadAction},
     theme::{Tone, colors, glyphs},
 };
 
@@ -33,6 +33,18 @@ pub(crate) const fn question(frame: usize) -> Badge<'static> {
         glyphs::QUESTION,
         Tone::QuestionPulse(frame % colors::QUESTION_PULSE_STEPS),
     )
+}
+
+/// The glyph of what a thread waits on the user for, at animation `frame`: the question pulses,
+/// a held pull request blocks like a blocker, the rest shows the state it left its task in.
+pub(crate) const fn of_action(action: ThreadAction, frame: usize) -> Badge<'static> {
+    match action {
+        ThreadAction::Question => question(frame),
+        ThreadAction::Blocked | ThreadAction::Held => BLOCKED,
+        ThreadAction::ToClose => TO_CLOSE,
+        ThreadAction::ToTest => TO_TEST,
+        ThreadAction::Todo => READY,
+    }
 }
 
 /// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open

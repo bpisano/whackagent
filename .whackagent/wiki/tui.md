@@ -11,8 +11,12 @@ Replaced agents panel (#148). Where user sends requests, follows what happens.
   - question → question text, question color
   - autopilot → its tasks + state icons; coding task → plan tree `├─ ▸` current step, upcoming steps, no bar
   - else → last message, faint when idle
-- Order: waiting on you (question, blocked) → running → rest by last activity.
-- **Inbox zero**: only today's threads. Finished → `Récents` at midnight; waiting or running stays. `x` archives early. `Récents` keeps 7 days, by day, folded.
+- Groups, 2 blank lines between, top = your action needed (#161):
+  1. **Action needed**, bright: question, blocked, held PR not opened yet (#159), or idle thread whose own session moved a task to `todo` / `to-test` / `to-close`, task still there. Any day, until task moves. Icon = most urgent state badge: `?` (pulses) > `✗` (blocked, held PR) > to-close > `●` > `○` (`ThreadAction`).
+  2. **Running**: dim text, state icons in color.
+  3. **Idle today**: all dim, newest first.
+- Thread only showing a task it didn't move stays dim. Merged → done → idle.
+- **Inbox zero**: only today's threads. Finished → `Récents` at midnight; action needed or running stays, archived → `Récents`. `x` archives early. `Récents` keeps 7 days, by day, folded.
 - `n` → new request in open project (`nouvelle demande`). Empty → `Inbox vide.`
 - Request creating a task: `create` writes a session link (`scripts/session_links.py`), task shows under thread.
 - Ended sessions read from transcripts (7 days, cached per mtime); unreadable transcript skipped, rest stays. ↵ on ended thread resumes it.
@@ -39,9 +43,8 @@ Thread view right panel, under the thread's tasks (#150): one entry per session 
 - Source: session links (`links.json`, cache, no migration) + `gh` + each session's first message. Merge outside Claude → PR entry, no conversation. → [[scripts-and-hooks]]
 - Held PRs at merge pass (#159) go to their thread, not a global notice:
   - conflict (+ PRs stacked on it) → reason rides in `/wa-close` args (`/wa-close #131 PR #140 en conflit`), history line shows it.
-  - refused, task known → thread event (`thread-events.json`) on the thread whose last `/wa-close` touched the task: line `PR #140 non mergée : <reason>`, thread in Attention until opened. Events kept as long as `Récents` (7 days).
+  - refused, task known → thread event (`thread-events.json`) on the thread whose last `/wa-close` touched the task: line `PR #140 non mergée : <reason>`, thread in Action needed, icon `✗`, until opened. Events kept as long as `Récents` (7 days).
   - no thread (not tried, no task, `/wa-close` failed to start) → global notice as before.
-- Inbox levels (#148 fix landing here): attention threads bold full color on top; running gray, spinner in color; idle faintest. Two blank lines between levels, one between threads.
 
 ## Task selection in threads
 
