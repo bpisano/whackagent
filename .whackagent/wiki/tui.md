@@ -36,6 +36,10 @@ Thread view right panel, under the thread's tasks (#150): one entry per session 
 - Under it: `├─` / `└─` tree of tasks touched, state icons `from → to` far right. No state change → no icon. `done` → gray `✓`.
 - `↑↓` walks the history, `↵` opens the entry's conversation.
 - Source: session links (`links.json`, cache, no migration) + `gh` + each session's first message. Merge outside Claude → PR entry, no conversation. → [[scripts-and-hooks]]
+- Held PRs at merge pass (#159) go to their thread, not a global notice:
+  - conflict (+ PRs stacked on it) → reason rides in `/wa-close` args (`/wa-close #131 PR #140 en conflit`), history line shows it.
+  - refused, task known → thread event (`thread-events.json`) on the thread whose last `/wa-close` touched the task: line `PR #140 non mergée : <reason>`, thread in Attention until opened. Events kept as long as `Récents` (7 days).
+  - no thread (not tried, no task, `/wa-close` failed to start) → global notice as before.
 - Inbox levels (#148 fix landing here): attention threads bold full color on top; running gray, spinner in color; idle faintest. Two blank lines between levels, one between threads.
 
 ## Task selection in threads
