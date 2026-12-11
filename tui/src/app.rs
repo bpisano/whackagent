@@ -598,12 +598,11 @@ impl App {
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
-            return self.shows_thread_tasks()
-                && self.thread_tasks().iter().any(|(task, batch)| {
-                    *batch == Some(BatchTaskState::Coding)
-                        || task.is_in_progress()
-                        || task.mark == Some(Mark::Asking)
-                });
+            return self.thread_tasks().iter().any(|(task, batch)| {
+                *batch == Some(BatchTaskState::Coding)
+                    || task.is_in_progress()
+                    || task.mark == Some(Mark::Asking)
+            });
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
@@ -868,14 +867,14 @@ impl App {
             .map_or_default(|(project, session)| project.thread_tasks(session))
     }
 
-    /// Whether the thread on screen shows its tasks beside its conversation: it has some, and
-    /// the terminal is wide enough for a panel.
+    /// Whether the thread on screen lists tasks in its panel, its history under them: the
+    /// panel is empty without any.
     #[must_use]
     pub fn shows_thread_tasks(&self) -> bool {
-        self.shows_sessions_panel() && !self.thread_tasks().is_empty()
+        !self.thread_tasks().is_empty()
     }
 
-    /// Where the keys go in the thread on screen: never its tasks while they hide.
+    /// Where the keys go in the thread on screen: never its panel while it is empty.
     #[must_use]
     pub fn thread_focus(&self) -> ThreadFocus {
         if self.shows_thread_tasks() {
