@@ -152,7 +152,7 @@ impl<'a> Inbox<'a> {
 
     /// Threads of the inbox, ranked, each followed by what happens in it, a blank line between
     /// two of a level, two between levels. Then the `Récents` header, and once unfolded the
-    /// threads under it by day, newest first.
+    /// threads under it by day, newest first. A new request left without a message is in none.
     fn entries(self) -> Vec<Entry<'a>> {
         let mut threads: Vec<RankedThread> = self
             .app
@@ -162,7 +162,9 @@ impl<'a> Inbox<'a> {
                 project
                     .sessions
                     .iter()
-                    .filter(|session| !has_parent_in(session, project))
+                    .filter(|session| {
+                        !has_parent_in(session, project) && !self.app.is_dropped(session)
+                    })
                     .map(move |session| {
                         let status = SessionTree::of(session, &project.sessions).status();
                         let action =
@@ -462,10 +464,10 @@ fn has_parent_in(session: &Session, project: &Project) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        app::update,
+        app::{Flow, update},
         domain::{
             AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, StateChange,
-            Task, TaskId, TaskKey, TaskState,
+            Task, TaskId, TaskKey, TaskState, TitleSource,
             testing::{noon, today},
         },
         theme::colors,
@@ -513,6 +515,41 @@ mod tests {
         (0..backend.buffer().area.width)
             .map(|x| backend.buffer()[(x, y)].symbol())
             .collect()
+    }
+
+    #[test]
+    fn a_new_request_left_without_a_message_is_listed_nowhere() -> anyhow::Result<()> {
+        let job = SessionId("5f0c1d2e".to_owned()).job();
+        let empty = Session {
+            job: Some(job.clone()),
+            title_source: TitleSource::Folder,
+            ..session("5f0c1d2e-255f", "weathr", SessionStatus::Running)
+        };
+        let kept = session("c", "App crash at launch", SessionStatus::Idle);
+        let project = |sessions: Vec<Session>| {
+            let mut project = Project::new("/Users/me/Dev/weathr");
+            project.sessions = sessions;
+            project
+        };
+        let mut app = App::new(vec![project(vec![empty.clone(), kept.clone()])]);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            anyhow::bail!("a new request opens a conversation");
+        };
+        update(&mut app, Msg::Attached { target, job });
+        update(&mut app, Msg::Detach);
+        assert_eq!(inbox(&app).top_session(), Some(&kept.id));
+        let ended = Session {
+            job: None,
+            ended: true,
+            status: SessionStatus::Idle,
+            last_active: noon(1),
+            ..empty
+        };
+        update(&mut app, Msg::Projects(vec![project(vec![ended, kept])]));
+        let backend = draw(&app, 8)?;
+        let text: String = (0..8).map(|y| line(&backend, y)).collect();
+        assert!(!text.contains("Récents"));
+        Ok(())
     }
 
     /// An autopilot coding #12, #13 delivered, #14 blocked, and a grill asking a question.

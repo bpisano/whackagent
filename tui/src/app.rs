@@ -6,7 +6,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use ratatui::crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 
 mod field;
 mod release;
@@ -18,9 +18,9 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
-        Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote, Tabs, Task,
-        TaskKey, ThreadEvents,
+        Backend, BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark,
+        NextStep, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote,
+        Tabs, Task, TaskKey, ThreadEvents,
     },
     theme::{ProjectHue, spacing},
 };
@@ -151,6 +151,20 @@ enum ThreadSession {
         since: SystemTime,
         listed: BTreeSet<SessionId>,
     },
+}
+
+/// A new conversation on no task the user opened: its job is stopped once they leave it
+/// without sending anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NewRequest {
+    /// The project it runs in.
+    root: PathBuf,
+    /// Where that project's task states live.
+    backend: Backend,
+    /// Its background job, once started.
+    job: Option<JobId>,
+    /// Whether the user pressed Enter in it: they may have sent a message.
+    sent: bool,
 }
 
 /// A background job this TUI started for a task, until the sync shows it ended.
@@ -389,6 +403,9 @@ pub enum Flow {
     Mouse(MouseEvent),
     /// Close the conversation's `claude attach`, never its job, then draw.
     Detach,
+    /// Close the conversation's `claude attach`, then run this action away from the UI thread,
+    /// then draw.
+    DetachThen(Request),
     /// Run this action away from the UI thread, then draw.
     Act(Request),
     /// Install the release with this tag away from the UI thread, then draw.
@@ -430,6 +447,9 @@ pub struct App {
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
+    new_request: Option<NewRequest>,
+    left_unstarted: Vec<NewRequest>,
+    dropped_jobs: BTreeSet<JobId>,
     updates: BTreeMap<PathBuf, UpdateJob>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
     new_release: Option<String>,
@@ -480,6 +500,9 @@ impl App {
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
+            new_request: None,
+            left_unstarted: Vec::new(),
+            dropped_jobs: BTreeSet::new(),
             updates: BTreeMap::new(),
             launched: BTreeMap::new(),
             new_release: None,
@@ -987,9 +1010,17 @@ impl App {
             true
         });
         let listed = || projects.iter().flat_map(|project| &project.sessions);
+        let dropped: Vec<&Session> = listed()
+            .filter(|session| self.dropped_jobs.contains(&job_of(session)))
+            .collect();
+        for session in &dropped {
+            self.hidden.drop_session(session, SystemTime::now());
+            self.dropped_jobs.remove(&job_of(session));
+        }
         let hidden_changed = self
             .hidden
-            .after_sync(listed(), self.launch == Launch::Synced);
+            .after_sync(listed(), self.launch == Launch::Synced)
+            || !dropped.is_empty();
         self.picked_sessions
             .retain(|id| !self.hidden.contains(id) && listed().any(|session| session.id == *id));
         self.projects = Some(projects);
@@ -1134,6 +1165,9 @@ impl App {
     /// the session it opens.
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
         if target.takes_terminal() {
+            if let Some(request) = self.new_request.take_if(|request| request.job.is_none()) {
+                self.left_unstarted.push(request);
+            }
             self.mode = Mode::Conversation;
             self.thread = self.thread_session(target, &subject);
             self.bind_thread();
@@ -1218,24 +1252,88 @@ impl App {
         let Some(project) = self.open_project() else {
             return Flow::Continue;
         };
+        let (root, backend) = (project.root().to_path_buf(), project.backend);
         let target = SessionTarget::Start {
-            cwd: project.root().to_path_buf(),
+            cwd: root.clone(),
             prompt: None,
         };
         self.enter_conversation(&target, SubjectKey::New);
+        self.new_request = Some(NewRequest {
+            root,
+            backend,
+            job: None,
+            sent: false,
+        });
         Flow::Open(target)
     }
 
-    /// Remembers `job` for the task `target` was opened on, and attaches it while its
-    /// conversation is still on screen: its thread then binds to `job`'s session, not the
-    /// newest in its folder.
+    /// Whether `session` is a new request the user left without sending anything: its job was
+    /// stopped, its thread isn't listed.
+    #[must_use]
+    pub fn is_dropped(&self, session: &Session) -> bool {
+        self.hidden.is_dropped(&session.id) || self.dropped_jobs.contains(&job_of(session))
+    }
+
+    /// Notes that the user pressed `key` in the conversation on screen.
+    fn pressed(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Enter
+            && self.conversation == Some(SubjectKey::New)
+            && let Some(request) = &mut self.new_request
+        {
+            request.sent = true;
+        }
+    }
+
+    /// Leaves the conversation on screen: a new request whose job runs and the user sent nothing
+    /// in also has its job stopped. One left before its job started is stopped once it does.
+    fn detach(&mut self) -> Flow {
+        let new = self.conversation == Some(SubjectKey::New);
+        self.leave_conversation();
+        let request = self
+            .new_request
+            .take_if(|request| new && request.job.is_some());
+        request
+            .and_then(|request| self.drop_unsent(request))
+            .map_or(Flow::Detach, Flow::DetachThen)
+    }
+
+    /// The action stopping the job of `request` when the user sent nothing in it, its thread
+    /// dropped from the inbox.
+    fn drop_unsent(&mut self, request: NewRequest) -> Option<Request> {
+        let job = request.job.filter(|_| !request.sent)?;
+        self.dropped_jobs.insert(job.clone());
+        Some(Request {
+            root: request.root,
+            backend: request.backend,
+            action: Action::Stop(job),
+        })
+    }
+
+    /// Remembers `job` for the task or new request `target` was opened on, and attaches it
+    /// while its conversation is still on screen: its thread then binds to `job`'s session, not
+    /// the newest in its folder. A new request already left has `job` stopped.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
         let shown = self.is_starting();
         let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
-            return Flow::Continue;
+            return self.stop_left_unstarted(target, job);
         };
-        if let SubjectKey::Task(key) = subject {
-            self.jobs.insert(key, StartedJob::Starting(job.clone()));
+        match subject {
+            SubjectKey::Task(key) => {
+                self.jobs.insert(key, StartedJob::Starting(job.clone()));
+            }
+            SubjectKey::New => {
+                let request = self.new_request.take().map(|request| NewRequest {
+                    job: Some(job.clone()),
+                    ..request
+                });
+                if !shown {
+                    return request
+                        .and_then(|request| self.drop_unsent(request))
+                        .map_or(Flow::Continue, Flow::Act);
+                }
+                self.new_request = request;
+            }
+            SubjectKey::Session(_) => {}
         }
         if shown {
             if matches!(self.thread, Some(ThreadSession::Started { .. })) {
@@ -1246,6 +1344,26 @@ impl App {
         } else {
             Flow::Continue
         }
+    }
+
+    /// Stops `job` when it belongs to a new request in `target`'s folder left before its job
+    /// started, another one opened since.
+    fn stop_left_unstarted(&mut self, target: &SessionTarget, job: JobId) -> Flow {
+        let SessionTarget::Start { cwd, prompt: None } = target else {
+            return Flow::Continue;
+        };
+        let Some(index) = self
+            .left_unstarted
+            .iter()
+            .position(|request| request.root == *cwd)
+        else {
+            return Flow::Continue;
+        };
+        let request = NewRequest {
+            job: Some(job),
+            ..self.left_unstarted.remove(index)
+        };
+        self.drop_unsent(request).map_or(Flow::Continue, Flow::Act)
     }
 
     /// Gives the keys of the thread on screen to its tasks while they show, the cursor on the
@@ -1370,10 +1488,17 @@ impl App {
     }
 
     /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
-    /// its draft back.
+    /// its draft back, a new request that never started is forgotten.
     fn open_failed(&mut self, why: String) {
         self.notice = Some(why);
         self.leave_conversation();
+        if self
+            .starting
+            .as_ref()
+            .is_some_and(|(_, subject)| *subject == SubjectKey::New)
+        {
+            self.new_request.take_if(|request| request.job.is_none());
+        }
         let grill = self.starting.take_if(|(target, _)| {
             matches!(
                 target,
@@ -1530,6 +1655,11 @@ impl App {
     }
 }
 
+/// The background job `session` runs in, or ran in once ended.
+fn job_of(session: &Session) -> JobId {
+    session.job.clone().unwrap_or_else(|| session.id.job())
+}
+
 /// What ↵ says on a lock held here that no known session holds: the way out.
 fn no_session_known(key: &TaskKey) -> String {
     let task = match key {
@@ -1603,7 +1733,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => app.open_failed(why),
         Msg::Attached { target, job } => return app.attached(&target, job),
-        Msg::Input(key) if app.attach_failed.is_none() => return Flow::Input(key),
+        Msg::Input(key) if app.attach_failed.is_none() => {
+            app.pressed(key);
+            return Flow::Input(key);
+        }
         Msg::Mouse(event) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
             return Flow::Mouse(event);
         }
@@ -1617,10 +1750,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             }
             app.attach_failed = Some(code);
         }
-        Msg::Detach => {
-            app.leave_conversation();
-            return Flow::Detach;
-        }
+        Msg::Detach => return app.detach(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
         Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
@@ -1745,6 +1875,219 @@ mod tests {
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Attach { job })
         );
+    }
+
+    /// A new request in `/repo`, its job `5f0c1d2e` attached.
+    fn new_request_attached() -> App {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        if let Flow::Open(target) = update(&mut app, Msg::NewConversation) {
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: new_job(),
+                },
+            );
+        }
+        app
+    }
+
+    fn new_job() -> JobId {
+        SessionId("5f0c1d2e".to_owned()).job()
+    }
+
+    fn stop_new_job() -> Request {
+        Request {
+            root: PathBuf::from("/repo"),
+            backend: Backend::default(),
+            action: Action::Stop(new_job()),
+        }
+    }
+
+    #[test]
+    fn a_new_request_left_without_a_message_stops_its_job_and_drops_its_thread() {
+        let mut app = new_request_attached();
+        let session = Session {
+            id: SessionId("5f0c1d2e-255f".to_owned()),
+            job: Some(new_job()),
+            ..Session::sample()
+        };
+        assert!(!app.is_dropped(&session));
+        assert_eq!(
+            update(&mut app, Msg::Detach),
+            Flow::DetachThen(stop_new_job())
+        );
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.is_dropped(&session));
+        assert!(app.is_dropped(&Session {
+            job: None,
+            ended: true,
+            ..session
+        }));
+    }
+
+    #[test]
+    fn a_new_request_with_a_message_keeps_its_job() {
+        let mut app = new_request_attached();
+        update(&mut app, Msg::Input(KeyEvent::from(KeyCode::Char('h'))));
+        update(&mut app, Msg::Input(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert!(!app.is_dropped(&Session {
+            job: Some(new_job()),
+            ..Session::sample()
+        }));
+    }
+
+    #[test]
+    fn a_new_request_left_before_its_job_starts_stops_it_once_started() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: new_job()
+                }
+            ),
+            Flow::Act(stop_new_job())
+        );
+    }
+
+    #[test]
+    fn a_dropped_thread_stays_dropped_after_a_restart() {
+        let mut app = new_request_attached();
+        update(&mut app, Msg::Detach);
+        let ended = Session {
+            id: SessionId("5f0c1d2e-255f".to_owned()),
+            job: None,
+            ended: true,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![ended.clone()];
+        assert_eq!(
+            update(&mut app, Msg::Projects(vec![project.clone()])),
+            Flow::SaveHidden
+        );
+        let restarted = App::new(vec![project]).with_hidden(app.hidden().clone());
+        assert!(restarted.is_dropped(&ended));
+    }
+
+    #[test]
+    fn two_new_requests_left_before_their_jobs_start_stop_both() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::NewConversation);
+        update(&mut app, Msg::Detach);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target: target.clone(),
+                    job: new_job()
+                }
+            ),
+            Flow::Attach(new_job())
+        );
+        let second = SessionId("7a1b2c3d".to_owned()).job();
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: second.clone()
+                }
+            ),
+            Flow::Act(Request {
+                action: Action::Stop(second.clone()),
+                ..stop_new_job()
+            })
+        );
+        assert!(app.is_dropped(&Session {
+            job: Some(second),
+            ..Session::sample()
+        }));
+        assert_eq!(
+            update(&mut app, Msg::Detach),
+            Flow::DetachThen(stop_new_job())
+        );
+    }
+
+    #[test]
+    fn a_new_request_left_for_a_thread_before_its_job_starts_stops_it_once_started() {
+        let ended = Session {
+            ended: true,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![ended.clone()];
+        let mut app = App::new(vec![project]);
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        update(&mut app, Msg::Detach);
+        assert!(matches!(
+            update(&mut app, Msg::OpenSession(ended.id)),
+            Flow::Open(SessionTarget::Resume { .. })
+        ));
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: new_job()
+                }
+            ),
+            Flow::Act(stop_new_job())
+        );
+    }
+
+    #[test]
+    fn a_new_request_that_failed_to_start_stops_no_later_job() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::NewConversation);
+        update(&mut app, Msg::OpenFailed("claude --bg a échoué".to_owned()));
+        let Flow::Open(target) = update(&mut app, Msg::NewConversation) else {
+            panic!("a new request opens a conversation");
+        };
+        update(&mut app, Msg::Detach);
+        update(
+            &mut app,
+            Msg::Attached {
+                target: target.clone(),
+                job: new_job(),
+            },
+        );
+        assert_eq!(
+            update(
+                &mut app,
+                Msg::Attached {
+                    target,
+                    job: SessionId("7a1b2c3d".to_owned()).job()
+                }
+            ),
+            Flow::Continue
+        );
+    }
+
+    #[test]
+    fn an_existing_thread_left_without_a_message_keeps_its_job() {
+        let background = Session {
+            job: Some(new_job()),
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![background.clone()];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::OpenSession(background.id.clone()));
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert!(!app.is_dropped(&background));
     }
 
     #[test]

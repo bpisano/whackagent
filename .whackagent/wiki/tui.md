@@ -18,6 +18,7 @@ Replaced agents panel (#148). Where user sends requests, follows what happens.
 - Thread only showing a task it didn't move stays dim. Merged → done → idle.
 - **Inbox zero**: only today's threads. Finished → `Récents` at midnight; action needed or running stays, archived → `Récents`. `x` archives early. `Récents` keeps 7 days, by day, folded.
 - `n` → new request in open project (`nouvelle demande`). Empty → `Inbox vide.`
+- Empty request left (no message sent) → job stopped, thread dropped: `dropped` flag in hidden sessions file, survives restart. Reopened existing thread left without message stays.
 - Request creating a task: `create` writes a session link (`scripts/session_links.py`), task shows under thread.
 - Ended sessions read from transcripts (7 days, cached per mtime); unreadable transcript skipped, rest stays. ↵ on ended thread resumes it.
 - Code: `screens/inbox.rs`, `domain/thread_place.rs` (today / Récents), shared plan tree `domain_components/plan_step.rs`.

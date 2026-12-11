@@ -8,6 +8,7 @@ use crate::{
 /// The Claude command line.
 pub(super) const CLAUDE: &str = "claude";
 const BACKGROUND: &str = "--bg";
+const STOP: &str = "stop";
 const SETTINGS: &str = "--settings";
 /// Lets a background session edit the main checkout: whackagent skills isolate code in their
 /// own worktrees, and a `files` project keeps its task files in the main checkout alone.
@@ -33,6 +34,13 @@ pub(super) fn resume(
     cwd: &Path,
 ) -> Result<String, RunError> {
     run(runner, &["--resume", &session.0], cwd)
+}
+
+/// Stops the background `job`, its Claude process with it.
+pub(super) fn stop(runner: &dyn Runner, job: &JobId, cwd: &Path) -> Result<(), RunError> {
+    runner
+        .run(Path::new(CLAUDE), &[STOP, job.as_str()], cwd)
+        .map(drop)
 }
 
 /// The job `claude attach` takes, read from what `claude --bg` printed. Claude picks it: it
@@ -90,6 +98,18 @@ mod tests {
                 format!("{settings} --resume s1 @ /repo"),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_a_job_runs_claude_stop() -> anyhow::Result<()> {
+        let runner = FakeRunner::answering("");
+        stop(
+            &runner,
+            &SessionId("c0fb7be2".to_owned()).job(),
+            Path::new("/repo"),
+        )?;
+        assert_eq!(runner.calls(), ["claude stop c0fb7be2 @ /repo"]);
         Ok(())
     }
 

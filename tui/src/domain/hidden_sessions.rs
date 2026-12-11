@@ -7,11 +7,14 @@ use serde::{Deserialize, Serialize};
 
 use super::{Session, SessionId, SessionStatus, SessionTree};
 
-/// When a session was hidden, and the status it was last seen in since.
+/// When a session was hidden, the status it was last seen in since, and whether it was
+/// dropped: a new request left without a message, never listed again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Hidden {
     at: SystemTime,
     seen: SessionStatus,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
 }
 
 impl Hidden {
@@ -20,7 +23,10 @@ impl Hidden {
     /// hidden for as long as that run lasts.
     fn comes_back(self, tree: &SessionTree) -> bool {
         let status = tree.status();
-        status != SessionStatus::Idle && status != self.seen && tree.moved_after(self.at)
+        !self.dropped
+            && status != SessionStatus::Idle
+            && status != self.seen
+            && tree.moved_after(self.at)
     }
 }
 
@@ -49,6 +55,19 @@ impl HiddenSessions {
             Hidden {
                 at,
                 seen: SessionTree::of(session, listed.iter().copied()).status(),
+                dropped: false,
+            },
+        );
+    }
+
+    /// Drops `session` from the inbox from `at`, for as long as it is listed.
+    pub fn drop_session(&mut self, session: &Session, at: SystemTime) {
+        self.0.insert(
+            session.id.clone(),
+            Hidden {
+                at,
+                seen: session.status,
+                dropped: true,
             },
         );
     }
@@ -57,6 +76,12 @@ impl HiddenSessions {
     #[must_use]
     pub fn contains(&self, id: &SessionId) -> bool {
         self.0.contains_key(id)
+    }
+
+    /// Whether the session `id` was dropped from the inbox.
+    #[must_use]
+    pub fn is_dropped(&self, id: &SessionId) -> bool {
+        self.0.get(id).is_some_and(|hidden| hidden.dropped)
     }
 
     /// Follows the sessions a sync `listed`: one that moved on since its hide comes back, the
@@ -184,6 +209,25 @@ mod tests {
         assert!(hidden.contains(&id()));
         assert!(hidden.after_sync([], true));
         assert!(!hidden.contains(&id()));
+    }
+
+    #[test]
+    fn a_dropped_session_never_comes_back_while_listed() {
+        let mut hidden = HiddenSessions::default();
+        hidden.drop_session(&session(SessionStatus::Idle, false), hide_time());
+        hidden.after_sync([&session(SessionStatus::Question, true)], true);
+        assert!(hidden.is_dropped(&id()));
+        assert!(hidden.after_sync([], true));
+        assert!(!hidden.is_dropped(&id()));
+    }
+
+    #[test]
+    fn reads_back_a_dropped_session() -> anyhow::Result<()> {
+        let mut hidden = HiddenSessions::default();
+        hidden.drop_session(&Session::sample(), hide_time());
+        let text = serde_json::to_string(&hidden)?;
+        assert_eq!(serde_json::from_str::<HiddenSessions>(&text)?, hidden);
+        Ok(())
     }
 
     #[test]
