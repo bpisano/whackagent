@@ -22,7 +22,7 @@ Replaced agents panel (#148). Where user sends requests, follows what happens.
 
 `↵` on a thread (#149) → its Claude conversation embedded left (PTY), `Tâches` panel right: thread's tasks, state icons, plan tree, same look as inbox.
 
-- Thread tasks = `Project::thread_tasks`: autopilot batch, else linked tasks. Shared by inbox + thread view.
+- Thread tasks = `Project::thread_tasks`: autopilot batch, else linked tasks + tasks its `/wa-*` commands name at head of args (`#42`, `12,13`, slug; #187). Rest of args links nothing, unknown ref ignored. Works before any claim, on `files` too. Shared by inbox + thread view.
 - No task, or window < 102 cols → conversation full width.
 - `shift+tab` toggles focus conversation ↔ tasks; TUI takes it from Claude, never sent. `esc` closes from tasks only (in conversation it's Claude's). `ctrl+z` closes from both.
 - Reopened thread continues same session: live → attach, ended → resume, context kept.
