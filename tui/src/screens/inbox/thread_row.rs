@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// The title line of a thread: the icon of its kind, else of what it waits on the user for, its
-/// title, its project in its `hue`, or in the gray of its level.
+/// title, its project in its `hue`, or in the faintest gray at rest.
 pub(super) struct ThreadRow<'a> {
     session: &'a Session,
     project: &'a Project,
@@ -63,7 +63,6 @@ impl<'a> ThreadRow<'a> {
             ThreadLevel::Running => Self {
                 icon_tone: Tone::Dim,
                 title_tone: Tone::Dim,
-                hue: colors::DIM,
                 ..self
             },
             ThreadLevel::Idle => Self {
