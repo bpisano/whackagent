@@ -137,6 +137,22 @@ enum SubjectKey {
     New,
 }
 
+/// The session whose thread the conversation on screen shows, or how to find it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ThreadSession {
+    /// Known: opened from the inbox, resumed, or found since.
+    Known(SessionId),
+    /// The session running this background job, once the sync lists it.
+    Job(JobId),
+    /// The newest session the sync lists in `cwd` started after it was asked for at `since`:
+    /// none of those `listed` then, none quiet since before.
+    Started {
+        cwd: PathBuf,
+        since: SystemTime,
+        listed: BTreeSet<SessionId>,
+    },
+}
+
 /// A background job this TUI started for a task, until the sync shows it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartedJob {
@@ -408,6 +424,7 @@ pub struct App {
     recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
+    thread: Option<ThreadSession>,
     thread_focus: ThreadFocus,
     thread_cursor: Option<ThreadCursor>,
     starting: Option<(SessionTarget, SubjectKey)>,
@@ -457,6 +474,7 @@ impl App {
             recents_unfolded: false,
             notice: None,
             conversation: None,
+            thread: None,
             thread_focus: ThreadFocus::Conversation,
             thread_cursor: None,
             starting: None,
@@ -580,12 +598,11 @@ impl App {
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
-            return self.shows_thread_tasks()
-                && self.thread_tasks().iter().any(|(task, batch)| {
-                    *batch == Some(BatchTaskState::Coding)
-                        || task.is_in_progress()
-                        || task.mark == Some(Mark::Asking)
-                });
+            return self.thread_tasks().iter().any(|(task, batch)| {
+                *batch == Some(BatchTaskState::Coding)
+                    || task.is_in_progress()
+                    || task.mark == Some(Mark::Asking)
+            });
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
@@ -814,40 +831,50 @@ impl App {
         self.attach_failed
     }
 
-    /// The project and subject of the conversation on screen.
+    /// The project and subject of the conversation on screen: its thread's session once known,
+    /// whatever it was opened on.
     #[must_use]
     pub fn conversation(&self) -> Option<(&Project, Subject<'_>)> {
+        if let Some((project, session)) = self.thread() {
+            return Some((project, Subject::Session(session)));
+        }
         match self.conversation.as_ref()? {
             SubjectKey::Task(key) => Some((self.open_project()?, Subject::Task(self.task(key)?))),
-            SubjectKey::Session(id) => self.projects().iter().find_map(|project| {
-                project
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == *id)
-                    .map(|session| (project, Subject::Session(session)))
-            }),
+            SubjectKey::Session(_) => None,
             SubjectKey::New => Some((self.open_project()?, Subject::New)),
         }
     }
 
-    /// The tasks the thread on screen works on: none for a conversation opened on a task or on
-    /// no task.
+    /// The project and session of the thread on screen, none before its session is known.
+    #[must_use]
+    pub fn thread(&self) -> Option<(&Project, &Session)> {
+        let Some(ThreadSession::Known(id)) = &self.thread else {
+            return None;
+        };
+        self.projects().iter().find_map(|project| {
+            project
+                .sessions
+                .iter()
+                .find(|session| session.id == *id)
+                .map(|session| (project, session))
+        })
+    }
+
+    /// The tasks the thread on screen works on: none before its session is known.
     #[must_use]
     pub fn thread_tasks(&self) -> Vec<(&Task, Option<BatchTaskState>)> {
-        match self.conversation() {
-            Some((project, Subject::Session(session))) => project.thread_tasks(session),
-            _ => Vec::new(),
-        }
+        self.thread()
+            .map_or_default(|(project, session)| project.thread_tasks(session))
     }
 
-    /// Whether the thread on screen shows its tasks beside its conversation: it has some, and
-    /// the terminal is wide enough for a panel.
+    /// Whether the thread on screen lists tasks in its panel, its history under them: the
+    /// panel is empty without any.
     #[must_use]
     pub fn shows_thread_tasks(&self) -> bool {
-        self.shows_sessions_panel() && !self.thread_tasks().is_empty()
+        !self.thread_tasks().is_empty()
     }
 
-    /// Where the keys go in the thread on screen: never its tasks while they hide.
+    /// Where the keys go in the thread on screen: never its panel while it is empty.
     #[must_use]
     pub fn thread_focus(&self) -> ThreadFocus {
         if self.shows_thread_tasks() {
@@ -966,6 +993,7 @@ impl App {
         self.picked_sessions
             .retain(|id| !self.hidden.contains(id) && listed().any(|session| session.id == *id));
         self.projects = Some(projects);
+        self.bind_thread();
         if self.open_project().is_none() {
             self.open = self
                 .projects()
@@ -1102,15 +1130,71 @@ impl App {
         }
     }
 
-    /// Shows the conversation of `subject` when `target` opens inside the TUI.
+    /// Shows the conversation of `subject` when `target` opens inside the TUI, its thread on
+    /// the session it opens.
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
         if target.takes_terminal() {
             self.mode = Mode::Conversation;
+            self.thread = self.thread_session(target, &subject);
+            self.bind_thread();
             self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
             self.thread_focus = ThreadFocus::Conversation;
             self.thread_cursor = None;
             self.attach_failed = None;
+        }
+    }
+
+    /// How to find the session `target` opens for `subject`: a new one is the newest in its
+    /// folder from now on.
+    fn thread_session(
+        &self,
+        target: &SessionTarget,
+        subject: &SubjectKey,
+    ) -> Option<ThreadSession> {
+        if let SubjectKey::Session(id) = subject {
+            return Some(ThreadSession::Known(id.clone()));
+        }
+        match target {
+            SessionTarget::Resume { session, .. } => Some(ThreadSession::Known(session.clone())),
+            SessionTarget::Attach { job } => Some(ThreadSession::Job(job.clone())),
+            SessionTarget::Start { cwd, .. } => Some(ThreadSession::Started {
+                cwd: cwd.clone(),
+                since: SystemTime::now(),
+                listed: self
+                    .projects()
+                    .iter()
+                    .flat_map(|project| &project.sessions)
+                    .map(|session| session.id.clone())
+                    .collect(),
+            }),
+            SessionTarget::Focus { .. } | SessionTarget::Unknown => None,
+        }
+    }
+
+    /// Binds the thread on screen to its session once the sync lists it.
+    fn bind_thread(&mut self) {
+        let sessions = || {
+            self.projects()
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .filter(|session| session.parent.is_none())
+        };
+        let found = match &self.thread {
+            None | Some(ThreadSession::Known(_)) => return,
+            Some(ThreadSession::Job(job)) => {
+                sessions().find(|session| session.job.as_ref() == Some(job))
+            }
+            Some(ThreadSession::Started { cwd, since, listed }) => sessions()
+                .filter(|session| {
+                    session.cwd == *cwd
+                        && !listed.contains(&session.id)
+                        && session.last_active.is_none_or(|at| at >= *since)
+                })
+                .max_by_key(|session| session.last_active),
+        };
+        if let Some(session) = found {
+            self.thread = Some(ThreadSession::Known(session.id.clone()));
         }
     }
 
@@ -1143,7 +1227,8 @@ impl App {
     }
 
     /// Remembers `job` for the task `target` was opened on, and attaches it while its
-    /// conversation is still on screen.
+    /// conversation is still on screen: its thread then binds to `job`'s session, not the
+    /// newest in its folder.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
         let shown = self.is_starting();
         let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
@@ -1153,6 +1238,10 @@ impl App {
             self.jobs.insert(key, StartedJob::Starting(job.clone()));
         }
         if shown {
+            if matches!(self.thread, Some(ThreadSession::Started { .. })) {
+                self.thread = Some(ThreadSession::Job(job.clone()));
+                self.bind_thread();
+            }
             Flow::Attach(job)
         } else {
             Flow::Continue
@@ -1164,7 +1253,7 @@ impl App {
     /// left on the board outside the thread are dropped: the panel neither shows nor runs them.
     fn toggle_thread_focus(&mut self) {
         if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
-            let Some((project, Subject::Session(session))) = self.conversation() else {
+            let Some((project, session)) = self.thread() else {
                 return;
             };
             let root = project.root().to_path_buf();
@@ -1192,6 +1281,7 @@ impl App {
             self.mode = Mode::Board;
         }
         self.conversation = None;
+        self.thread = None;
         self.attach_failed = None;
     }
 
@@ -1557,7 +1647,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 mod tests {
     use super::*;
     use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
-    use std::time::{Instant, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     #[test]
     fn a_done_task_is_never_picked() {
@@ -2186,6 +2276,117 @@ mod tests {
         let mut app = App::new(vec![project]);
         update(&mut app, Msg::OpenSession(Session::sample().id));
         assert_eq!(app.mode(), Mode::Board);
+    }
+
+    /// The sync's projects of `app` with `sessions` listed and `links` written.
+    fn synced(app: &App, sessions: &[Session], links: Vec<SessionLink>) -> Msg {
+        let mut projects = app.projects().to_vec();
+        projects[0].sessions = sessions.to_vec();
+        projects[0].links = links;
+        Msg::Projects(projects)
+    }
+
+    /// A background session `id` in `/repo`, active now.
+    fn started(id: &str) -> Session {
+        Session {
+            id: SessionId(id.to_owned()),
+            job: Some(SessionId(id.to_owned()).job()),
+            last_active: Some(SystemTime::now()),
+            ..Session::sample()
+        }
+    }
+
+    /// A link of the session `id` creating task `#14`.
+    fn created_14(id: &str) -> SessionLink {
+        SessionLink {
+            session: SessionId(id.to_owned()),
+            event: LinkEvent::Create,
+            ..SessionLink::sample()
+        }
+    }
+
+    #[test]
+    fn a_new_conversation_shows_an_empty_thread_then_follows_its_new_session() {
+        let mut app = with_task_14(Vec::new());
+        let older = started("old");
+        let sync = synced(&app, std::slice::from_ref(&older), Vec::new());
+        update(&mut app, sync);
+        update(&mut app, Msg::NewConversation);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::New)
+        );
+        assert!(!app.shows_thread_tasks());
+        update(&mut app, Msg::ToggleThreadFocus);
+        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        let new = started("new");
+        let busier = Session {
+            last_active: Some(SystemTime::now() + Duration::from_secs(60)),
+            ..older
+        };
+        let sync = synced(&app, &[busier, new.clone()], vec![created_14("new")]);
+        update(&mut app, sync);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&new))
+        );
+        let tasks: Vec<&TaskKey> = app
+            .thread_tasks()
+            .iter()
+            .map(|(task, _)| &task.key)
+            .collect();
+        assert_eq!(tasks, vec![&task_14()]);
+        update(&mut app, Msg::Detach);
+        update(&mut app, Msg::OpenSession(new.id.clone()));
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&new))
+        );
+    }
+
+    #[test]
+    fn a_task_with_no_session_shows_an_empty_thread_then_follows_its_new_session() {
+        let mut app = with_task_14(Vec::new());
+        update(&mut app, Msg::Open(task_14()));
+        assert!(matches!(
+            app.conversation(),
+            Some((_, Subject::Task(task))) if task.key == task_14()
+        ));
+        assert!(!app.shows_thread_tasks());
+        let new = started("new");
+        let sync = synced(&app, std::slice::from_ref(&new), vec![created_14("new")]);
+        update(&mut app, sync);
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&new))
+        );
+        assert_eq!(app.thread_tasks().len(), 1);
+        assert_eq!(app.conversation_task(), Some(&task_14()));
+    }
+
+    #[test]
+    fn a_task_with_a_session_opens_its_thread() {
+        let ended = Session {
+            ended: true,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task {
+            target: Some(SessionTarget::Resume {
+                session: ended.id.clone(),
+                cwd: PathBuf::from("/repo"),
+            }),
+            ..Task::new(task_14(), "Link sessions", TaskState::Coding)
+        }];
+        project.links = vec![SessionLink::sample()];
+        project.sessions = vec![ended.clone()];
+        let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Open(task_14()));
+        assert_eq!(
+            app.conversation().map(|(_, subject)| subject),
+            Some(Subject::Session(&ended))
+        );
+        assert_eq!(app.thread_tasks().len(), 1);
     }
 
     #[test]

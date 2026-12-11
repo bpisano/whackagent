@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use crate::{
         app::{PanelRow, Side, update},
-        components::Link,
+        components::{Link, Panel},
         domain::{
             Backend, Project, Session, SessionId, SessionStatus, SessionTarget, Task, TaskId,
             TaskKey, TaskState,
@@ -182,7 +182,7 @@ mod tests {
         let app = App::new(Vec::new());
         assert_eq!(
             ActiveScreen::new(&app).conversation_area(Rect::new(0, 0, 120, 40)),
-            Rect::new(1, 3, 118, 36)
+            Rect::new(1, 3, 118 - spacing::PANEL_GAP - Panel::width(118), 36)
         );
     }
 

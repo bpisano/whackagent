@@ -3,6 +3,7 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     style::Color,
+    text::Span,
     widgets::Widget,
 };
 use tui_term::widget::PseudoTerminal;
@@ -26,9 +27,10 @@ const TO_INBOX: Shortcut = Shortcut::new("esc", "inbox");
 const WALK_HISTORY: Shortcut = Shortcut::new(glyphs::UP_DOWN, "historique");
 const STARTING: &str = "démarrage de la session…";
 const NEW: &str = "nouvelle conversation";
+const NO_TASKS: &str = "Aucune tâche";
 
-/// A conversation: the nav bar, then its `claude attach` screen. A thread with tasks shows
-/// them beside it in a side panel, what happened to them under them.
+/// A conversation: the nav bar, then its `claude attach` screen, its thread's tasks beside it in
+/// a side panel, what happened to them under them.
 #[derive(Clone, Copy)]
 pub struct Conversation<'a> {
     app: &'a App,
@@ -42,12 +44,12 @@ impl<'a> Conversation<'a> {
         Self { app, terminal }
     }
 
-    /// Where the conversation's screen goes in a window of `area`: left of the thread's tasks
-    /// while they show.
+    /// Where the conversation's screen goes in a window of `area`: left of the thread's tasks.
     #[must_use]
     pub fn terminal_area(&self, area: Rect) -> Rect {
         let [_, _, body] = Self::layout(area);
-        self.columns(body).0
+        let [terminal, _] = Self::columns(body);
+        terminal
     }
 
     /// The message `key` asks for: `ctrl+z` leaves from both sides, `shift+tab` moves the keys
@@ -80,7 +82,7 @@ impl<'a> Conversation<'a> {
                     .map_or(Msg::Detach, |_| Msg::ClearSelection),
             );
         }
-        let (project, session) = self.thread()?;
+        let (project, session) = self.app.thread()?;
         let history = HistoryEntry::history(project, session, self.app.thread_events());
         let (rows, at) = self.cursor(project, session, history.len())?;
         let walk = |to: usize| rows.get(to).cloned().map(Msg::SelectThreadCursor);
@@ -134,7 +136,7 @@ impl<'a> Conversation<'a> {
 
     /// The row of the thread on screen under the cursor.
     fn cursor_row(&self) -> Option<ThreadCursor> {
-        let (project, session) = self.thread()?;
+        let (project, session) = self.app.thread()?;
         let entries = HistoryEntry::history(project, session, self.app.thread_events()).len();
         let (mut rows, at) = self.cursor(project, session, entries)?;
         Some(rows.swap_remove(at))
@@ -155,27 +157,15 @@ impl<'a> Conversation<'a> {
         board::next_step(self.app, self.task(key)).and_then(NextStep::without_merges)
     }
 
-    /// The project and session of the thread on screen, none for a conversation on a task or
-    /// on no task.
-    fn thread(&self) -> Option<(&'a Project, &'a Session)> {
-        match self.app.conversation()? {
-            (project, Subject::Session(session)) => Some((project, session)),
-            _ => None,
-        }
-    }
-
-    /// The terminal column, and the thread's tasks at the right end while they show.
-    fn columns(&self, body: Rect) -> (Rect, Option<Rect>) {
-        if !self.app.shows_thread_tasks() {
-            return (body, None);
-        }
+    /// The terminal column, and the thread's tasks at the right end.
+    fn columns(body: Rect) -> [Rect; 2] {
         let [terminal, _, tasks] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(spacing::PANEL_GAP),
             Constraint::Length(Panel::width(body.width)),
         ])
         .areas(body);
-        (terminal, Some(tasks))
+        [terminal, tasks]
     }
 
     /// The shortcuts of the side that has the keys: on a task under `cursor`, the board's keys
@@ -214,15 +204,17 @@ impl<'a> Conversation<'a> {
     }
 
     /// The thread's tasks, then its history under them while it has any, `cursor` marked while
-    /// they have the keys.
+    /// they have the keys. No task yet, or no session known → `Aucune tâche`.
     fn render_tasks(&self, cursor: Option<&ThreadCursor>, area: Rect, buf: &mut Buffer) {
-        let Some((project, session)) = self.thread() else {
-            return;
-        };
         let panel = Panel::untitled();
         panel.render(area, buf);
         let content = panel.inner(area);
-        let tasks = TaskLine::of(project, session);
+        let thread = self.app.thread();
+        let tasks = thread.map_or_default(|(project, session)| TaskLine::of(project, session));
+        let (Some((project, session)), false) = (thread, tasks.is_empty()) else {
+            Span::styled(NO_TASKS, Tone::Dim).render(content, buf);
+            return;
+        };
         let [tasks_area, below] = Layout::vertical([
             Constraint::Length(u16::try_from(tasks.len()).unwrap_or(u16::MAX)),
             Constraint::Fill(1),
@@ -301,13 +293,11 @@ impl Widget for Conversation<'_> {
             nav_bar = nav_bar.with_notice(Badge::new(STARTING, Tone::Dim));
         }
         nav_bar.render(nav, buf);
-        let (terminal_area, tasks_area) = self.columns(body);
+        let [terminal_area, tasks_area] = Self::columns(body);
         if let Some(terminal) = self.terminal {
             PseudoTerminal::new(terminal).render(terminal_area, buf);
         }
-        if let Some(tasks_area) = tasks_area {
-            self.render_tasks(cursor.as_ref(), tasks_area, buf);
-        }
+        self.render_tasks(cursor.as_ref(), tasks_area, buf);
     }
 }
 
@@ -415,11 +405,11 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_fills_the_window_under_the_nav_bar() {
+    fn the_terminal_fills_the_window_under_the_nav_bar_beside_the_panel() {
         let app = in_conversation();
         assert_eq!(
             Conversation::new(&app, None).terminal_area(Rect::new(0, 0, 120, 40)),
-            Rect::new(0, 2, 120, 38)
+            Rect::new(0, 2, 120 - spacing::PANEL_GAP - Panel::width(120), 38)
         );
     }
 
@@ -565,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_with_no_task_takes_the_full_width() -> anyhow::Result<()> {
+    fn a_thread_with_no_task_says_so_in_its_panel() -> anyhow::Result<()> {
         let app = request_thread();
         assert!(!app.shows_thread_tasks());
         insta::assert_snapshot!(draw_thread(&app)?);
@@ -573,13 +563,13 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_leaves_room_for_the_tasks() {
+    fn the_terminal_leaves_room_for_the_panel_with_or_without_tasks() {
         let window = Rect::new(0, 0, 120, 40);
         let thread = autopilot_thread();
         let request = request_thread();
         let with_tasks = Conversation::new(&thread, None).terminal_area(window);
-        let alone = Conversation::new(&request, None).terminal_area(window);
-        assert_eq!(alone.width, 120);
+        let without = Conversation::new(&request, None).terminal_area(window);
+        assert_eq!(without, with_tasks);
         assert_eq!(
             with_tasks.width,
             120 - spacing::PANEL_GAP - Panel::width(120)
@@ -602,6 +592,21 @@ mod tests {
         assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
         let a = KeyEvent::from(KeyCode::Char('a'));
         assert_eq!(press(&mut app, a), Some(Msg::Input(a)));
+    }
+
+    #[test]
+    fn a_terminal_narrower_than_the_inbox_needs_keeps_the_panel_beside_the_conversation() {
+        let mut app = autopilot_thread();
+        let width = spacing::PANEL_MIN_SCREEN_WIDTH - 1;
+        update(&mut app, Msg::Resize(width));
+        assert_eq!(
+            Conversation::new(&app, None)
+                .terminal_area(Rect::new(0, 0, width, 40))
+                .width,
+            width - spacing::PANEL_GAP - Panel::width(width)
+        );
+        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleThreadFocus));
+        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
     }
 
     #[test]
