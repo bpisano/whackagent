@@ -9,6 +9,8 @@ pub enum ThreadAction {
     Question,
     /// It is blocked.
     Blocked,
+    /// It was told a pull request it closed wasn't merged, and wasn't opened since.
+    Held,
     /// It left a task to close.
     ToClose,
     /// It left a task to test.
@@ -19,9 +21,9 @@ pub enum ThreadAction {
 
 impl ThreadAction {
     /// The most urgent action the thread of `session` in `project`, ranked `status` with its
-    /// agents, told `events`, waits on: its question or blocker, else, at rest, a task its own
-    /// session moved to todo, to test or to close and still there, whatever the day. A thread
-    /// only showing such a task waits on nothing.
+    /// agents, told `events`, waits on: its question or blocker, else a held pull request it wasn't
+    /// opened on since, else, at rest, a task its own session moved to todo, to test or to close
+    /// and still there, whatever the day. A thread only showing such a task waits on nothing.
     #[must_use]
     pub fn of(
         project: &Project,
@@ -32,6 +34,7 @@ impl ThreadAction {
         match status {
             SessionStatus::Question => Some(Self::Question),
             SessionStatus::Blocked => Some(Self::Blocked),
+            _ if events.unseen(&session.id) => Some(Self::Held),
             SessionStatus::Running => None,
             SessionStatus::Idle => HistoryEntry::history(project, session, events)
                 .into_iter()
@@ -69,7 +72,9 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::domain::{LinkEvent, SessionId, SessionLink, StateChange, Task, TaskId, TaskKey};
+    use crate::domain::{
+        HeldPr, LinkEvent, SessionId, SessionLink, StateChange, Task, TaskId, TaskKey,
+    };
 
     fn key(number: u32) -> TaskKey {
         TaskKey::Number(TaskId(number))
@@ -122,6 +127,21 @@ mod tests {
 
     fn action(project: &Project, status: SessionStatus) -> Option<ThreadAction> {
         ThreadAction::of(project, &session("s"), status, &ThreadEvents::new())
+    }
+
+    /// Thread `s` told that pull request 140 of task 1 wasn't merged.
+    fn held() -> ThreadEvents {
+        let mut events = ThreadEvents::new();
+        events.add(
+            SessionId("s".to_owned()),
+            HeldPr {
+                pr: 140,
+                task: key(1),
+                reason: "2 checks en échec".to_owned(),
+            },
+            UNIX_EPOCH,
+        );
+        events
     }
 
     #[test]
@@ -187,6 +207,36 @@ mod tests {
         assert_eq!(
             action(&project, SessionStatus::Idle),
             Some(ThreadAction::ToClose)
+        );
+    }
+
+    #[test]
+    fn a_held_pull_request_waits_on_the_user_until_opened() {
+        let project = project(&[(1, TaskState::ToClose)], vec![shown(1, "s")]);
+        let mut events = held();
+        for status in [SessionStatus::Idle, SessionStatus::Running] {
+            assert_eq!(
+                ThreadAction::of(&project, &session("s"), status, &events),
+                Some(ThreadAction::Held)
+            );
+        }
+        assert_eq!(
+            ThreadAction::of(&project, &session("other"), SessionStatus::Idle, &events),
+            None
+        );
+        events.see(&SessionId("s".to_owned()));
+        assert_eq!(
+            ThreadAction::of(&project, &session("s"), SessionStatus::Idle, &events),
+            None
+        );
+    }
+
+    #[test]
+    fn a_question_comes_before_a_held_pull_request() {
+        let project = project(&[], Vec::new());
+        assert_eq!(
+            ThreadAction::of(&project, &session("s"), SessionStatus::Question, &held()),
+            Some(ThreadAction::Question)
         );
     }
 

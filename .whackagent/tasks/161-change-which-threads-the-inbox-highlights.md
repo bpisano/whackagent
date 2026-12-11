@@ -24,6 +24,8 @@ created: 2026-12-09
 - Only the question pulses.
 - Merged PR → task done → thread falls back to idle by itself.
 - Out of scope: archive closing the conversation (and clearing the question pulse) → separate task.
+- Held PR (#159, landed meanwhile): a thread told a PR it closed wasn't merged → Action needed, icon `✗` like blocked, until opened, even running. Ranked after blocked. Reuses `✗`: no new glyph. Settled at close, after the rebase onto sprint/inbox.
+- proto: [[protos/161-change-which-threads-the-inbox-highlights-held-pr]] · https://claude.ai/artifact/TEQ6K2TawG8w9hK5V57oL7 (v1)
 - proto: [[protos/fix-which-threads-the-inbox-highlights-emphasis]] · https://claude.ai/artifact/Sukis4RU1F6NATtLF51kTw (v5)
 
 ### Glossary
@@ -33,7 +35,7 @@ created: 2026-12-09
 | Inbox | list of today's threads with their tasks |
 | Thread | one Claude conversation and the tasks it touched |
 | Récents | folded block at the bottom: earlier days' threads and archived ones |
-| Action needed | idle thread whose session put a task in todo, to-test or to-close |
+| Action needed | thread waiting on the user (`ThreadAction`): question, blocked, held PR not opened, or a task its session put in todo, to-test or to-close |
 
 ## Acceptance criteria
 
@@ -46,16 +48,18 @@ created: 2026-12-09
 - A thread whose task merged (done) is idle, all dim, icons included.
 - A `to-test` thread from yesterday stays in the top group; an idle thread from yesterday is in Récents, all dim.
 - Groups are separated by 2 empty lines.
+- A thread told `PR #140 non mergée : …` sits in the top group with icon `✗` until opened.
 
 ## Implementation
 
 - Merged origin/sprint/inbox (33160212) into the task branch first: it was cut from an old sprint/inbox.
 - New `ThreadAction {Question, Blocked, ToClose, ToTest, Todo}`, ordered by urgency. `ThreadAction::of` reads the thread's own `HistorySource::Session` entry, keeps tasks with `change.to == task.state`.
 - Old rule dropped: batch Delivered/Blocked and marks Blocked/Interrupted no longer light a thread.
-- `ThreadLevel` keeps 3 variants and `of()`, which delegates. `ThreadLevel::waiting_on(action, status)` for the inbox.
+- `ThreadLevel` keeps 3 variants; `ThreadLevel::waiting_on(action, status)` is its only constructor, used by the inbox.
 - `ThreadPlace::of` takes a `ThreadLevel`: a waiting thread from yesterday stays on top. Archived → Récents.
 - `ThreadRow::waiting_on` draws `state_badge::of_action` (existing badges). Sort: level, action, status, newest idle.
 - 2 empty lines between groups and before Récents.
+- `ThreadAction::Held`: `of()` takes `ThreadEvents`, unseen event → `Held` after Question/Blocked, any status. Badge = `BLOCKED`.
 - Glossary: "Action needed" → `ThreadAction`, row left for the sprint landing.
 
 ## Review

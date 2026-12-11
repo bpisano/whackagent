@@ -36,11 +36,11 @@ pub(crate) const fn question(frame: usize) -> Badge<'static> {
 }
 
 /// The glyph of what a thread waits on the user for, at animation `frame`: the question pulses,
-/// the rest shows the state it left its task in.
+/// a held pull request blocks like a blocker, the rest shows the state it left its task in.
 pub(crate) const fn of_action(action: ThreadAction, frame: usize) -> Badge<'static> {
     match action {
         ThreadAction::Question => question(frame),
-        ThreadAction::Blocked => BLOCKED,
+        ThreadAction::Blocked | ThreadAction::Held => BLOCKED,
         ThreadAction::ToClose => TO_CLOSE,
         ThreadAction::ToTest => TO_TEST,
         ThreadAction::Todo => READY,
