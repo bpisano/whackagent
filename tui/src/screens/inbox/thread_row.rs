@@ -4,17 +4,19 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 
 use crate::{
     components::{Badge, Emphasis, Row},
-    domain::{Project, Session, SessionKind, ThreadLevel},
+    domain::{Project, Session, SessionKind, ThreadAction, ThreadLevel},
+    domain_components::state_badge,
     theme::{Tone, colors, glyphs},
 };
 
-/// The title line of a thread: the icon of its kind, its title, its project in its `hue`, or in
-/// the gray of its level.
+/// The title line of a thread: the icon of its kind, else of what it waits on the user for, its
+/// title, its project in its `hue`, or in the gray of its level.
 pub(super) struct ThreadRow<'a> {
     session: &'a Session,
     project: &'a Project,
     hue: Color,
     title: Cow<'a, str>,
+    action: Option<Badge<'static>>,
     icon_tone: Tone,
     title_tone: Tone,
     selected: bool,
@@ -33,6 +35,7 @@ impl<'a> ThreadRow<'a> {
             project,
             hue,
             title: project.session_title(session),
+            action: None,
             icon_tone: Tone::Normal,
             title_tone: Tone::Normal,
             selected,
@@ -72,6 +75,15 @@ impl<'a> ThreadRow<'a> {
         }
     }
 
+    /// Shows the badge of `action` at animation `frame` in place of its kind, if it waits on the
+    /// user.
+    pub(super) fn waiting_on(self, action: Option<ThreadAction>, frame: usize) -> Self {
+        Self {
+            action: action.map(|action| state_badge::of_action(action, frame)),
+            ..self
+        }
+    }
+
     /// Stands out, or steps back, while some threads are picked.
     pub(super) fn with_emphasis(self, emphasis: Emphasis) -> Self {
         Self { emphasis, ..self }
@@ -80,12 +92,15 @@ impl<'a> ThreadRow<'a> {
 
 impl Widget for ThreadRow<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let icon = match self.session.kind {
+        let kind = match self.session.kind {
             SessionKind::Request => glyphs::REQUEST,
             SessionKind::Code => glyphs::CODE,
             SessionKind::Grill => glyphs::GRILL,
         };
-        let row = Row::new(Badge::new(icon, self.icon_tone), &self.title)
+        let icon = self
+            .action
+            .unwrap_or_else(|| Badge::new(kind, self.icon_tone));
+        let row = Row::new(icon, &self.title)
             .flush()
             .with_title_tone(self.title_tone)
             .with_project(self.project.name(), self.hue)

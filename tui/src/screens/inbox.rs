@@ -43,11 +43,12 @@ const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
 
 /// One line of the inbox: a thread's title, what happens in it (its question, a task it works
 /// on and the steps of its plan, else Claude's last message), each at the thread's level, a
-/// blank line, the `Récents` header, a day of `Récents`, or a thread under it.
+/// blank line, the `Récents` header, a day of `Récents`, or a thread under it. A thread's title
+/// carries the action it waits on the user for, if any.
 #[derive(Debug, Clone, Copy)]
 enum Entry<'a> {
     Gap,
-    Thread(&'a Project, &'a Session, ThreadLevel),
+    Thread(&'a Project, &'a Session, ThreadLevel, Option<ThreadAction>),
     Question(&'a Session),
     Message(&'a Session, ThreadLevel),
     Task(TaskLine<'a>, ThreadLevel),
@@ -193,6 +194,7 @@ impl<'a> Inbox<'a> {
         let mut shown_level = None;
         for RankedThread {
             level,
+            action,
             project,
             session,
             ..
@@ -209,7 +211,7 @@ impl<'a> Inbox<'a> {
                         entries.push(Entry::Gap);
                     }
                     shown_level = Some(level);
-                    entries.push(Entry::Thread(project, session, level));
+                    entries.push(Entry::Thread(project, session, level, action));
                     entries.extend(details(project, session, level));
                 }
             }
@@ -278,9 +280,10 @@ impl<'a> Inbox<'a> {
             Layout::horizontal([Constraint::Length(DETAIL_INDENT), Constraint::Fill(1)])
                 .areas(area);
         match *entry {
-            Entry::Thread(project, session, level) => {
+            Entry::Thread(project, session, level, action) => {
                 ThreadRow::new(session, project, self.app.hue(project).color(), selected)
                     .at(level)
+                    .waiting_on(action, frame)
                     .with_emphasis(self.emphasis(&session.id))
                     .render(area, buf);
             }
@@ -567,9 +570,24 @@ mod tests {
     fn a_question_comes_first_then_the_autopilot_with_its_tasks() -> anyhow::Result<()> {
         let backend = draw(&whackagent(), 12)?;
         insta::assert_snapshot!(backend);
+        assert!(line(&backend, 2).contains(glyphs::QUESTION));
         assert_eq!(backend.buffer()[(6, 3)].fg, colors::QUESTION);
         assert!(line(&backend, 6).contains(glyphs::CODE));
         assert!(line(&backend, 6).contains("whackagent"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_sits_on_top_bright_its_icon_pulsing() -> anyhow::Result<()> {
+        let mut app = whackagent();
+        let before = draw(&app, 12)?;
+        update(&mut app, Msg::Tick);
+        let after = draw(&app, 12)?;
+        let icon = |backend| cell(backend, 2, glyphs::QUESTION).map(|cell| cell.fg);
+        assert_eq!(icon(&before), Some(colors::QUESTION));
+        assert_ne!(icon(&after), icon(&before));
+        let title = cell(&before, 2, "Inbox TUI");
+        assert!(title.is_some_and(|cell| cell.modifier.contains(Modifier::BOLD)));
         Ok(())
     }
 
@@ -666,6 +684,7 @@ mod tests {
         let attention = cell(&backend, 2, "Code forecasts");
         assert_eq!(attention.map(|cell| cell.fg), Some(colors::FOREGROUND));
         assert!(attention.is_some_and(|cell| cell.modifier.contains(Modifier::BOLD)));
+        assert_eq!(fg(2, glyphs::TO_TEST), Some(colors::SUCCESS));
         assert_eq!(fg(3, "Cache"), Some(colors::FOREGROUND));
         assert_eq!(fg(6, "Code dark mode"), Some(colors::DIM));
         assert_eq!(fg(6, "weathr"), Some(colors::DIM));
@@ -682,6 +701,16 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// The level and action of the thread `id` in the inbox, none when it isn't listed there.
+    fn level(app: &App, id: &str) -> Option<(ThreadLevel, Option<ThreadAction>)> {
+        inbox(app).entries().iter().find_map(|entry| match entry {
+            Entry::Thread(_, session, level, action) if session.id.0 == id => {
+                Some((*level, *action))
+            }
+            _ => None,
+        })
     }
 
     /// Every glyph of lines `ys` is in the faintest gray.
@@ -719,8 +748,36 @@ mod tests {
         let app = App::new(vec![project]);
         assert_eq!(threads(&app), ["p", "r"]);
         let backend = draw(&app, 10)?;
+        assert_eq!(
+            cell(&backend, 2, glyphs::TO_TEST).map(|cell| cell.fg),
+            Some(colors::SUCCESS)
+        );
         let title = cell(&backend, 2, "Coder Context diet");
         assert!(title.is_some_and(|cell| cell.modifier.contains(Modifier::BOLD)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_grill_that_left_its_task_todo_waits_until_it_is_coded() -> anyhow::Result<()> {
+        let grill = |state: TaskState| {
+            let mut project = Project::new("/Users/me/Dev/whackagent");
+            project.tasks = vec![task(20, "Inbox highlight", state)];
+            project.links = vec![moved(20, "g", TaskState::Grilling, TaskState::Todo)];
+            project.sessions = vec![
+                Session {
+                    kind: SessionKind::Grill,
+                    ..session("g", "wa-task inbox", SessionStatus::Idle)
+                },
+                session("r", "Slow launch", SessionStatus::Running),
+            ];
+            App::new(vec![project])
+        };
+        let todo = grill(TaskState::Todo);
+        assert_eq!(threads(&todo), ["g", "r"]);
+        assert!(line(&draw(&todo, 10)?, 2).contains(glyphs::READY));
+        let coding = grill(TaskState::Coding);
+        assert_eq!(threads(&coding), ["r", "g"]);
+        assert_eq!(level(&coding, "g"), Some((ThreadLevel::Idle, None)));
         Ok(())
     }
 
@@ -734,7 +791,31 @@ mod tests {
         ];
         project.sessions = vec![session("test", "Test branch", SessionStatus::Idle)];
         let app = App::new(vec![project]);
+        assert_eq!(level(&app, "test"), Some((ThreadLevel::Idle, None)));
         assert_all_faint(&draw(&app, 6)?, &[2, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn several_tasks_left_show_the_most_urgent_badge() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            task(1, "Grill", TaskState::Todo),
+            task(2, "Code", TaskState::ToTest),
+            task(3, "Review", TaskState::ToClose),
+        ];
+        project.links = vec![
+            moved(1, "s", TaskState::Grilling, TaskState::Todo),
+            moved(2, "s", TaskState::Coding, TaskState::ToTest),
+            moved(3, "s", TaskState::ToTest, TaskState::ToClose),
+        ];
+        project.sessions = vec![session("s", "Sprint", SessionStatus::Idle)];
+        let app = App::new(vec![project]);
+        assert_eq!(
+            level(&app, "s"),
+            Some((ThreadLevel::Attention, Some(ThreadAction::ToClose)))
+        );
+        assert!(line(&draw(&app, 8)?, 2).contains(glyphs::TO_CLOSE));
         Ok(())
     }
 
@@ -745,6 +826,7 @@ mod tests {
         project.links = vec![moved(7, "code", TaskState::Coding, TaskState::ToTest)];
         project.sessions = vec![session("code", "Code forecasts", SessionStatus::Idle)];
         let app = App::new(vec![project]);
+        assert_eq!(level(&app, "code"), Some((ThreadLevel::Idle, None)));
         assert_all_faint(&draw(&app, 6)?, &[2, 3]);
         Ok(())
     }
