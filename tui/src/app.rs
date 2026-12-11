@@ -20,6 +20,7 @@ use crate::{
     domain::{
         BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
         Project, Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey,
+        ThreadEvents,
     },
     theme::{ProjectHue, spacing},
 };
@@ -400,6 +401,7 @@ pub struct App {
     panel_cursor: Option<PanelRow>,
     picked_sessions: BTreeSet<SessionId>,
     hidden: HiddenSessions,
+    thread_events: ThreadEvents,
     recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
@@ -447,6 +449,7 @@ impl App {
             panel_cursor: None,
             picked_sessions: BTreeSet::new(),
             hidden: HiddenSessions::new(),
+            thread_events: ThreadEvents::new(),
             recents_unfolded: false,
             notice: None,
             conversation: None,
@@ -484,6 +487,15 @@ impl App {
     #[must_use]
     pub fn with_hidden(self, hidden: HiddenSessions) -> Self {
         Self { hidden, ..self }
+    }
+
+    /// The app with what the threads were told, as saved.
+    #[must_use]
+    pub fn with_thread_events(self, thread_events: ThreadEvents) -> Self {
+        Self {
+            thread_events,
+            ..self
+        }
     }
 
     /// Projects, in tab order.
@@ -674,6 +686,12 @@ impl App {
     #[must_use]
     pub const fn hidden(&self) -> &HiddenSessions {
         &self.hidden
+    }
+
+    /// What the threads were told outside their sessions.
+    #[must_use]
+    pub const fn thread_events(&self) -> &ThreadEvents {
+        &self.thread_events
     }
 
     /// Whether `Récents` shows its threads, folded by default.
