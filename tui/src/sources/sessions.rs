@@ -195,6 +195,7 @@ impl SessionsSource {
                         last_message: None,
                         question: None,
                         ended: false,
+                        named_tasks: Vec::new(),
                     }),
             );
             sessions.push(Session {
@@ -222,6 +223,7 @@ impl SessionsSource {
                 last_message: transcript.last_message(),
                 question: transcript.question(),
                 ended: false,
+                named_tasks: scan.tasks().to_vec(),
             });
         }
         self.scans.retain(|path, _| scanned.contains(path));
@@ -381,6 +383,7 @@ fn ended_session(
         last_message: transcript.last_message(),
         question: transcript.question(),
         ended: true,
+        named_tasks: scan.tasks().to_vec(),
     }))
 }
 
@@ -694,6 +697,7 @@ mod tests {
                 last_message: None,
                 question: None,
                 ended: false,
+                named_tasks: Vec::new(),
             }]
         );
         Ok(())

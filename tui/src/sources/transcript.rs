@@ -6,6 +6,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::domain::{TaskKey, command_name};
+
 const TAIL_BYTES: u64 = 256 * 1024;
 const BLOCKED: &str = "BLOCKED";
 const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -137,6 +139,7 @@ pub(super) struct TranscriptScan {
     request: Option<String>,
     ai_title: Option<String>,
     custom_title: Option<String>,
+    tasks: Vec<TaskKey>,
 }
 
 impl TranscriptScan {
@@ -183,6 +186,11 @@ impl TranscriptScan {
         self.custom_title.as_deref().or(self.ai_title.as_deref())
     }
 
+    /// The tasks the user's `/wa-*` commands name at the head of their arguments, oldest first.
+    pub(super) fn tasks(&self) -> &[TaskKey] {
+        &self.tasks
+    }
+
     /// Reads whole lines only: a line still being written is read at the next scan.
     fn read_lines(&mut self, mut reader: impl BufRead) -> io::Result<()> {
         let mut line = String::new();
@@ -215,6 +223,14 @@ impl TranscriptScan {
                     self.open(&turn);
                 }
                 if let Some(command) = command_of(&turn) {
+                    if command_name(&command).starts_with("wa-") {
+                        let args = tagged(&turn, ARGS_OPEN, ARGS_CLOSE).unwrap_or_default();
+                        for key in head_tasks(&args) {
+                            if !self.tasks.contains(&key) {
+                                self.tasks.push(key);
+                            }
+                        }
+                    }
                     self.first_command.get_or_insert_with(|| command.clone());
                     self.command = Some(command);
                 }
@@ -289,6 +305,40 @@ fn without_tasks(args: &str) -> Option<String> {
 /// The slash command a user turn carries.
 fn command_of(turn: &Value) -> Option<String> {
     tagged(turn, COMMAND_OPEN, COMMAND_CLOSE)
+}
+
+/// The tasks a command's `args` name at their head: the numbers they start with
+/// (`#131,#133 PR #140` → #131, #133), else their first word as slugs (`add-login`).
+fn head_tasks(args: &str) -> Vec<TaskKey> {
+    fn pieces(word: &str) -> impl Iterator<Item = &str> {
+        word.split(',').filter(|piece| !piece.is_empty())
+    }
+    let is_number = |piece: &&str| {
+        let digits = piece.strip_prefix('#').unwrap_or(piece);
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    };
+    let is_slug = |piece: &&str| {
+        piece
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let numbers: Vec<TaskKey> = args
+        .split_whitespace()
+        .take_while(|word| {
+            pieces(word).next().is_some() && pieces(word).all(|piece| is_number(&piece))
+        })
+        .flat_map(pieces)
+        .map(TaskKey::from_blocker)
+        .collect();
+    if !numbers.is_empty() {
+        return numbers;
+    }
+    args.split_whitespace()
+        .take(1)
+        .flat_map(pieces)
+        .filter(is_slug)
+        .map(TaskKey::from_blocker)
+        .collect()
 }
 
 /// Where Claude keeps the transcripts of sessions run in `cwd`:
@@ -505,6 +555,45 @@ mod tests {
             r#"{"type":"user","message":{"content":"<command-name>/wa-task</command-name>\n<command-args>150</command-args>"}}"#,
         ])?;
         assert_eq!(bare.request(), None);
+        Ok(())
+    }
+
+    fn command_line(command: &str, args: &str) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":"<command-name>{command}</command-name>\n<command-args>{args}</command-args>"}}}}"#
+        )
+    }
+
+    #[test]
+    fn every_wa_command_keeps_the_tasks_its_head_names() -> anyhow::Result<()> {
+        let scan = scan_of(&[
+            &command_line("/whackagent:wa-feedback", "#134 brief trop long"),
+            &command_line("/wa-close", "#131,#133 PR #140 en conflit"),
+            &command_line("/wa-task", "12,13"),
+            &command_line("/wa-code", "ajouter-sheet-circuit"),
+            &command_line("/wa-validate", "#134"),
+            &command_line("/rename", "foo"),
+        ])?;
+        let number = |id| TaskKey::Number(crate::domain::TaskId(id));
+        assert_eq!(
+            scan.tasks(),
+            [
+                number(134),
+                number(131),
+                number(133),
+                number(12),
+                number(13),
+                TaskKey::Slug("ajouter-sheet-circuit".to_owned()),
+            ]
+        );
+        assert_eq!(scan.request(), Some("brief trop long"));
+        Ok(())
+    }
+
+    #[test]
+    fn another_command_names_no_task() -> anyhow::Result<()> {
+        let scan = scan_of(&[&command_line("/rename", "foo")])?;
+        assert_eq!(scan.tasks(), []);
         Ok(())
     }
 
