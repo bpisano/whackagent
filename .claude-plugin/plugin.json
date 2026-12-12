@@ -15,7 +15,6 @@
     "./skills/wa-task",
     "./skills/wa-code",
     "./skills/wa-feedback",
-    "./skills/wa-validate",
     "./skills/wa-close",
     "./skills/wa-review",
     "./skills/wa-wiki",

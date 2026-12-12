@@ -22,14 +22,15 @@ Read: voice, components, tasks, store
      - Swift → `swift/` style, elegance, matching `architecture-*`, `swiftui` if SwiftUI, testing.
      - Else → single `<lang>.md`.
      - Say it ran on defaults, suggest `/wa-setup`.
-3. **Verify** — only dispatch, payload and resume of **wa-validate** (step 2, **Autofix** → Resume) apply. No BRIEF, no task ref. Never autofix from `review.autofix`.
+3. **Verify** — no BRIEF, no task ref. Never autofix from `review.autofix`.
    - One **wa-verifier**, note `agentId`.
    - Pass module paths, target files, toggles, `archtest.command` (archtest on). Diff scope → diff hunks too.
    - `LENSES:` needs `style`, `elegance`, `structure`, `correctness` ✓. Missing one → send it back for that lens alone.
 4. **Show** **Findings**, severity first, grouped by lens tag.
 5. **Fix** — only with `--fix`:
    - Dispatch **wa-implementer** in fix mode: findings + conventions dir. Fix only what findings name, re-read style, no comments. Note `agentId`.
-   - Re-review, resume both agents by `agentId`.
+   - Re-review, resume both agents by `agentId` (`SendMessage`, never respawn): implementer → findings only; verifier → fix hunks + its previous findings, each restated `fixed` / `still open` before new ones. Always add: `files changed since your last turn — re-read the ones listed; your memory of them is stale.`
+   - `agentId` = handle (`a2f42843b98bdce70`), not a name. Lost, or past the cap → spawn fresh.
    - Loop until clean or no progress, cap 3 rounds.
    - `BLOCKED:` → stop, ask.
 6. **Task files in scope** → write findings in that task's `## Review` (**store → write sections**).

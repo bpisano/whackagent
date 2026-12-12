@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proves scripts/wa-plan: set writes <git-common-dir>/whackagent/plan-<key>.json with step 1
-# current, a worktree of the repo hits the same file, step advances and finishes, clear removes
+# current, a worktree of the repo hits the same file, step advances and finishes, next advances from the key or env WA_PLAN_KEY, clear removes
 # it (missing plan included), bad usage exits 2 on stderr. Hermetic: a throwaway repo in a temp folder.
 # Run before any commit touching scripts/wa-plan.
 set -uo pipefail
@@ -10,7 +10,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 python3 -I - "$PWD/scripts/wa-plan" "$TMP" <<'EOF'
-import json, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 helper, tmp = sys.argv[1], Path(sys.argv[2]).resolve()
@@ -18,12 +18,12 @@ repo, tree = tmp / "repo", tmp / "tree"
 fail = False
 
 
-def sh(*argv, cwd=repo):
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+def sh(*argv, cwd=repo, env=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, env=env)
 
 
-def plan(*argv, cwd=repo):
-    return sh(helper, *argv, cwd=cwd)
+def plan(*argv, cwd=repo, env=None):
+    return sh(helper, *argv, cwd=cwd, env=env)
 
 
 def check(ok, message):
@@ -59,9 +59,18 @@ plan("step", "67-x", "4")
 data = read()
 check(all(s["done"] for s in data["steps"]) and data["current"] is None, "step past the last → all done")
 
+plan("set", "67-x", "A", "B", "C")
+check(plan("next", "67-x").returncode == 0 and [x["done"] for x in read()["steps"]] == [True, False, False] and read()["current"] == 2, "next by key: 1 done, 2 current")
+key_env = {**os.environ, "WA_PLAN_KEY": "67-x"}
+check(plan("next", env=key_env).returncode == 0 and read()["current"] == 3, "next without key reads WA_PLAN_KEY")
+plan("next", env=key_env)
+check(all(x["done"] for x in read()["steps"]) and read()["current"] is None, "next on the last step → all done")
+check(plan("next", env=key_env).returncode == 0 and read()["current"] is None, "next when all done changes nothing")
+check(plan("next", env={k: v for k, v in os.environ.items() if k != "WA_PLAN_KEY"}).returncode == 1, "next without key nor env exits 1")
 check(plan("clear", "67-x", cwd=tree).returncode == 0 and not file.exists(), "clear removes the plan")
 check(plan("clear", "67-x").returncode == 0, "clear on a missing plan exits 0")
 check(plan("step", "67-x", "1").returncode == 1, "step on a missing plan exits 1")
+check(plan("next", "67-x").returncode == 1, "next on a missing plan exits 1")
 
 for argv, why in [
     ((), "no verb"),

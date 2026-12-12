@@ -39,6 +39,49 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 <img src="docs/tui.png" alt="The terminal app with three projects">
 
+## The runner
+
+`/wa-autopilot`, `/wa-feedback` and `/wa-close` run on `scripts/wa-run`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. It calls a model only when a step needs judgment, like planning, coding or reviewing. Each model gets only what its step needs, so a task costs far fewer tokens.
+
+It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
+
+Each role has its own model. Change one with `models.<role>` in the config, for example `models.coder: opus`.
+
+| Role | Does | Default |
+|---|---|---|
+| planner | splits a task into detailed bricks | opus |
+| coder | codes the bricks | sonnet |
+| implementer | fixes review findings | sonnet |
+| verifier | reviews the code | opus |
+| triage | sorts your feedback notes | sonnet |
+| wiki | writes the wiki pages | sonnet |
+| commit-split | splits the history into build steps | sonnet |
+| pr-writer | writes the PR | sonnet |
+
+<details><summary>Bench</summary>
+
+`scripts/bench` runs autopilot, feedback and close on a fixed project with two plugin versions and compares them. It checks the result with hidden tests, and a blind reviewer scores the code.
+
+```
+scripts/bench <base sha> <branch sha> --fixture bookmarks --runs 3
+```
+
+Fixtures live in `scripts/bench-fixtures/`. `todo` is small, one file. `bookmarks` has four modules in layers and a task that crosses them. `bookmarks-big` is a medium task on the same app.
+
+On `bookmarks`, 3 runs each:
+
+| | v1.1.0 | runner |
+|---|---|---|
+| tasks done | 0/3 | 3/3 |
+| tokens | 2.77M | 1.23M |
+| hidden tests | 3/20 | 20/20 |
+| quality | not scored | 4.7/5 |
+| cost | $3.77 | $1.15 |
+
+A real bench spends tokens on your subscription.
+
+</details>
+
 ## Commands
 
 - `/wa-setup`: sets up the project

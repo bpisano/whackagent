@@ -36,7 +36,9 @@ for f in skills/*/SKILL.md; do
   grep -q "^name: $name$" "$f" || err "$f: frontmatter name ≠ $name"
   grep -q "^description: " "$f" || err "$f: no description"
   grep -q "^# /$name$" "$f" || err "$f: no '# /$name' title"
-  grep -q "^Read: " "$f" || err "$f: no 'Read:' line"
+  # A thin skill (`wa-run` drives it) allows wa-run alone and reads no reference.
+  thin=0; grep -q '^allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:\*)$' "$f" && thin=1
+  [ "$thin" = 1 ] || grep -q "^Read: " "$f" || err "$f: no 'Read:' line"
   for s in Steps Never; do heads "$f" | grep -qx "$s" || err "$f: no '## $s'"; done
   [ "$name" = wa-wording ] || heads "$f" | grep -qx Next || err "$f: no '## Next'"
   order "$f" Steps Never Ask Next
@@ -75,6 +77,14 @@ done
 hits=$(grep -nE '^[#0-9]+[0-9]* · (🟢|🟡|🔴) \*\*' skills/*/SKILL.md agents/*.md 2>/dev/null)
 [ -z "$hits" ] || err "inline Task line outside components.md:
 $hits"
+
+# `**wa-x → Section**` resolves to a `## Section` of that skill or agent.
+grep -onE '\*\*wa-[a-z-]+ → [^*]+\*\*' skills/*/SKILL.md agents/*.md reference/*.md | while IFS= read -r hit; do
+  cite=${hit#*:*:}; cite=${cite#\*\*}; cite=${cite%\*\*}
+  name=${cite%% → *}; sec=${cite#* → }; sec=${sec%% → *}
+  target=skills/$name/SKILL.md; [ -f "$target" ] || target=agents/$name.md
+  [ -f "$target" ] && heads "$target" | grep -qxF "$sec" || echo "❌ ${hit%%:\*\**}: $cite has no '## $sec'"
+done | grep . && fail=1
 
 # Old shared library is gone.
 hits=$(grep -nE 'wa-board → ' skills/*/SKILL.md agents/*.md reference/*.md 2>/dev/null)

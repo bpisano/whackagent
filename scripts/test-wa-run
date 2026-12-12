@@ -1,0 +1,1162 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-run (close): a clean review lands with `done` in the land commit, the wiki page and
+# the merge gate (exit 3 + WA-ASK, then --resume --answer yes); 🟡 open → autofix runs once, recorded
+# `✅ fixed`, no re-verify; 🔴 stays → 3 rounds, implementer and verifier resumed (same session), stops at
+# to-test; invalid JSON → one retry, then the task stops `judge failed`; a lens never swept → send-back,
+# then stop; a crash mid-autofix resumes without a second review; per_task false → in place; a real split
+# is checked by the script, commit subjects unique; red build after autofix → 🔴, to-test; an
+# implementer BLOCKED → WA-ASK; commit split skipped from the diff (few code files or lines, one Changes line; tests not counted); PR flow (fake gh) → pr-writer, PR ready, never `done` locally;
+# autopilot: planners (opus, read-only) in parallel, waves from the briefs (overlap or doubt → sequential, ≤ 3 a wave), the script's own
+# build + tests as the guard (red → up to 3 resumed rounds → blocked), report voice-checked and assembled by the script,
+# held runtime checks one at a time, PR flow draft; feedback: notes through stdin (never a shell string), triage,
+# questions + rules asked, REPLACES guarded, fix → guard → deliver, test branch round commits;
+# run file: per call role, model, session, cost, tokens; lean flags (strict MCP, no settings, no skills,
+# schema, model per role, `models.<role>` override); `probe` prints a context size. github backend (fake
+# github-board from scripts/wa-flow-fixtures): autopilot claims, delivers a draft PR closing its issue, lock
+# released; close reviews under a keep-state lock, PR ready, never merged; feedback claims, a held lock stops it.
+# Hermetic: temp HOME, throwaway repos from scripts/bench-fixtures/todo/project, a fake `claude` on PATH that
+# answers from $TMP/scen.json per role. Never calls the real claude. Run before any commit touching scripts/wa-run.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 WA_LINKS_FILE="$TMP/links.json"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+mkdir -p "$HOME" "$TMP/bin" "$TMP/gh"
+
+cat > "$TMP/bin/gh" <<EOF
+#!/usr/bin/env bash
+G="$TMP/gh"
+echo "\$*" >> "$TMP/gh.log"
+case "\$1 \$2" in
+  "auth status") echo "  - Token scopes: 'project', 'repo'" ;;
+  "pr list") [ -e "\$G/number" ] && echo "[{\"number\":\$(cat \$G/number),\"isDraft\":\$(cat \$G/draft),\"url\":\"https://github.com/o/r/pull/\$(cat \$G/number)\"}]" || echo "[]" ;;
+  "pr view")
+    if [ "\$5" = mergeable ]; then echo MERGEABLE
+    else echo "{\"number\":\$3,\"state\":\"OPEN\",\"isDraft\":\$(cat \$G/draft),\"url\":\"https://github.com/o/r/pull/\$3\"}"; fi ;;
+  "pr create") echo 140 > "\$G/number"; echo true > "\$G/draft"; echo "https://github.com/o/r/pull/140" ;;
+  "pr edit") ;;
+  "pr ready") echo false > "\$G/draft" ;;
+  *) echo "fake gh: \$*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$TMP/bin/gh"
+
+# Fake claude: role from the system prompt, answer = next entry of $TMP/scen.json[role] (the last one
+# repeats). Entry keys: out (structured_output), raw (a text result), crash (SIGKILL the caller), sh
+# (bash side effect), touch ({path: text}, relative to cwd). One line per call in $TMP/calls.jsonl.
+cat > "$TMP/bin/claude" <<'EOF'
+#!/usr/bin/env python3
+import fcntl, json, os, re, signal, subprocess, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+started = time.time()
+opt = lambda name: args[args.index(name) + 1] if name in args else None
+tmp = Path(os.environ["WA_TEST_TMP"])
+system = opt("--system-prompt") or ""
+role = (re.search(r"^# wa-(\S+)", system, re.M) or [None, "unknown"])[1]
+count = tmp / f"count-{role}"
+with open(tmp / "count.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    n = int(count.read_text()) if count.exists() else 0
+    count.write_text(str(n + 1))
+scen = json.loads((tmp / "scen.json").read_text()).get(role, [{"out": {}}])
+step = scen[min(n, len(scen) - 1)]
+resume = opt("--resume")
+with open(tmp / "calls.jsonl", "a") as log:
+    log.write(json.dumps({"role": role, "n": n, "resume": resume, "model": opt("--model"), "effort": opt("--effort"), "tools": opt("--tools"),
+                          "strict": "--strict-mcp-config" in args, "mcp": opt("--mcp-config"), "sources": opt("--setting-sources"),
+                          "noskills": "--disable-slash-commands" in args, "schema": bool(opt("--json-schema")),
+                          "format": opt("--output-format"), "perm": opt("--permission-mode"), "prompt": args[1],
+                          "system_len": len(system), "cwd": os.getcwd(), "start": started, "plan_key": os.environ.get("WA_PLAN_KEY")}) + "\n")
+if step.get("crash"):
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(1)
+for path, text in (step.get("touch") or {}).items():
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(text)
+if step.get("sh"):
+    subprocess.run(step["sh"], shell=True, check=False)
+if step.get("sleep"):
+    time.sleep(step["sleep"])
+if step.get("exit"):
+    sys.exit(step["exit"])
+sid = resume or f"sess-{role}-{n}"
+result = {"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "total_cost_usd": 0.25,
+          "duration_ms": 10, "usage": {"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 2800,
+                                       "cache_creation_input_tokens": 500}}
+if "raw" in step:
+    result["result"] = step["raw"]
+else:
+    result["structured_output"] = step["out"]
+    result["result"] = ""
+print(json.dumps(result))
+EOF
+chmod +x "$TMP/bin/claude"
+export PATH="$TMP/bin:$PATH" WA_TEST_TMP="$TMP"
+
+python3 -I - "$PWD" "$TMP" <<'EOF'
+import json, os, re, shutil, subprocess, sys
+from pathlib import Path
+
+plugin, tmp = Path(sys.argv[1]), Path(sys.argv[2])
+run_bin = str(plugin / "scripts" / "wa-run")
+fail = False
+n = 0
+
+
+def check(ok, message):
+    global fail
+    if not ok:
+        print(f"❌ {message}")
+        fail = True
+
+
+def sh(*argv, cwd, input=None, env=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, input=input, env=env)
+
+
+def git(repo, *argv):
+    return sh("git", *argv, cwd=repo).stdout.strip()
+
+
+CLEAN = {"findings": [], "lenses": ["style", "elegance", "structure", "correctness"]}
+
+
+def finding(sev="minor", lens="style", file="todo.py", line=3, problem="a nit", fix="tidy it"):
+    return {"sev": sev, "file": file, "line": line, "lens": lens, "problem": problem, "fix": fix}
+
+
+def verdict(*findings, lenses=("style", "elegance", "structure", "correctness")):
+    return {"findings": list(findings), "lenses": list(lenses)}
+
+
+IMPL = lambda *fixed, **kw: {"out": {"result": "done", "fixed": list(fixed), **kw}}
+WIKI_NONE = {"out": {"result": "done", "pages": []}}
+FALLBACK = {"out": {"result": "fallback", "reason": "test"}}
+BODY = "A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n"
+
+
+def project(config=None, origin=None, pr_branch=False):
+    """A repo from the bench fixture with task add-a at to-test and its code in the working tree."""
+    global n
+    n += 1
+    repo = tmp / f"r{n}" / "repo"
+    shutil.copytree(plugin / "scripts" / "bench-fixtures" / "todo" / "project", repo)
+    if origin:
+        bare = tmp / f"r{n}" / origin
+        bare.parent.mkdir(parents=True)
+        sh("git", "init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp)
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    shutil.rmtree(repo / ".whackagent" / "tasks")
+    (repo / ".whackagent" / "tasks").mkdir()
+    cfgfile = repo / ".whackagent" / "config.md"
+    text = cfgfile.read_text().replace('test_command: "pytest -q tests"', 'test_command: "test ! -e RED"')
+    text += "\nsteps:\n  split_min_files: -1\n  split_min_lines: -1\n"
+    for old, new in (config or {}).items():
+        text = text.replace(old, new)
+    cfgfile.write_text(text)
+    code_file = "a.py" if pr_branch else "todo.py"
+    (repo / ".whackagent" / "tasks" / "add-a.md").write_text(
+        "---\ntitle: Add a\nsize: quickwin\ntype: feature\nstatus: to-test\nnote:\n---\n\n## Context / Decisions\n\nx\n\n"
+        f"## Implementation\n\n- Files: `{code_file}`\n\n## Verification\n\n<!-- later -->\n")
+    (repo / ".whackagent" / "BACKLOG.md").write_text(
+        "# Backlog\n\n## Todo\n\n## Coding\n\n## To test\n\n- [Add a](tasks/add-a.md)\n\n## To close\n\n## Draft\n\n## Done\n\n")
+    if origin:
+        (repo / ".gitignore").write_text(".whackagent/tasks/\n.whackagent/BACKLOG.md\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    if origin:
+        git(repo, "remote", "add", "origin", str(bare))
+        git(repo, "push", "-q", "origin", "main")
+    if pr_branch:
+        git(repo, "checkout", "-q", "-b", "wa/add-a")
+        (repo / "a.py").write_text("x = 1\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "feat(#add-a): add a")
+        git(repo, "checkout", "-q", "main")
+    else:
+        (repo / "todo.py").write_text((repo / "todo.py").read_text() + "\n# new work\n")
+    return repo
+
+
+def scenario(**roles):
+    (tmp / "scen.json").write_text(json.dumps(roles))
+    for f in tmp.glob("count-*"):
+        f.unlink()
+    (tmp / "calls.jsonl").unlink(missing_ok=True)
+
+
+def calls(role=None):
+    path = tmp / "calls.jsonl"
+    found = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+    return [c for c in found if role in (None, c["role"])]
+
+
+def wr(repo, *argv, env=None, cmd="close", input=None):
+    """(exit, text without WA-* lines, WA-JSON, WA-ASK)."""
+    result = sh(run_bin, cmd, str(repo), *argv, cwd=repo, env={**os.environ, **(env or {})}, input=input)
+    text, data, asked = [], None, None
+    for line in result.stdout.splitlines():
+        if line.startswith("WA-JSON: "):
+            data = json.loads(line[9:])
+        elif line.startswith("WA-ASK: "):
+            asked = json.loads(line[8:])
+        else:
+            text.append(line)
+    if result.stderr.strip():
+        text.append("stderr: " + result.stderr.strip())
+    return result.returncode, "\n".join(text), data, asked
+
+
+def run_file(repo, ident=None):
+    folder = repo / ".git" / "whackagent" / "runs"
+    files = sorted(folder.glob("*.json"))
+    return json.loads((folder / f"{ident}.json" if ident else files[-1]).read_text())
+
+
+def task_text(repo, slug="add-a"):
+    return (repo / ".whackagent" / "tasks" / f"{slug}.md").read_text()
+
+
+def status(repo, slug="add-a"):
+    return re.search(r"^status: (\S+)", task_text(repo, slug), re.M).group(1)
+
+
+# ---------------------------------------------------------------- clean review → gate → landed
+
+repo = project()
+scenario(verifier=[{"out": CLEAN}], wiki=[{"out": {"result": "done", "pages": [{"path": "todos.md", "content": "# Todos\n\nA todo is a thing to do."}],
+                                         "glossary": [{"term": "Pin", "definition": "a todo kept on top"}, {"term": "todo", "definition": "dup of an existing term"},
+                                                      {"term": "PIN", "definition": "dup in the same answer"}]}}],
+         **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "")
+check(code == 3 and asked and asked["id"] == "gate:add-a" and asked["recommended"] == "yes" and asked["options"] == ["yes", "no"],
+      f"merge gate asks: {code} {text} {asked}")
+check(data is None and status(repo) == "to-close", f"stopped at the gate, to-close, no WA-JSON: {status(repo)}")
+check(run_file(repo)["status"] == "asking" and run_file(repo)["ask"]["id"] == "gate:add-a", "run file keeps the question")
+rid = asked["run"]
+code, text, data, asked = wr(repo, "--resume", rid, "--answer", "yes")
+check(code == 0 and data["status"] == "done" and data["landed"] == ["add-a"], f"resume --answer yes lands: {code} {text} {data}")
+check(status(repo) == "done" and "status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-a.md"), "done inside the land commit")
+check(".whackagent/wiki/todos.md" in git(repo, "show", "--name-only", "--format=", "HEAD"), "wiki page in the land commit")
+check("✅ 1 **Add a** · landed on main" in text and "+ Pin — a todo kept on top" in text and "→ next: /wa-board" in text, f"Landing + glossary rows: {text}")
+check(len(calls("verifier")) == 1 and len(calls("wiki")) == 1 and not calls("commit-split"), f"one call per role, no split judge on an empty diff: {[c['role'] for c in calls()]}")
+rf = run_file(repo)
+check({j["role"] for j in rf["judges"]} == {"verifier", "wiki"}, f"run file roles: {rf['judges']}")
+j = next(x for x in rf["judges"] if x["role"] == "verifier")
+check(j["model"] == "opus" and j["cost_usd"] == 0.25 and j["tokens"] == {"in": 3, "out": 40, "cache_read": 2800, "cache_write": 500}
+      and j["session_id"] and j["wall_ms"] >= 0 and j["ok"], f"judge log: {j}")
+check(next(x for x in rf["judges"] if x["role"] == "wiki")["model"] == "sonnet" and data["cost_usd"] == 0.5 and data["judges"] == 2, f"models + cost total: {data}")
+v = calls("verifier")[0]
+check(v["strict"] and v["mcp"] == '{"mcpServers":{}}' and v["sources"] == "" and v["noskills"] and v["schema"] and v["format"] == "json"
+      and v["tools"] == "Read,Grep,Glob,Bash" and v["model"] == "opus", f"lean flags: {v}")
+check("Edit" not in calls("wiki")[0]["tools"] and "Write" not in calls("wiki")[0]["tools"] and v["perm"] == "default" and calls("wiki")[0]["perm"] == "default", "wiki judge read-only")
+gl = (repo / ".whackagent/conventions/glossary.md").read_text()
+check(gl.count("| Pin |") == 1 and "| Pin | | | | a todo kept on top |" in gl and gl.lower().count("| todo |") == 1 and gl.index("| Pin |") > gl.index("| Overdue |"),
+      f"glossary row added in table format, deduped by term: {gl}")
+check((repo / ".whackagent/wiki/todos.md").read_text() == "# Todos\n\nA todo is a thing to do.\n" and ".whackagent/conventions/glossary.md" in git(repo, "show", "--name-only", "--format=", "HEAD"),
+      "script wrote the page and the glossary")
+check(v["system_len"] > 3000 and v["system_len"] < 40000, f"system prompt = agent + references: {v['system_len']}")
+check(rf["tasks"]["add-a"]["state"] == "landed" and [h["from"] for h in rf["tasks"]["add-a"]["history"]][:3] == ["take", "review", "record"], f"history: {rf['tasks']['add-a']['history']}")
+subjects = git(repo, "log", "--format=%s").splitlines()
+check(len(subjects) == len(set(subjects)), f"commit subjects unique: {subjects}")
+check(git(repo, "branch", "--show-current") == "main" and git(repo, "branch", "--list").count("wa/") == 0, "in place: no task branch")
+
+# models.<role> override, answer given up front
+repo = project({"compress_wiki: false": "compress_wiki: false\nmodels:\n  verifier: haiku\n"})
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 0 and calls("verifier")[0]["model"] == "haiku" and [j["model"] for j in run_file(repo)["judges"] if j["role"] == "verifier"] == ["haiku"], f"config models.verifier: {text}")
+check(status(repo) == "done", "--answer yes up front skips the gate")
+check(calls("verifier")[0]["effort"] == "medium", f"default effort medium: {calls('verifier')[0]['effort']}")
+
+# effort: models.effort, models.effort_<role>, env WA_RUN_EFFORT (env wins)
+repo = project({"compress_wiki: false": "compress_wiki: false\nmodels:\n  effort: low\n  effort_verifier: high\n"})
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+wr(repo, "--answer", "yes")
+check(calls("verifier")[0]["effort"] == "high" and calls("wiki")[0]["effort"] == "low", f"config effort: {[(c['role'], c['effort']) for c in calls()]}")
+repo = project({"compress_wiki: false": "compress_wiki: false\nmodels:\n  effort: low\n"})
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+wr(repo, "--answer", "yes", env={"WA_RUN_EFFORT": "xhigh"})
+check(all(c["effort"] == "xhigh" for c in calls()), f"env effort wins: {[(c['role'], c['effort']) for c in calls()]}")
+
+# merge gate "no" → stops at to-close
+repo = project()
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE])
+code, text, data, asked = wr(repo, "")
+code, text, data, asked = wr(repo, "--resume", "last", "--answer", "no")
+check(status(repo) == "to-close" and "you said no" in text and not calls("commit-split"), f"gate no: {text}")
+
+# ---------------------------------------------------------------- 🟡 open → autofix runs, recorded fixed, no re-verify
+
+repo = project()
+scenario(verifier=[{"out": verdict(finding("minor", "style"), finding("minor", "elegance", line=9, problem="other nit"))}],
+         implementer=[IMPL("F1")], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 0 and status(repo) == "done", f"autofix lands: {code} {text}")
+check(len(calls("implementer")) == 1 and len(calls("verifier")) == 1, f"🟡 only: one implementer, no re-verify: {[c['role'] for c in calls()]}")
+review = git(repo, "show", "HEAD:.whackagent/tasks/add-a.md").split("## Review")[1]
+check("- ✅ fixed · todo.py:3 — [style] a nit" in review and "- 🟡 todo.py:9 — [elegance] other nit" in review, f"Review: fixed + open: {review}")
+check("Edit" in calls("implementer")[0]["tools"] and calls("implementer")[0]["model"] == "sonnet" and "F1 🟡 todo.py:3" in calls("implementer")[0]["prompt"],
+      "implementer gets the findings")
+impl_prompt = calls("implementer")[0]["prompt"]
+check("build.command: python3 -m py_compile todo.py" in impl_prompt, f"implementer payload: {impl_prompt}")
+
+# autofix off → script skips the guard, findings stay open, no implementer
+repo = project({"review:\n": "review:\n  autofix: false\n"})
+scenario(verifier=[{"out": verdict(finding("minor"))}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 0 and not calls("implementer") and status(repo) == "done", f"autofix off: no implementer: {text}")
+
+# a 🟠 on the task file (no agent may edit it) is capped at 🟡: never blocks, and the verifier is told
+repo = project()
+scenario(verifier=[{"out": verdict(finding("major", "correctness", file=".whackagent/tasks/add-a.md", line=5, problem="Context describes the old display"),
+                                  finding("critical", "correctness", file=str(repo / ".whackagent/reports/add-a.md"), line=1, problem="report stale"))}],
+         implementer=[IMPL()], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 0 and status(repo) == "done" and "no agent can edit the task file" in calls("verifier")[0]["prompt"],
+      f"task-file finding does not block: {code} {text}")
+review = git(repo, "show", "HEAD:.whackagent/tasks/add-a.md").split("## Review")[1]
+check("🟡 .whackagent/tasks/add-a.md:5" in review and "capped" in review and "🟠" in review, f"capped finding noted in Review: {review}")
+
+# ---------------------------------------------------------------- 🔴 stays after 3 rounds → to-test
+
+repo = project()
+scenario(verifier=[{"out": verdict(finding("critical", "correctness", problem="wrong value"))}], implementer=[IMPL()],
+         wiki=[WIKI_NONE])
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(status(repo) == "to-test" and "⛔ 1 **Add a** : 1 point to decide, back to test" in text, f"🔴 stays: back to test: {code} {text}")
+check(len(calls("implementer")) == 3 and len(calls("verifier")) == 4, f"3 rounds: {[c['role'] for c in calls()]}")
+check(all(c["resume"] == "sess-implementer-0" for c in calls("implementer")[1:]) and all(c["resume"] == "sess-verifier-0" for c in calls("verifier")[1:])
+      and calls("implementer")[0]["resume"] is None, "implementer and verifier sessions reused, never respawned")
+check(not calls("commit-split") and "done" not in status(repo), "never lands")
+
+# the wiki runs beside the review, its pages dropped when the task never lands
+repo = project()
+page = repo / ".whackagent/wiki/todos.md"
+scenario(verifier=[{"out": verdict(finding("critical", "correctness", problem="wrong value"))}], implementer=[IMPL()],
+         wiki=[{"out": {"result": "done", "pages": [{"path": "todos.md", "content": "# Todos\n\nA todo."}]}}])
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(status(repo) == "to-test" and len(calls("wiki")) == 1 and not page.exists(), f"open task: wiki ran, its page dropped: {text}")
+check("stale" not in text and run_file(repo)["tasks"]["add-a"]["state"] == "open", "run state open")
+check("re-read the ones listed" in calls("verifier")[1]["prompt"] and "F1 🔴" in calls("verifier")[1]["prompt"], "verifier resumed with its findings")
+
+# a 🔴 the second round fixes → lands
+repo = project()
+scenario(verifier=[{"out": verdict(finding("major", "correctness"))}, {"out": CLEAN}], implementer=[IMPL("F1")], wiki=[WIKI_NONE],
+         **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(status(repo) == "done" and len(calls("verifier")) == 2, f"🟠 fixed by round 1, one re-verify, lands: {text}")
+
+# red build after autofix → 🔴, to-test
+repo = project()
+scenario(verifier=[{"out": verdict(finding("minor"))}], implementer=[{"out": {"result": "done", "fixed": ["F1"]}, "sh": f"touch {repo}/RED"}],
+         wiki=[WIKI_NONE])
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(status(repo) == "to-test" and "build or tests red after autofix" in text and len(calls("implementer")) == 2, f"red build: {text}")
+
+# ---------------------------------------------------------------- invalid JSON, lenses
+
+repo = project()
+scenario(verifier=[{"raw": "I looked, all fine."}, {"raw": "{broken"}])
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 1 and "judge failed (verifier)" in text and len(calls("verifier")) == 2 and status(repo) == "to-test", f"invalid JSON twice: stops: {code} {text}")
+check(calls("verifier")[1]["resume"] == "sess-verifier-0" and "failed" in calls("verifier")[1]["prompt"], "retry resumes with the error")
+check(data["status"] == "stopped" and not [x for x in run_file(repo)["judges"] if x["role"] == "verifier"][0]["ok"], f"run file marks the failed call: {data}")
+check("⛔ 1 **Add a** : judge failed (verifier)" in text, f"Landing says why: {text}")
+# the stop is retryable
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--resume", "last", "--answer", "yes")
+check(code == 0 and status(repo) == "done", f"resume after a stop retries it: {code} {text}")
+
+repo = project()
+scenario(verifier=[{"raw": "nope"}, {"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 0 and status(repo) == "done" and len(calls("verifier")) == 2, f"invalid JSON once: retry works: {text}")
+
+repo = project()
+scenario(verifier=[{"out": verdict(lenses=("style", "elegance"))}, {"out": verdict(lenses=("style", "elegance", "structure"))}])
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 1 and "lens correctness never swept" in text and len(calls("verifier")) == 2 and "missing structure, correctness" in calls("verifier")[1]["prompt"],
+      f"a lens skipped: send back once, then stop: {text}")
+repo = project()
+scenario(verifier=[{"out": verdict(lenses=("style", "elegance", "structure"))}, {"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 0 and status(repo) == "done", f"missing lens sent back, then clean: {text}")
+
+# ---------------------------------------------------------------- crash mid-autofix
+
+repo = project()
+scenario(verifier=[{"out": verdict(finding("minor"))}], implementer=[{"crash": True}, IMPL("F1")], wiki=[WIKI_NONE],
+         **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code != 0 and data is None and status(repo) == "to-test", f"crash: the caller was killed: {code}")
+rf = run_file(repo)
+check(rf["status"] == "running" and rf["tasks"]["add-a"]["state"] == "autofix" and len([j for j in rf["judges"] if j["role"] == "verifier"]) == 1, f"run file kept the state: {rf['tasks']['add-a']['state']}")
+code, text, data, asked = wr(repo, "--resume", rf["id"], "--answer", "yes")
+check(code == 0 and status(repo) == "done" and len(calls("verifier")) == 1 and len(calls("implementer")) == 2,
+      f"resume continues at autofix, no second review: {code} {text}")
+
+# ---------------------------------------------------------------- wiki in parallel with review, one call, voice-check in its prompt
+
+repo = project()
+page = repo / ".whackagent/wiki/todos.md"
+scenario(verifier=[{"out": CLEAN, "sleep": 1.5}], wiki=[{"out": {"result": "done", "pages": [{"path": "todos.md", "content": "# Todos\n\nA todo."}]}}],
+         **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+v, w = calls("verifier")[0], calls("wiki")[0]
+check(code == 0 and status(repo) == "done" and len(calls("wiki")) == 1, f"one wiki call, lands: {code} {text}")
+check(abs(w["start"] - v["start"]) < 1.0, f"wiki starts with the review: {w['start'] - v['start']:.2f}s apart")
+check("format: json" in w["prompt"] and "voice-check" not in w["prompt"], f"wiki prompt: json mode, no voice-check duty: {w['prompt']}")
+check(".whackagent/wiki/todos.md" in git(repo, "show", "--name-only", "--format=", "HEAD"), "the page lands")
+
+# wiki: a path outside the wiki dir is refused (resumed with the error, nothing written), voice-check red resumes the
+# session once (pages written only once green), still red → the page dropped with a ⚠️, the task lands
+GOOD = {"path": "todos.md", "content": "# Todos\n\nA todo."}
+for label, first, again, ok in (
+        ("outside path", {"path": "../escape.md", "content": "x"}, GOOD, True),
+        ("voice red", {"path": "todos.md", "content": "# Todos\n\nIt is robust."}, GOOD, True),
+        ("voice red twice", {"path": "todos.md", "content": "It is robust."}, {"path": "todos.md", "content": "Still robust."}, False)):
+    repo = project()
+    scenario(verifier=[{"out": CLEAN}], wiki=[{"out": {"result": "done", "pages": [first]}}, {"out": {"result": "done", "pages": [again]}}],
+             **{"commit-split": [FALLBACK]})
+    code, text, data, asked = wr(repo, "--answer", "yes")
+    w = calls("wiki")
+    check(not (repo / ".whackagent/escape.md").exists() and not (repo / ".whackagent/wiki/../escape.md").exists(), f"{label}: nothing outside the wiki dir")
+    if ok:
+        check(code == 0 and len(w) == 2 and w[1]["resume"] and ("robust" in w[1]["prompt"] or "outside" in w[1]["prompt"]), f"{label}: resumed with the errors: {w}")
+        check((repo / ".whackagent/wiki/todos.md").read_text() == "# Todos\n\nA todo.\n", f"{label}: corrected page written")
+    else:
+        check(code == 0 and len(w) == 2 and "⚠️ 1 wiki page todos.md dropped: ❌ banned word `robust`" in text and status(repo) == "done"
+              and not (repo / ".whackagent/wiki/todos.md").exists(), f"{label}: one retry, then dropped, never written red: {code} {len(w)} {text}")
+
+# compress_wiki: true → the judge is asked for compressed pages; false → plain. Both voice-checked.
+for flag in ("true", "false"):
+    repo = project({"compress_wiki: false": f"compress_wiki: {flag}"})
+    scenario(verifier=[{"out": CLEAN}], wiki=[{"out": {"result": "done", "pages": [{"path": "todos.md", "content": "# Todos\n\nTodo: thing to do."}]}}],
+             **{"commit-split": [FALLBACK]})
+    code, text, data, asked = wr(repo, "--answer", "yes")
+    check(code == 0 and f"compress wiki: {flag}" in calls("wiki")[0]["prompt"] and "compress_wiki skipped" not in text
+          and (repo / ".whackagent/wiki/todos.md").exists(), f"compress_wiki {flag}: asked in the prompt, page written: {code} {text}")
+
+# ---------------------------------------------------------------- commit split: the deterministic skip (PR flow: base..HEAD is the task's diff)
+
+def prflow(config=None, extra_test=False, changes=None, split=None, more=None):
+    repo = project({"per_task: false": "per_task: true", **(config or {})}, origin="github.com/o/files.git", pr_branch=True)
+    for name, text in (more or {}).items():
+        git(repo, "checkout", "-q", "wa/add-a")
+        (repo / name).write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", f"feat(#add-a): {name}")
+        git(repo, "checkout", "-q", "main")
+    if extra_test:
+        git(repo, "checkout", "-q", "wa/add-a")
+        (repo / "tests").mkdir(exist_ok=True)
+        (repo / "tests" / "test_x.py").write_text("def test_x():\n    pass\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "feat(#add-a): tests")
+        git(repo, "checkout", "-q", "main")
+    if changes:
+        path = repo / ".whackagent" / "tasks" / "add-a.md"
+        path.write_text(path.read_text().replace("- Files: `a.py`", "- Files: `a.py`\n\n**Changes**\n" + "\n".join(changes)))
+    body = tmp / "pr-body.md"
+    global LAST
+    LAST = repo
+    scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": split or [FALLBACK]},
+             **{"pr-writer": [{"out": {"title": "Add a", "body": BODY, "shots": []}}]})
+    return wr(repo, "")
+
+
+SKIP = {"split_min_files: -1": "split_min_files: 2", "split_min_lines: -1": "split_min_lines: 150"}
+code, text, data, asked = prflow(SKIP)
+check(code == 0 and not calls("commit-split") and "split skipped: 1 code files <= 2 (1 code files, 1 lines)" in text and "steps fallback" not in text,
+      f"1 code file: split skipped, plain land: {code} {text}")
+code, text, data, asked = prflow({**SKIP, "split_min_files: 2": "split_min_files: 0"})
+check(not calls("commit-split") and "split skipped: 1 lines <= 150" in text, f"few lines: split skipped: {text}")
+code, text, data, asked = prflow({"split_min_files: -1": "split_min_files: 1"}, extra_test=True)
+check(not calls("commit-split") and "split skipped: 1 code files <= 1 (1 code files, 1 lines)" in text, f"tests not counted: {text}")
+code, text, data, asked = prflow(changes=["- Adds a"])
+check(not calls("commit-split") and "split skipped: one Changes line" in text, f"one Changes line: skipped: {text}")
+code, text, data, asked = prflow(changes=["- Adds a", "- Adds b"])
+check(len(calls("commit-split")) == 1 and "split: no skip rule (1 code files, 1 lines)" in text and "steps fallback: test" in text, f"two Changes lines: split: {text}")
+
+# ---------------------------------------------------------------- implementer blocked → WA-ASK
+
+repo = project()
+scenario(verifier=[{"out": verdict(finding("minor"))}], implementer=[{"out": {"result": "blocked", "fixed": [], "blocked": "rename or keep?"}}, IMPL("F1")],
+         wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]})
+code, text, data, asked = wr(repo, "--answer", "yes")
+check(code == 3 and "rename or keep?" in asked["question"] and asked["recommended"] == "leave findings open", f"blocked implementer asks: {code} {asked}")
+code, text, data, asked = wr(repo, "--resume", asked["run"], "--answer", "keep the name")
+check(code == 0 and calls("implementer")[1]["prompt"] == "keep the name" and calls("implementer")[1]["resume"], f"the answer goes to the same implementer: {text}")
+
+# ---------------------------------------------------------------- real split: the judge returns steps, the script builds and checks them
+# build command: red while a.py exists without b.py, so the order b then a is green, a then b is red after step 1.
+
+def steps(*rows):
+    return [{"out": {"result": "split", "steps": [{"subject": subject, "files": list(files)} for subject, files in rows]}}]
+
+
+SPLITCFG = {'command: "python3 -m py_compile todo.py"': 'command: "test ! -e a.py -o -e b.py"'}
+TWO = ["- Adds b", "- Adds a"]
+MORE = {"b.py": "y = 2\n"}
+first = lambda repo: git(repo, "log", "--format=%s", "main..wa/add-a").splitlines()
+
+code, text, data, asked = prflow(SPLITCFG, changes=TWO, more=MORE, split=steps(("feat: Add b", ["b.py"]), ("feat: Add a", ["a.py"])))
+check(code == 0 and "2 steps" in text and "steps fallback" not in text, f"split accepted: {code} {text}")
+check(first(LAST)[:2] == ["feat: Add a", "feat: Add b"] and not git(LAST, "branch", "--list", "wa-split/add-a"), f"steps replace the history: {first(LAST)}")
+check(git(LAST, "diff", "--stat", "main", "wa/add-a").count("a.py") == 1 and not git(LAST, "worktree", "list").count("split-"), "tree kept, scratch worktree removed")
+check(len(calls("commit-split")) == 1 and "Edit" not in calls("commit-split")[0]["tools"] and "Write" not in calls("commit-split")[0]["tools"]
+      and calls("commit-split")[0]["perm"] == "default" and "format: json" in calls("commit-split")[0]["prompt"], "commit-split judge read-only")
+
+code, text, data, asked = prflow(SPLITCFG, changes=TWO, more=MORE, split=steps(("feat: Add a", ["a.py"]), ("feat: Add b", ["b.py"])))
+check(code == 0 and "steps fallback: step 1 does not build alone" in text and "feat(#add-a): b.py" in git(LAST, "log", "--format=%s", "main..wa/add-a"),
+      f"a red step falls back to the plain land: {text}")
+check(not git(LAST, "branch", "--list", "wa-split/add-a"), "scratch branch deleted on fallback")
+
+cover = steps(("feat: Add a", ["a.py"]))  # b.py is in no step
+code, text, data, asked = prflow(SPLITCFG, changes=TWO, more=MORE, split=cover + steps(("feat: Add b", ["b.py"]), ("feat: Add a", ["a.py"])))
+check(code == 0 and len(calls("commit-split")) == 2 and "b.py in no step" in calls("commit-split")[1]["prompt"] and calls("commit-split")[1]["resume"]
+      and "2 steps" in text, f"missing file: re-asked once with the refusal, then accepted: {text}")
+code, text, data, asked = prflow(SPLITCFG, changes=TWO, more=MORE, split=cover)
+check(code == 0 and len(calls("commit-split")) == 2 and "steps fallback: steps refused: b.py in no step" in text, f"still not covered: plain land: {text}")
+code, text, data, asked = prflow(SPLITCFG, changes=TWO, more=MORE, split=steps(("feat: Add b", ["b.py", "ghost.py"]), ("feat: Add a", ["a.py"])))
+check(len(calls("commit-split")) == 2 and "unknown path ghost.py" in calls("commit-split")[1]["prompt"] and "steps fallback: steps refused: unknown path ghost.py" in text,
+      f"unknown path refused: {text}")
+code, text, data, asked = prflow(SPLITCFG, changes=TWO, more=MORE, split=steps(("feat: Add b", ["b.py", "a.py"]), ("feat: Add a", ["a.py"])))
+check("a.py in steps 1 and 2" in calls("commit-split")[1]["prompt"], "a file in two steps refused")
+
+# ---------------------------------------------------------------- PR flow (fake gh)
+
+repo = project({"per_task: false": "per_task: true"}, origin="github.com/o/files.git", pr_branch=True)
+body = tmp / "pr-body.md"
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]},
+         **{"pr-writer": [{"out": {"title": "Add a", "body": BODY, "shots": []}}]})
+code, text, data, asked = wr(repo, "")
+check(code == 0 and "✅ 1 **Add a** · PR #140 ready" in text and "→ next: merge https://github.com/o/r/pull/140" in text, f"PR flow lands as a ready PR: {code} {text}")
+check(status(repo) == "to-close" and asked is None, "PR flow never sets done locally")
+check(len(calls("pr-writer")) == 1 and calls("pr-writer")[0]["model"] == "sonnet" and "out file:" in calls("pr-writer")[0]["prompt"], "pr-writer called once")
+pw = calls("pr-writer")[0]
+out_file = re.search(r"^out file: (.+)$", pw["prompt"], re.M).group(1)
+check("Write" not in pw["tools"] and "Edit" not in pw["tools"] and pw["perm"] == "default" and "format: json" in pw["prompt"], f"pr-writer read-only: {pw['tools']}")
+check(Path(out_file).read_text() == BODY and ".whackagent/reports/add-a/pr-body.md" in out_file, f"the script wrote the body where the writer used to: {out_file}")
+
+# pr-check red (a banned word) → the writer resumed with the lines, body rewritten; red after 2 resumed rounds → the task stops
+RED = BODY.replace("A exists.", "A exists and is robust.")
+repo = project({"per_task: false": "per_task: true"}, origin="github.com/o/files.git", pr_branch=True)
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]},
+         **{"pr-writer": [{"out": {"title": "Add a", "body": RED, "shots": []}}, {"out": {"title": "Add a", "body": BODY, "shots": []}}]})
+code, text, data, asked = wr(repo, "")
+pw = calls("pr-writer")
+check(code == 0 and len(pw) == 2 and pw[1]["resume"] and "❌" in pw[1]["prompt"] and "robust" in pw[1]["prompt"] and "PR #140 ready" in text,
+      f"pr-check red resumes the writer, then lands: {code} {len(pw)} {text}")
+check(Path(re.search(r"^out file: (.+)$", pw[0]["prompt"], re.M).group(1)).read_text() == BODY, "corrected body written over the red one")
+repo = project({"per_task: false": "per_task: true"}, origin="github.com/o/files.git", pr_branch=True)
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]},
+         **{"pr-writer": [{"out": {"title": "Add a", "body": RED, "shots": []}}]})
+code, text, data, asked = wr(repo, "")
+check(code == 1 and len(calls("pr-writer")) == 3 and "pr-check red after 2 fix rounds" in text and "PR #140" not in text, f"still red: stops with the reason: {code} {len(calls('pr-writer'))} {text}")
+check(git(repo, "branch", "--show-current") in ("wa/add-a", "main") and not calls("wiki")[0]["prompt"].startswith("Answer"), "pr flow ran")
+
+# ---------------------------------------------------------------- probe
+
+repo = project()
+scenario(verifier=[{"out": CLEAN}])
+result = sh(run_bin, "probe", "verifier", "--model", "haiku", cwd=repo)
+check(result.returncode == 0 and re.search(r"verifier · haiku · context 3303 tokens", result.stdout) and calls("verifier")[0]["model"] == "haiku"
+      and "wa-run-probe" in calls("verifier")[0]["cwd"], f"probe: {result.stdout} {result.stderr}")
+
+# ================================================================ autopilot
+
+def mk(tasks, config=None, origin=None):
+    """A repo from the bench fixture with todo tasks (slug, title, status, extra frontmatter), files backend."""
+    global n
+    n += 1
+    repo = tmp / f"r{n}" / "repo"
+    shutil.copytree(plugin / "scripts" / "bench-fixtures" / "todo" / "project", repo)
+    if origin:
+        bare = tmp / f"r{n}" / origin
+        bare.parent.mkdir(parents=True)
+        sh("git", "init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp)
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    shutil.rmtree(repo / ".whackagent" / "tasks")
+    (repo / ".whackagent" / "tasks").mkdir()
+    cfgfile = repo / ".whackagent" / "config.md"
+    text = cfgfile.read_text().replace('test_command: "pytest -q tests"', 'test_command: "test ! -e RED"')
+    for old, new in (config or {}).items():
+        text = text.replace(old, new)
+    cfgfile.write_text(text)
+    sections = {}
+    for slug, title, status, extra in tasks:
+        (repo / ".whackagent" / "tasks" / f"{slug}.md").write_text(
+            f"---\ntitle: {title}\nsize: quickwin\ntype: feature\n{extra}status: {status}\nnote:\n---\n\n"
+            "## Context / Decisions\n\nx\n\n## Acceptance criteria\n\n- Shows the due date\n- Sorted by date\n\n"
+            "## Implementation\n\n<!-- later -->\n\n## Verification\n\n<!-- later -->\n")
+        sections.setdefault(status, []).append(f"- [{title}](tasks/{slug}.md)")
+    names = {"draft": "Draft", "todo": "Todo", "coding": "Coding", "to-test": "To test", "to-close": "To close", "done": "Done"}
+    (repo / ".whackagent" / "BACKLOG.md").write_text("# Backlog\n\n" + "".join(
+        f"## {names[h]}\n\n" + "\n".join(sections.get(h, [])) + "\n\n" for h in names))
+    if origin:
+        (repo / ".gitignore").write_text(".whackagent/tasks/\n.whackagent/BACKLOG.md\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    if origin:
+        git(repo, "remote", "add", "origin", str(bare))
+        git(repo, "push", "-q", "origin", "main")
+    return repo
+
+
+def brief(files, layout=(), reuse=(), boundaries=(), **kw):
+    return {"out": {"files": [{"path": f, "lines": 10} for f in files], "reuse": list(reuse), "layout": list(layout),
+                    "boundaries": list(boundaries), "bricks": [{"title": "The brick", "files": list(files), "tests": ["one test"]}], "gaps": [], "tests": "one test", **kw}}
+
+
+def receipt(files=("a.py",), **kw):
+    return {"result": "done", "files": list(files), "build": "ok", "summary": "Adds a thing", "done": ["A thing exists"],
+            "to_test": ["Run the thing"], "changes": ["Adds the thing"], **kw}
+
+
+def code(path="a.py", text="x = 1\n", **kw):
+    return {"out": receipt((path,), **kw), "touch": {path: text}}
+
+
+def ap(repo, *ids, **kw):
+    return wr(repo, *ids, cmd="autopilot", **kw)
+
+
+def commit_files(repo, ref="HEAD"):
+    return git(repo, "show", "--name-only", "--format=", ref).split()
+
+
+# in place, a blocker first: two planners, waves from wa-flow, one coder each, the script's own proof
+repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "blocked_by: [add-a]\n")])
+scenario(planner=[brief(["a.py"], ["a.py"]), brief(["b.py"], ["b.py"])], implementer=[code("a.py"), code("b.py")])
+rc, text, data, asked = ap(repo)
+check(rc == 0 and asked is None and data["status"] == "done" and data["delivered"] == ["add-a", "add-b"], f"autopilot in place: {rc} {text} {data}")
+check(status(repo, "add-a") == "to-test" and status(repo, "add-b") == "to-test", "both to-test")
+check([c["role"] for c in calls()].count("planner") == 2 and len(calls("implementer")) == 2, f"one planner and one coder a task: {[c['role'] for c in calls()]}")
+rf = run_file(repo)
+check({j["role"] for j in rf["judges"]} == {"planner", "coder"} and all(j["model"] == {"planner": "opus", "coder": "sonnet"}[j["role"]] for j in rf["judges"]),
+      f"roles + models (planner opus, coder sonnet): {[(j['role'], j['model']) for j in rf['judges']]}")
+body = task_text(repo, "add-a")
+check("- Files: `a.py`" in body and "- Build: build ✅ · tests ✅" in body, f"the script's proof, not the receipt's: {body}")
+rep = (repo / ".whackagent" / "reports" / "add-a.md").read_text()
+check("**Done**\n- A thing exists" in rep and "**To test**\n- [ ] Run the thing" in rep and "build ✅ · tests ✅ · run yours" in rep
+      and "branch: main — you're on it" in rep and "→ next: test it, then /wa-feedback 1 or /wa-close 1" in rep, f"report assembled: {rep}")
+check("a.py" in commit_files(repo, "HEAD~1") or "a.py" in commit_files(repo), "code committed")
+check("# Autopilot" in text and "→ next: /wa-close 1" in text, f"batch report: {text}")
+check("FILES: " in calls("implementer")[1]["prompt"] and "(10 lines)" in calls("implementer")[1]["prompt"] and "autopilot: true" in calls("implementer")[1]["prompt"]
+      and "wa-plan next" in calls("implementer")[1]["prompt"] and "wa-plan set add-b" not in calls("implementer")[1]["prompt"]
+      and "Never build" not in calls("implementer")[1]["prompt"] and "skip the agent's Build step" not in calls("implementer")[1]["prompt"]
+      and "<build> && " in calls("implementer")[1]["prompt"]
+      and "SAME turn" in calls("implementer")[1]["prompt"], "coder prompt = payload + brief + receipt ask")
+check("`detail` list" in calls("planner")[0]["prompt"] and "signature" in calls("planner")[0]["prompt"], "planner always asked for detail")
+check(calls("implementer")[0]["plan_key"] == "add-a" and calls("planner")[0]["plan_key"] is None, "WA_PLAN_KEY set for the coder only")
+check("Edit" in calls("implementer")[0]["tools"] and calls("planner")[0]["tools"] == "Read,Grep,Glob,Bash" and calls("planner")[0]["perm"] == "default", "planner read-only, coder writes")
+check(calls("planner")[0]["system_len"] > 1000, "planner system prompt = the agent text")
+check([h["to"] for h in rf["tasks"]["add-a"]["history"]] == ["ready", "implement", "guard", "report", "deliver", "delivered"], f"history: {rf['tasks']['add-a']['history']}")
+check(rf["judges"][0]["task"] and len(rf["judges"]) == 4, "every judge call logged with its task")
+
+# the planner's bricks become the plan the TUI reads, written by the script before the coder starts; models by env, then config
+repo = mk([("add-a", "Add a", "todo", "")], {"compress_wiki: false": "compress_wiki: false\nmodels:\n  planner: haiku\n"})
+seen = tmp / "plan-seen.json"
+seen.unlink(missing_ok=True)
+scenario(planner=[{"out": {**brief(["a.py"], ["a.py"])["out"], "bricks": [{"title": "Model", "files": ["a.py"]}, {"title": "View", "files": ["a.py"]}]}}],
+         implementer=[{**code("a.py"), "sh": f"cp {repo}/.git/whackagent/plan-add-a.json {seen}; {plugin}/scripts/wa-plan next; "
+                                             f"cp {repo}/.git/whackagent/plan-add-a.json {seen}.2"}])
+rc, text, data, asked = ap(repo, env={"WA_RUN_MODELS": "coder=sonnet"})
+plan = json.loads(seen.read_text()) if seen.exists() else {}
+check(rc == 0 and [s["title"] for s in plan.get("steps", [])] == ["Model", "View"] and plan.get("current") == 1, f"plan set from the bricks before the coder: {plan}")
+after = json.loads((tmp / "plan-seen.json.2").read_text())
+check(after["current"] == 2 and after["steps"][0]["done"] and not after["steps"][1]["done"], f"the coder's `wa-plan next` (key from env) advances the plan: {after}")
+check(not list((repo / ".git" / "whackagent").glob("plan-add-a.json")), "plan cleared at deliver")
+check(calls("planner")[0]["model"] == "haiku" and calls("implementer")[0]["model"] == "sonnet", "config models.planner, env WA_RUN_MODELS wins")
+check("Brick 2: View (a.py)" in calls("implementer")[0]["prompt"], "bricks in the coder prompt")
+
+# red build: one resumed round with the error, then green
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": receipt(), "touch": {"a.py": "x = 1\n", "RED": ""}},
+                                                           {"out": receipt(), "sh": f"rm -f {repo}/RED"}])
+rc, text, data, asked = ap(repo)
+check(rc == 0 and status(repo, "add-a") == "to-test" and len(calls("implementer")) == 2, f"red once: fixed by the resumed round: {text}")
+check(calls("implementer")[1]["resume"] == "sess-implementer-0" and "ran build and tests: red" in calls("implementer")[1]["prompt"]
+      and "❌ test" in calls("implementer")[1]["prompt"] and "log:" in calls("implementer")[1]["prompt"], "the same coder, with the error output")
+# red after 3 fix rounds → blocked
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": receipt(), "touch": {"a.py": "x = 1\n", "RED": ""}}, {"out": receipt()}])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "todo" and "note: blocked" in task_text(repo, "add-a") and "build or tests red after 3 fix rounds" in task_text(repo, "add-a"),
+      f"red after 3 rounds → blocked: {text}")
+check(len(calls("implementer")) == 4 and [c["resume"] for c in calls("implementer")[1:4]] == ["sess-implementer-0"] * 3
+      and "fix round 3 of 3" in calls("implementer")[3]["prompt"], f"3 resumed rounds of the same coder: {len(calls('implementer'))}")
+check(rc == 0 and data["blocked"] == ["add-a"] and "— blocked" in text, f"the batch goes on: {text} {data}")
+# implementer blocked
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": {"result": "blocked", "blocked": "Which store?"}}])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "todo" and "BLOCKED: Which store?" in task_text(repo, "add-a") and "**1 Which store?**" in text and asked is None, f"blocked receipt: {text}")
+# a failed runtime check is a block, wa-flow's rule
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code("a.py", checks=["❌ opens — expected the sheet, saw nothing"])])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "todo" and "runtime check failed" in text, f"failed check blocks: {text}")
+# planner fails → no brief, the task still runs
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[{"raw": "nope"}], implementer=[code()])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "to-test" and "BRIEF: none" in calls("implementer")[0]["prompt"] and len(calls("planner")) == 2, f"planner judge failed → no brief: {text}")
+# a banned word in the report → one reword
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": receipt(done=["A seamless thing exists"]), "touch": {"a.py": "x = 1\n"}},
+                                                           {"out": receipt(done=["A thing exists"])}])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "to-test" and len(calls("implementer")) == 2 and "voice-check" in calls("implementer")[1]["prompt"]
+      and "seamless" not in (repo / ".whackagent/reports/add-a.md").read_text(), f"voice-check reword: {text}")
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": receipt(done=["A seamless thing exists"]), "touch": {"a.py": "x = 1\n"}}])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "to-test" and "report dropped" in text and not (repo / ".whackagent/reports/add-a.md").exists(), f"still bad: no report, the task is delivered: {text}")
+# a receipt without summary asks for it once
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": {"result": "done", "files": ["a.py"]}, "touch": {"a.py": "x = 1\n"}}, {"out": receipt()}])
+rc, text, data, asked = ap(repo)
+check(status(repo, "add-a") == "to-test" and len(calls("implementer")) == 2 and "lacks `summary`" in calls("implementer")[1]["prompt"], f"summary asked for: {text}")
+# files: git decides what is committed (a lie in the receipt, a stray file)
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": receipt(("a.py", "ghost.py", "/etc/passwd")), "touch": {"a.py": "x = 1\n", "stray.txt": "no\n"}}])
+rc, text, data, asked = ap(repo)
+check(set(commit_files(repo)) >= {"a.py"} and "ghost.py" not in commit_files(repo) and "stray.txt" not in commit_files(repo), f"files = receipt ∩ git: {commit_files(repo)}")
+
+# waves from the briefs (worktrees): independent → one wave, in threads; overlap or doubt → sequential
+WT = {"per_task: false": "per_task: true"}
+repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", ""), ("add-c", "Add c", "todo", "")], WT)
+scenario(planner=[brief(["a.py"], ["src/a/a.py"], boundaries=["UI → domain"]), brief(["b.py"], ["src/b/b.py"], boundaries=["storage"]),
+                brief(["c.py"], ["src/c/c.py"], boundaries=["cli"])],
+         implementer=[{"out": receipt(("src/a/a.py",)), "touch": {"src/a/a.py": "x = 1\n"}, "sleep": 1.2},
+                      {"out": receipt(("src/b/b.py",)), "touch": {"src/b/b.py": "x = 1\n"}, "sleep": 1.2},
+                      {"out": receipt(("src/c/c.py",)), "touch": {"src/c/c.py": "x = 1\n"}, "sleep": 1.2}])
+rc, text, data, asked = ap(repo)
+starts = sorted(c["start"] for c in calls("implementer"))
+check(rc == 0 and len(data["delivered"]) == 3 and "wave 1 (∥): 1 · 2 · 3" in text, f"one wave of 3: {rc} {text}")
+check(starts[-1] - starts[0] < 1.0, f"coders ran at once: {[round(x - starts[0], 2) for x in starts]}")
+check(len({c["cwd"] for c in calls("implementer")}) == 3 and all(".wa-worktrees" in c["cwd"] for c in calls("implementer")), "one worktree each")
+rf = run_file(repo)
+check(rf["flow"]["wave_plan"] == [["add-a", "add-b", "add-c"]] and all(j["ok"] for j in rf["judges"]) and len(rf["judges"]) == 6, f"run file survives threads: {rf['flow']['wave_plan']}")
+check("test branch" in text, f"test branch built: {text}")
+# a shared file, a shared folder, a reuse, a shared boundary, a missing brief: sequential
+for label, briefs in (
+        ("shared file", [brief(["a.py"], ["src/a.py"]), brief(["a.py"], ["src/b.py"])]),
+        ("shared folder", [brief(["a.py"], ["src/x/a.py"]), brief(["b.py"], ["src/x/b.py"])]),
+        ("reuse of what the other creates", [brief(["a.py"], ["src/a/Widget.py"]), brief(["b.py"], ["src/b/b.py"], reuse=["Widget helper"])]),
+        ("shared boundary", [brief(["a.py"], ["src/a/a.py"], boundaries=["UI → domain"]), brief(["b.py"], ["src/b/b.py"], boundaries=["ui → Domain"])]),
+        ("a planner that failed", [brief(["a.py"], ["src/a/a.py"]), {"raw": "no"}]),
+        ("no files", [brief(["a.py"], ["src/a/a.py"]), brief([], ["src/b/b.py"])])):
+    repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")], WT)
+    scenario(planner=briefs, implementer=[{"out": receipt(), "touch": {"a.py": "x\n"}}, {"out": receipt(("b.py",)), "touch": {"b.py": "x\n"}}])
+    rc, text, data, asked = ap(repo)
+    check(run_file(repo)["flow"]["wave_plan"] == [["add-a"], ["add-b"]], f"{label} → sequential: {run_file(repo)['flow']['wave_plan']}")
+# a blocker goes first; a fourth independent task makes a second wave
+repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "blocked_by: [add-a]\n"), ("add-c", "Add c", "todo", ""),
+           ("add-d", "Add d", "todo", ""), ("add-e", "Add e", "todo", "")], WT)
+scenario(planner=[brief([f"{x}.py"], [f"src/{x}/{x}.py"], boundaries=[x]) for x in "abcde"],
+         implementer=[{"out": receipt(), "touch": {"a.py": "x\n"}}])
+rc, text, data, asked = ap(repo)
+check(run_file(repo)["flow"]["wave_plan"] == [["add-a", "add-c", "add-d"], ["add-b", "add-e"]], f"≤ 3 a wave, blocker before: {run_file(repo)['flow']['wave_plan']}")
+
+# one device: held checks run one at a time, builds in parallel
+DEV = {"per_task: false": "per_task: true", "verify:\n  mode: off": "verify:\n  mode: autopilot", "surfaces: []": "surfaces:\n  - name: app\n    kind: cli"}
+repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")], DEV)
+scenario(planner=[brief(["a.py"], ["src/a/a.py"], boundaries=["a"]), brief(["b.py"], ["src/b/b.py"], boundaries=["b"])],
+         implementer=[{"out": receipt(("src/a/a.py",)), "touch": {"src/a/a.py": "x\n"}, "sleep": 1.0},
+                      {"out": receipt(("src/b/b.py",)), "touch": {"src/b/b.py": "x\n"}, "sleep": 1.0},
+                      {"out": receipt(("src/a/a.py",), checks=["✅ opens — saw the list"]), "sleep": 1.0},
+                      {"out": receipt(("src/b/b.py",), checks=["✅ opens — saw the list"]), "sleep": 1.0}])
+rc, text, data, asked = ap(repo)
+c = calls("implementer")
+check(len(c) == 4 and "on hold" in c[0]["prompt"] and "on hold" in c[1]["prompt"] and abs(c[0]["start"] - c[1]["start"]) < 0.8, f"builds at once, checks held: {len(c)}")
+check("device is yours" in c[2]["prompt"] and "device is yours" in c[3]["prompt"] and c[3]["start"] - c[2]["start"] >= 0.9 and c[2]["resume"], f"checks one by one: {[round(x['start'], 1) for x in c]}")
+check(data["delivered"] == ["add-a", "add-b"] and "run ✅" in (repo / ".whackagent/reports/add-a.md").read_text() and "✅ agent: opens — saw the list" in (repo / ".whackagent/reports/add-a.md").read_text(), f"agent check in the report: {text}")
+# a single task in its wave: no hold
+repo = mk([("add-a", "Add a", "todo", "")], DEV)
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code(checks=["✅ opens — saw it"])])
+rc, text, data, asked = ap(repo)
+check(len(calls("implementer")) == 1 and "on hold" not in calls("implementer")[0]["prompt"] and "runtime check owed" in calls("implementer")[0]["prompt"], "alone in the wave: the check is part of the call")
+
+# crash mid-wave resumes, never asks
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"crash": True}, code()])
+rc, text, data, asked = ap(repo)
+rf = run_file(repo)
+check(rc != 0 and rf["status"] == "running" and rf["tasks"]["add-a"]["state"] == "implement" and len(calls("planner")) == 1, f"crash at implement: {rf['tasks']['add-a']['state']}")
+rc, text, data, asked = ap(repo, "--resume", rf["id"])
+check(rc == 0 and status(repo, "add-a") == "to-test" and len(calls("planner")) == 1, f"resume continues at the coder, no second brief: {text}")
+# nothing to code
+repo = mk([("add-a", "Add a", "done", "")])
+rc, text, data, asked = ap(repo)
+check(rc == 1 and "nothing to code" in text and data is not None and data["status"] == "stopped", f"nothing to code: {rc} {text}")
+
+# PR flow: draft PR through the writer, fake gh
+repo = mk([("add-a", "Add a", "todo", "")], WT, origin="github.com/o/files.git")
+body = tmp / "ap-pr-body.md"
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code()],
+         **{"pr-writer": [{"out": {"title": "Add a", "body": BODY, "shots": []}}]})
+rc, text, data, asked = ap(repo)
+w = calls("pr-writer")
+check(rc == 0 and len(w) == 1 and "mode: draft" in w[0]["prompt"] and "PR #140" in text, f"autopilot PR flow: {rc} {text}")
+check(len(w) == 1 and w[0]["model"] == "sonnet" and "commit steps: off" in w[0]["prompt"], "writer in draft mode")
+
+# ================================================================ feedback
+
+def fb(repo, text, *argv, cmd="feedback", **kw):
+    return wr(repo, "--stdin", *argv, cmd=cmd, input=text, **kw)
+
+
+def triage(*items):
+    return {"out": {"items": list(items)}}
+
+
+def item(bucket="defect", note="the date is wrong", line="the date shows wrong", **kw):
+    return {"note": note, "bucket": bucket, "line": line, **kw}
+
+
+def fbproject(config=None):
+    repo = project(config)
+    text = task_text(repo, "add-a").replace("## Implementation", "## Acceptance criteria\n\n- Shows the due date\n- Sorted by date\n\n## Implementation")
+    (repo / ".whackagent" / "tasks" / "add-a.md").write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "criteria")
+    return repo
+
+
+# a defect, notes through stdin with every quoting trap
+repo = fbproject()
+trap = "1 the date is `wrong` and \"quoted\" $(touch PWNED) 'and' $HOME; echo hi"
+scenario(triage=[triage(item())], implementer=[{"out": receipt(("todo.py",), changes=["Fixes the date"]), "touch": {"todo.py": "# fixed\n"}}])
+rc, text, data, asked = fb(repo, trap)
+check(rc == 0 and asked is None and data["status"] == "done", f"feedback: {rc} {text} {data}")
+check(not (repo / "PWNED").exists() and "$(touch PWNED)" in calls("triage")[0]["prompt"] and "`wrong`" in calls("implementer")[0]["prompt"], "notes arrive verbatim, nothing executed")
+check(status(repo, "add-a") == "to-test" and "### Round 1" in task_text(repo, "add-a") and "Fixes the date" in task_text(repo, "add-a"), f"task file: {task_text(repo, 'add-a')}")
+check("- Asked: " in task_text(repo, "add-a") and "PWNED" in task_text(repo, "add-a"), "the user's words logged")
+check("- Shows the due date" in task_text(repo, "add-a"), "criteria unchanged for a defect")
+rep = (repo / ".whackagent/reports/add-a.md").read_text()
+check("round 1" in rep and "**Asked**" in rep and "build ✅ · tests ✅ · run yours" in rep and "→ next: retest, then /wa-close 1" in rep, f"feedback report: {rep}")
+check("```task" not in text, "the task block is not printed")
+rf = run_file(repo)
+check({j["role"] for j in rf["judges"]} == {"triage", "coder"} and rf["judges"][0]["model"] == "sonnet", f"roles: {[j['role'] for j in rf['judges']]}")
+check(calls("triage")[0]["tools"] == "Read,Grep,Glob" and calls("triage")[0]["system_len"] > 500, "triage lean and read-only")
+check(not (repo / ".git/whackagent/plan-add-a.json").exists(), "plan cleared")
+
+# routing: a small note goes straight to the coder; a big one (more files than steps.feedback_plan_files) is planned first
+check(not calls("planner") and "feedback route: direct (small fix)" in text, f"small note: no planner call: {text}")
+repo = fbproject()
+seen = tmp / "fb-plan.json"
+seen.unlink(missing_ok=True)
+scenario(triage=[triage(item("adjustment", "add remove", "adds remove", criterion="Remove works", files=["a.py", "b.py", "c.py"]))],
+         planner=[{"out": {**brief(["a.py"], ["a.py"])["out"], "bricks": [{"title": "Model", "detail": ["add remove() in a.py:3"]}, {"title": "CLI"}]}}],
+         implementer=[{**code("todo.py"), "sh": f"cp {repo}/.git/whackagent/plan-add-a.json {seen}"}])
+rc, text, data, asked = fb(repo, "add remove")
+order = [c["role"] for c in calls()]
+plan = json.loads(seen.read_text()) if seen.exists() else {}
+check(rc == 0 and order == ["triage", "planner", "implementer"] and "feedback route: planned (3 files > 2)" in text, f"big note: planner before coder: {order} {text}")
+check([s["title"] for s in plan.get("steps", [])] == ["Model", "CLI"], f"TUI plan set from the bricks: {plan}")
+check("Brick 1: Model" in calls("implementer")[0]["prompt"] and "add remove() in a.py:3" in calls("implementer")[0]["prompt"]
+      and "add remove" in calls("planner")[0]["prompt"] and "Files the task touched so far" in calls("planner")[0]["prompt"], "coder prompt carries the bricks, planner got the items")
+check(calls("planner")[0]["tools"] == "Read,Grep,Glob,Bash", "planner read-only")
+# the threshold is config: the same 3 files go direct at 3
+repo = fbproject({"compress_wiki: false": "compress_wiki: false\nsteps:\n  feedback_plan_files: 3\n"})
+scenario(triage=[triage(item("adjustment", "add remove", "adds remove", criterion="Remove works", files=["a.py", "b.py", "c.py"]))],
+         implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "add remove")
+check(rc == 0 and not calls("planner") and "feedback route: direct (3 files <= 3)" in text, f"threshold from config: {text}")
+# a new behavior with no file estimate is planned
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "add remove", "adds remove", criterion="Remove works"))], planner=[brief(["a.py"], ["a.py"])], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "add remove")
+check(rc == 0 and len(calls("planner")) == 1 and "feedback route: planned (new behavior, no file estimate)" in text, f"new behavior without files: {text}")
+
+# an adjustment: new criterion replaces the old; a near-miss replaces is corrected
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "sort newest first", "sorts newest first", criterion="Newest first", replaces="sorted by date"))],
+         implementer=[code("todo.py", "# sorted\n")])
+rc, text, data, asked = fb(repo, "sort newest first")
+body = task_text(repo, "add-a")
+check(rc == 0 and "- Newest first" in body and "- Sorted by date" not in body and "- Shows the due date" in body, f"criteria replaced: {rc} {text} {body}")
+# a note that changes what Context describes: the script rewrites that line in the task file
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "show newest first", "shows newest first", criterion="Newest first", replaces="sorted by date",
+                             context="Todos show newest first", context_replaces="x"))], implementer=[code("todo.py", "# sorted\n")])
+rc, text, data, asked = fb(repo, "show newest first")
+ctx = task_text(repo, "add-a").split("## Context / Decisions")[1].split("## ")[0]
+check(rc == 0 and "- Todos show newest first" in ctx and "x\n" not in ctx.replace("Todos show newest first", ""), f"context line replaced: {rc} {text} {ctx}")
+check("Todos show newest first" in calls("implementer")[0]["prompt"] and "never write it yourself" in calls("implementer")[0]["prompt"], "coder told the script rewrites Context")
+# a context line to replace that is not there → asked again once, then stop
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "x", "y", criterion="New", replaces="sorted by date", context="New line", context_replaces="nothing like it"))],
+         implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "x")
+check(rc == 1 and "Context / Decisions line to replace is not in the task file" in text and len(calls("triage")) == 2 and not calls("implementer"), f"context guard: {rc} {text}")
+# a replacement can never delete a criterion: empty criterion → asked once with the error, fixed → goes on
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "drop sort", "drops sort", criterion="-", replaces="sorted by date")),
+                 triage(item("adjustment", "drop sort", "drops sort", criterion="Unsorted", replaces="sorted by date"))], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "drop sort")
+check(rc == 0 and len(calls("triage")) == 2 and "never delete" in calls("triage")[1]["prompt"].lower() and "- Unsorted" in task_text(repo, "add-a")
+      and "- Shows the due date" in task_text(repo, "add-a"), f"empty replacement re-asked: {rc} {text}")
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "drop sort", "drops sort", criterion="", replaces="sorted by date"))], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "drop sort")
+check(rc == 1 and "never deleted" in text and len(calls("triage")) == 2 and not calls("implementer") and "- Sorted by date" in task_text(repo, "add-a"),
+      f"empty replacement twice: halt, criteria intact: {rc} {text}")
+# wa-flow itself refuses to delete
+repo = fbproject()
+done = sh(plugin / "scripts" / "wa-flow", "feedback", "deliver", "add-a", cwd=repo, input="=== CRITERIA ===\n-\n=== REPLACES ===\nSorted by date\n=== FILES ===\ntodo.py\n")
+check(done.returncode != 0 and "- Sorted by date" in task_text(repo, "add-a"), f"wa-flow refuses an empty criterion: {done.stdout} {done.stderr}")
+# a replaces that matches nothing → asked again once, then stop
+repo = fbproject()
+scenario(triage=[triage(item("adjustment", "x", "y", criterion="New", replaces="nothing like it"))], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "x")
+check(rc == 1 and "criterion to replace is not in the task file" in text and len(calls("triage")) == 2 and not calls("implementer") and status(repo) == "to-test",
+      f"replaces guard: {rc} {text}")
+
+# a question: ask, the answer goes to the same triage, then the fix
+repo = fbproject()
+scenario(triage=[triage(item("question", "make it nicer", "unclear", question={"question": "Nicer how?", "options": ["bigger", "smaller"], "recommended": "bigger"})),
+                 triage(item("adjustment", "make it nicer", "makes it bigger", criterion="Big"))], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "make it nicer")
+check(rc == 3 and asked["question"] == "Nicer how?" and asked["recommended"] == "bigger" and not calls("implementer"), f"question asked first: {rc} {asked}")
+rc, text, data, asked = wr(repo, "--resume", asked["run"], "--answer", "ok", cmd="feedback")
+check(rc == 0 and len(calls("triage")) == 2 and calls("triage")[1]["resume"] and "→ bigger" in calls("triage")[1]["prompt"] and "- Big" in task_text(repo, "add-a"),
+      f"answer resumes the triage: {rc} {text}")
+
+# a rule: confirmed, written under its topic, obeyed by the fixer
+repo = fbproject()
+(repo / ".whackagent/conventions/project.md").write_text("# Project\n\n## UI\n\n- Dates are short\n\n## Style\n\n- Tabs\n")
+scenario(triage=[triage(item("rule", "always bold the date", "bolds the date", rule={"topic": "UI", "line": "Dates are bold"}))], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "always bold the date")
+check(rc == 3 and "Dates are bold" in asked["question"] and asked["id"].startswith("rule:"), f"rule asks: {asked}")
+rc, text, data, asked = wr(repo, "--resume", asked["run"], "--answer", "yes", cmd="feedback")
+proj = (repo / ".whackagent/conventions/project.md").read_text()
+check(rc == 0 and "- Dates are short\n- Dates are bold\n\n## Style" in proj and "Rules captured, obey them: Dates are bold" in calls("implementer")[0]["prompt"], f"rule written: {proj}")
+check(len(calls("triage")) == 1, "the answer to a rule never re-triages")
+# a rule refused → not written
+repo = fbproject()
+scenario(triage=[triage(item("rule", "never red", "no red", rule={"topic": "Colors", "line": "Never red"}))], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "never red")
+rc, text, data, asked = wr(repo, "--resume", asked["run"], "--answer", "no", cmd="feedback")
+check(rc == 0 and not (repo / ".whackagent/conventions/project.md").exists() and "Rules captured" not in calls("implementer")[0]["prompt"], "refused rule: nothing written")
+# a rule in a new section
+repo = fbproject()
+scenario(triage=[triage(item("rule", "never red", "no red", rule={"topic": "Colors", "line": "Never red"}))], implementer=[code("todo.py")])
+fb(repo, "never red")
+rc, text, data, asked = wr(repo, "--resume", "last", "--answer", "yes", cmd="feedback")
+check("## Colors\n\n- Never red\n" in (repo / ".whackagent/conventions/project.md").read_text(), "rule: section added")
+
+# only new scope → nothing coded
+repo = fbproject()
+scenario(triage=[triage(item("scope", "add dark mode", "dark mode is new", scope="Add dark mode"))])
+rc, text, data, asked = fb(repo, "add dark mode")
+check(rc == 0 and not calls("implementer") and "→ /wa-task Add dark mode" in text and status(repo) == "to-test" and "### Round" not in task_text(repo, "add-a"), f"new scope: {text}")
+
+# red build: one round, then green; red twice stops with the task untouched
+repo = fbproject()
+scenario(triage=[triage(item())], implementer=[{"out": receipt(("todo.py",)), "touch": {"todo.py": "# a\n", "RED": ""}}, {"out": receipt(("todo.py",)), "sh": f"rm -f {repo}/RED"}])
+rc, text, data, asked = fb(repo, "fix it")
+check(rc == 0 and len(calls("implementer")) == 2 and "ran build and tests: red" in calls("implementer")[1]["prompt"], f"feedback red once: {text}")
+repo = fbproject()
+scenario(triage=[triage(item())], implementer=[{"out": receipt(("todo.py",)), "touch": {"todo.py": "# a\n", "RED": ""}}, {"out": receipt(("todo.py",))}])
+rc, text, data, asked = fb(repo, "fix it")
+check(rc == 1 and "build or tests red after 3 fix rounds" in text and "### Round" not in task_text(repo, "add-a") and data["status"] == "stopped", f"red twice stops: {rc} {text}")
+# blocked implementer → ask → the answer goes to the same coder
+repo = fbproject()
+scenario(triage=[triage(item())], implementer=[{"out": {"result": "blocked", "blocked": "Which date?"}}, code("todo.py")])
+rc, text, data, asked = fb(repo, "fix it")
+check(rc == 3 and "Which date?" in asked["question"], f"blocked asks: {rc} {asked}")
+rc, text, data, asked = wr(repo, "--resume", asked["run"], "--answer", "the due date", cmd="feedback")
+check(rc == 0 and calls("implementer")[1]["prompt"] == "the due date" and calls("implementer")[1]["resume"], f"answer to the coder: {text}")
+# invalid triage JSON twice → stops
+repo = fbproject()
+scenario(triage=[{"raw": "nope"}])
+rc, text, data, asked = fb(repo, "fix it")
+check(rc == 1 and "judge failed (triage)" in text, f"triage judge failed: {rc} {text}")
+# no coding or to-test task → wa-flow's message, exit 1
+repo = mk([("add-a", "Add a", "todo", "")])
+rc, text, data, asked = fb(repo, "fix it")
+check(rc == 1 and "nothing to apply notes on" in text, f"nothing to apply: {text}")
+# notes starting with a dash reach the script whole
+repo = fbproject()
+scenario(triage=[triage(item())], implementer=[code("todo.py")])
+rc, text, data, asked = fb(repo, "- the date\n- the sort")
+check(rc == 0 and "- the date\n- the sort" in calls("triage")[0]["prompt"], f"notes starting with a dash: {rc} {text}")
+# PR flow feedback
+repo = mk([("add-a", "Add a", "to-test", "")], WT, origin="github.com/o/files.git")
+git(repo, "checkout", "-q", "-b", "wa/add-a")
+fbody = tmp / "fb-pr-body.md"
+scenario(triage=[triage(item())], implementer=[code("todo.py")], **{"pr-writer": [{"out": {"title": "Add a", "body": BODY, "shots": []}}]})
+rc, text, data, asked = fb(repo, "fix it")
+check(rc == 0 and len(calls("pr-writer")) == 1 and "mode: draft" in calls("pr-writer")[0]["prompt"], f"feedback PR flow: {rc} {text}")
+
+# test branch round: fixes committed on the test branch, one commit each
+repo = mk([("add-a", "Add a", "to-test", ""), ("add-b", "Add b", "to-test", "")], WT)
+for slug in ("add-a", "add-b"):
+    git(repo, "checkout", "-q", "-b", f"wa/{slug}", "main")
+    (repo / f"{slug[-1]}.py").write_text("x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", f"feat(#{slug}): add {slug[-1]}")
+git(repo, "checkout", "-q", "-b", "wa/autopilot-test", "main")
+git(repo, "merge", "-q", "--no-edit", "wa/add-a", "wa/add-b")
+scenario(triage=[triage(item("defect", "b is wrong", "b fixed", owner="add-b"), item("defect", "a is wrong", "a fixed", owner="add-a"))],
+         implementer=[{"out": receipt(("b.py",), changes=["Fixes b"]), "touch": {"b.py": "x = 2\n"}},
+                      {"out": receipt(("a.py",), changes=["Fixes a"]), "touch": {"a.py": "x = 2\n"}}])
+rc, text, data, asked = fb(repo, "b is wrong, a is wrong")
+log = git(repo, "log", "--format=%s", "-3").splitlines()
+check(len(calls("implementer")) == 2 and any("fix(#add-b)" in l for l in log) and any("fix(#add-a)" in l for l in log), f"one commit a fix: {rc} {text} {log}")
+check("→ next: retest, then /wa-close" in text and status(repo, "add-a") == "to-test", f"round report: {text}")
+
+# ================================================================ github backend (fake github-board, fake gh)
+
+gplugin = tmp / "gplugin"
+(gplugin / "scripts").mkdir(parents=True)
+for f in (plugin / "scripts").iterdir():
+    if f.name in ("wa-run", "wa-flow", "wa-round"):
+        shutil.copy(f, gplugin / "scripts" / f.name)
+    elif f.name != "github-board":
+        (gplugin / "scripts" / f.name).symlink_to(f)
+shutil.copy(plugin / "scripts" / "wa-flow-fixtures" / "github-board", gplugin / "scripts" / "github-board")
+for d in ("agents", "reference"):
+    (gplugin / d).symlink_to(plugin / d)
+os.environ["WA_FAKE_BOARD"] = str(tmp / "board.json")
+
+
+def gr(repo, cmd, *argv, input=None):
+    """wa-run from the plugin copy with the fake board: (exit, text, WA-JSON)."""
+    result = sh(str(gplugin / "scripts" / "wa-run"), cmd, str(repo), *argv, cwd=repo, input=input)
+    lines = result.stdout.splitlines()
+    data = next((json.loads(l[9:]) for l in lines if l.startswith("WA-JSON: ")), None)
+    return result.returncode, "\n".join(l for l in lines if not l.startswith("WA-")) + result.stderr, data
+
+
+def board_state():
+    return json.loads((tmp / "board.json").read_text())
+
+
+def logs():
+    read = lambda p: p.read_text() if p.exists() else ""
+    return read(tmp / "board.json.log"), read(tmp / "gh.log")
+
+
+def github_project(tickets, holder=None):
+    """A github repo: tickets {n: (slug, title, state)}, each with its task branch and task file on origin."""
+    global n
+    n += 1
+    repo, bare = tmp / f"g{n}" / "repo", tmp / f"g{n}" / "origin.git"
+    shutil.copytree(plugin / "scripts" / "bench-fixtures" / "todo" / "project", repo)
+    sh("git", "init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp)
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    shutil.rmtree(repo / ".whackagent" / "tasks")
+    cfgfile = repo / ".whackagent" / "config.md"
+    cfgfile.write_text(cfgfile.read_text().replace("backend: files", "backend: github").replace("per_task: false", "per_task: true")
+                       .replace('test_command: "pytest -q tests"', 'test_command: "test ! -e RED"') + "\nsteps:\n  split_min_files: 99\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    git(repo, "remote", "add", "origin", str(bare))
+    git(repo, "push", "-q", "origin", "main")
+    for number, (slug, title, state) in tickets.items():
+        git(repo, "checkout", "-q", "-b", f"wa/{number}-{slug}")
+        (repo / ".whackagent" / "tasks").mkdir(exist_ok=True)
+        (repo / ".whackagent" / "tasks" / f"{number}-{slug}.md").write_text(
+            f"---\nissue: {number}\nstatus: {state}\n---\n\n## Context / Decisions\n\nx\n\n## Acceptance criteria\n\n- Shows the due date\n\n"
+            "## Implementation\n\n- Files: `a.py`\n\n## Verification\n\n<!-- later -->\n\n## Review\n\n<!-- later -->\n")
+        if state != "todo":
+            (repo / "a.py").write_text("x = 1\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", f"Grill #{number} {title}")
+        git(repo, "push", "-q", "origin", f"wa/{number}-{slug}")
+        git(repo, "checkout", "-q", "main")
+    shutil.rmtree(repo / ".whackagent" / "tasks", ignore_errors=True)
+    (repo / "a.py").unlink(missing_ok=True)
+    claims = {str(holder): {"phase": "coding", "agent": "alice@mbp", "since": "2026-12-12T06:00:00Z", "mine": False}} if holder else {}
+    (tmp / "board.json").write_text(json.dumps({"tickets": {str(k): {"title": v[1], "state": v[2], "size": "quickwin", "type": "feature",
+                                                                     "sprint": None} for k, v in tickets.items()}, "claims": claims}))
+    for f in (tmp / "board.json.log", tmp / "gh.log", tmp / "gh" / "number"):
+        f.unlink(missing_ok=True)
+    return repo
+
+
+WRITER = {"pr-writer": [{"out": {"title": "Add a", "body": BODY, "shots": []}}]}
+
+# autopilot: claim, code, draft PR closing #42, card to-test from the pushed file, lock released
+repo = github_project({42: ("add-a", "Add a", "todo")})
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code()], **WRITER)
+rc, text, data = gr(repo, "autopilot")
+board_log, gh_log = logs()
+check(rc == 0 and "#42" in text and "PR #140" in text, f"github autopilot: {rc} {text}")
+check("claim 42 coding" in board_log and "link-pr 42 140" in board_log and "pr create --draft" in gh_log and "set-state" not in board_log,
+      f"github autopilot: claim, draft PR, link-pr, never set-state: {board_log} {gh_log}")
+check(board_state()["tickets"]["42"]["state"] == "to-test" and not board_state()["claims"], f"github autopilot: card to-test, lock released: {board_state()}")
+body_file = repo / ".whackagent" / "reports" / "42-add-a" / "pr-body.md"
+check(body_file.exists() and body_file.read_text().rstrip().endswith("Closes #42"), "github autopilot: the body closes #42")
+check("status: to-test" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tasks/42-add-a.md") and calls("implementer")[0]["plan_key"] == "42-add-a",
+      "github autopilot: task file pushed on the task branch, key <n>-<slug>")
+
+# close: keep-state review lock, clean review, PR ready, never merged
+scenario(verifier=[{"out": CLEAN}], wiki=[WIKI_NONE], **{"commit-split": [FALLBACK]}, **WRITER)
+rc, text, data = gr(repo, "close", "42")
+board_log, gh_log = logs()
+check(rc == 0 and "✅ #42 **Add a** · PR #140 ready" in text, f"github close: {rc} {text}")
+check("claim 42 coding --keep-state" in board_log and "pr ready 140" in gh_log and "pr merge" not in gh_log, f"github close: keep-state, ready, no merge: {board_log} {gh_log}")
+check(board_state()["tickets"]["42"]["state"] == "to-close" and not board_state()["claims"], f"github close: card to-close, lock released: {board_state()}")
+
+# feedback: on the task branch, the round claims coding, then pushes the round
+repo = github_project({45: ("add-d", "Add d", "to-test")})
+git(repo, "checkout", "-q", "wa/45-add-d")
+scenario(triage=[triage(item())], implementer=[code("todo.py")], **WRITER)
+rc, text, data = gr(repo, "feedback", "--stdin", input="45 the date is wrong")
+board_log, gh_log = logs()
+check(rc == 0 and "claim 45 coding" in board_log and "--keep-state" not in board_log and "PR #140" in text, f"github feedback: {rc} {text} {board_log}")
+check(board_state()["tickets"]["45"]["state"] == "to-test" and not board_state()["claims"], f"github feedback: card back to to-test, lock released: {board_state()}")
+# a lock held elsewhere stops the round, never retried
+repo = github_project({46: ("add-e", "Add e", "to-test")}, holder=46)
+git(repo, "checkout", "-q", "wa/46-add-e")
+scenario(triage=[triage(item())], implementer=[code("todo.py")])
+rc, text, data = gr(repo, "feedback", "--stdin", input="46 the date is wrong")
+check(rc == 1 and "🔒 alice@mbp" in text and logs()[0].count("claim 46") == 1 and not calls("implementer"), f"github feedback: held lock stops: {rc} {text}")
+
+# halts after the claim free the lock (store-github → Locks): review claim → release alone, card kept
+repo = github_project({47: ("add-f", "Add f", "to-test")})
+scenario(verifier=[{"exit": 1}])
+rc, text, data = gr(repo, "close", "47")
+board_log = logs()[0]
+check(rc == 1 and "release 47 coding\n" in board_log + "\n" and "--reset-to" not in board_log and "#47 released" in text
+      and not board_state()["claims"] and board_state()["tickets"]["47"]["state"] == "to-test", f"github close halt: lock freed, card kept: {rc} {text} {board_log}")
+# coding claim, nothing pushed → back to the state it came from
+repo = github_project({48: ("add-g", "Add g", "to-test")})
+git(repo, "checkout", "-q", "wa/48-add-g")
+scenario(triage=[{"exit": 1}])
+rc, text, data = gr(repo, "feedback", "--stdin", input="48 the date is wrong")
+board_log = logs()[0]
+check(rc == 1 and "release 48 coding --reset-to to-test" in board_log and "--unassign" not in board_log and "#48 released, back to to-test" in text
+      and not board_state()["claims"] and board_state()["tickets"]["48"]["state"] == "to-test", f"github feedback halt: back to to-test: {rc} {text} {board_log}")
+# a WA-ASK keeps the lock (the run resumes); the resumed run halting frees it
+repo = github_project({49: ("add-h", "Add h", "to-test")})
+git(repo, "checkout", "-q", "wa/49-add-h")
+scenario(triage=[triage(item("question", "make it nicer", "unclear", question={"question": "Nicer how?", "options": ["bigger", "smaller"], "recommended": "bigger"})),
+                 {"exit": 1}])
+result = sh(str(gplugin / "scripts" / "wa-run"), "feedback", str(repo), "--stdin", cwd=repo, input="49 make it nicer")
+ask_line = next((json.loads(l[8:]) for l in result.stdout.splitlines() if l.startswith("WA-ASK: ")), {})
+check(result.returncode == 3 and "release" not in logs()[0] and "49" in board_state()["claims"], f"github WA-ASK keeps the lock: {result.returncode} {logs()[0]}")
+rc, text, data = gr(repo, "feedback", "--resume", ask_line.get("run", "?"), "--answer", "bigger")
+check(rc == 1 and "release 49 coding --reset-to to-test" in logs()[0] and not board_state()["claims"], f"github resumed halt frees the lock: {rc} {text} {logs()[0]}")
+
+sys.exit(1 if fail else 0)
+EOF
+status=$?
+[ $status -eq 0 ] && echo "✅ wa-run: close, autopilot and feedback states, guards, judge, WA-ASK, resume, waves, PR flow"
+exit $status

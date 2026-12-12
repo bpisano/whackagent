@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-build: green → one line; red → error lines verbatim, deduped, capped at 20, log
+# path; crash and timeout → clean red; no folder, nothing to run, bad usage → exit 2; lint skips
+# without touched files; seeds a linked worktree once, never the main checkout; Apple projects →
+# raw xcodebuild with cache args, fixed DerivedData, one simulator; default runners.
+# Hermetic: temp repo, fake xcodebuild / xcrun / swift on PATH. Run before any commit touching
+# scripts/wa-build or scripts/wa-worktree-seed.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+BUILD="$PWD/scripts/wa-build"
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+err() { echo "❌ $1"; fail=1; }
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+# Fakes: each records its arguments, one per line, in $TMP/<tool>.args.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/xcodebuild" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = -list ]; then cat "$TMP/list.json"; exit 0; fi
+printf '%s\n' "\$@" > "$TMP/xcodebuild.args"
+EOF
+cat > "$TMP/bin/xcrun" <<EOF
+#!/usr/bin/env bash
+cat "$TMP/sims.json"
+EOF
+cat > "$TMP/bin/swift" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$PWD" "\$@" > "$TMP/swift.args"
+EOF
+chmod +x "$TMP/bin/"*
+export PATH="$TMP/bin:$PATH"
+
+REPO="$TMP/repo"
+git init -q "$REPO"
+mkdir -p "$REPO/.whackagent" "$REPO/cache"
+echo built > "$REPO/cache/x"
+printf 'cache/\n' > "$REPO/.gitignore"
+printf -- '---\nworktree:\n  share: [cache]\n---\n' > "$REPO/.whackagent/config.md"
+git -C "$REPO" add -A && git -C "$REPO" commit -q -m init
+LOGS="$REPO/.git/whackagent/logs"
+
+# Green: one line, nothing else, log on disk.
+out=$("$BUILD" build "$REPO" 42 'echo compiling; echo done'); code=$?
+[ "$code" = 0 ] || err "green: exit $code"
+[[ "$out" =~ ^✅\ build\ [0-9]+s$ ]] || err "green: got '$out'"
+grep -q compiling "$LOGS/42-build.log" || err "green: log not written"
+[ "$fail" = 0 ] && echo "✅ green → one line"
+
+# Red: error lines verbatim, duplicates once, first 20, the rest counted, log path last.
+red='for i in $(seq 1 25); do echo "Sources/A.swift:$i:5: error: cannot find x$i in scope"; done
+echo "Sources/A.swift:1:5: error: cannot find x1 in scope"; echo "warning: unused"; exit 65'
+out=$("$BUILD" build "$REPO" 42 "$red"); code=$?
+[ "$code" = 1 ] || err "red: exit $code"
+[[ "$(head -1 <<< "$out")" =~ ^❌\ build\ [0-9]+s\ ·\ 25\ errors$ ]] || err "red: header '$(head -1 <<< "$out")'"
+[ "$(sed -n 2p <<< "$out")" = "Sources/A.swift:1:5: error: cannot find x1 in scope" ] || err "red: line not verbatim"
+[ "$(grep -c 'error:' <<< "$out")" = 20 ] || err "red: not capped at 20"
+grep -q '^… 5 more in the log$' <<< "$out" || err "red: overflow not counted"
+[ "$(tail -1 <<< "$out")" = "log: $LOGS/42-build.log" ] || err "red: log line '$(tail -1 <<< "$out")'"
+grep -q warning <<< "$out" && err "red: warning printed"
+out=$("$BUILD" test "$REPO" 42 'echo "test parse ... FAILED"; echo "--- FAIL: TestX"; exit 1')
+[ "$(sed -n 2,3p <<< "$out" | tr '\n' '|')" = "test parse ... FAILED|--- FAIL: TestX|" ] || err "red: failed tests not listed"
+[ "$fail" = 0 ] && echo "✅ red → errors verbatim, capped, log path"
+
+# Crash without file:line: exit code + the log's last lines.
+out=$("$BUILD" build "$REPO" 42 'echo step one; echo Segmentation fault; exit 139'); code=$?
+[ "$code" = 1 ] || err "crash: exit $code"
+[[ "$(head -1 <<< "$out")" =~ ·\ exit\ 139$ ]] || err "crash: header '$(head -1 <<< "$out")'"
+grep -q '^Segmentation fault$' <<< "$out" || err "crash: last lines missing"
+[ "$fail" = 0 ] && echo "✅ crash → exit code + last lines"
+
+# Timeout: killed with its children, red, fast.
+start=$SECONDS
+out=$(WA_BUILD_TIMEOUT=1 "$BUILD" build "$REPO" 42 "sleep 30 & echo \$! > $TMP/child; wait"); code=$?
+[ "$code" = 1 ] || err "timeout: exit $code"
+[ $((SECONDS - start)) -lt 10 ] || err "timeout: not killed in time"
+[[ "$(head -1 <<< "$out")" =~ ·\ timed\ out$ ]] || err "timeout: header '$(head -1 <<< "$out")'"
+kill -0 "$(cat "$TMP/child")" 2>/dev/null && err "timeout: child left running"
+[ "$fail" = 0 ] && echo "✅ timeout → killed, red"
+
+# Can't run: missing folder, nothing to run, bad usage → exit 2.
+out=$("$BUILD" build "$TMP/missing" 42); [ $? = 2 ] && [ "$out" = "❌ build · no folder $TMP/missing" ] \
+  || err "missing folder: got '$out'"
+out=$("$BUILD" test "$REPO" 42 ""); [ $? = 2 ] && [ "$out" = "❌ test · no test command" ] \
+  || err "no command: got '$out'"
+out=$("$BUILD" archtest "$REPO" 42); [ $? = 2 ] && [ "$out" = "❌ archtest · no archtest command" ] \
+  || err "no archtest: got '$out'"
+"$BUILD" deploy "$REPO" 42 > /dev/null 2>&1; [ $? = 2 ] || err "usage: bad kind not exit 2"
+"$BUILD" build "$REPO" "../x" true > /dev/null 2>&1; [ $? = 2 ] || err "usage: bad key not exit 2"
+"$BUILD" build "$REPO" > /dev/null 2>&1; [ $? = 2 ] || err "usage: no key not exit 2"
+[ "$fail" = 0 ] && echo "✅ no folder, no command, bad usage → exit 2"
+
+# Lint: no touched file (none, or gone) → skipped; else the command runs.
+out=$("$BUILD" lint "$REPO" 42 'touch ran'); [ "$out" = "✅ lint 0s · no touched files" ] || err "lint none: '$out'"
+out=$("$BUILD" lint "$REPO" 42 'touch ran' --files gone.swift); [ "$out" = "✅ lint 0s · no touched files" ] \
+  || err "lint gone: '$out'"
+[ -e "$REPO/ran" ] && err "lint: ran without files"
+out=$("$BUILD" lint "$REPO" 42 'touch ran' --files .gitignore)
+[[ "$out" =~ ^✅\ lint ]] && [ -e "$REPO/ran" ] || err "lint: command not run ('$out')"
+rm -f "$REPO/ran"
+[ "$fail" = 0 ] && echo "✅ lint skips without touched files"
+
+# Seed: once per linked worktree, again when re-added under the same name, never the main checkout.
+WT="$TMP/wt"
+git -C "$REPO" worktree add -q --detach "$WT"
+"$BUILD" build "$WT" 7 true > /dev/null
+[ "$(cat "$WT/cache/x" 2>/dev/null)" = built ] || err "seed: share path not cloned"
+[ -e "$REPO/.git/whackagent/seeded/wt" ] || err "seed: no marker"
+rm -rf "$WT/cache"
+"$BUILD" build "$WT" 7 true > /dev/null
+[ -e "$WT/cache" ] && err "seed: seeded twice"
+touch -t 200001010000 "$REPO/.git/whackagent/seeded/wt"
+"$BUILD" build "$WT" 7 true > /dev/null
+[ -e "$WT/cache" ] || err "seed: re-added worktree not seeded"
+"$BUILD" build "$REPO" 7 true > /dev/null
+[ "$(ls "$REPO/.git/whackagent/seeded")" = wt ] || err "seed: main checkout marked"
+[ "$fail" = 0 ] && echo "✅ seed once per worktree, never the main checkout"
+
+# Apple: raw xcodebuild, cache args, DerivedData in the worktree's git dir, booted simulator first.
+APP="$WT/ios"
+mkdir -p "$APP/App.xcodeproj/xcshareddata/xcschemes"
+printf 'SDKROOT = iphoneos;\n' > "$APP/App.xcodeproj/project.pbxproj"
+touch "$APP/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"
+cat > "$TMP/sims.json" <<'EOF'
+{"devices": {
+  "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [{"udid": "OLD", "name": "iPhone 15", "state": "Shutdown"}],
+  "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [{"udid": "IPAD", "name": "iPad Air", "state": "Shutdown"},
+                                                  {"udid": "NEW", "name": "iPhone 16", "state": "Shutdown"}],
+  "com.apple.CoreSimulator.SimRuntime.watchOS-11-2": [{"udid": "WATCH", "name": "Watch", "state": "Booted"}]}}
+EOF
+out=$("$BUILD" build "$APP" 7 ""); code=$?
+[ "$code" = 0 ] || err "apple: exit $code ('$out')"
+want="build
+-project
+$APP/App.xcodeproj
+-scheme
+App
+-destination
+platform=iOS Simulator,id=NEW
+-derivedDataPath
+$REPO/.git/worktrees/wt/whackagent/DerivedData
+-skipPackagePluginValidation
+COMPILATION_CACHE_ENABLE_CACHING=YES
+COMPILATION_CACHE_CAS_PATH=$HOME/Library/Developer/Xcode/DerivedData/CompilationCache.noindex"
+[ "$(cat "$TMP/xcodebuild.args")" = "$want" ] || err "apple: args $(tr '\n' ' ' < "$TMP/xcodebuild.args")"
+sed -i '' 's/"OLD", "name": "iPhone 15", "state": "Shutdown"/"OLD", "name": "iPhone 15", "state": "Booted"/' "$TMP/sims.json"
+"$BUILD" test "$APP" 7 "" > /dev/null
+[ "$(sed -n 1p "$TMP/xcodebuild.args")" = test ] || err "apple test: kind not passed"
+grep -qx 'platform=iOS Simulator,id=OLD' "$TMP/xcodebuild.args" || err "apple test: booted simulator not picked"
+[ "$fail" = 0 ] && echo "✅ apple → raw xcodebuild, cache args, fixed DerivedData"
+
+# Apple: workspace over project, scheme from xcodebuild -list, macOS, no simulator.
+mkdir -p "$APP/App.xcworkspace"
+rm "$APP/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"
+echo 'warning: noise
+{"workspace": {"name": "App", "schemes": ["Core", "AppTests"]}}' > "$TMP/list.json"
+printf 'SDKROOT = macosx;\n' > "$APP/App.xcodeproj/project.pbxproj"
+"$BUILD" build "$APP" 7 "" > /dev/null
+[ "$(sed -n 2,5p "$TMP/xcodebuild.args" | tr '\n' ' ')" = "-workspace $APP/App.xcworkspace -scheme Core " ] \
+  || err "apple workspace: $(sed -n 2,5p "$TMP/xcodebuild.args" | tr '\n' ' ')"
+grep -qx 'platform=macOS' "$TMP/xcodebuild.args" || err "apple macOS: wrong destination"
+printf 'SDKROOT = iphoneos;\n' > "$APP/App.xcodeproj/project.pbxproj"
+echo '{"devices": {}}' > "$TMP/sims.json"
+out=$("$BUILD" build "$APP" 7 ""); [ $? = 2 ] && [ "$out" = "❌ build · no iOS Simulator available" ] \
+  || err "apple no simulator: '$out'"
+[ "$fail" = 0 ] && echo "✅ apple → workspace, listed scheme, macOS, no simulator"
+
+# Default runners: SwiftPM build, archtest package at the repo root.
+mkdir -p "$WT/pkg" "$WT/Architecture" && touch "$WT/pkg/Package.swift" "$WT/Architecture/Package.swift"
+"$BUILD" build "$WT/pkg" 7 > /dev/null
+[ "$(tr '\n' ' ' < "$TMP/swift.args")" = "$WT/pkg build " ] || err "swiftpm: $(tr '\n' ' ' < "$TMP/swift.args")"
+"$BUILD" archtest "$WT/pkg" 7 > /dev/null
+[ "$(tr '\n' ' ' < "$TMP/swift.args")" = "$WT test --package-path Architecture " ] \
+  || err "archtest: $(tr '\n' ' ' < "$TMP/swift.args")"
+[ "$fail" = 0 ] && echo "✅ default runners"
+
+# Removing the worktree removes its DerivedData.
+mkdir -p "$REPO/.git/worktrees/wt/whackagent/DerivedData"
+git -C "$REPO" worktree remove --force "$WT"
+[ -e "$REPO/.git/worktrees/wt" ] && err "worktree removed, DerivedData kept"
+[ "$fail" = 0 ] && echo "✅ worktree removal takes its DerivedData"
+
+[ "$fail" = 0 ] && echo "✅ wa-build"
+exit "$fail"

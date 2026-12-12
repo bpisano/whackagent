@@ -1,0 +1,1 @@
+Tags in `list`: show them between brackets right after the title, sorted alphabetically, like `1. Python docs [docs, python] <https://docs.python.org>`. Not `#tag` after the url.

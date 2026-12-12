@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# Proves scripts/bench: rows per ref and step, wall time, tokens from transcripts (subagents summed,
+# deduped), mid-message question resumed, hidden tests + done on a clean main, --keep, cache (hit, --fresh, extra --runs, never for a
+# changed working tree), --runs mean, ❌ budget, ❌ stuck after 3 resumes, bad ref, and the repo,
+# its worktrees and temp dirs left as found. Quality columns: open findings per severity from `## Review`,
+# commits added and duplicate subjects, hidden n/N and the names of the failing hidden tests (kept in the cache). Fixtures (--fixture). Blind quality judge: lean flags,
+# inputs, scores, cost apart, --no-judge. Judge answered by the fake claude on `--json-schema`.
+# Hermetic: temp plugin repo (tag v1.0.0, then 1.1.0), fake `claude` emitting canned JSON and fake
+# transcripts under a fake HOME, fake `pytest`. Never calls the real claude. Run before any commit touching scripts/bench.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'chmod -R u+w "$TMP"; rm -rf "$TMP"' EXIT
+fail=0
+err() { echo "❌ $1"; fail=1; }
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export WA_LINKS_FILE="$TMP/links.json"
+mkdir -p "$TMP/scripts" "$TMP/bin" "$TMP/t"
+cp -R scripts/bench scripts/wa_config.py scripts/session_links.py scripts/bench-fixtures "$TMP/scripts/"
+export TMPDIR="$TMP/t"
+export HOME="$TMP/home"
+mkdir -p "$HOME"
+
+# Fake claude (each call's modelUsage: a 0.3, b 0.2 USD): one line per call in $TMP/calls (prompt, budget, resume, plugin version, stamped
+# version). Step named in $TMP/budget → budget error; in $TMP/ask → always ends on a question; in
+# $TMP/askmid → asks mid-message on its first call only; in $TMP/sleep (name:seconds) → sleeps.
+# Close writes `## Review` with 1 🔴, 2 🟡 and a fixed 🟡, commits `feat` (twice with $TMP/dup). Each call: 0.5 USD, a misleading duration_ms of 60 s,
+# and a transcript under the fake HOME: 1 main message sent twice (partial, then final) + 2 subagent
+# messages. With $TMP/judges, close also leaves a wa-run run file (.git/whackagent/runs/) with 2 verifier + 1 wiki
+# judge calls (0.5 USD in all); with $TMP/waask it is `asking` on the first call (text: WA-ASK line, or only the run
+# file when the file says `file`), `done` once resumed. Close writes feature.py and commits it with the task done, unless $TMP/nocommit.
+cat > "$TMP/bin/claude" <<EOF
+#!/usr/bin/env python3
+import json, re, subprocess, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+opt = lambda name: args[args.index(name) + 1] if name in args else ""
+if "--json-schema" in args:
+    # The quality judge: logs its flags, stdin and the files it stands among; 0.4 USD; $TMP/judgebad → invalid scores.
+    Path("$TMP/judge").write_text(" ".join(args) + "\\n")
+    Path("$TMP/judgeprompt").write_text(sys.stdin.read())
+    Path("$TMP/judgecwd").write_text("\\n".join(sorted(p.name for p in Path.cwd().iterdir())))
+    with open("$TMP/judgecalls", "a") as log:
+        log.write("x\\n")
+    scores = {k: {"score": v, "reason": "r-" + k} for k, v in zip(("correctness", "design", "readability", "scope", "tests"), (5, 4, 4, 3, 4))}
+    if Path("$TMP/judgebad").exists():
+        scores["tests"]["score"] = 9
+    print(json.dumps({"type": "result", "session_id": "judge", "total_cost_usd": 0.4, "is_error": False, "result": "{}",
+                      "structured_output": scores, "usage": {"input_tokens": 10, "output_tokens": 5}}))
+    sys.exit(0)
+prompt = args[args.index("-p") + 1]
+plugin = json.loads((Path(opt("--plugin-dir")) / ".claude-plugin/plugin.json").read_text())["version"]
+stamped = re.search(r'^whackagent_version: "(.*)"', Path(".whackagent/config.md").read_text(), re.M).group(1)
+step = Path("$TMP/step").read_text() if opt("--resume") else prompt.split()[0][4:]
+Path("$TMP/step").write_text(step)
+with open("$TMP/calls", "a") as log:
+    log.write(f"{step}|{prompt}|{opt('--max-budget-usd')}|{opt('--resume')}|{plugin}|{stamped}\n")
+flag = lambda name: Path("$TMP/" + name).exists() and Path("$TMP/" + name).read_text().split(":")[0] == step
+if flag("sleep"):
+    time.sleep(float(Path("$TMP/sleep").read_text().split(":")[1]))
+if step == "close":
+    Path("feature.py").write_text("x = 1\n")
+    if not Path("$TMP/nocommit").exists():
+        task = next(Path(".whackagent/tasks").glob("*.md"))
+        review = "## Review\n\n- 🔴 todo.py:12 — [correctness] bad\n- 🟡 todo.py:30 — [style] meh\n- 🟡 todo.py:31 — [style] meh\n- 🟡 todo.py:32 — fixed\n"
+        task.write_text(task.read_text().replace("status: todo", "status: done").replace("## Review\n", review))
+        subprocess.run(["git", "add", "-A"], check=True)
+        for _ in range(2 if Path("$TMP/dup").exists() else 1):
+            subprocess.run(["git", "-c", "user.name=f", "-c", "user.email=f@f", "commit", "-qm", "feat", "--allow-empty"])
+if step == "close" and (Path("$TMP/judges").exists() or Path("$TMP/waask").exists()):
+    judges = []
+    if Path("$TMP/judges").exists():
+        tok = lambda i, o, r, w: {"in": i, "out": o, "cache_read": r, "cache_write": w}
+        judges = [{"role": "verifier", "model": "opus", "cost_usd": 0.2, "tokens": tok(100, 50, 8000, 1000), "wall_ms": 4000, "ok": True}] * 2 \
+            + [{"role": "wiki", "model": "sonnet", "cost_usd": 0.1, "tokens": tok(50, 20, 4000, 500), "wall_ms": 2000, "ok": True}]
+    asking = Path("$TMP/waask").exists() and not opt("--resume")
+    runs = Path(".git/whackagent/runs")
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / "close-1.json").write_text(json.dumps({"status": "asking" if asking else "done", "judges": judges}))
+sid = "s-" + step
+home = Path("$HOME/.claude/projects") / re.sub(r"[^A-Za-z0-9-]", "-", str(Path.cwd().resolve()))
+(home / sid / "subagents").mkdir(parents=True, exist_ok=True)
+n = len(Path("$TMP/calls").read_text().splitlines())
+def line(msg, model, usage):
+    return json.dumps({"type": "assistant", "message": {"id": msg, "model": model, "usage": usage}}) + "\n"
+use = lambda i, o, r, w: {"input_tokens": i, "output_tokens": o, "cache_read_input_tokens": r, "cache_creation_input_tokens": w}
+with open(home / f"{sid}.jsonl", "a") as out:
+    out.write(line(f"m{n}", "a", use(1000, 5, 30000, 4000)) + line(f"m{n}", "a", use(1000, 200, 30000, 4000)))
+    out.write(json.dumps({"type": "user", "message": {"id": "u", "usage": use(9, 9, 9, 9)}}) + "\n")
+with open(home / sid / "subagents" / f"agent-{n}.jsonl", "a") as out:
+    out.write(line(f"s{n}a", "b", use(250, 50, 0, 0)) + line(f"s{n}b", "b", use(250, 50, 0, 0)))
+over = Path("$TMP/budget").exists() and Path("$TMP/budget").read_text() == step
+ask = flag("ask") or (flag("askmid") and not opt("--resume"))
+text = "Done."
+if step == "close" and Path("$TMP/waask").exists() and Path("$TMP/waask").read_text() != "file" and not opt("--resume"):
+    text = 'WA-ASK: {"id": "gate:x", "recommended": "yes"}'
+if ask:
+    text = "Will merge into \`main\`, with no PR. ok?\n\n- one\n- two" if flag("askmid") else "Which name should I use?"
+print(json.dumps({"type": "result", "session_id": sid, "total_cost_usd": 0.5, "duration_ms": 60000,
+                  "is_error": over, "subtype": "error_max_budget_usd" if over else "success",
+                  "result": text, "modelUsage": {"a": {"costUSD": 0.3}, "b": {"costUSD": 0.2}}, "permission_denials": [], "usage": {"input_tokens": 0}}))
+EOF
+# Fake pytest: logs the hidden tests copied in; passes (9 tests) iff feature.py is committed there and
+# $TMP/red is absent, else 2 of 9 fail.
+cat > "$TMP/bin/pytest" <<EOF
+#!/usr/bin/env bash
+ls bench_hidden/test_*.py >/dev/null 2>&1 && echo hidden >> "$TMP/pytest"
+if [ -e feature.py ] && [ ! -e "$TMP/red" ]; then echo "9 passed in 0.1s"; else echo "=== short test summary info ==="; echo "FAILED bench_hidden/test_dates.py::test_overdue - assert 1 == 2"; echo "FAILED bench_hidden/test_dates.py::test_sorted"; echo "2 failed, 7 passed in 0.1s"; exit 1; fi
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/pytest"
+export PATH="$TMP/bin:$PATH"
+
+# Plugin repo: v1.0.0 tagged, then 1.1.0 on main. Reports gitignored, as in a real project.
+R="$TMP/repo"
+mkdir -p "$R/.claude-plugin" "$R/.whackagent"
+printf -- '---\npaths:\n  reports: .whackagent/reports\n---\n' > "$R/.whackagent/config.md"
+echo ".whackagent/reports/" > "$R/.gitignore"
+version() { echo "{\"version\": \"$1\"}" > "$R/.claude-plugin/plugin.json"; }
+git init -q -b main "$R"
+version 1.0.0 && git -C "$R" add -A && git -C "$R" commit -q -m v1.0.0 && git -C "$R" tag v1.0.0
+version 1.1.0 && git -C "$R" commit -q -am v1.1.0
+
+bench() { rm -f "$TMP/calls" "$TMP/pytest" "$TMP/judgecalls"; (cd "$R" && "$TMP/scripts/bench" "$@") > "$TMP/out" 2> "$TMP/err"; }
+calls() { [ -e "$TMP/calls" ] && wc -l < "$TMP/calls" | tr -d ' ' || echo 0; }
+has() { grep -qF -- "$1" "$TMP/out" || err "$2: no '$1' in output"; }
+state() { git -C "$R" status --porcelain --ignored=no; git -C "$R" worktree list --porcelain | grep -c '^worktree'; git -C "$R" rev-parse HEAD; git -C "$R" branch --show-current; }
+before=$(state)
+
+# Bad ref: named, nothing run.
+bench v9.9.9 && err "bad ref: exit 0"
+grep -q "v9.9.9" "$TMP/err" || err "bad ref: not named ($(cat "$TMP/err"))"
+[ "$(calls)" = 0 ] || err "bad ref: claude ran"
+[ "$fail" = 0 ] && echo "✅ bad ref named, nothing run"
+
+# Normal: both refs, 3 steps each, plugin version stamped, report findings, hidden tests.
+bench v1.0.0 || err "normal: exit non-zero ($(cat "$TMP/err"))"
+[ "$(calls)" = 6 ] || err "normal: $(calls) calls, want 6"
+grep -q '^autopilot|/wa-autopilot add-due-dates-to-todos|5.0000||1.0.0|1.0.0$' "$TMP/calls" || err "normal: v1.0.0 autopilot call wrong"
+grep -q '^feedback|/wa-feedback add-due-dates-to-todos Overdue todos: keep the word overdue and put a ! right before the date, like (overdue !2026-12-01)|5.0000||1.1.0|1.1.0$' "$TMP/calls" \
+  || err "normal: working tree feedback call wrong"
+grep -q '^close|/wa-close add-due-dates-to-todos|' "$TMP/calls" || err "normal: no close call"
+[ "$(wc -l < "$TMP/pytest" | tr -d ' ')" = 2 ] || err "normal: hidden tests not run per ref"
+for word in autopilot feedback close total "4.5k" "1.5k" "90.0k" "12.0k" '$1.50' "3+6" "1+2" \
+  "hidden ✅ 9/9 · done ✅ · findings 🔴1 🟠0 🟡2 · quality 4.0/5 · commits 1"; do has "$word" normal; done
+grep -Eq "^step +in +out +cache read +cache write +cost +time +calls" "$TMP/out" || err "normal: no calls column"
+grep -Eq "^step +a +b +total +main tok +sub tok$" "$TMP/out" || err "normal: no cost table head"
+grep -Eq "^autopilot +\\\$0\.30 +\\\$0\.20 +\\\$0\.50 +35\.2k +600$" "$TMP/out" || err "normal: autopilot cost row wrong: $(grep -A5 '^step  *a ' "$TMP/out" | head -6)"
+grep -Eq "^total +\\\$0\.90 +\\\$0\.60 +\\\$1\.50 +105\.6k +1\.8k$" "$TMP/out" || err "normal: cost totals by model wrong"
+grep -q "dup" "$TMP/out" && err "normal: dup flagged on unique subjects"
+grep -q "1m00s" "$TMP/out" && err "normal: json duration_ms shown, not wall time"
+grep -q "^autopilot .* ✅$" "$TMP/out" || err "normal: step row without ✅"
+grep -Eq "^v1\.0\.0 · [0-9a-f]{7}$" "$TMP/out" || err "normal: no v1.0.0 header"
+grep -Eq "^working tree · [0-9a-f]{7} · v1\.1\.0$" "$TMP/out" || err "normal: no working tree header"
+grep -q "cached" "$TMP/out" && err "normal: first run shown cached"
+[ "$(ls "$R/.whackagent/reports/bench" | wc -l | tr -d ' ')" = 2 ] || err "normal: not 2 cache files"
+ls "$R/.whackagent/reports/bench" | grep -q -- "-f7.json$" || err "normal: cache key without format"
+cache=$(ls "$R/.whackagent/reports/bench"/*.json | head -1)
+python3 - "$cache" <<'PY' || err "normal: cache lacks sessions, transcripts or models"
+import json, sys
+step = json.load(open(sys.argv[1]))["runs"][0]["steps"][0]
+assert step["sessions"] == ["s-autopilot"], step["sessions"]
+assert len(step["transcripts"]) == 2 and all(t.endswith(".jsonl") for t in step["transcripts"]), step["transcripts"]
+assert step["models"]["a"]["tokens_in"] == 1000 and step["models"]["b"]["tokens_in"] == 500, step["models"]
+assert (step["main_calls"], step["sub_calls"]) == (1, 2), step
+assert step["model_cost"] == {"a": 0.3, "b": 0.2}, step["model_cost"]
+assert (step["main_tokens"], step["sub_tokens"]) == (35200, 600), (step["main_tokens"], step["sub_tokens"])
+PY
+ls "$HOME/.claude/projects" | grep -Eq -- "-wa-bench-[a-z0-9_-]+-project$" || err "normal: transcripts not under the mangled project dir"
+[ "$(state)" = "$before" ] || err "normal: repo changed: $(state)"
+[ -z "$(ls -A "$TMP/t")" ] || err "normal: temp dirs left: $(ls -A "$TMP/t")"
+[ "$fail" = 0 ] && echo "✅ rows per ref and step, repo and temp dirs untouched"
+
+# --fixture: another project, its own task, feedback and hidden tests; own cache entry; unknown name refused.
+bench v1.0.0 --fixture bookmarks || err "fixture: exit non-zero ($(cat "$TMP/err"))"
+[ "$(calls)" = 6 ] || err "fixture: $(calls) calls, want 6"
+grep -q '^autopilot|/wa-autopilot tag-bookmarks-and-filter-by-tag|' "$TMP/calls" || err "fixture: wrong task slug"
+grep -q '^feedback|/wa-feedback tag-bookmarks-and-filter-by-tag Tags in `list`: show them between brackets' "$TMP/calls" || err "fixture: wrong feedback note"
+[ "$(grep -c '^hidden$' "$TMP/pytest")" = 2 ] || err "fixture: hidden tests not copied"
+has "fixture bookmarks" fixture
+has "done ✅" fixture
+[ "$(ls "$R/.whackagent/reports/bench" | grep -c -- '-bookmarks-')" = 2 ] || err "fixture: own cache entries missing"
+[ "$(ls "$R/.whackagent/reports/bench" | grep -c -- '-todo-')" = 2 ] || err "fixture: todo cache entries not kept apart"
+# bookmarks-big: same project and task, a bigger feedback, its own hidden tests.
+bench v1.0.0 --fixture bookmarks-big || err "fixture big: exit non-zero ($(cat "$TMP/err"))"
+[ "$(calls)" = 6 ] || err "fixture big: $(calls) calls, want 6"
+grep -q '^autopilot|/wa-autopilot tag-bookmarks-and-filter-by-tag|' "$TMP/calls" || err "fixture big: wrong task slug"
+grep -q '^feedback|/wa-feedback tag-bookmarks-and-filter-by-tag Three changes to how tags look' "$TMP/calls" || err "fixture big: wrong feedback note"
+[ "$(grep -c '^hidden$' "$TMP/pytest")" = 2 ] || err "fixture big: hidden tests not copied"
+[ "$(ls "$R/.whackagent/reports/bench" | grep -c -- '-bookmarks-big-')" = 2 ] || err "fixture big: own cache entries missing"
+rm -rf "$R/.whackagent/reports/bench"/*-bookmarks-big-*
+bench v1.0.0 --fixture nope && err "fixture: unknown name accepted"
+grep -q "nope" "$TMP/err" || err "fixture: unknown name not named"
+[ "$(calls)" = 0 ] || err "fixture: claude ran on an unknown fixture"
+rm -rf "$R/.whackagent/reports/bench"/*-bookmarks-*
+[ "$fail" = 0 ] && echo "✅ --fixture picks project, task, feedback, hidden tests and cache entry"
+
+# Quality judge: one blind call per run after close; flags lean; sees diff, task, note only; scores
+# validated; its cost apart from the ref's; `--no-judge` skips it.
+bench v1.0.0 --fresh
+[ "$(cat "$TMP/judgecalls" | wc -l | tr -d ' ')" = 2 ] || err "judge: not one call per ref"
+for flag in "--tools Read,Grep,Glob" "--strict-mcp-config" "--mcp-config {\"mcpServers\":{}}" "--setting-sources  " "--disable-slash-commands" \
+  "--output-format json" "--json-schema" "--model opus" "--system-prompt"; do
+  grep -qF -- "$flag" "$TMP/judge" || err "judge: flag '$flag' missing"
+done
+grep -qF "Add due dates to todos" "$TMP/judgeprompt" || err "judge: task spec not given"
+grep -qF "overdue !2026-12-01" "$TMP/judgeprompt" || err "judge: feedback note not given"
+grep -qF "+++ b/feature.py" "$TMP/judgeprompt" || err "judge: diff not given"
+grep -q "whackagent/" "$TMP/judgeprompt" && err "judge: .whackagent in the diff"
+grep -Eq "1\.[01]\.0|v1\.|working tree" "$TMP/judgeprompt" && err "judge: sees the plugin version or ref"
+grep -q "status: todo" "$TMP/judgeprompt" || err "judge: task not as given before the run"
+grep -q "^feature.py$" "$TMP/judgecwd" || err "judge: not in a copy of main"
+grep -Eq "^\.(whackagent|git)$" "$TMP/judgecwd" && err "judge: history or .whackagent in its checkout"
+for word in "quality 4.0/5" "judge opus \$0.40" "not in the cost above" "r-correctness" "r-tests"; do has "$word" judge; done
+grep -Eq "^correctness and edge cases +5\.0 +r-correctness$" "$TMP/out" || err "judge: criterion row wrong: $(grep -A7 '^quality ' "$TMP/out")"
+grep -Eq "^mean +4\.0$" "$TMP/out" || err "judge: mean row wrong"
+grep -q '^total .*\$1\.50' "$TMP/out" || err "judge: cost added to the ref's"
+python3 - "$(ls "$R"/.whackagent/reports/bench/*-todo-*.json | head -1)" <<'PY' || err "judge: not in the cache"
+import json, sys
+run = json.load(open(sys.argv[1]))["runs"][0]
+assert run["quality"]["mean"] == 4.0 and run["quality"]["cost"] == 0.4, run["quality"]
+assert abs(sum(s["cost"] for s in run["steps"]) - 1.5) < 1e-9
+PY
+bench v1.0.0 --fresh --no-judge
+[ ! -e "$TMP/judgecalls" ] || err "no-judge: judge called"
+grep -q "quality" "$TMP/out" && err "no-judge: quality shown"
+ls "$R/.whackagent/reports/bench" | grep -q -- "-nojudge.json$" || err "no-judge: shares the judged cache entry"
+touch "$TMP/judgebad"
+bench v1.0.0 --fresh
+[ "$(wc -l < "$TMP/judgecalls" | tr -d ' ')" = 4 ] || err "bad scores: not retried once per ref"
+grep -q "quality" "$TMP/out" && err "bad scores: quality shown"
+grep -q "judge gave no valid scores" "$TMP/err" || err "bad scores: no warning"
+rm "$TMP/judgebad"
+touch "$TMP/nocommit"
+bench v1.0.0 --fresh
+[ ! -e "$TMP/judgecalls" ] || err "empty diff: judge called"
+rm "$TMP/nocommit"
+rm -rf "$R/.whackagent/reports/bench"/*nojudge*
+[ "$fail" = 0 ] && echo "✅ blind quality judge: flags, inputs, scores, cost apart, --no-judge, bad answer"
+
+# Second time: read from cache, no claude.
+bench v1.0.0 || err "cache: exit non-zero"
+[ "$(calls)" = 0 ] || err "cache: $(calls) calls, want 0"
+[ "$(grep -c "· cached" "$TMP/out")" = 2 ] || err "cache: refs not shown cached"
+has '$1.50' cache
+[ "$fail" = 0 ] && echo "✅ cache hit, no claude run"
+
+# --fresh: both rerun.
+bench v1.0.0 --fresh
+[ "$(calls)" = 6 ] || err "fresh: $(calls) calls, want 6"
+[ "$fail" = 0 ] && echo "✅ --fresh reruns both"
+
+# --runs 2: cached run reused, one more each, mean row.
+bench v1.0.0 --runs 2
+[ "$(calls)" = 6 ] || err "runs: $(calls) calls, want 6 (one new run per ref)"
+has "mean" runs
+has "hidden ✅ 2/2 · done ✅ 2/2 · findings 🔴1 🟠0 🟡2 · quality 4.0/5 · commits 1" runs
+grep -q "^run  step" "$TMP/out" || err "runs: no run column"
+grep -q "^2  *close" "$TMP/out" || err "runs: no row of run 2"
+grep -q "^2 runs: mean (min–max)$" "$TMP/out" || err "runs: no spread block"
+grep -Eq "^cost +\\\$1\.50 \(\\\$1\.50–\\\$1\.50\)$" "$TMP/out" || err "runs: cost spread wrong: $(grep -A5 'runs: mean' "$TMP/out")"
+grep -Eq "^quality +4\.0/5 \(4\.0/5–4\.0/5\)$" "$TMP/out" || err "runs: quality spread wrong"
+grep -Eq "^hidden +9 \(9–9\) of 9$" "$TMP/out" || err "runs: hidden spread wrong"
+grep -Eq "^time +[0-9ms]+ \([0-9ms]+–[0-9ms]+\)$" "$TMP/out" || err "runs: time spread wrong"
+bench v1.0.0
+grep -q "^run" "$TMP/out" && err "runs: run column shown for one run"
+grep -q "runs: mean" "$TMP/out" && err "runs: spread shown for one run"
+[ "$fail" = 0 ] && echo "✅ --runs 2 adds runs and a mean"
+
+# Working tree with changes: never cached.
+echo wip > "$R/wip.txt"
+bench v1.0.0 && bench v1.0.0
+[ "$(calls)" = 3 ] || err "dirty: $(calls) calls, want 3 (working tree only)"
+has "changes, not cached" dirty
+[ "$(ls "$R/.whackagent/reports/bench" | wc -l | tr -d ' ')" = 2 ] || err "dirty: cached"
+rm "$R/wip.txt"
+[ "$fail" = 0 ] && echo "✅ changed working tree never cached"
+
+# Budget: feedback over → run stops there, the other ref still runs, hidden tests still read.
+echo -n feedback > "$TMP/budget"
+touch "$TMP/red"
+bench v1.0.0 --fresh
+[ "$(calls)" = 4 ] || err "budget: $(calls) calls, want 4"
+[ "$(grep -c "❌ budget" "$TMP/out")" = 2 ] || err "budget: not shown for both refs"
+grep -q "close" "$TMP/out" && err "budget: close ran after the budget"
+has "hidden ❌ 7/9" budget
+has "hidden tests failed" budget
+has "test_dates.py::test_overdue, test_dates.py::test_sorted" budget
+grep -rq '"hidden_failed": \[$' "$R/.whackagent/reports/bench" || grep -rq '"hidden_failed": \["bench\|"hidden_failed": \["test_dates' "$R/.whackagent/reports/bench" || err "budget: failing hidden tests not in the cache"
+rm "$TMP/budget" "$TMP/red"
+[ "$fail" = 0 ] && echo "✅ ❌ budget stops the run, other runs go on"
+
+# Mid-message question: close asks "… ok?" followed by bullets → resumed once, answered.
+echo -n close > "$TMP/askmid"
+bench v1.0.0 --fresh
+[ "$(calls)" = 8 ] || err "mid question: $(calls) calls, want 8"
+[ "$(grep -c '^close|ok, recommended|' "$TMP/calls")" = 2 ] || err "mid question: not resumed once per ref"
+grep -q "stuck" "$TMP/out" && err "mid question: stuck"
+has "2+4" "mid question"
+rm "$TMP/askmid"
+[ "$fail" = 0 ] && echo "✅ question mid-message resumed"
+
+# wa-run judge calls (nested sessions) join the step: cost, sub calls, tokens, per-role table.
+touch "$TMP/judges"
+bench v1.0.0 --fresh
+rm "$TMP/judges"
+for word in '$2.00' "1+5" "opus" "sonnet" "verifier" "wiki"; do has "$word" judges; done
+grep -Eq "^close .* \\\$1\.00 .* 1\+5 +✅$" "$TMP/out" || err "judges: close row without the judge calls: $(grep '^close' "$TMP/out")"
+grep -Eq "^role +calls +cost +context/call +out/call +time$" "$TMP/out" || err "judges: no role table head"
+grep -Eq "^verifier +2 +\\\$0\.40 +9\.1k +50 +8s$" "$TMP/out" || err "judges: verifier role row wrong: $(grep -A3 '^role' "$TMP/out")"
+grep -Eq "^wiki +1 +\\\$0\.10 +4\.5k +20 +2s$" "$TMP/out" || err "judges: wiki role row wrong"
+grep -Eq "^step +a +b +opus +sonnet +total" "$TMP/out" || err "judges: judge models not in the cost table: $(grep '^step  *a' "$TMP/out")"
+[ "$fail" = 0 ] && echo "✅ wa-run judge calls counted, per-role table"
+bench v1.0.0 --fresh
+grep -q "^role" "$TMP/out" && err "judges: role table without judges"
+
+# WA-ASK from wa-run: answered like any question, by the text line or by the run file alone.
+echo -n text > "$TMP/waask"
+bench v1.0.0 --fresh
+[ "$(calls)" = 8 ] || err "waask: $(calls) calls, want 8"
+[ "$(grep -c '^close|ok, recommended|' "$TMP/calls")" = 2 ] || err "waask: not resumed once per ref"
+echo -n file > "$TMP/waask"
+bench v1.0.0 --fresh
+[ "$(calls)" = 8 ] || err "waask (run file only): $(calls) calls, want 8"
+[ "$(grep -c '^close|ok, recommended|' "$TMP/calls")" = 2 ] || err "waask (run file only): not resumed once per ref"
+rm "$TMP/waask"
+[ "$fail" = 0 ] && echo "✅ WA-ASK answered with the recommendation"
+
+# Same subject twice on main: flagged with the subject, counted.
+touch "$TMP/dup"
+bench v1.0.0 --fresh
+[ "$(grep -c "commits 2 ⚠ dup feat" "$TMP/out")" = 2 ] || err "dup: not flagged on both refs: $(grep -h commits "$TMP/out")"
+rm "$TMP/dup"
+[ "$fail" = 0 ] && echo "✅ duplicate commit subjects flagged"
+
+# Wall time: close sleeps 2 s per call, the JSON says 60 s.
+echo -n close:2.1 > "$TMP/sleep"
+bench v1.0.0 --fresh
+grep -Eq "^close .* 2s +1\+2 +✅$" "$TMP/out" || err "wall time: close row not 2s: $(grep '^close' "$TMP/out")"
+rm "$TMP/sleep"
+[ "$fail" = 0 ] && echo "✅ time is wall clock"
+
+# Work left uncommitted: tests would pass on the working tree, not on main → hidden ❌, done ❌.
+touch "$TMP/nocommit"
+bench v1.0.0 --fresh
+[ "$(grep -c "hidden ❌ 7/9 · done ❌" "$TMP/out")" = 2 ] || err "uncommitted: not hidden ❌ done ❌ on both refs"
+rm "$TMP/nocommit"
+[ "$fail" = 0 ] && echo "✅ hidden tests and done read on a clean main"
+
+# --keep: the project dir and its path stay, the cache names the transcripts.
+bench v1.0.0 --fresh --keep
+[ "$(grep -c "bench: kept" "$TMP/err")" = 2 ] || err "keep: paths not printed"
+[ "$(ls -d "$TMP"/t/wa-bench-*/project 2>/dev/null | wc -l | tr -d ' ')" = 2 ] || err "keep: project dirs not kept"
+rm -rf "$TMP"/t/wa-bench-*
+[ "$fail" = 0 ] && echo "✅ --keep keeps the project dirs"
+
+# Stuck: autopilot asks forever → 3 resumes with the recommended answer, budget left passed on.
+echo -n autopilot > "$TMP/ask"
+bench v1.0.0 --fresh --budget 2
+[ "$(calls)" = 8 ] || err "stuck: $(calls) calls, want 8"
+[ "$(grep -c '^autopilot|ok, recommended|.*|s-autopilot|' "$TMP/calls")" = 6 ] || err "stuck: not 3 resumes per ref"
+[ "$(head -4 "$TMP/calls" | cut -d'|' -f3 | tr '\n' ' ')" = "2.0000 1.5000 1.0000 0.5000 " ] || err "stuck: budget left not passed on"
+[ "$(grep -c "❌ stuck" "$TMP/out")" = 2 ] || err "stuck: not shown"
+rm "$TMP/ask"
+[ "$fail" = 0 ] && echo "✅ ❌ stuck after 3 resumes"
+
+[ "$(state)" = "$before" ] || err "end: repo changed: $(state)"
+[ -z "$(ls -A "$TMP/t")" ] || err "end: temp dirs left: $(ls -A "$TMP/t")"
+[ "$fail" = 0 ] && echo "✅ repo, worktrees and temp dirs left as found"
+
+exit $fail
