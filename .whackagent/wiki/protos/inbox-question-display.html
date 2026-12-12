@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inbox question · v11</title>
+<meta name="claude:search" content="Prototype of how a terminal inbox and thread view show a question an agent asks. The question wraps over several lines in a secondary colour, marked by a vertical bar on the left, set apart from the task rows. The thread view shows a timeline of sessions, each with its events in order: tasks created or removed on a soft green or red background, state changes, questions and answers. A catalogue view lists every case of a history section. Controls switch view, style, line cap, bar colour, question length and theme.">
+<style>
+/* VOICE: quiet, technical, a real terminal panel.
+   IDEA: the question an agent asks, readable at a glance, apart from tasks.
+   PICTURE: inbox side panel or thread view, controls beside.
+   COLOUR and TYPE: TUI palette, JetBrains Mono, char grid.
+   LAYOUT: terminal left, controls right; stacked under 900px. */
+:root{color-scheme:light dark;
+--bg:light-dark(#e9ebef,#07080a);--panel:light-dark(#fbfbfc,#0e1014);--ink:light-dark(#16181d,#f2f3f5);
+--sec:light-dark(#4a4f59,#b4b8c0);--dim:light-dark(#8a8f99,#73777f);--faint:light-dark(#b9bdc4,#464950);
+--q:light-dark(#8b3fd1,#c58cf2);--ok:light-dark(#2f9a45,#7fd18a);--warn:light-dark(#d97a12,#f0a04b);
+--run:light-dark(#2f6fe0,#6fa8ff);--proj:light-dark(#4b74b8,#97a6ee);--line:light-dark(#d5d8de,#1c1f25);
+--sel:light-dark(#e6e9ef,#1d2028)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Inter",system-ui,sans-serif;overflow-x:clip}
+.wrap{display:grid;grid-template-columns:auto minmax(0,300px);gap:28px;justify-content:center;align-items:start;padding:clamp(20px,4vw,48px) max(4vw,14px)}
+@media(max-width:900px){.wrap{grid-template-columns:minmax(0,1fr)}}
+.term{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px 20px;font:14px/1.6 "JetBrains Mono",ui-monospace,Menlo,monospace;box-shadow:0 18px 40px -24px rgba(0,0,0,.45);overflow-x:auto}
+.grid{white-space:pre}
+.ln{height:1.6em}
+.b{font-weight:700}
+.ink{color:var(--ink)}.sec{color:var(--sec)}.dim{color:var(--dim)}.fa{color:var(--faint)}
+.q{color:var(--q)}.ok{color:var(--ok)}.wa{color:var(--warn)}.ru{color:var(--run)}.pj{color:var(--proj)}
+.add{background:light-dark(#dcf2e1,#12291a)}.del{background:light-dark(#fbe3e3,#33171a)}.dg{color:light-dark(#c73a3a,#ef6b6b)}
+.cap{font:12.5px/1.6 Inter,system-ui,sans-serif;color:var(--dim)}.cap.h{font-weight:700;font-size:14px;color:var(--ink)}
+.selrow{background:var(--sel)}
+.spin{display:inline-block;width:1ch;overflow:hidden;color:transparent;position:relative}.spin::after{content:"⠋";color:var(--run);position:absolute;left:0;animation:sp .8s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}12%{content:"⠙"}25%{content:"⠹"}37%{content:"⠸"}50%{content:"⠼"}62%{content:"⠴"}75%{content:"⠦"}87%{content:"⠧"}}
+.blink{animation:bl 1.1s steps(1) infinite}@keyframes bl{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.spin{display:inline-block;width:1ch;overflow:hidden;color:transparent;position:relative}.spin::after{content:"⠋";color:var(--run);position:absolute;left:0;animation:sp .8s steps(1) infinite}
+@keyframes sp{0%{content:"⠋"}12%{content:"⠙"}25%{content:"⠹"}37%{content:"⠸"}50%{content:"⠼"}62%{content:"⠴"}75%{content:"⠦"}87%{content:"⠧"}}
+.blink{animation:none}}
+aside h2{font-size:17px;margin:0 0 4px}
+aside p{margin:0 0 18px;color:var(--dim);font-size:14px}
+fieldset{border:0;padding:0;margin:0 0 16px}
+legend{font-weight:600;font-size:14px;margin-bottom:6px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{font:inherit;font-size:14px;min-height:38px;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.seg button:focus-visible{outline:2px solid var(--run);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="term" aria-label="Terminal"><div class="grid" id="grid"></div></div>
+  <aside>
+    <h2>Question dans l'inbox</h2>
+    <p>La question passe en secondaire, sur plusieurs lignes, avec un trait à gauche pour la séparer des tâches.</p>
+    <fieldset><legend>Vue</legend><div class="seg" data-k="view">
+      <button data-v="inbox">Inbox</button><button data-v="thread">Thread</button><button data-v="all">Tous les cas</button></div></fieldset>
+    <fieldset><legend>Style</legend><div class="seg" data-k="style">
+      <button data-v="bar">Trait + secondaire</button><button data-v="indent">Secondaire, sans trait</button><button data-v="now">Actuel</button></div></fieldset>
+    <fieldset><legend>Lignes max</legend><div class="seg" data-k="max">
+      <button data-v="2">2</button><button data-v="3">3</button><button data-v="99">Tout</button></div></fieldset>
+    <fieldset><legend>Questions posées d'un coup</legend><div class="seg" data-k="qn">
+      <button data-v="1">1</button><button data-v="2">2</button></div></fieldset>
+    <fieldset><legend>Couleur du trait</legend><div class="seg" data-k="barc">
+      <button data-v="fa">Discret</button><button data-v="q">Violet</button></div></fieldset>
+    <fieldset><legend>Question</legend><div class="seg" data-k="len">
+      <button data-v="long">Longue</button><button data-v="short">Courte</button></div></fieldset>
+    <fieldset><legend>Thread : autopilot</legend><div class="seg" data-k="state">
+      <button data-v="ask">Attend ta réponse</button><button data-v="run">Répondu, en cours</button><button data-v="done">Répondu, terminé</button></div></fieldset>
+    <fieldset><legend>Thread : questions</legend><div class="seg" data-k="qpos">
+      <button data-v="end">Après les tâches</button><button data-v="top">Avant les tâches</button></div></fieldset>
+    <fieldset><legend>Historique : tâche en cours</legend><div class="seg" data-k="cg">
+      <button data-v="◐">◐</button><button data-v="▸">▸</button><button data-v="⋯">⋯</button><button data-v="⠋">⠋ actuel</button></div></fieldset>
+    <fieldset><legend>Thread : ordre</legend><div class="seg" data-k="order">
+      <button data-v="new">Récent en haut</button><button data-v="chrono">Chronologique</button></div></fieldset>
+    <fieldset><legend>Thread : icône de session</legend><div class="seg" data-k="sicon">
+      <button data-v="state">État (? ⠹ ✓)</button><button data-v="kind">Type (▭ ☰ ⑂)</button></div></fieldset>
+    <fieldset><legend>Thème</legend><div class="seg" data-k="theme">
+      <button data-v="dark">Sombre</button><button data-v="light">Clair</button></div></fieldset>
+  </aside>
+</div>
+<script>
+{
+const S={view:'all',style:'bar',max:'3',barc:'fa',len:'long',state:'ask',order:'new',qn:'2',qpos:'end',cg:'◐',sicon:'state',theme:'dark'};
+const Q={long:"Je lance 2 runs de plus pour confirmer sur les 3 scénarios avant de toucher au hook Bash ? Le gain mesuré (−18 %) reste sous le bruit du premier run.",
+         short:"On garde le cache git entre deux rounds ?"};
+const A1='Oui, lance les 2 runs. Si le gain tient sous 10 % de bruit, touche au hook.';
+const Q2="Je range les fixtures du bench dans .whackagent/cache ou à côté du script ?",A2='À côté du script.';
+const QS=()=>S.qn==='2'?[[Q[S.len],A1],[Q2,A2]]:[[Q[S.len],A1]];
+const QA=e=>['q','a','sp'].includes(e[0]);
+const TASKS=[['152','Fix empty submodules in worktrees'],['164','Add a benchmark script'],['165','Fix on-screen checks in agents'],['166','Speed up build runs'],['167','Speed up round end'],['168','Speed up Bash hooks'],['169','Cut agent token use']];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sp=(t,c)=>c?`<span class="${c}">${esc(t)}</span>`:esc(t);
+const pad=(s,n)=>s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length);
+const cut=(s,n)=>s.length<=n?s:s.slice(0,n-1)+'…';
+// wrap words to width, cap lines, ellipsis on last
+function wrap(text,w,max){
+  const out=[];let cur='';
+  for(const word of text.split(' ')){
+    if(!cur)cur=word;else if((cur+' '+word).length<=w)cur+=' '+word;else{out.push(cur);cur=word}
+  }
+  if(cur)out.push(cur);
+  if(out.length>max){
+    const k=out.slice(0,max);let last=k[max-1];
+    while(last.length>w-1&&last.includes(' '))last=last.slice(0,last.lastIndexOf(' '));
+    k[max-1]=last.slice(0,w-1)+'…';return k}
+  return out;
+}
+// one line = array of [text,class]
+const L=(...parts)=>parts;
+function qLines(indent,w,q=Q[S.len]){
+  if(S.style==='now')return [L([' '.repeat(indent)],['? ','q b'],[cut(q,w-indent-2),'q b'])];
+  const lead=S.style==='bar'?2:2;
+  return wrap(q,w-indent-lead,+S.max).map(t=>S.style==='bar'
+    ?L([' '.repeat(indent)],['▎ ',S.barc==='q'?'q':'fa'],[t,'sec'])
+    :L([' '.repeat(indent+lead)],[t,'sec']));
+}
+function inbox(){
+  const W=48,lines=[];
+  lines.push(L(['Inbox','b']),L());
+  // asking thread
+  const title='wa-autopilot issues 152,164-171',proj='whackagent';
+  lines.push(L([' ?','q b blink'],['  '],[pad(title,W-4-proj.length-2),'b'],['  '],[proj,'pj']));
+  QS().forEach(([q],i)=>{if(i)lines.push(L());lines.push(...qLines(4,W,q))});
+  if(S.style!=='now')lines.push(L());
+  for(const [n,t] of TASKS)lines.push(L(['    '],['●','ok'],[' '],['#'+n,'dim'],[' '+cut(t,W-11-n.length)]));
+  lines.push(L(),L());
+  lines.push(L([' ⠹','ru'],['  '],[pad('wa-code issue 172',W-4-10-2),'dim'],['  '],['whackagent','pj']));
+  lines.push(L(['    '],['⠹','ru'],[' '],['#172','dim'],[' Add question bar to inbox','dim']));
+  lines.push(L(),L());
+  lines.push(L([' ☰','fa'],['  '],[pad('wa-task thread links',W-4-10-2),'dim'],['  '],['whackagent','pj']));
+  lines.push(L(['    '],['○','dim'],[' '],['#187','dim'],[' Fix thread task links','dim']));
+  lines.push(L(),L(),L(['▸ Récents · 6','fa']));
+  return lines;
+}
+const NAME={'163':'Bench on CI runners','152':'Fix empty submodules in worktrees','164':'Add a benchmark script','165':'Fix on-screen checks in agents','166':'Speed up build runs','167':'Speed up round end','168':'Speed up Bash hooks','169':'Cut agent token use','170':'Speed up git jobs','171':'Speed up board display','172':'Cache bench fixtures','173':'Add Apple login','174':'Show sync errors in the board','175':'Rename the inbox sections so they read as states'};
+// session icon: by state (new) or by kind (today, Nerd Font stand-ins)
+const SICON={ask:['?','q b blink'],blocked:['✗','dg b'],run:['⠹','ru spin'],done:['✓','ok b']};
+const KICON={request:'💬',code:'▭',grill:'☰',feedback:'↻',close:'⑂',pr:'⑂'};
+// task state badges in history (of_state): coding/grilling = spinner frame, done ✓, canceled ✗ dim
+const BAD={'◐':'ru','⋯':'ru','▸':'ru','✎':'dim','○':'dim','⠋':'ru','●':'ok','⑂':'wa','✓':'ok','✗':'dim'};
+function sess(se,RW){
+  const out=[];
+  const [g,c]=S.sicon==='state'?SICON[se.state]:[KICON[se.kind],'ink'];
+  // title: command in ink; a free request or feedback's request in dim
+  const title=se.req&&!se.name?[[cut(se.req,RW-4),'dim']]
+    :se.req?[[se.name,'b'],['  '],[cut(se.req,RW-6-se.name.length),'dim']]
+    :[[se.name,'b']];
+  out.push(L([' '],[g,c],['  '],...title));
+  const qaBlock=()=>(se.qa||[]).forEach(([q,an])=>{
+    out.push(L());
+    for(const t of wrap(q,RW-8,+S.max))out.push(L(['      '],['▎ ',S.barc==='q'?'q':'fa'],[t,'sec']));
+    if(an)wrap(an,RW-8,+S.max).forEach((t,m)=>out.push(L(['      '],[m?'  ':'› ','ink b'],[t,'ink'])));
+  });
+  if(S.qpos==='top'&&se.qa){qaBlock();out.push(L())}
+  (se.ev||[]).forEach((e,k)=>{
+    const gd=k===se.ev.length-1?'└─':'├─';
+    const head=t=>L(['    '],[gd,'fa'],...t);
+    if(e[0]==='chg'){
+      const cg=x=>x==='⠋'?S.cg:x;e=[e[0],e[1],cg(e[2]),cg(e[3])];
+      const badge=e[2]?e[2]+' → '+e[3]:'',tw=RW-6-1-(badge?badge.length+1:0);
+      const parts=[['#'+e[1],'dim'],[pad(' '+cut(NAME[e[1]],tw-e[1].length-2),tw-e[1].length)]];
+      if(badge)parts.push([' '],[e[2],BAD[e[2]]],[' → ','fa'],[e[3],BAD[e[3]]]);
+      out.push(head(parts));
+    }else{
+      const add=e[0]==='new',tw=RW-6-3,cl=add?'add ok':'del dg';
+      out.push(head([['#'+e[1],cl],[pad(' '+cut(NAME[e[1]],tw-e[1].length-2),tw-e[1].length),cl],[' '+(add?'+':'−'),cl+' b']]));
+    }
+  });
+  if(S.qpos!=='top')qaBlock();
+  return out;
+}
+// every case of a history section
+function catalog(){
+  const RW=42,lines=[],cap=t=>lines.push(L([t,'cap']));
+  const Q1=Q[S.len],A1x='Oui, lance les 2 runs. Si le gain tient sous 10 % de bruit, touche au hook.';
+  const groups=[
+   ['État de la session',[
+    ['Attend ta réponse',{kind:'code',name:'/wa-autopilot',state:'ask',ev:[['chg','166','○','●'],['chg','168','○','⠋']],qa:[[Q1,null]]}],
+    ['Attend plusieurs réponses',{kind:'code',name:'/wa-autopilot',state:'ask',ev:[['chg','168','○','⠋']],qa:[[Q1,null],[Q2,null]]}],
+    ['Bloquée',{kind:'code',name:'/wa-code',state:'blocked',ev:[['chg','173','○','⠋']]}],
+    ['En cours',{kind:'code',name:'/wa-code',state:'run',ev:[['chg','173','○','⠋']]}],
+    ['En cours, après tes réponses',{kind:'code',name:'/wa-autopilot',state:'run',ev:[['chg','166','○','●'],['chg','168','○','⠋']],qa:[[Q1,A1x],[Q2,A2]]}],
+    ['Terminée',{kind:'code',name:'/wa-code',state:'done',ev:[['chg','173','○','●']]}],
+   ]],
+   ['Type de session',[
+    ['Demande libre : ta demande en gris',{kind:'request',req:'fitness park slow task',state:'done',ev:[['chg','152']]}],
+    ['/wa-code, /wa-autopilot',{kind:'code',name:'/wa-code',state:'done',ev:[['chg','173','○','●']]}],
+    ['/wa-task',{kind:'grill',name:'/wa-task',state:'done',ev:[['chg','173','✎','○']]}],
+    ['/wa-feedback : ta demande en gris',{kind:'feedback',name:'/wa-feedback',req:'brief trop long',state:'done',ev:[['chg','173']]}],
+    ['/wa-close',{kind:'close',name:'/wa-close',state:'done',ev:[['chg','173','⑂','✓']]}],
+    ['Autre commande',{kind:'request',name:'/wa-draft',state:'done',ev:[['new','174']]}],
+    ['PR mergée',{kind:'pr',name:'PR #61',state:'done',ev:[['chg','152','●','✓']]}],
+   ]],
+   ['Lignes de tâche',[
+    ['Créée, annulée, changements d\'état',{kind:'request',req:'ranger le backlog avant le sprint',state:'done',ev:[
+      ['new','174'],['del','163'],['chg','170','✎','○'],['chg','173','○','⠋'],['chg','166','⠋','●'],['chg','167','○','●'],['chg','164','●','⑂'],['chg','165','⑂','✓'],['chg','152','●','✓'],['chg','171'],['chg','175','○','●']]}],
+   ]],
+  ];
+  for(const [title,items] of groups){
+    lines.push(L([title,'cap h']));
+    for(const [c,se] of items){cap(c);lines.push(...sess(se,RW),L())}
+    lines.push(L());
+  }
+  return lines;
+}
+function thread(){
+  const LW=56,RW=42,left=[],right=[],st=S.state;
+  // conversation (left)
+  left.push(L(['(･ᴥ･)  ','dim'],['whackagent  ','pj'],['wa-autopilot issues 152,164-171','b']));
+  left.push(L());
+  left.push(L(['  Bench du round 2 terminé : 166 et 167 OK.','dim']));
+  left.push(L(['  168 : −18 % sur les hooks Bash, mais le','dim']));
+  left.push(L(['  premier run était bruité (±20 %).','dim']));
+  left.push(L());
+  QS().forEach(([q],i)=>{if(i)left.push(L());for(const t of wrap(q,52,99))left.push(L(['  '+t]))});
+  left.push(L());
+  if(st!=='ask'){
+    QS().forEach(([,a])=>{wrap(a,52,99).forEach((t,j)=>left.push(L([j?'  ':'> ','dim'],[t,'ink'])));});left.push(L());
+    left.push(st==='run'?L(['  ⠹ ','ru'],['Run 3/4 · hooks Bash…','dim']):L(['  Fini : #168 et #169 à tester.','dim']));
+    left.push(L());
+  }
+  left.push(L(['> ','dim'],['█']));
+  // tasks (right top)
+  const sub=RW-3,done=st==='done';
+  const T=[['●','ok','152'],['●','ok','164'],['●','ok','165'],['●','ok','166'],['●','ok','167'],
+    done?['●','ok','168']:['⠹','ru spin','168'],done?['●','ok','169']:['○','dim','169'],['○','dim','172']];
+  for(const [g,c,n] of T)right.push(L([' '+g,c],[' '],['#'+n,'dim'],[' '+cut(NAME[n],sub-3-n.length)]));
+  right.push(L(),L());
+  // timeline: sessions oldest→newest, each with events in order
+  const ev=[['chg','166','○','●'],['chg','167','○','●'],['new','172'],['chg','168','○',done?'●':'⠋']];
+  if(done)ev.push(['chg','169','○','●']);
+  const qa=QS().map(([q,a])=>[q,st==='ask'?null:a]);
+  const sessions=[
+    {kind:'grill',name:'/wa-task',state:'done',ev:[['new','170'],['new','171'],['del','163']]},
+    {kind:'pr',name:'PR #61',state:'done',ev:[['chg','152','●','✓']]},
+    {kind:'code',name:'/wa-autopilot',state:st,ev,qa},
+  ];
+  const order=S.order==='new'?[...sessions].reverse():sessions;
+  order.forEach((se,i)=>{if(i)right.push(L());right.push(...sess(se,RW))});
+  const rows=Math.max(left.length,right.length),out=[];
+  for(let i=0;i<rows;i++){
+    const l=left[i]||[],r=right[i]||[];
+    const lt=l.map(p=>p[0]||'').join('');
+    out.push([...l,[' '.repeat(Math.max(0,LW-lt.length))],[' ┆ ','fa'],...r]);
+  }
+  return out;
+}
+function render(){
+  document.documentElement.dataset.theme=S.theme;
+  const lines=S.view==='inbox'?inbox():S.view==='all'?catalog():thread();
+  document.getElementById('grid').innerHTML=lines.map(l=>`<div class="ln">${l.map(([t,c])=>sp(t||'',c)).join('')||' '}</div>`).join('');
+  for(const seg of document.querySelectorAll('.seg'))for(const b of seg.children)b.setAttribute('aria-pressed',String(S[seg.dataset.k]===b.dataset.v));
+}
+for(const seg of document.querySelectorAll('.seg'))seg.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;S[seg.dataset.k]=b.dataset.v;render()});
+render();
+}
+</script>
+</body>
+</html>
