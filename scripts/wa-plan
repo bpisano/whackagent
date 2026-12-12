@@ -7,6 +7,8 @@ shared by every worktree of the repo. <key> = task key (`<n>-<slug>` board, `<sl
 
     wa-plan set <key> "<step>" "<step>" …   new plan, step 1 current
     wa-plan step <key> <i>                  step i current, earlier ones done; past the last → all done
+    wa-plan next [key]                      current step done, the next one current; last one → all done.
+                                            key optional: env WA_PLAN_KEY (set by wa-run for the coder)
     wa-plan clear <key>                     plan removed; no plan → ok
 
 File format (written atomically, read by the TUI):
@@ -73,6 +75,23 @@ def op_step(args):
     write(path, plan)
 
 
+def op_next(args):
+    name = args.key or os.environ.get("WA_PLAN_KEY", "")
+    if not KEY.fullmatch(name):
+        sys.exit("wa-plan: next needs a key (argument or env WA_PLAN_KEY)")
+    path = plan_path(name)
+    try:
+        plan = json.loads(path.read_text())
+    except FileNotFoundError:
+        sys.exit(f"wa-plan: no plan for {name}, run `wa-plan set` first")
+    if plan["current"] is None:
+        return
+    for step in plan["steps"][:plan["current"]]:
+        step["done"] = True
+    plan["current"] = plan["current"] + 1 if plan["current"] < len(plan["steps"]) else None
+    write(path, plan)
+
+
 def op_clear(args):
     plan_path(args.key).unlink(missing_ok=True)
 
@@ -104,6 +123,9 @@ def parse(argv):
     step.add_argument("key", type=key)
     step.add_argument("index", type=index, metavar="i")
     step.set_defaults(run=op_step)
+    nxt = verbs.add_parser("next", help="current step done, next one current")
+    nxt.add_argument("key", type=key, nargs="?")
+    nxt.set_defaults(run=op_next)
     clear = verbs.add_parser("clear", help="remove the plan")
     clear.add_argument("key", type=key)
     clear.set_defaults(run=op_clear)

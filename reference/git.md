@@ -4,10 +4,9 @@ Commits and branches.
 
 ## Commits
 
-- **Author = this machine's git config**, read right before each commit (`git config user.name` / `user.email`).
+- **Author = this machine's git config**, read before each commit (`git config user.name` / `user.email`).
   - Plain `git commit` / `git merge`. Never `--author`, `-c user.*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`.
-  - Never cached, never in config.
-- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Round commits keep it. Close with `commit.steps: on` → rewritten as build steps (**steps**).
+- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Rounds keep it. Close subject used → `docs:` (notes only), else `fix(#n):`. Close with `commit.steps: on` → rewritten as build steps (**steps**).
 - **Never Claude.** No `Co-Authored-By`, no "Generated with", no 🤖 — commits and PRs (**pr → Body**).
 - Email unset → stop, ask `! git config --global user.email you@example.com`. Never invent one.
 
@@ -56,7 +55,7 @@ Only when `branch.per_task: true` (PR flow: always).
 - Dirty tree → no build (**Dirty tree**).
 - **Leaving it**: task command started there + clean tree → check out the task branch, no ask.
 - Deleted when the sprint lands, never with unmoved fixes.
-- `/wa-autopilot`: own variant, same rules → **wa-autopilot**.
+- `/wa-autopilot`: own variant, same rules → `scripts/wa-flow` (`finish`).
 - **Fix commits** — `/wa-feedback`, several tasks: `fix(#<n>): <what changed>`, n = owning task.
 - **Moving fixes** — `/wa-close`, each `fix(#n)` with #n in the set, oldest first, clean trees. Others stay, **components → Landing** `⚠️`.
   1. On #n's branch: `git cherry-pick -n <sha>`, build + tests. Already there (`git cherry`) → skip.
