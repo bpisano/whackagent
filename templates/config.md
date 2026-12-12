@@ -181,9 +181,36 @@ worktree:                      # worktrees the plugin builds in: /wa-autopilot, 
                                # Missing in main checkout → skipped; already in worktree → kept.
                                # /wa-setup and /wa-update propose ignored folders over 100 MB.
 
+models:                        # /wa-autopilot, /wa-feedback, /wa-close: model per role of scripts/wa-run.
+                               # Empty → default in comment. sonnet | opus | haiku | full model id.
+  planner: ""                  # opus   — splits a task into detailed bricks before coding
+  coder: ""                    # sonnet — codes the bricks. Empty → implementer: below
+  implementer: ""              # sonnet — autofix rounds at /wa-close
+  verifier: ""                 # opus   — the review
+  triage: ""                   # sonnet — sorts /wa-feedback notes
+  wiki: ""                     # sonnet — wiki pages at /wa-close
+  commit-split: ""             # sonnet — build steps at /wa-close (commit.steps: on)
+  pr-writer: ""                # sonnet — PR title + body
+  effort: ""                   # --effort of every role: low | medium | high | xhigh. Empty → medium
+  effort_planner: ""           # one per role, wins over effort:. Empty → effort:
+  effort_coder: ""
+  effort_implementer: ""
+  effort_verifier: ""
+  effort_triage: ""
+  effort_wiki: ""
+  effort_commit-split: ""
+  effort_pr-writer: ""
+                               # env WA_RUN_MODELS="planner=sonnet,…" / WA_RUN_EFFORT win over both.
+
+steps:                         # rules wa-run decides by, no model
+  split_min_files: 2           # /wa-close skips the commit split: code files ≤ this (tests,
+  split_min_lines: 150         #   .whackagent/ aside), or lines ≤ this, or one Changes line
+  feedback_plan_files: 2       # /wa-feedback: triaged files ≤ this → coder direct, else planner first
+
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages to save re-read tokens
-                               # (at /wa-setup and after every /wa-wiki update; .original backups removed)
+                               # (at /wa-setup and after every /wa-wiki update; .original backups removed).
+                               # /wa-close: wiki pages written compressed, voice-check --ai green
 ---
 
 # Project config
