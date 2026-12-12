@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""whackagent bench — measures one plugin version against another on a fixed project.
+
+    scripts/bench <old-ref> [<new-ref>] [--fixture NAME] [--no-judge] [--runs N] [--budget USD] [--fresh] [--keep]
+
+Ref = tag or commit of this repo; no <new-ref> → the working tree. Each ref is checked out in a
+temp git worktree and loaded with `claude -p --plugin-dir`. Stdlib only.
+
+Fixtures: `scripts/bench-fixtures/<name>/` = `project/` (a repo to be, with its one task in
+`.whackagent/tasks/<slug>.md`), `hidden/` (tests Claude never sees), `feedback.txt`. `--fixture` picks one
+(default `todo`: small, one file; `bookmarks`: four modules in layers, a task crossing them).
+
+A run = the fixture's project/ copied to a temp git repo (branch `main`), its config
+stamped with the ref's plugin version, then three steps, each one or more `claude -p … --output-format
+json --permission-mode bypassPermissions --max-budget-usd <left>` calls:
+
+    autopilot   /wa-autopilot <slug>
+    feedback    /wa-feedback <slug> <feedback.txt>
+    close       /wa-close <slug>
+
+After close, `main` of the project is checked out clean in a detached worktree, the fixture's
+hidden/ is copied in and run with `pytest -rf` → `hidden` ✅/❌ and `n/N` tests passed; the task file there
+must say `status: done` → `done` ✅/❌. Work left uncommitted fails both. Also read on `main`:
+- findings: bullets starting 🔴 🟠 🟡 under `## Review` of the task file (`- 🟡 todo.py:37 — [style] …`),
+  per severity; a bullet saying `fixed` is not open. No `## Review` → not shown.
+- commits: added since the fixture commit; the same subject twice → `dup` flag.
+
+Numbers of a step (checked against claude 2.1):
+- time: wall clock around all the step's calls. `duration_ms` misses waits on background agents.
+- tokens: the session transcripts, subagents included. Per call's `session_id`:
+  `~/.claude/projects/<project path, every char but letters, digits, - set to ->/<id>.jsonl` and
+  `<id>/subagents/*.jsonl`. Assistant messages deduped by `message.id` (last one wins), `usage`
+  summed per model (kept in the cache as `models`) and in total.
+- calls: `main_calls` (main thread messages) + `sub_calls` (subagent messages), the cost driver.
+- cost: `total_cost_usd`, summed over the step's calls; `modelUsage[model].costUSD` summed per model
+  (kept as `model_cost`).
+- split: `main_tokens` / `sub_tokens` = all four token kinds of main-thread / subagent messages.
+- budget: `subtype` = `error_max_budget_usd`, or nothing left of `--budget` → ❌ budget.
+- question: an `AskUserQuestion` in `permission_denials`, or any line of `result` ending with `?`
+  (trailing markdown and backticks ignored) → `--resume <session_id>` with `ok, recommended`.
+  Still asking after 3 → ❌ stuck.
+- `scripts/wa-run` asks (`WA-ASK:` in the result, or a run file of the step with status `asking`) →
+  the same `--resume` answer; the skill passes it on as `--answer`.
+- any other `is_error`, or no JSON → ❌ error.
+- judges: `claude -p` calls made by `scripts/wa-run` are nested sessions, not subagents of the outer one.
+  Read from the run files the step created (`<git-common-dir>/whackagent/runs/*.json`, `judges[]`):
+  tokens, cost, time added to the step (`sub_calls`, `sub_tokens`, `cost`, `model_cost` per judge model), kept as `judges`.
+A step that fails ends its run; the other runs go on.
+
+Quality: after the hidden tests, one blind `claude -p --model opus` (lean, same flags as scripts/wa-run's
+`judge()`, JSON-schema checked) reads a clean copy of `main` (`git archive`, no `.whackagent/`, no history)
+and gets only: the diff fixture..main without `.whackagent/`, the task as the fixture gave it, the
+feedback note. Never the ref, the plugin version, the commit messages, the task file as the run left it.
+Fixed rubric, each 1-5 and a one-line reason: correctness, design, readability, scope, tests. `quality` =
+their mean, shown as `quality 4.2/5` and in a table. Its cost is kept apart (`quality.cost`), never in
+a step or the ref's cost. No diff → no judgment. `--no-judge` skips it and has its own cache entry.
+
+Evidence: each step keeps its `sessions` and `transcripts` paths in the cache. The temp project
+dir is removed after the run, unless `--keep` (its path is printed).
+
+Output per ref: the steps table, with several runs the mean (min–max) of cost, time, quality, hidden, then a cost table: step × model cost, totals by model, main vs sub
+tokens (mean per run when several), then, when wa-run judged, a role table: calls, cost, context per
+call (input + cache read + cache write), output per call, wall time, per role.
+
+Cache: `{reports}/bench/<plugin-sha>-<fixture>-<fixture-hash>-f<FORMAT>[-nojudge].json`, one per ref. Cached runs are
+reused, missing ones run and added. `--fresh` reruns all. Working tree with changes → never cached.
+
+Exit codes: 0 ok · 1 error · 2 usage.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from wa_config import config_text, config_value
+
+FIXTURES = Path(__file__).resolve().parent / "bench-fixtures"
+DEFAULT_FIXTURE = "todo"
+RESUME = "ok, recommended"
+MAX_RESUMES = 3
+STEPS = ("autopilot", "feedback", "close")
+SEVERITIES = ("🔴", "🟠", "🟡")
+FORMAT = 7  # cache format: bump it and old entries are ignored
+
+
+def env_tag():
+    """WA_RUN_* experiment variables in the cache key: `-e<hash>`, empty when none is set."""
+    pairs = sorted(f"{k}={v}" for k, v in os.environ.items() if k.startswith("WA_RUN_") and k != "WA_RUN_PERMISSION_MODE")
+    return "-e" + hashlib.sha1("\n".join(pairs).encode()).hexdigest()[:8] if pairs else ""
+NUMBERS = ("tokens_in", "tokens_out", "cache_read", "cache_write", "cost", "wall_ms", "main_calls", "sub_calls")
+JUDGE_MODEL = "opus"
+JUDGE_TIMEOUT = 1200
+JUDGE_DIFF_CHARS = 150_000
+CRITERIA = (
+    ("correctness", "correctness and edge cases", "Does it do what the task and the note say, including the edge cases and error paths?"),
+    ("design", "design and structure", "Is the code placed and split well: layers respected, one job per unit, no duplication?"),
+    ("readability", "readability and naming", "Would a newcomer follow it: names, size of functions, comments only where useful?"),
+    ("scope", "scope", "Only what the task and the note ask: no unrequested change, no speculative code."),
+    ("tests", "tests", "Do the tests prove the behavior: meaningful assertions, edge cases, not only the happy path?"),
+)
+JUDGE_SYSTEM = (
+    "You are a strict, fair senior reviewer scoring one code change. You get the task, a feedback note the author "
+    "was given afterwards, and the diff. You may read files of the checkout you stand in for context. "
+    "Score each criterion from 1 (poor) to 5 (excellent) with one short sentence of reason that points at the code. "
+    "Use the whole scale: 3 = acceptable with clear flaws, 5 = nothing to fix. Judge the change, not the effort. "
+    "Answer only with the JSON object of the schema.")
+JUDGE_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": [key for key, _, _ in CRITERIA],
+    "properties": {key: {"type": "object", "additionalProperties": False, "required": ["score", "reason"],
+                         "properties": {"score": {"type": "integer", "minimum": 1, "maximum": 5}, "reason": {"type": "string"}}}
+                   for key, _, _ in CRITERIA}}
+USAGE = {
+    "tokens_in": "input_tokens",
+    "tokens_out": "output_tokens",
+    "cache_read": "cache_read_input_tokens",
+    "cache_write": "cache_creation_input_tokens",
+}
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def resolve(root, ref):
+    """The commit a ref names, or None."""
+    found = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                           capture_output=True, text=True)
+    return found.stdout.strip() or None
+
+
+def fixture_dir(name):
+    """The folder of a fixture; exits on an unknown name."""
+    path = FIXTURES / name
+    if not (path / "project").is_dir():
+        known = sorted(p.name for p in FIXTURES.iterdir() if (p / "project").is_dir())
+        sys.exit(f"bench: no fixture {name}: have {', '.join(known)}")
+    return path
+
+
+def slug(fixture):
+    """The fixture's task: the one file of project/.whackagent/tasks."""
+    return next((fixture / "project" / ".whackagent" / "tasks").glob("*.md")).stem
+
+
+def fixture_hash(fixture):
+    """Every file of the fixture, path and bytes: a fixture change makes a new cache entry."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in fixture.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        digest.update(str(path.relative_to(fixture)).encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def cache_dir(root):
+    reports = Path(config_value(config_text(root) or "", "paths", "reports", ".whackagent/reports"))
+    return (reports if reports.is_absolute() else root / reports) / "bench"
+
+
+def plugin_version(plugin):
+    return json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["version"]
+
+
+def claude(cwd, plugin, budget, prompt, session=None):
+    """One `claude -p` call; its JSON result, or None when it printed none."""
+    args = ["claude", "-p", prompt, "--plugin-dir", str(plugin), "--output-format", "json",
+            "--permission-mode", "bypassPermissions", "--max-budget-usd", f"{budget:.4f}"]
+    if session:
+        args += ["--resume", session]
+    done = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    try:
+        return json.loads(done.stdout)
+    except json.JSONDecodeError:
+        print(f"bench: claude printed no JSON: {done.stderr.strip()[-300:]}", file=sys.stderr)
+        return None
+
+
+def asks(result):
+    if any(d.get("tool_name") == "AskUserQuestion" for d in result.get("permission_denials") or []):
+        return True
+    if "WA-ASK:" in (result.get("result") or ""):
+        return True
+    return any(line.strip().rstrip("*_`)\"' ").endswith("?") for line in (result.get("result") or "").splitlines())
+
+
+def transcript_dir(proj):
+    """Where claude keeps a project's sessions: its real path, every char but letters, digits, - as -."""
+    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(proj.resolve()))
+
+
+def read_transcripts(proj, sessions):
+    """Deduped assistant messages of the sessions and their subagents: (files, {id: (kind, model, usage)})."""
+    base = transcript_dir(proj)
+    files = []
+    for kind, found in (("main", [base / f"{s}.jsonl" for s in sessions]),
+                        ("sub", [f for s in sessions for f in sorted((base / s / "subagents").glob("*.jsonl"))])):
+        files += [(kind, f) for f in found if f.exists()]
+    messages = {}
+    for kind, path in files:
+        for line in path.read_text().splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            message = entry.get("message") if entry.get("type") == "assistant" else None
+            if not isinstance(message, dict) or not message.get("id") or not message.get("usage"):
+                continue
+            if message.get("model") == "<synthetic>":
+                continue
+            first = messages.get(message["id"], (kind,))[0]
+            messages[message["id"]] = (first, message.get("model") or "unknown", message["usage"])
+    return [str(f) for _, f in files], messages
+
+
+def judge_calls(proj, before):
+    """Judge calls of the wa-run files created since `before` (names), and whether one of them asks."""
+    folder = proj / ".git" / "whackagent" / "runs"
+    found, asking = [], False
+    for path in sorted(folder.glob("*.json")) if folder.exists() else []:
+        if path.name in before:
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        found += data.get("judges") or []
+        asking = asking or data.get("status") == "asking"
+    return found, asking
+
+
+def step(cwd, plugin, budget, prompt):
+    """Runs one step to its end: resumed on questions, cut at the budget. Time is wall clock, tokens
+    come from the transcripts, cost from the JSON, all summed over calls."""
+    cost, sessions, session, resumes, status, model_cost = 0.0, [], None, 0, None, {}
+    runs = cwd / ".git" / "whackagent" / "runs"
+    before = {p.name for p in runs.glob("*.json")} if runs.exists() else set()
+    started = time.monotonic()
+    while status is None:
+        judged, asking = judge_calls(cwd, before)
+        result = claude(cwd, plugin, budget - cost - sum(j["cost_usd"] for j in judged), RESUME if session else prompt, session)
+        if result is None:
+            status = "error"
+            break
+        judged, asking = judge_calls(cwd, before)
+        cost += result.get("total_cost_usd") or 0
+        for model, used in (result.get("modelUsage") or {}).items():
+            model_cost[model] = model_cost.get(model, 0) + (used.get("costUSD") or 0)
+        if result.get("session_id") and result["session_id"] not in sessions:
+            sessions.append(result["session_id"])
+        if result.get("subtype") == "error_max_budget_usd":
+            status = "budget"
+        elif result.get("is_error"):
+            status = "error"
+        elif not (asks(result) or asking):
+            status = "ok"
+        elif resumes == MAX_RESUMES:
+            status = "stuck"
+        elif cost + sum(j["cost_usd"] for j in judged) >= budget:
+            status = "budget"
+        else:
+            session, resumes = result["session_id"], resumes + 1
+    numbers = dict.fromkeys(NUMBERS, 0)
+    numbers["cost"], numbers["wall_ms"] = cost, (time.monotonic() - started) * 1000
+    judged, _ = judge_calls(cwd, before)
+    models, split = {}, {"main": 0, "sub": 0}
+    transcripts, messages = read_transcripts(cwd, sessions)
+    if sessions and not messages:
+        print(f"bench: no transcript found in {transcript_dir(cwd)}", file=sys.stderr)
+    for kind, model, usage in messages.values():
+        numbers[f"{kind}_calls"] += 1
+        per_model = models.setdefault(model, dict.fromkeys(USAGE, 0))
+        for name, field in USAGE.items():
+            per_model[name] += usage.get(field) or 0
+            numbers[name] += usage.get(field) or 0
+            split[kind] += usage.get(field) or 0
+    for j in judged:
+        used, per_model = j.get("tokens") or {}, models.setdefault(j["model"], dict.fromkeys(USAGE, 0))
+        for name, key in (("tokens_in", "in"), ("tokens_out", "out"), ("cache_read", "cache_read"), ("cache_write", "cache_write")):
+            per_model[name] += used.get(key, 0)
+            numbers[name] += used.get(key, 0)
+            split["sub"] += used.get(key, 0)
+        numbers["sub_calls"] += 1
+        numbers["cost"] += j["cost_usd"]
+        model_cost[j["model"]] = model_cost.get(j["model"], 0) + j["cost_usd"]
+    return {**numbers, "status": status, "models": models, "judges": judged,
+            "model_cost": model_cost, "main_tokens": split["main"], "sub_tokens": split["sub"], "sessions": sessions, "transcripts": transcripts}
+
+
+def project(tmp, version, fixture):
+    """The fixture as a fresh git repo, its config on the ref's plugin version."""
+    proj = tmp / "project"
+    shutil.copytree(fixture / "project", proj)
+    config = proj / ".whackagent" / "config.md"
+    config.write_text(re.sub(r"^whackagent_version:.*$", f'whackagent_version: "{version}"',
+                             config.read_text(), count=1, flags=re.M))
+    git(proj, "init", "-q", "-b", "main")
+    git(proj, "add", "-A")
+    git(proj, "-c", "user.name=bench", "-c", "user.email=bench@localhost", "commit", "-q", "-m", "Fixture")
+    return proj
+
+
+def base_checks(proj, tmp, fixture):
+    """Hidden tests and the task's `status: done`, on a clean checkout of the project's `main`."""
+    base = tmp / "base"
+    git(proj, "worktree", "add", "-q", "--detach", str(base), "main")
+    shutil.copytree(fixture / "hidden", base / "bench_hidden")
+    tests = subprocess.run(["pytest", "-q", "-rf", "-p", "no:cacheprovider", "bench_hidden"], cwd=base,
+                           capture_output=True, text=True)
+    failed = [re.sub(r"^bench_hidden/", "", m.group(1)) for m in re.finditer(r"^FAILED (\S+)", tests.stdout, re.M)]
+    counts = {kind: int(n) for n, kind in re.findall(r"(\d+) (passed|failed|errors?)\b", tests.stdout)}
+    task = base / ".whackagent" / "tasks" / f"{slug(fixture)}.md"
+    text = task.read_text() if task.exists() else ""
+    return {"hidden": tests.returncode == 0, "hidden_pass": counts.get("passed", 0),
+            "hidden_total": sum(counts.values()), "hidden_failed": failed,
+            "done": re.search(r"^status:\s*done\s*$", text, re.M) is not None,
+            "findings": review_counts(text), **commits(proj)}
+
+
+def review_counts(text):
+    """Open findings per severity in the task's `## Review`; None when it has no such section."""
+    found = re.search(r"^## Review[ \t]*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not found:
+        return None
+    bullets = [b for b in re.findall(r"^\s*[-*]\s+(.*)$", found.group(1), re.M) if "fixed" not in b.lower()]
+    return {sev: sum(b.startswith(sev) for b in bullets) for sev in SEVERITIES}
+
+
+def commits(proj):
+    """Subjects added on `main` since the fixture commit: their count, and the subjects used twice."""
+    first = git(proj, "rev-list", "--max-parents=0", "main").splitlines()[-1]
+    subjects = git(proj, "log", "--format=%s", f"{first}..main").splitlines()
+    return {"commits": len(subjects), "dups": sorted({s for s in subjects if subjects.count(s) > 1})}
+
+
+def valid_scores(data):
+    """The error of a judge answer that breaks the rubric, or None."""
+    if not isinstance(data, dict):
+        return "not an object"
+    for key, _, _ in CRITERIA:
+        item = data.get(key)
+        if not isinstance(item, dict) or not isinstance(item.get("reason"), str):
+            return f"{key}: needs score and reason"
+        if isinstance(item.get("score"), bool) or not isinstance(item.get("score"), int) or not 1 <= item["score"] <= 5:
+            return f"{key}: score must be an integer from 1 to 5"
+    return None
+
+
+def judge_quality(proj, fixture, tmp, note):
+    """Blind score of what landed on `main`, or None: nothing to judge, or the judge failed. The judge
+    stands in a bare copy of `main` and is handed the diff, the task as given and the feedback note only."""
+    first = git(proj, "rev-list", "--max-parents=0", "main").splitlines()[-1]
+    diff = subprocess.run(["git", "-C", str(proj), "diff", first, "main", "--", ".", ":(exclude).whackagent"],
+                          capture_output=True, text=True, check=True).stdout
+    if not diff.strip():
+        return None
+    seen = tmp / "judge"
+    seen.mkdir()
+    packed = subprocess.run(["git", "-C", str(proj), "archive", "main"], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(seen)], input=packed, check=True)
+    shutil.rmtree(seen / ".whackagent", ignore_errors=True)
+    if len(diff) > JUDGE_DIFF_CHARS:
+        diff = diff[:JUDGE_DIFF_CHARS] + "\n[diff cut here]\n"
+    task = (fixture / "project" / ".whackagent" / "tasks" / f"{slug(fixture)}.md").read_text()
+    rubric = "\n".join(f"- {key}: {title}. {hint}" for key, title, hint in CRITERIA)
+    prompt = (f"## Task\n\n{task}\n\n## Feedback note given to the author afterwards\n\n{note}\n\n"
+              f"## Diff (before the task..after)\n\n```diff\n{diff}```\n\n## Rubric\n\n{rubric}\n")
+    argv = ["claude", "-p", "--system-prompt", JUDGE_SYSTEM, "--tools", "Read,Grep,Glob", "--strict-mcp-config",
+            "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--disable-slash-commands",
+            "--output-format", "json", "--json-schema", json.dumps(JUDGE_SCHEMA), "--model", JUDGE_MODEL]
+    cost, wall, tokens, err = 0.0, 0, dict.fromkeys(("in", "out", "cache_read", "cache_write"), 0), None
+    for _ in range(2):
+        started = time.monotonic()
+        try:
+            done = subprocess.run(argv, input=prompt, cwd=seen, capture_output=True, text=True, timeout=JUDGE_TIMEOUT)
+            out = json.loads(done.stdout)
+        except (subprocess.TimeoutExpired, json.JSONDecodeError) as problem:
+            wall += (time.monotonic() - started) * 1000
+            err = f"no usable answer: {type(problem).__name__}"
+            continue
+        wall += (time.monotonic() - started) * 1000
+        cost += out.get("total_cost_usd") or 0
+        usage = out.get("usage") or {}
+        for name, field in (("in", "input_tokens"), ("out", "output_tokens"), ("cache_read", "cache_read_input_tokens"),
+                            ("cache_write", "cache_creation_input_tokens")):
+            tokens[name] += usage.get(field) or 0
+        data = out.get("structured_output")
+        err = "claude error" if out.get("is_error") else valid_scores(data)
+        if err is None:
+            scores = {key: data[key] for key, _, _ in CRITERIA}
+            return {"scores": scores, "mean": sum(v["score"] for v in scores.values()) / len(scores), "model": JUDGE_MODEL,
+                    "cost": cost, "wall_ms": wall, "tokens": tokens}
+    print(f"bench: judge gave no valid scores ({err})", file=sys.stderr)
+    return None
+
+
+def run(plugin, version, budget, label, fixture, keep=False, judge=True):
+    """One full run in a temp dir, removed after, whatever happens, unless `keep`."""
+    note = (fixture / "feedback.txt").read_text().strip()
+    task = slug(fixture)
+    prompts = (f"/wa-autopilot {task}", f"/wa-feedback {task} {note}", f"/wa-close {task}")
+    tmp = Path(tempfile.mkdtemp(prefix="wa-bench-"))
+    proj = tmp / "project"
+    try:
+        project(tmp, version, fixture)
+        steps = []
+        for name, prompt in zip(STEPS, prompts):
+            print(f"⏳ {label} · {name}", file=sys.stderr)
+            steps.append({"step": name, **step(proj, plugin, budget, prompt)})
+            if steps[-1]["status"] != "ok":
+                break
+        checks = base_checks(proj, tmp, fixture)
+        quality = judge_quality(proj, fixture, tmp, note) if judge else None
+        return {"steps": steps, **checks, "quality": quality}
+    finally:
+        if keep:
+            print(f"bench: kept {proj}", file=sys.stderr)
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def bench(root, target, args):
+    """Every run of one ref: cached ones reused, missing ones run in a worktree of the ref."""
+    fixture = fixture_dir(args.fixture)
+    target["fixture"] = fixture.name
+    cache = cache_dir(root) / f"{target['sha']}-{fixture.name}-{fixture_hash(fixture)}{env_tag()}-f{FORMAT}{'-nojudge' if args.no_judge else ''}.json"
+    runs = []
+    if target["cacheable"] and not args.fresh and cache.exists():
+        saved = json.loads(cache.read_text())
+        runs, target["version"] = saved["runs"][:args.runs], saved["version"]
+    target["cached"] = len(runs) == args.runs
+    if target["cached"]:
+        return runs
+    tmp = Path(tempfile.mkdtemp(prefix="wa-bench-plugin-"))
+    plugin = root if target["dirty"] else tmp / "plugin"
+    try:
+        if not target["dirty"]:
+            git(root, "worktree", "add", "-q", "--detach", str(plugin), target["sha"])
+        target["version"] = plugin_version(plugin)
+        for index in range(len(runs), args.runs):
+            label = f"{target['label']} run {index + 1}/{args.runs}"
+            runs.append(run(plugin, target["version"], args.budget, label, fixture, args.keep, not args.no_judge))
+    finally:
+        if not target["dirty"]:
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(plugin)], capture_output=True)
+            git(root, "worktree", "prune")
+        shutil.rmtree(tmp, ignore_errors=True)
+    if target["cacheable"]:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"ref": target["label"], "sha": target["sha"], "version": target["version"],
+                                     "runs": runs}, indent=2) + "\n")
+    return runs
+
+
+def targets(root, args):
+    """Old ref, then new ref or the working tree. A bad ref → exit before anything runs."""
+    found = []
+    for ref in [args.old] + ([args.new] if args.new else []):
+        sha = resolve(root, ref)
+        if not sha:
+            sys.exit(f"bench: bad ref {ref}: no tag or commit by that name")
+        found.append({"label": ref, "sha": sha, "dirty": False, "cacheable": True})
+    if not args.new:
+        dirty = bool(git(root, "status", "--porcelain"))
+        found.append({"label": "working tree", "sha": git(root, "rev-parse", "HEAD"), "dirty": dirty,
+                      "cacheable": not dirty})
+    return found
+
+
+def tokens(count):
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.2f}M"
+    return f"{count / 1000:.1f}k" if count >= 1000 else f"{count:.0f}"
+
+
+def duration(ms):
+    minutes, seconds = divmod(round(ms / 1000), 60)
+    return f"{minutes}m{seconds:02d}s" if minutes else f"{seconds}s"
+
+
+def cells(numbers):
+    calls = f"{numbers['main_calls']:.0f}+{numbers['sub_calls']:.0f}"
+    return [tokens(numbers["tokens_in"]), tokens(numbers["tokens_out"]), tokens(numbers["cache_read"]),
+            tokens(numbers["cache_write"]), f"${numbers['cost']:.2f}", duration(numbers["wall_ms"]), calls]
+
+
+def total(steps):
+    return {name: sum(s[name] for s in steps) for name in NUMBERS}
+
+
+def mark(flag):
+    return "✅" if flag else "❌"
+
+
+def severities(counts):
+    return " ".join(f"{sev}{counts[sev]:g}" for sev in SEVERITIES)
+
+
+def outcome(run_result):
+    text = (f"hidden {mark(run_result['hidden'])} {run_result['hidden_pass']}/{run_result['hidden_total']}"
+            f" · done {mark(run_result['done'])}")
+    if run_result["findings"] is not None:
+        text += f" · findings {severities(run_result['findings'])}"
+    if run_result.get("quality"):
+        text += f" · quality {run_result['quality']['mean']:.1f}/5"
+    dups = run_result["dups"]
+    return text + f" · commits {run_result['commits']}" + (f" ⚠ dup {'; '.join(dups)}" if dups else "")
+
+
+STATUS = {"ok": "✅", "budget": "❌ budget", "stuck": "❌ stuck", "error": "❌ error"}
+HEAD = ["step", "in", "out", "cache read", "cache write", "cost", "time", "calls", ""]
+
+
+def rows(runs):
+    """Table rows of one ref: steps and total per run, then the mean when several runs."""
+    several = len(runs) > 1
+    lines = []
+    for index, run_result in enumerate(runs, 1):
+        prefix = [str(index)] if several else []
+        for s in run_result["steps"]:
+            lines.append(prefix + [s["step"]] + cells(s) + [STATUS[s["status"]]])
+        lines.append(prefix + ["total"] + cells(total(run_result["steps"])) + [outcome(run_result)])
+    if several:
+        totals = [total(r["steps"]) for r in runs]
+        mean = {name: sum(t[name] for t in totals) / len(runs) for name in NUMBERS}
+        counts = [r["findings"] for r in runs if r["findings"] is not None]
+        result = (f"hidden ✅ {sum(r['hidden'] for r in runs)}/{len(runs)} · "
+                  f"done ✅ {sum(r['done'] for r in runs)}/{len(runs)}")
+        if counts:
+            result += f" · findings {severities({sev: sum(c[sev] for c in counts) / len(counts) for sev in SEVERITIES})}"
+        graded = [r["quality"]["mean"] for r in runs if r.get("quality")]
+        if graded:
+            result += f" · quality {sum(graded) / len(graded):.1f}/5"
+        result += f" · commits {sum(r['commits'] for r in runs) / len(runs):g}"
+        if any(r["dups"] for r in runs):
+            result += f" ⚠ dup {sum(bool(r['dups']) for r in runs)}/{len(runs)}"
+        lines.append(["", "mean"] + cells(mean) + [result])
+    return lines
+
+
+def table(target, runs):
+    head = (["run"] if len(runs) > 1 else []) + HEAD
+    body = rows(runs)
+    widths = [max(len(line[i]) for line in [head] + body) for i in range(len(head))]
+    tags = [target["sha"][:7]] + ([] if target["label"] == f"v{target['version']}" else [f"v{target['version']}"])
+    if target["fixture"] != DEFAULT_FIXTURE:
+        tags.append(f"fixture {target['fixture']}")
+    if target["cached"]:
+        tags.append("cached")
+    if target["dirty"]:
+        tags.append("changes, not cached")
+    out = [" · ".join([target["label"]] + tags)]
+    numbers = range(len(head) - 8, len(head) - 1)
+    for line in [head] + body:
+        out.append("  ".join(cell.rjust(width) if i in numbers else cell.ljust(width)
+                             for i, (cell, width) in enumerate(zip(line, widths))).rstrip())
+    return "\n".join(out)
+
+
+def short(model):
+    return re.sub(r"-\d{8}$", "", model.removeprefix("claude-"))
+
+
+def cost_table(runs):
+    """Step × model cost (mean per run), totals by model, main vs sub tokens."""
+    models = sorted({m for r in runs for s in r["steps"] for m in s.get("model_cost", {})})
+    names = [n for n in STEPS if any(s["step"] == n for r in runs for s in r["steps"])]
+    head = ["step"] + [short(m) for m in models] + ["total", "main tok", "sub tok"]
+    body = []
+    for name in names + ["total"]:
+        picked = [s for r in runs for s in r["steps"] if name in (s["step"], "total")]
+        per = [sum(s.get("model_cost", {}).get(m, 0) for s in picked) / len(runs) for m in models]
+        main = sum(s.get("main_tokens", 0) for s in picked) / len(runs)
+        sub = sum(s.get("sub_tokens", 0) for s in picked) / len(runs)
+        body.append([name] + [f"${c:.2f}" for c in per] + [f"${sum(s['cost'] for s in picked) / len(runs):.2f}",
+                                                           tokens(main), tokens(sub)])
+    widths = [max(len(line[i]) for line in [head] + body) for i in range(len(head))]
+    return "\n".join("  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(line, widths))).rstrip()
+                     for line in [head] + body)
+
+
+def role_table(runs):
+    """wa-run judges per role (mean per run): calls, cost, context per call, output per call, wall time."""
+    roles = {}
+    for r in runs:
+        for s in r["steps"]:
+            for j in s.get("judges") or []:
+                t = j["tokens"]
+                roles.setdefault(j["role"], []).append((j["cost_usd"], t["in"] + t["cache_read"] + t["cache_write"], t["out"], j["wall_ms"]))
+    if not roles:
+        return ""
+    head = ["role", "calls", "cost", "context/call", "out/call", "time"]
+    body = [[role, f"{len(v) / len(runs):g}", f"${sum(c[0] for c in v) / len(runs):.2f}", tokens(sum(c[1] for c in v) / len(v)),
+             tokens(sum(c[2] for c in v) / len(v)), duration(sum(c[3] for c in v) / len(runs))] for role, v in sorted(roles.items())]
+    widths = [max(len(line[i]) for line in [head] + body) for i in range(len(head))]
+    return "\n".join("  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(line, widths))).rstrip()
+                     for line in [head] + body)
+
+
+def spread(values, fmt):
+    """`mean (min–max)`."""
+    return f"{fmt(sum(values) / len(values))} ({fmt(min(values))}–{fmt(max(values))})"
+
+
+def spread_table(runs):
+    """Several runs: mean and min–max of cost (steps only), time, quality, hidden tests passed."""
+    if len(runs) < 2:
+        return ""
+    totals = [total(r["steps"]) for r in runs]
+    body = [["cost", spread([t["cost"] for t in totals], lambda v: f"${v:.2f}")],
+            ["time", spread([t["wall_ms"] for t in totals], duration)]]
+    graded = [r["quality"]["mean"] for r in runs if r.get("quality")]
+    if graded:
+        body.append(["quality", spread(graded, lambda v: f"{v:.1f}/5")])
+    body.append(["hidden", spread([r["hidden_pass"] for r in runs], lambda v: f"{v:.1f}".removesuffix(".0"))
+                 + f" of {max(r['hidden_total'] for r in runs)}"])
+    return "\n".join([f"{len(runs)} runs: mean (min–max)"] + [f"{name.ljust(7)}  {text}" for name, text in body])
+
+
+def failed_table(runs):
+    """The hidden tests that failed, per run (pytest's `-rf` short summary); nothing when all passed."""
+    lines = [(f"run {i}: " if len(runs) > 1 else "") + ", ".join(r["hidden_failed"])
+             for i, r in enumerate(runs, 1) if r.get("hidden_failed")]
+    return "\n".join(["hidden tests failed"] + [f"  {l}" for l in lines]) if lines else ""
+
+
+def quality_table(runs):
+    """Judge scores per criterion (mean when several runs, reason of the first), then the judge's own cost."""
+    graded = [r["quality"] for r in runs if r.get("quality")]
+    if not graded:
+        return ""
+    head = ["quality", "score", "reason"]
+    body = [[title, f"{sum(g['scores'][key]['score'] for g in graded) / len(graded):.1f}", graded[0]["scores"][key]["reason"]]
+            for key, title, _ in CRITERIA]
+    body.append(["mean", f"{sum(g['mean'] for g in graded) / len(graded):.1f}", ""])
+    widths = [max(len(line[i]) for line in [head] + body) for i in range(2)]
+    lines = ["  ".join([line[0].ljust(widths[0]), line[1].rjust(widths[1]), line[2]]).rstrip() for line in [head] + body]
+    spent = sum(g["cost"] for g in graded) / len(graded)
+    lines.append(f"judge {graded[0]['model']} ${spent:.2f}{' per run' if len(graded) > 1 else ''}, not in the cost above")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="bench", description="Measures whackagent refs on a fixed project.")
+    parser.add_argument("old", help="tag or commit to measure")
+    parser.add_argument("new", nargs="?", help="tag or commit to compare; none → the working tree")
+    parser.add_argument("--fixture", default=DEFAULT_FIXTURE, help=f"fixture in bench-fixtures/ (default {DEFAULT_FIXTURE})")
+    parser.add_argument("--no-judge", action="store_true", help="skip the blind quality judge (it costs one opus call per run)")
+    parser.add_argument("--runs", type=int, default=1, help="runs per ref (default 1)")
+    parser.add_argument("--budget", type=float, default=5.0, help="max USD per step (default 5)")
+    parser.add_argument("--keep", action="store_true", help="keep each run's temp project dir")
+    parser.add_argument("--fresh", action="store_true", help="ignore the cache, rerun every ref")
+    args = parser.parse_args(argv)
+    if args.runs < 1 or args.budget <= 0:
+        parser.error("--runs and --budget must be positive")
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+    fixture_dir(args.fixture)
+    found = targets(root, args)
+    for tool in ("claude", "pytest"):
+        if not shutil.which(tool):
+            sys.exit(f"bench: {tool} not found on PATH")
+    tables = []
+    for target in found:
+        runs = bench(root, target, args)
+        tables.append("\n\n".join(t for t in (table(target, runs), spread_table(runs), failed_table(runs), cost_table(runs), role_table(runs), quality_table(runs)) if t))
+    print("\n\n".join(tables))
+
+
+if __name__ == "__main__":
+    main()
