@@ -3,8 +3,8 @@
 # writes (loop, release, outside Claude), scripts/board-hook adds a worker's agent id to it
 # (one row, side by side, taken or failed claim, old rows), /clear (TUI links too, state rows
 # stay), scripts/files-board follows PRs for `files` with a GitHub origin (merged, closed, no-op),
-# a claim's card move, a failed reconcile's done changes, and an Edit / Write of a task file
-# links its state change (github, files, new) or the touch (unchanged).
+# link-pr writes `pr:`, a claim's card move, a failed reconcile's done changes, and an Edit / Write
+# of a task file links its state change (github, files, new) or the touch (unchanged).
 # Hermetic: temp repos, `gh` faked, $WA_LINKS_FILE in a temp folder. Run before any commit
 # touching scripts/board-hook, scripts/files-board, scripts/wa_config.py or scripts/session_links.py.
 set -uo pipefail
@@ -277,6 +277,16 @@ post_in "$(cd "$TMP/files-wt" && pwd -P)" "git push -u origin wa/open-one"
 [ "$(status_of "$FILES" open-one)" = to-close ] || err "open PR: status '$(status_of "$FILES" open-one)'"
 [ -e "$FILES/.git/whackagent/reconcile.log" ] && err "worktree push: $(cat "$FILES/.git/whackagent/reconcile.log")"
 [ "$fail" = 0 ] && echo "✅ files: push from a worktree, open PR untouched"
+
+# link-pr from a worktree: `pr:` written in the main checkout's task file, replaced, body kept.
+(cd "$TMP/files-wt" && "$SCRIPTS/files-board" link-pr open-one 21) || err "link-pr: exit $?"
+(cd "$TMP/files-wt" && "$SCRIPTS/files-board" link-pr open-one 22) || err "link-pr again: exit $?"
+[ "$(grep -c '^pr:' "$FILES/.whackagent/tasks/open-one.md")" = 1 ] && grep -qx 'pr: 22' "$FILES/.whackagent/tasks/open-one.md" \
+  || err "link-pr: $(cat "$FILES/.whackagent/tasks/open-one.md")"
+grep -qx '## Context / Decisions' "$FILES/.whackagent/tasks/open-one.md" || err "link-pr: body lost"
+(cd "$FILES" && "$SCRIPTS/files-board" link-pr nope 1 2> /dev/null) && err "link-pr: missing task file passed"
+printf -- '---\ntitle: open-one\nstatus: to-close\npr: 14\n---\n\n## Context / Decisions\n' > "$FILES/.whackagent/tasks/open-one.md"
+[ "$fail" = 0 ] && echo "✅ files: link-pr writes pr: in the main checkout, once"
 
 # Session sweep: every task with a PR; a gh failure logged, the next good run deletes it.
 printf -- '---\nstatus: to-test\npr: 99\n---\n' > "$FILES/.whackagent/tasks/lost-one.md"

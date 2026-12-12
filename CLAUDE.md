@@ -12,6 +12,7 @@ Plugin of skills (`skills/`), agents (`agents/`), shared rules (`reference/`). E
   - `tasks.md` — config, paths, states, ids, sprints, blockers
   - `git.md` — commits, branches, test branch, stacking
   - `pr-flow.md` — when tasks land through PRs, rounds, `files` reconcile
+  - `round.md` — `wa-round` jobs and output lines
   - `store-files.md` / `store-github.md` — task operations per backend
 - `reference/` is read at runtime: rules for running a skill only. Rules for writing one → here.
 - A skill **cites** a rule (`→ **git → Stacking**`), never restates it.

@@ -1,0 +1,680 @@
+#!/usr/bin/env bash
+# Proves scripts/wa-flow (autopilot): `branch.per_task: false` → in-place, no worktree, sequential
+# waves, blocker first; per_task true → one worktree per task; blockers stack on a delivered
+# branch, skip on a blocker not coded; take sets `coding`; deliver writes the task file sections,
+# state, backlog, one commit, clears the plan, saves the report with its Branch line; blocked path
+# (todo + note + question, worktree kept); finish builds the test branch (one task → its branch,
+# several → run test branch) and saves the batch report; PR flow (files + GitHub origin) stops
+# after the commit, then publish opens the draft PR through a fake gh. github backend (fake
+# github-board from scripts/wa-flow-fixtures): keys from the task branches, take claims + worktree,
+# a held lock stops the task, deliver commits the task file, publish → draft PR + link-pr + Closes,
+# close takes a keep-state lock, lands, PR ready never merged; blocked frees the lock; feedback
+# claims coding; plane stops.
+# `read` pastes the named reference sections (partial, store by backend, whole file, missing → exit 2).
+# Hermetic: temp HOME, throwaway repos copied from scripts/bench-fixtures/todo/project.
+# Run before any commit touching scripts/wa-flow.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 WA_LINKS_FILE="$TMP/links.json"
+mkdir -p "$HOME" "$TMP/bin" "$TMP/gh"
+
+# gh: one open PR at most, fields one file each in $TMP/gh (same fake as test-wa-round).
+cat > "$TMP/bin/gh" <<EOF
+#!/usr/bin/env bash
+G="$TMP/gh"
+echo "\$*" >> "$TMP/gh.log"
+case "\$1 \$2" in
+  "auth status") echo "  - Token scopes: 'project', 'repo'" ;;
+  "pr list") [ -e "\$G/number" ] && echo "[{\"number\":\$(cat \$G/number),\"isDraft\":\$(cat \$G/draft),\"url\":\"https://github.com/o/r/pull/\$(cat \$G/number)\"}]" || echo "[]" ;;
+  "pr view")
+    if [ "\$5" = mergeable ]; then echo MERGEABLE
+    else echo "{\"number\":\$3,\"state\":\"OPEN\",\"isDraft\":\$(cat \$G/draft),\"url\":\"https://github.com/o/r/pull/\$3\"}"; fi ;;
+  "pr create") echo 140 > "\$G/number"; echo true > "\$G/draft"; echo "https://github.com/o/r/pull/140" ;;
+  "pr edit"|"pr ready") ;;
+  *) echo "fake gh: \$*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$TMP/bin/gh"
+export PATH="$TMP/bin:$PATH"
+
+python3 -I - "$PWD" "$TMP" <<'EOF'
+import json, os, re, shutil, subprocess, sys
+from pathlib import Path
+
+plugin, tmp = Path(sys.argv[1]), Path(sys.argv[2])
+flow = str(plugin / "scripts" / "wa-flow")
+fail = False
+n = 0
+
+
+def check(ok, message):
+    global fail
+    if not ok:
+        print(f"❌ {message}")
+        fail = True
+
+
+def sh(*argv, cwd, input=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, input=input)
+
+
+def git(repo, *argv):
+    return sh("git", *argv, cwd=repo).stdout.strip()
+
+
+def wa(repo, *argv, input=None):
+    return wf(repo, "autopilot", *argv, input=input)
+
+
+def wf(repo, *argv, input=None):
+    """(exit, text without the WA-JSON line, json)."""
+    result = sh(flow, *argv, cwd=repo, input=input)
+    text, data = [], None
+    for line in result.stdout.splitlines():
+        if line.startswith("WA-JSON: "):
+            data = json.loads(line[len("WA-JSON: "):])
+        else:
+            text.append(line)
+    if result.stderr.strip():
+        text.append("stderr: " + result.stderr.strip())
+    return result.returncode, "\n".join(text), data
+
+
+def project(extra_config="", origin=None, tasks=()):
+    """A repo from the bench fixture, files backend, tasks = (slug, title, status, extra frontmatter)."""
+    global n
+    n += 1
+    repo = tmp / f"r{n}" / "repo"
+    shutil.copytree(plugin / "scripts" / "bench-fixtures" / "todo" / "project", repo)
+    if origin:
+        bare = tmp / f"r{n}" / origin
+        bare.parent.mkdir(parents=True)
+        sh("git", "init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp)
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    shutil.rmtree(repo / ".whackagent" / "tasks")
+    (repo / ".whackagent" / "tasks").mkdir()
+    config = repo / ".whackagent" / "config.md"
+    config.write_text(config.read_text().replace("per_task: false", "per_task: true" if extra_config else "per_task: false"))
+    sections = {}
+    for slug, title, status, extra in tasks:
+        (repo / ".whackagent" / "tasks" / f"{slug}.md").write_text(
+            f"---\ntitle: {title}\nsize: quickwin\ntype: feature\n{extra}status: {status}\nnote:\n---\n\n"
+            "## Context / Decisions\n\nx\n\n## Implementation\n\n<!-- later -->\n\n## Verification\n\n<!-- later -->\n")
+        sections.setdefault(status, []).append(f"- [{title}](tasks/{slug}.md)")
+    heads = ["todo", "coding", "to-test", "to-close", "draft", "done"]
+    names = {"draft": "Draft", "todo": "Todo", "coding": "Coding", "to-test": "To test", "to-close": "To close", "done": "Done"}
+    (repo / ".whackagent" / "BACKLOG.md").write_text("# Backlog\n\n" + "".join(
+        f"## {names[h]}\n\n" + "\n".join(sections.get(h, [])) + "\n\n" for h in heads))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    if origin:
+        git(repo, "remote", "add", "origin", str(bare))
+        git(repo, "push", "-q", "origin", "main")
+    return repo
+
+
+def task_text(repo, slug):
+    return (repo / ".whackagent" / "tasks" / f"{slug}.md").read_text()
+
+
+def status(repo, slug):
+    return re.search(r"^status: (\S+)", task_text(repo, slug), re.M).group(1)
+
+
+def receipt(files, build="✅ build · tests 3 passed", checks="", notes="uses the todo store"):
+    text = f"RESULT: done\nTASK: x\nFILES: {files}\nBUILD: {build}\n"
+    if checks:
+        text += f"CHECKS:\n{checks}\n"
+    return text + f"NOTES: {notes}\n"
+
+
+REPORT = ("🟢 3 · **Add a thing** — to test\n    A thing\n\n**Done**\n- A thing exists\n\n**To test**\n- [ ] Run it\n\n"
+          "build ✅ · tests ✅ · run yours\n→ next: test it, then /wa-feedback 1 or /wa-close 1\n")
+
+
+def deliver(repo, key, files, report=REPORT, **kw):
+    return wa(repo, "deliver", str(repo), key, input=receipt(files, **kw) + "=== REPORT ===\n" + report)
+
+
+# ---------------------------------------------------------------- in place: per_task false
+
+repo = project(tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "blocked_by: [add-a]\n"),
+                      ("add-d", "Add d", "draft", ""), ("add-c", "Add c", "coding", "")])
+code, text, data = wa(repo, "prepare", str(repo))
+check(code == 0, f"in-place prepare exit {code}: {text}")
+check(data and data["sequential"] and data["waves"] == [["add-a"], ["add-b"]], f"in-place waves: {data and data['waves']}")
+check("wave 1: 1" in text and "wave 2: 2 ⇡ 1" in text, f"in-place wave lines: {text}")
+payload = data["tasks"][0]["payload"]
+check(f"Work in {repo}" in payload and "autopilot: true" in payload and "wa-plan set add-a" in payload, f"in-place payload: {payload}")
+check("Work only under" not in payload, "in-place payload has no worktree line")
+code, text, data = wa(repo, "take", str(repo), "add-a", "--wave", "1")
+check(code == 0 and status(repo, "add-a") == "coding", f"take sets coding: {text}")
+check(not (repo.parent / ".wa-worktrees").exists(), "in-place: no worktree made")
+check(git(repo, "branch", "--show-current") == "main", "in-place: still on main")
+(repo / "a.py").write_text("print('a')\n")
+sh(str(plugin / "scripts" / "wa-plan"), "set", "add-a", "brick", cwd=repo)
+code, text, data = deliver(repo, "add-a", f"`{repo}/a.py`")
+check(code == 0, f"deliver exit {code}: {text}")
+check(status(repo, "add-a") == "to-test", "deliver: state to-test")
+body = task_text(repo, "add-a")
+check("- Files: `a.py`" in body and "- Build: ✅ build · tests 3 passed" in body and "- uses the todo store" in body, f"deliver: Implementation: {body}")
+check("no runtime check" in body, "deliver: Verification says build + tests")
+check("## To test" in (repo / ".whackagent" / "BACKLOG.md").read_text(), "deliver: backlog has the section")
+check("[Add a](tasks/add-a.md)" in (repo / ".whackagent" / "BACKLOG.md").read_text().split("## To test")[1].split("## To close")[0], "deliver: backlog line moved to To test")
+check(git(repo, "log", "-1", "--format=%s") == "feat: a", f"deliver: commit message {git(repo, 'log', '-1', '--format=%s')}")
+check(git(repo, "show", "--name-only", "--format=", "HEAD").split() and "a.py" in git(repo, "show", "--name-only", "--format=", "HEAD"), "deliver: code committed")
+check(".whackagent/tasks/add-a.md" in git(repo, "show", "--name-only", "--format=", "HEAD"), "deliver: in-place commits the task file")
+check(not (repo / ".git" / "whackagent" / "plan-add-a.json").exists(), "deliver: plan cleared")
+saved = (repo / ".whackagent" / "reports" / "add-a.md").read_text()
+check("branch: main — you're on it" in saved and saved.index("branch:") < saved.index("build ✅"), f"report: Branch line before Status line: {saved}")
+code, text, data = deliver(repo, "add-a", "a.py")
+check(code == 0, "deliver again is safe")
+
+# bad report wording → stop, nothing written
+code, text, data = wa(repo, "take", str(repo), "add-b")
+(repo / "b.py").write_text("print('b')\n")
+code, text, data = deliver(repo, "add-b", "b.py", report=REPORT.replace("A thing exists", "A seamless thing"))
+check(code == 1 and "stop at report: voice-check" in text and status(repo, "add-b") == "coding", f"bad report: {code} {text}")
+# blocked → todo + note + question
+code, text, data = wa(repo, "deliver", str(repo), "add-b", "--blocked", "Which store?", input="=== REPORT ===\n")
+b = task_text(repo, "add-b")
+check(code == 0 and status(repo, "add-b") == "todo" and "note: blocked" in b and "BLOCKED: Which store?" in b, f"blocked path: {text}\n{b}")
+check(data and data["state"] == "blocked", "blocked json")
+code, text, data = wa(repo, "finish", str(repo))
+check(code == 0 and "branch: main — you're on it" in text and "— blocked" in text and "**2 Which store?**" in text, f"in-place finish: {text}")
+check((repo / ".whackagent" / "reports" / f"autopilot-{__import__('datetime').date.today()}.md").exists(), "batch report saved")
+check("→ next: /wa-close 1" in text, "finish next")
+
+# ---------------------------------------------------------------- worktrees: per_task true
+
+cfg = "  per_task: true\n"
+repo = project(cfg, tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", ""),
+                           ("add-c", "Add c", "todo", "blocked_by: [add-x]\n"), ("add-x", "Add x", "coding", ""),
+                           ("add-e", "Add e", "todo", "blocked_by: [add-t]\n"), ("add-t", "Add t", "to-test", "")])
+git(repo, "branch", "wa/add-t")
+code, text, data = wa(repo, "prepare", str(repo))
+tasks = {t["key"]: t for t in data["tasks"]}
+check(code == 0 and set(tasks) == {"add-a", "add-b", "add-e"}, f"worktree prepare keys: {list(tasks)} {text}")
+check("skipped: 3 ⛔ 5" in text, f"blocker not coded skipped: {text}")
+check("⇡ " in text and tasks["add-e"]["stack"] == ["wa/add-t"], f"stack on delivered blocker: {tasks['add-e']['stack']}")
+check(tasks["add-a"]["dir"] == str((repo.parent / ".wa-worktrees" / "add-a")) and not data["sequential"], "worktree place")
+check(f"Work only under {tasks['add-a']['dir']}" in tasks["add-a"]["payload"], "worktree payload line")
+code, text, data = wa(repo, "take", str(repo), "add-a", "add-b", "add-e", "--wave", "1")
+check(code == 0, f"worktree take: {code} {text}")
+check("wave 1 (∥)" in text, f"wave line: {text}")
+for key in ("add-a", "add-b", "add-e"):
+    check((repo.parent / ".wa-worktrees" / key).is_dir(), f"worktree {key} made")
+check("stacked on: wa/add-t" in (repo.parent / ".wa-worktrees" / "add-e" / ".whackagent" / "tasks" / "add-e.md").read_text(), "stacked line in Implementation")
+check(status(repo, "add-a") == "todo", "worktree: the main copy of the task file is untouched")
+for key, f in (("add-a", "a.py"), ("add-b", "b.py")):
+    (repo.parent / ".wa-worktrees" / key / f).write_text("x = 1\n")
+code, text, data = deliver(repo, "add-a", f"{repo.parent}/.wa-worktrees/add-a/a.py")
+check(code == 0 and "committed" in text, f"worktree deliver: {code} {text}")
+check(not (repo.parent / ".wa-worktrees" / "add-a").exists(), "local flow: worktree removed after the commit")
+check("a.py" in git(repo, "show", "--name-only", "--format=", "wa/add-a"), "commit on the task branch")
+check("to-test" in git(repo, "show", "wa/add-a:.whackagent/tasks/add-a.md"), "task file committed with the code")
+check(git(repo, "branch", "--show-current") == "main", "main checkout stays on main")
+# one delivered task → its branch checked out
+code, text, data = wa(repo, "finish", str(repo))
+check("branch: wa/add-a — you're on it" in text and git(repo, "branch", "--show-current") == "wa/add-a", f"single task finish: {text}")
+git(repo, "checkout", "-q", "main")
+# second task → run test branch with both
+code, text, data = deliver(repo, "add-b", f"{repo.parent}/.wa-worktrees/add-b/b.py")
+code, text, data = wa(repo, "finish", str(repo))
+name = f"wa/autopilot-{__import__('datetime').date.today()}-test"
+check(f"test branch: {name} = 1 · 2 — you're on it" in text, f"multi finish: {text}")
+check(git(repo, "branch", "--show-current") == name, "test branch checked out")
+check((repo / "a.py").exists() and (repo / "b.py").exists(), f"test branch holds both tasks: {os.listdir(repo)} {git(repo, 'log', '--oneline', '--all', '--graph')} {git(repo, 'status', '--short')}")
+# blocked in a worktree: kept
+code, text, data = wa(repo, "take", str(repo), "add-e")
+check("already" in text, f"retake refused: {text}")
+code, text, data = wa(repo, "deliver", str(repo), "add-e", "--blocked", "Where?", input="")
+check("worktree kept" in text and (repo.parent / ".wa-worktrees" / "add-e").is_dir(), f"blocked keeps the worktree: {text}")
+
+# dependents skipped when their blocker blocks
+repo = project(cfg, tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "blocked_by: [add-a]\n")])
+code, text, data = wa(repo, "prepare", str(repo))
+check("⇡ 1" in text, f"in-batch blocker echo: {text}")
+wa(repo, "take", str(repo), "add-a", "--wave", "1")
+wa(repo, "deliver", str(repo), "add-a", "--blocked", "Which?", input="")
+code, text, data = wa(repo, "take", str(repo), "add-b", "--wave", "2")
+check("skipped: ⛔ 1 did not deliver" in text and status(repo, "add-b") == "todo", f"dependent skipped: {text}")
+code, text, data = wa(repo, "take", str(repo), "add-a")
+# in-batch blocker delivered → dependent stacks on its branch
+repo = project(cfg, tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "blocked_by: [add-a]\n")])
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-b", "--wave", "1")
+code, text, data = wa(repo, "take", str(repo), "add-b")
+wa(repo, "take", str(repo), "add-a", "--wave", "1")
+(repo.parent / ".wa-worktrees" / "add-a" / "a.py").write_text("x = 1\n")
+deliver(repo, "add-a", "a.py")
+code, text, data = wa(repo, "take", str(repo), "add-b", "--wave", "2")
+check(code == 0 and data["tasks"][0]["stacked_on"] == "wa/add-a", f"stack on in-batch blocker: {text} {data}")
+check("Stacked: the code of wa/add-a is here" in data["tasks"][0]["payload"], "stacked payload line")
+
+# unknown id / sprint, no todo
+repo = project(tasks=[("add-a", "Add a", "to-test", "")])
+code, text, data = wa(repo, "prepare", str(repo))
+check(code == 1 and "nothing to code" in text, f"no todo: {code} {text}")
+code, text, data = wa(repo, "prepare", str(repo), "nope")
+check(code == 1 and "unknown id or sprint: nope" in text, f"unknown: {text}")
+# sprint args echo what is left out
+repo = project(tasks=[("add-a", "Add a", "todo", "sprint: Login refacto\n"), ("add-b", "Add b", "to-test", "sprint: Login refacto\n"),
+                      ("add-c", "Add c", "draft", "")])
+code, text, data = wa(repo, "prepare", str(repo), "login-refacto", "3")
+check("Login refacto → 1 (1 todo, 1 already to test)" in text, f"sprint echo: {text}")
+check("draft, left out · /wa-task" in text, f"draft dropped: {text}")
+
+# ---------------------------------------------------------------- PR flow: files + GitHub origin
+
+repo = project(cfg, origin="github.com/o/files.git", tasks=[("add-a", "Add a", "todo", "")])
+code, text, data = wa(repo, "prepare", str(repo))
+check(data and data["pr_flow"] and data["tasks"][0]["writer"]["out"].endswith("add-a/pr-body.md"), f"PR flow prepare: {text}")
+wa(repo, "take", str(repo), "add-a", "--wave", "1")
+check(status(repo, "add-a") == "coding", "PR flow: state written in the main checkout")
+(repo.parent / ".wa-worktrees" / "add-a" / "a.py").write_text("x = 1\n")
+code, text, data = deliver(repo, "add-a", "a.py")
+check(code == 0 and data["needs_publish"] and (repo.parent / ".wa-worktrees" / "add-a").is_dir(), f"PR flow deliver stops before publish: {text}")
+check(status(repo, "add-a") == "to-test", "PR flow: to-test in the main checkout")
+check(".whackagent" not in git(repo, "show", "--name-only", "--format=", "wa/add-a"), "PR flow: task file not committed")
+body = tmp / "body.md"
+body.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
+code, text, data = wa(repo, "publish", str(repo), "add-a", "--title", "Add a", "--body-file", str(body))
+check(code == 0 and "PR #140" in text and data["pr"] == "140", f"publish: {code} {text}")
+check("pr: 140" in task_text(repo, "add-a"), "publish: pr recorded")
+check(not (repo.parent / ".wa-worktrees" / "add-a").exists(), "publish removes the worktree")
+
+# ---------------------------------------------------------------- read
+
+repo = project()
+res = sh(flow, "read", "tasks=Plan,States", "store", "voice=Nope", cwd=repo)
+check(res.returncode == 2 and "has no '## Nope'" in res.stdout, f"read: missing section stops: {res.returncode} {res.stdout}")
+res = sh(flow, "read", "tasks=Plan,States", "store", "git=Commits", cwd=repo)
+check(res.returncode == 0 and res.stdout.startswith("### tasks → Plan") and "### tasks → States" in res.stdout, f"read: partial: {res.stdout[:80]}")
+check("### store → files" in res.stdout and "### git → Commits" in res.stdout, "read: store follows the backend")
+check("## Blockers" not in res.stdout and "### tasks → Ids" not in res.stdout, "read: only the named sections")
+res = sh(flow, "read", "build", cwd=repo)
+check(res.returncode == 0 and "### build → Xcode cache" in res.stdout and "```" in res.stdout, "read: whole file, fences kept")
+res = sh(flow, "read", "nope", cwd=repo)
+check(res.returncode == 2, "read: unknown file")
+
+# ---------------------------------------------------------------- close + feedback, local flow in place
+
+
+def coded(repo, key, name, where=None):
+    """A task coded through autopilot: file written, delivered (to-test, committed)."""
+    wa(repo, "prepare", str(repo)) if not (repo / ".git" / "whackagent" / "flow.json").exists() else None
+    wa(repo, "take", str(repo), key, "--wave", "1")
+    folder = where or repo
+    (folder / name).write_text("x = 1\n")
+    return deliver(repo, key, name)
+
+
+def land_text(repo):
+    return git(repo, "show", "--name-only", "--format=%s", "HEAD")
+
+
+repo = project(tasks=[("add-a", "Add a", "todo", "sprint: S\n")])
+coded(repo, "add-a", "a.py")
+code, text, data = wf(repo, "close", "prepare", "")
+check(code == 0 and [t["key"] for t in data["tasks"]] == ["add-a"] and data["tasks"][0]["review"] == "needed", f"close prepare: {code} {text}")
+check(data["gate"] and data["steps"] and not data["pr_flow"] and data["tasks"][0]["files"] == ["a.py"], f"close prepare json: {data}")
+code, text, data = wf(repo, "close", "prepare", "add-a")
+code, text, data = wf(repo, "close", "land", "add-a")
+check(code == 1 and "not reviewed" in text, f"land refuses an unreviewed task: {text}")
+code, text, data = wf(repo, "close", "reviewed", "add-a", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
+check(code == 1 and "--autofixed" in text and status(repo, "add-a") != "to-close", f"autofix on, 🟡 open, no flag: refused: {text}")
+code, text, data = wf(repo, "close", "reviewed", "add-a", "--autofixed", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
+check(code == 0 and status(repo, "add-a") == "to-close" and "diff: " in task_text(repo, "add-a"), f"reviewed clean: {text}")
+code, text, data = wf(repo, "close", "prepare", "add-a")
+check(data["tasks"][0]["review"] == "fresh", f"review fresh after reviewed: {text}")
+(repo / "a.py").write_text("x = 2\n")
+code, text, data = wf(repo, "close", "prepare", "add-a")
+check(data["tasks"][0]["review"] == "stale", f"review stale once the code moved: {text}")
+git(repo, "checkout", "-q", "a.py")
+(repo / "a.py").write_text("x = 1\n")
+wf(repo, "close", "prepare", "add-a")
+wf(repo, "close", "reviewed", "add-a", "--autofixed", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
+code, text, data = wf(repo, "close", "land", "add-a", "--pages", ".whackagent/wiki/index.md")
+check(code == 0 and data["needs_split"] and data["head"], f"land prepares the split: {code} {text}")
+check(".whackagent/tasks/add-a.md" in land_text(repo) and "status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-a.md"),
+      f"done is in the land commit: {land_text(repo)}")
+code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "tree differs")
+check(code == 0 and "landed main" in text and not data["needs_publish"], f"land after the split: {code} {text}")
+check(status(repo, "add-a") == "done" and git(repo, "status", "--porcelain", "--untracked-files=no") == "", f"nothing left dirty: {git(repo, 'status', '--porcelain')}")
+check("[Add a](tasks/add-a.md) · S" in (repo / ".whackagent" / "BACKLOG.md").read_text() or "[Add a](tasks/add-a.md)" in (repo / ".whackagent" / "BACKLOG.md").read_text().split("## Done")[1],
+      "backlog line under Done")
+code, text, data = wf(repo, "close", "finish")
+check(code == 0 and "✅ 1 **Add a** · landed on main" in text and "⚠️ retest 1 : list sorts" in text and "steps fallback: tree differs" in text
+      and "🏁 S" not in text and "→ next: /wa-board" in text, f"finish landing: {text}")
+check(data["sprint_complete"] == "S", f"sprint complete said: {data}")
+
+# steps off → one call lands; findings open → stays to-test, Landing says why
+repo = project(tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")])
+cfgfile = repo / ".whackagent" / "config.md"
+cfgfile.write_text(cfgfile.read_text().replace("steps: on", "steps: off"))
+git(repo, "commit", "-qam", "cfg")
+coded(repo, "add-a", "a.py")
+coded(repo, "add-b", "b.py")
+wf(repo, "close", "prepare", "1 2")
+code, text, data = wf(repo, "close", "reviewed", "add-a", "--blocking", "--autofixed", input="🟠 a.py:1 — wrong default → fix\n🟡 a.py:2 — nit\n")
+check(status(repo, "add-a") == "to-test" and "back to test" in text, f"reviewed blocking: {text}")
+code, text, data = wf(repo, "close", "land", "add-a")
+check(code == 1 and "not reviewed" in text, "open findings never land")
+cfgfile.write_text(cfgfile.read_text().replace("review:\n", "review:\n  autofix: false\n"))
+code, text, data = wf(repo, "close", "reviewed", "add-b", input="🟡 b.py:1 — nit\n")
+check(code == 0, f"autofix off: findings pass without the flag: {text}")
+code, text, data = wf(repo, "close", "land", "add-b")
+check(code == 0 and "landed main" in text and status(repo, "add-b") == "done", f"steps off lands in one call: {text}")
+check("status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-b.md"), "done in the commit, steps off")
+code, text, data = wf(repo, "close", "finish")
+check("✅ 2 **Add b** · landed on main" in text and "⛔ 1 **Add a** : 1 point to decide, back to test" in text and "  1.  a.py:1" in text, f"landing with a stop: {text}")
+check("→ next: /wa-board" in text, "landing next")
+
+# feedback in place: notes applied, state back to to-test, Feedback + Implementation + Verification, nothing committed
+repo = project(tasks=[("add-a", "Add a", "todo", "")])
+coded(repo, "add-a", "a.py")
+before = git(repo, "rev-parse", "HEAD")
+code, text, data = wf(repo, "feedback", "prepare", "add-a make it 2")
+check(code == 0 and data["round"] == 1 and data["notes"] == "make it 2" and data["mode"] == "in-place" and not data["switch"], f"feedback prepare: {code} {text} {data}")
+check("## Acceptance criteria" in text or "## Implementation" in text, f"feedback prepare prints the task sections: {text}")
+code, text, data = wf(repo, "feedback", "prepare", "")
+check(code == 0 and data["key"] == "add-a", f"feedback with no arg: the to-test task: {text}")
+(repo / "a.py").write_text("x = 2\n")
+sh(str(plugin / "scripts" / "wa-plan"), "set", "add-a", "note", cwd=repo)
+parts = ("=== ASKED ===\nmake it 2\n=== TRIAGE ===\nadjustment: value\n=== CHANGES ===\nValue is 2\n=== FILES ===\n"
+         f"{repo}/a.py\n=== CRITERIA ===\nValue is 2\n=== REPORT ===\n" + REPORT.replace("to test\n", "to test · round 1\n", 1))
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input=parts)
+body = task_text(repo, "add-a")
+check(code == 0 and status(repo, "add-a") == "to-test", f"feedback deliver: {code} {text}")
+check("### Round 1" in body and "- Asked: make it 2" in body and "- Files (round 1): `a.py`" in body and "- Round 1: Value is 2" in body
+      and "manual validation" in body and "- Value is 2" in body, f"feedback sections: {body}")
+check(git(repo, "rev-parse", "HEAD") == before and "a.py" in git(repo, "status", "--porcelain"), "feedback in place commits nothing")
+check(not (repo / ".git" / "whackagent" / "plan-add-a.json").exists(), "feedback clears the plan")
+check("branch: main — you're on it" in text, f"feedback prints the saved report: {text}")
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input=parts.replace("make it 2", "a seamless thing", 1).replace("A thing exists", "A seamless thing"))
+check(code == 1 and "stop at report" in text, f"feedback voice-check: {text}")
+code, text, data = wf(repo, "feedback", "prepare", "add-a more")
+check(data["round"] == 2, "round counter")
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input=parts.replace("Value is 2\n=== REPORT", "Value is 3\n=== REPLACES ===\nNo such line\n=== REPORT"))
+check(code == 1 and "REPLACES line not in" in text, f"feedback replaces only an existing criterion: {text}")
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input=parts.replace("Value is 2\n=== REPORT", "Value is 3\n=== REPLACES ===\nValue is 2\n=== REPORT"))
+crit = task_text(repo, "add-a").split("## Acceptance criteria")[1].split("\n## ")[0]
+check(code == 0 and "- Value is 3" in crit and "- Value is 2" not in crit, f"adjustment replaces the criterion it contradicts: {crit}")
+wf(repo, "close", "prepare", "add-a")
+wf(repo, "close", "reviewed", "add-a")
+wf(repo, "close", "land", "add-a")
+code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
+check("a.py" in land_text(repo) and git(repo, "show", "HEAD:a.py") == "x = 2", f"close commits the feedback round: {land_text(repo)}")
+repo2 = project(tasks=[("add-a", "Add a", "done", "")])
+code, text, data = wf(repo2, "feedback", "prepare", "add-a hi")
+check(code == 1 and "nothing to apply notes on" in text, f"feedback on a done task: {text}")
+code, text, data = wf(repo2, "close", "prepare", "")
+check(code == 1 and "nothing to close" in text, f"close with nothing: {text}")
+
+# ---------------------------------------------------------------- close, local flow on task branches + sprint
+
+repo = project(cfg, tasks=[("add-a", "Add a", "todo", "sprint: S\n")])
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-a", "--wave", "1")
+(repo.parent / ".wa-worktrees" / "add-a" / "a.py").write_text("x = 1\n")
+deliver(repo, "add-a", "a.py")
+wa(repo, "finish", str(repo))  # leaves the task branch checked out: its task file says to-test
+code, text, data = wf(repo, "close", "prepare", "")
+check(code == 0 and data["tasks"][0]["branch"] == "wa/add-a" and data["tasks"][0]["base"] == "sprint/s", f"branch close prepare: {text}")
+code, text, data = wf(repo, "close", "take", "add-a")
+check(code == 0 and git(repo, "branch", "--show-current") == "wa/add-a", f"close take: {code} {text}")
+wf(repo, "close", "reviewed", "add-a")
+code, text, data = wf(repo, "close", "land", "add-a")
+code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
+check(code == 0 and "landed sprint/s" in text and "🏁 S — 1/1" in text, f"branch land into the sprint: {code} {text}")
+check(git(repo, "branch", "--show-current") == "sprint/s" and "status: done" in git(repo, "show", "sprint/s:.whackagent/tasks/add-a.md"),
+      "done reached the sprint branch with the merge")
+check(git(repo, "status", "--porcelain", "--untracked-files=no") == "", "branch flow: nothing left dirty")
+code, text, data = wf(repo, "close", "finish")
+check(data["sprint_complete"] == "S" and "✅ 1 **Add a** · wa/add-a → sprint/s" in text, f"branch finish: {text}")
+code, text, data = wf(repo, "close", "sprint", "--ship")
+check(code == 0 and "sprint/s landed main" in text and git(repo, "branch", "--show-current") == "main", f"sprint landing: {code} {text}")
+check("status: done" in git(repo, "show", "main:.whackagent/tasks/add-a.md"), "done on main after the sprint landing")
+
+# PR flow: a blocking review commits and pushes the autofix
+
+# ---------------------------------------------------------------- feedback on a sprint test branch
+
+repo = project(cfg, tasks=[("add-a", "Add a", "todo", "sprint: S\n"), ("add-b", "Add b", "todo", "sprint: S\n")])
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-a", "add-b", "--wave", "1")
+for key, f in (("add-a", "a.py"), ("add-b", "b.py")):
+    (repo.parent / ".wa-worktrees" / key / f).write_text("x = 1\n")
+    deliver(repo, key, f)
+code, text, data = wa(repo, "finish", str(repo))
+check(git(repo, "branch", "--show-current") == "sprint/s-test", f"sprint test branch built: {text}")
+code, text, data = wf(repo, "feedback", "prepare", "add-a nudge it")
+check(code == 0 and data["mode"] == "test-branch-round" and [t["key"] for t in data["tasks"]] == ["add-a", "add-b"],
+      f"feedback on a test branch holding two tasks: {text}")
+code, text, data = wf(repo, "close", "prepare", "S")
+check(code == 0 and [t["key"] for t in data["tasks"]] == ["add-a", "add-b"] and data["fix_lines"] == [], f"close a sprint by name: {text}")
+git(repo, "checkout", "-q", "wa/add-a")
+code, text, data = wf(repo, "feedback", "prepare", "add-a nudge it")
+check(code == 0 and data["mode"] == "branch" and not data["switch"], f"feedback on the task branch: {text}")
+(repo / "a.py").write_text("x = 5\n")
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input="=== ASKED ===\nnudge\n=== CHANGES ===\nx is 5\n=== FILES ===\na.py\n=== REPORT ===\n" + REPORT)
+check(code == 0 and "test branch: sprint/s-test = sprint" in text and "not checked out" in text, f"feedback rebuilds the sprint test branch: {code} {text}")
+
+# ---------------------------------------------------------------- close + feedback, PR flow (fake gh)
+
+repo = project(cfg, origin="github.com/o/files.git", tasks=[("add-a", "Add a", "todo", "")])
+# task files and backlog live untracked on main in a files PR flow, never on the task branch
+git(repo, "rm", "-rq", "--cached", ".whackagent/tasks", ".whackagent/BACKLOG.md")
+(repo / ".gitignore").write_text((repo / ".gitignore").read_text() + ".whackagent/tasks/\n.whackagent/BACKLOG.md\n")
+git(repo, "add", "-A")
+git(repo, "commit", "-qm", "untrack the board")
+git(repo, "push", "-q", "origin", "main")
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-a", "--wave", "1")
+(repo.parent / ".wa-worktrees" / "add-a" / "a.py").write_text("x = 1\n")
+deliver(repo, "add-a", "a.py")
+body_file = tmp / "pr.md"
+body_file.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
+wa(repo, "publish", str(repo), "add-a", "--title", "Add a", "--body-file", str(body_file))
+code, text, data = wf(repo, "feedback", "prepare", "add-a faster")
+check(code == 0 and data["switch"] and "you're on main" in text, f"feedback PR flow asks before switching: {text}")
+code, text, data = wf(repo, "feedback", "take", "add-a", "--dirty", "carry")
+check(code == 0 and git(repo, "branch", "--show-current") == "wa/add-a", f"feedback take: {text}")
+(repo / "a.py").write_text("x = 3\n")
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input=f"=== ASKED ===\nfaster\n=== CHANGES ===\nx is 3\n=== FILES ===\na.py\n=== REPORT ===\n" + REPORT)
+check(code == 0 and data["needs_publish"] and "committed" in text and ".whackagent" not in git(repo, "show", "--name-only", "--format=", "HEAD"),
+      f"feedback PR flow commits the code only: {code} {text}")
+code, text, data = wf(repo, "feedback", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
+check(code == 0 and "PR #140" in text, f"feedback publish: {text}")
+code, text, data = wf(repo, "close", "prepare", "add-a")
+check(code == 0 and data["pr_flow"] and data["tasks"][0]["writer"]["out"].endswith("add-a/pr-body.md"), f"close PR flow prepare: {text}")
+code, text, data = wf(repo, "close", "take", "add-a", "--dirty", "carry")
+check(code == 0, f"close take: {text}")
+(repo / "a.py").write_text("x = 4\n")
+code, text, data = wf(repo, "close", "reviewed", "add-a", "--blocking", "--autofixed", input="🟠 a.py:1 — wrong value\n")
+check(code == 0 and "committed" in text and "a.py" in git(repo, "show", "--name-only", "--format=", "HEAD") and status(repo, "add-a") == "to-test",
+      f"PR flow blocking review commits the autofix: {text}")
+wf(repo, "close", "reviewed", "add-a")
+code, text, data = wf(repo, "close", "land", "add-a")
+check(code == 0 and data["needs_split"], f"PR flow land prepares the split: {code} {text}")
+code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
+check(code == 0 and data["needs_publish"] and "pushed" in text, f"PR flow land pushes: {code} {text}")
+check(status(repo, "add-a") == "to-close", "PR flow never sets done")
+code, text, data = wf(repo, "close", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
+check(code == 0 and data["pr"] == "140", f"close publish --ready: {code} {text}")
+code, text, data = wf(repo, "close", "finish")
+check("✅ 1 **Add a** · PR #140 ready" in text and "→ next: merge https://github.com/o/r/pull/140" in text, f"PR flow landing: {text}")
+
+# ---------------------------------------------------------------- prepare as injected at load: cwd repo, args as one string
+
+repo = project(tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")])
+code, text, data = wa(repo, "prepare", ".", "")
+check(code == 0 and [t["key"] for t in data["tasks"]] == ["add-a", "add-b"] and data["repo"] == str(repo), f"prepare with an empty arg: {text}")
+code, text, data = wa(repo, "prepare", ".", "2, add-a")
+check(code == 0 and [t["key"] for t in data["tasks"]] == ["add-b", "add-a"], f"prepare with one string of ids: {text}")
+
+# ---------------------------------------------------------------- github backend (fake github-board, fake gh)
+
+gplugin = tmp / "gplugin"
+(gplugin / "scripts").mkdir(parents=True)
+for f in (plugin / "scripts").iterdir():
+    if f.name in ("wa-flow", "wa-round"):
+        shutil.copy(f, gplugin / "scripts" / f.name)
+    elif f.name != "github-board":
+        (gplugin / "scripts" / f.name).symlink_to(f)
+shutil.copy(plugin / "scripts" / "wa-flow-fixtures" / "github-board", gplugin / "scripts" / "github-board")
+(gplugin / "reference").symlink_to(plugin / "reference")
+gflow = str(gplugin / "scripts" / "wa-flow")
+os.environ["WA_FAKE_BOARD"] = str(tmp / "board.json")
+
+
+def gf(repo, *argv, input=None):
+    result = sh(gflow, *argv, cwd=repo, input=input)
+    lines = result.stdout.splitlines()
+    data = next((json.loads(l[9:]) for l in lines if l.startswith("WA-JSON: ")), None)
+    text = "\n".join(l for l in lines if not l.startswith("WA-JSON: ")) + (("\nstderr: " + result.stderr.strip()) if result.stderr.strip() else "")
+    return result.returncode, text, data
+
+
+def board_state():
+    return json.loads((tmp / "board.json").read_text())
+
+
+def board_log():
+    path = tmp / "board.json.log"
+    return path.read_text() if path.exists() else ""
+
+
+def gh_log():
+    path = tmp / "gh.log"
+    return path.read_text() if path.exists() else ""
+
+
+def github_project(tickets, holder=None):
+    """A github repo: tickets {n: (slug, title, state)}, each with its task branch and task file on origin."""
+    global n
+    n += 1
+    repo, bare = tmp / f"g{n}" / "repo", tmp / f"g{n}" / "origin.git"
+    shutil.copytree(plugin / "scripts" / "bench-fixtures" / "todo" / "project", repo)
+    sh("git", "init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp)
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    shutil.rmtree(repo / ".whackagent" / "tasks")
+    config = repo / ".whackagent" / "config.md"
+    config.write_text(config.read_text().replace("backend: files", "backend: github").replace("steps: on", "steps: off"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    git(repo, "remote", "add", "origin", str(bare))
+    git(repo, "push", "-q", "origin", "main")
+    for number, (slug, title, state) in tickets.items():
+        git(repo, "checkout", "-q", "-b", f"wa/{number}-{slug}")
+        (repo / ".whackagent" / "tasks").mkdir(exist_ok=True)
+        (repo / ".whackagent" / "tasks" / f"{number}-{slug}.md").write_text(
+            f"---\nissue: {number}\nstatus: {state}\n---\n\n## Context / Decisions\n\nx\n\n## Acceptance criteria\n\n- {title} works\n\n"
+            "## Implementation\n\n<!-- later -->\n\n## Verification\n\n<!-- later -->\n\n## Review\n\n<!-- later -->\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", f"Grill #{number} {title}")
+        git(repo, "push", "-q", "origin", f"wa/{number}-{slug}")
+        git(repo, "checkout", "-q", "main")
+    shutil.rmtree(repo / ".whackagent" / "tasks", ignore_errors=True)
+    claims = {str(holder): {"phase": "coding", "agent": "alice@mbp", "since": "2026-12-12T06:00:00Z", "mine": False}} if holder else {}
+    (tmp / "board.json").write_text(json.dumps({"tickets": {str(k): {"title": v[1], "state": v[2], "size": "quickwin", "type": "feature",
+                                                                     "sprint": None} for k, v in tickets.items()}, "claims": claims}))
+    for log in (tmp / "board.json.log", tmp / "gh.log", tmp / "gh" / "number"):
+        log.unlink(missing_ok=True)
+    return repo
+
+
+# autopilot: prepare reads the board, take claims + worktree on the board's branch, a held lock stops that task
+repo = github_project({42: ("add-a", "Add a", "todo"), 43: ("add-b", "Add b", "todo")}, holder=43)
+code, text, data = gf(repo, "autopilot", "prepare", str(repo))
+keys = [t["key"] for t in (data or {}).get("tasks", [])]
+check(code == 0 and keys == ["42-add-a", "43-add-b"] and "#42 · 🟢 **Add a**" in text, f"github prepare: keys from the branches, ids #n: {code} {text}")
+snap = data["tasks"][0]["task_file"]
+check("Add a works" in Path(snap).read_text() and data["pr_flow"], f"github prepare: planner reads a copy of the branch's task file: {snap}")
+code, text, data = gf(repo, "autopilot", "take", str(repo), "42-add-a", "43-add-b", "--wave", "1")
+wt = repo.parent / ".wa-worktrees" / "42-add-a"
+outcomes = {t["key"]: t["outcome"] for t in (data or {}).get("tasks", [])}
+check("claim 42 coding" in board_log() and board_state()["tickets"]["42"]["state"] == "coding" and outcomes["42-add-a"] == "taken",
+      f"github take: claim coding from todo: {board_log()} {text}")
+check(git(wt, "branch", "--show-current") == "wa/42-add-a" and "status: coding" in (wt / ".whackagent/tasks/42-add-a.md").read_text(),
+      "github take: worktree on the board's branch, task file there")
+check(outcomes["43-add-b"] == "skipped" and "#43 skipped: 🔒 alice@mbp" in text and board_log().count("claim 43") == 1
+      and not (repo.parent / ".wa-worktrees" / "43-add-b").exists(), f"github take: lock held → 🔒, no retry, no worktree: {text}")
+payload = data["tasks"][0]["payload"]
+check(f"read {wt}/.whackagent/tasks/42-add-a.md" in payload, f"github take: the coder reads the worktree's task file: {payload}")
+
+# deliver: status in the file, committed with the code on the task branch
+(wt / "a.py").write_text("print('a')\n")
+code, text, data = gf(repo, "autopilot", "deliver", str(repo), "42-add-a", input=receipt("a.py") + "=== REPORT ===\n" + REPORT)
+committed = git(wt, "show", "--name-only", "--format=", "HEAD").split()
+check(code == 0 and data["needs_publish"] and "a.py" in committed and ".whackagent/tasks/42-add-a.md" in committed,
+      f"github deliver: code + task file in one commit: {code} {text} {committed}")
+check("status: to-test" in git(wt, "show", "HEAD:.whackagent/tasks/42-add-a.md") and data["writer"]["task_file"] == str(wt / ".whackagent/tasks/42-add-a.md"),
+      f"github deliver: status to-test in the file, writer reads the worktree's file: {data}")
+check(not (repo / ".whackagent" / "BACKLOG.md").exists() or "42" not in (repo / ".whackagent" / "BACKLOG.md").read_text(), "github deliver: no backlog")
+
+# publish: push, draft PR + link-pr, Closes #42, card follows the file, lock released
+body = tmp / "gbody.md"
+body.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
+code, text, data = gf(repo, "autopilot", "publish", str(repo), "42-add-a", "--title", "Add a", "--body-file", str(body))
+check(code == 0 and data["pr"] == "140", f"github publish: {code} {text}")
+check("pr create --draft" in gh_log() and "link-pr 42 140" in board_log() and "reconcile 42" in board_log(), f"github publish: draft PR + link-pr + reconcile: {gh_log()} {board_log()}")
+check(body.read_text().rstrip().endswith("Closes #42"), f"github publish: Closes #42 last: {body.read_text()}")
+check(board_state()["tickets"]["42"]["state"] == "to-test" and "42" not in board_state()["claims"], f"github publish: card to-test, lock released: {board_state()}")
+check("status: to-test" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tasks/42-add-a.md") and "set-state" not in board_log(),
+      "github publish: the file is pushed, never set-state")
+check(not wt.exists(), "github publish: worktree removed")
+
+# close: review lock keeps the card, review clean → to-close, land pushes, PR ready, never merged
+code, text, data = gf(repo, "close", "prepare", "42")
+check(code == 0 and data["tasks"][0]["key"] == "42-add-a" and data["tasks"][0]["review"] == "needed", f"github close prepare from the branch: {code} {text}")
+code, text, data = gf(repo, "close", "take", "42-add-a")
+check(code == 0 and "claim 42 coding --keep-state" in board_log() and board_state()["tickets"]["42"]["state"] == "to-test"
+      and git(repo, "branch", "--show-current") == "wa/42-add-a", f"github close take: keep-state claim: {text} {board_log()}")
+code, text, data = gf(repo, "close", "reviewed", "42-add-a", input="")
+check(code == 0 and "status: to-close" in (repo / ".whackagent/tasks/42-add-a.md").read_text(), f"github reviewed: to-close in the file: {text}")
+code, text, data = gf(repo, "close", "land", "42-add-a")
+check(code == 0 and data["needs_publish"] and "pushed" in text, f"github land: {code} {text}")
+check("status: to-close" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tasks/42-add-a.md")
+      and board_state()["tickets"]["42"]["state"] == "to-close" and "42" not in board_state()["claims"], f"github land: pushed, card to-close, lock released: {board_state()}")
+code, text, data = gf(repo, "close", "publish", "42-add-a", "--title", "Add a", "--body-file", str(body))
+check(code == 0 and "pr ready 140" in gh_log() and "pr merge" not in gh_log() and git(repo, "rev-parse", "origin/main") == git(repo, "rev-parse", "main"),
+      f"github close publish: PR ready, never merged: {code} {text} {gh_log()}")
+
+# blocked: card back to todo, lock freed, nothing pushed
+repo = github_project({44: ("add-c", "Add c", "todo")})
+gf(repo, "autopilot", "prepare", str(repo))
+gf(repo, "autopilot", "take", str(repo), "44-add-c")
+code, text, data = gf(repo, "autopilot", "deliver", str(repo), "44-add-c", "--blocked", "Which store?", input="")
+check(code == 0 and "release 44 coding --reset-to todo --unassign me" in board_log() and board_state()["tickets"]["44"]["state"] == "todo"
+      and "44" not in board_state()["claims"], f"github blocked: lock released, card back to todo: {text} {board_log()}")
+
+# feedback: claims coding from to-test
+repo = github_project({45: ("add-d", "Add d", "to-test")})
+code, text, data = gf(repo, "feedback", "prepare", "45 the button is red")
+check(code == 0 and data["key"] == "45-add-d" and data["take"] and data["notes"] == "the button is red", f"github feedback prepare: {code} {text}")
+code, text, data = gf(repo, "feedback", "take", "45-add-d")
+check(code == 0 and "claim 45 coding" in board_log() and "--keep-state" not in board_log() and git(repo, "branch", "--show-current") == "wa/45-add-d",
+      f"github feedback take: claim coding: {text} {board_log()}")
+repo = github_project({46: ("add-e", "Add e", "to-test")}, holder=46)
+code, text, data = gf(repo, "feedback", "take", "46-add-e")
+check(code == 3 and "🔒 alice@mbp" in text, f"github feedback take: lock held → exit 3: {code} {text}")
+
+# plane: the runner stops, names its task
+(repo / ".whackagent/config.md").write_text((repo / ".whackagent/config.md").read_text().replace("backend: github", "backend: plane"))
+code, text, data = gf(repo, "autopilot", "prepare", str(repo))
+check(code == 1 and "#191" in text, f"plane stops: {code} {text}")
+
+sys.exit(1 if fail else 0)
+EOF
+status=$?
+[ $status -eq 0 ] && echo "✅ wa-flow: place, blockers, take, deliver, blocked, finish, PR flow"
+exit $status

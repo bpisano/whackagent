@@ -1,6 +1,6 @@
 ---
 issue: 190
-status: todo
+status: to-test
 wiki:
 note: Prototype on branch `exp/run` (worktree `../.wa-worktrees/exp-run`). Bench numbers in the issue body.
 created: 2026-12-11
@@ -41,8 +41,28 @@ created: 2026-12-11
 
 ## Implementation
 
+Imported from `exp/run`, runner and its deps only. wa-code, wa-task, wa-board stay as on main.
+
+- Plumbing: `scripts/wa-build`, `voice-check`, `wa-round`, `wa-flow` + tests. `wa-plan next`, `files-board link-pr`, `wa-worktree-seed` submodules.
+- Runner: `scripts/wa-run` + `test-wa-run`. Unused `scout` role dropped.
+- Agents: new `wa-planner`, `wa-wiki`. `wa-implementer` (`model: sonnet`), `wa-verifier`, `wa-commit-split`, `wa-pr-writer`: json mode, builds through wa-build.
+- Thin skills: `wa-autopilot`, `wa-feedback`, `wa-close` only run wa-run. `model:` dropped (no numbers back it).
+- `wa-validate` deleted (no caller left). `wa-review` keeps the dispatch rules it borrowed.
+- `reference/round.md`: wa-round jobs + lines. wa-update, wa-board, pr-flow cite it.
+- `lint-skills`: thin skills skip `Read:`; `**wa-x → Section**` citations must resolve.
+- GitHub backend: claim, branch from `board get`, draft PR + `link-pr` + `Closes #n`, keep-state review claim, ready never merge. Lock freed on halt, kept on WA-ASK. Plane stops, names #191. Fake board in `scripts/wa-flow-fixtures/github-board`.
+- `compress_wiki`: wiki judge writes compressed, `voice-check --ai` per page, one retry, red page dropped with ⚠️.
+- `templates/config.md`: `models.<role>`, `models.effort*`, `steps.*` documented; sync keeps user values.
+- Bench: `scripts/bench`, `test-bench`, fixtures todo, bookmarks, bookmarks-big.
+- README: runner section, models per role, bench table. Glossary: Runner, Planner, Route.
+- Left out: agent-hook, bash-hook, context-report, wa-backlog, wa-scout, round-end.md, pr-check/pr-guard changes, context-diet skill rewrites.
+
+Proof: lint-skills ✅ · clippy ✅ · cargo build ✅ · every `scripts/test-*` ✅ · cargo test 826/827 (`sibling_branch_copies…` fails on origin/main too).
+
 ## Review
 
 ## Verification
+
+manual validation — not run by agent. Bench not run (tokens): yours.
 
 ## Feedback

@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Seeds plugin worktrees with the main checkout's gitignored build outputs.
 
-  wa-worktree-seed seed <worktree>   clone each `worktree.share` path from the main checkout
+  wa-worktree-seed seed <worktree>   init the git submodules, clone each `worktree.share` path from
+                                     the main checkout, and the main checkout's wa-build DerivedData
   wa-worktree-seed detect            list gitignored folders over 100 MB in the main checkout
 
+Submodules: a new worktree has none checked out, so its build fails. Each one the main checkout
+has checked out is cloned from there (local, no network), then its remote is reset to the url in
+`.gitmodules`. The rest come from their remote. Nested ones follow. A failure only warns.
 `seed` clones with `cp -c -R` (APFS clone: instant, no extra disk until a file changes).
 Source missing or target present → skipped silently. A failed clone only warns: the build
 still runs, from scratch. Stdout: `seeded <path>` per clone. Exit 2 on bad usage or outside a repo.
+DerivedData lives in each checkout's git dir (`<git-dir>/whackagent/DerivedData`), where wa-build
+points `-derivedDataPath`: removing the worktree removes it.
 
 `detect` prints `<path>\t<size>`, biggest first, sized by apparent size: folders as git reports
 them ignored (`--directory`), deepest only; one with child folders over 100 MB lists those
@@ -18,6 +24,7 @@ import subprocess
 import sys
 
 CONFIG = ".whackagent/config.md"
+DERIVED_DATA = os.path.join("whackagent", "DerivedData")
 THRESHOLD = 100 * 1024 * 1024
 
 
@@ -33,10 +40,13 @@ def git(cwd, *args):
     return result.stdout
 
 
+def common_dir(cwd):
+    return git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+
+
 def main_checkout(cwd):
     """The main checkout owns the common git dir; every linked worktree points at it."""
-    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    return os.path.dirname(common)
+    return os.path.dirname(common_dir(cwd))
 
 
 def frontmatter(path):
@@ -98,24 +108,55 @@ def seed(worktree):
     root = main_checkout(worktree)
     if os.path.realpath(root) == os.path.realpath(worktree):
         return
+    submodules(root, worktree)
     for path in share_paths(root):
         if not safe(path):
             print(f"wa-worktree-seed: skipped {path}: outside the repo", file=sys.stderr)
             continue
-        source = os.path.join(root, path)
-        target = os.path.join(worktree, path)
-        if not os.path.lexists(source) or os.path.lexists(target):
+        clone(os.path.join(root, path), os.path.join(worktree, path), path)
+    git_dir = git(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip()
+    clone(os.path.join(common_dir(worktree), DERIVED_DATA), os.path.join(git_dir, DERIVED_DATA), "DerivedData")
+
+
+def submodules(root, worktree):
+    """Checks out the worktree's submodules, from the main checkout's copies when they exist."""
+    if not os.path.isfile(os.path.join(worktree, ".gitmodules")):
+        return
+    listed = subprocess.run(["git", "-C", worktree, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
+                            capture_output=True, text=True).stdout.split("\n")
+    run = lambda *args: subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True)
+    for line in filter(None, listed):
+        key, path = line.split(" ", 1)
+        name = key[len("submodule."):-len(".path")]
+        if run("submodule", "init", "--", path).returncode != 0:
             continue
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        result = subprocess.run(["cp", "-c", "-R", source, target], capture_output=True, text=True)
-        if result.returncode != 0:
-            if os.path.isdir(target) and not os.path.islink(target):
-                shutil.rmtree(target, ignore_errors=True)
-            elif os.path.lexists(target):
-                os.remove(target)
-            print(f"wa-worktree-seed: clone failed for {path}: {result.stderr.strip()}", file=sys.stderr)
+        local = os.path.join(root, path)
+        if os.path.exists(os.path.join(local, ".git")):
+            run("config", f"submodule.{name}.url", local)
+        done = run("-c", "protocol.file.allow=always", "submodule", "update", "--", path)
+        run("submodule", "sync", "-q", "--", path)
+        if done.returncode != 0:
+            print(f"wa-worktree-seed: submodule {path} failed: {done.stderr.strip()[:200]}", file=sys.stderr)
             continue
-        print(f"seeded {path}")
+        print(f"seeded submodule {path}")
+    nested = run("submodule", "update", "--init", "--recursive")
+    if nested.returncode != 0:
+        print(f"wa-worktree-seed: nested submodules failed: {nested.stderr.strip()[:200]}", file=sys.stderr)
+
+
+def clone(source, target, label):
+    if not os.path.lexists(source) or os.path.lexists(target):
+        return
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    result = subprocess.run(["cp", "-c", "-R", source, target], capture_output=True, text=True)
+    if result.returncode != 0:
+        if os.path.isdir(target) and not os.path.islink(target):
+            shutil.rmtree(target, ignore_errors=True)
+        elif os.path.lexists(target):
+            os.remove(target)
+        print(f"wa-worktree-seed: clone failed for {label}: {result.stderr.strip()}", file=sys.stderr)
+        return
+    print(f"seeded {label}")
 
 
 def folder_sizes(path):

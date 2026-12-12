@@ -9,6 +9,8 @@ backlog stay the truth, GitHub only says what became of each task's PR.
       with `pr:` dropped (the next round opens a new PR), the backlog line moved to its section.
       No target = every such task. Prints the changes as JSON. A PR that can't be read is logged
       to stderr, the others still reconciled, exit 1. Not a GitHub origin → nothing to do.
+  files-board link-pr <task> <pr>
+      `pr: <pr>` in the task file `{tasks}/<task>.md`, written or replaced: the round opened it.
 
 Files resolve from the main checkout: a push from a worktree reconciles the project's tasks.
 Exit codes: 0 ok · 1 error · 2 usage.
@@ -131,6 +133,18 @@ def move_line(project, path, state):
     backlog.write_text("\n".join(lines) + "\n")
 
 
+def op_link_pr(args):
+    path = Project(".").tasks / f"{args.task}.md"
+    if not path.is_file():
+        raise Failure(f"no task file {path}")
+    text = path.read_text()
+    match = FRONTMATTER.match(text)
+    if not match:
+        raise Failure(f"{path}: no frontmatter")
+    head = re.sub(r"^pr:.*\n", "", match.group(1), flags=re.M) + f"pr: {args.pr}\n"
+    path.write_text(f"---\n{head}---\n{text[match.end():]}")
+
+
 def op_reconcile(args):
     project = Project(".")
     if project.backend != "files" or not wa_config.on_github(project.root):
@@ -176,6 +190,10 @@ def parser():
     s.add_argument("--pr", action="append", type=int, help="the task of this PR number (repeatable)")
     s.add_argument("--dry-run", action="store_true", help="print the changes, write nothing")
     s.set_defaults(func=op_reconcile)
+    s = sub.add_parser("link-pr", help="record the task's PR: `pr: <n>` in its task file")
+    s.add_argument("task")
+    s.add_argument("pr", type=int)
+    s.set_defaults(func=op_link_pr)
     return p
 
 

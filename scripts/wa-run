@@ -1,0 +1,2222 @@
+#!/usr/bin/env python3
+"""whackagent run driver: the script drives a command, the model only judges.
+
+  wa-run close <repo> [id|slug|range|sprint …] [--answer <text>]
+  wa-run close <repo> --resume <run-id>|last [--answer <text>]
+  wa-run autopilot <repo> [id|slug|range|sprint …]       unattended batch: briefs, waves, code, proof, deliver
+  wa-run feedback <repo> --stdin                         raw `[id] notes` on stdin: triage, fix, proof, deliver
+  wa-run probe <role> [--model <m>]            one lean call, prints its context size
+
+A state machine per task (one table per command, below): a transition runs only if its guard
+passes, a failed guard stops the task with its reason, never skips. Model output never picks the
+next state: the script does, from JSON validated against a schema. The plumbing is wa-flow / wa-round
+/ wa-build / voice-check, called as is. Claude is called through `judge()`: one lean `claude -p`
+(role prompt = agents/<role>.md + the reference sections it needs, no plugin skills, no user
+settings, no MCP), `--json-schema`, one retry on invalid JSON, `--resume` to continue a role.
+
+Run file `<git-common-dir>/whackagent/runs/<run-id>.json`: written after every transition and every
+judge call (role, model, session, cost, tokens, wall time), so a crash or a stop resumes with --resume.
+Questions for the user: exit 3 + one `WA-ASK: {...}` line, state kept; the caller asks, then calls
+again with `--resume <run-id> --answer <text>`.
+
+Env: WA_RUN_PERMISSION_MODE (judge permission mode, default acceptEdits / default), WA_RUN_JUDGE_TIMEOUT
+(seconds, default 1800), WA_RUN_JUDGE_BUDGET (USD per call, default none), WA_RUN_CLAUDE (binary).
+Models per role: ROLES below, overridden by config `models.<role>`, then by env WA_RUN_MODELS="planner=sonnet,coder=opus"
+(bench experiments). Effort per judge: `--effort` from env WA_RUN_EFFORT, config `models.effort_<role>`, `models.effort`, else medium. Plans come from `planner`; the coder's progress is `wa-plan next` (env WA_PLAN_KEY).
+
+Output: the shapes of reference/components.md ready to show, then `WA-JSON: {...}` last.
+Exit 0 done · 1 a task stopped · 2 usage · 3 asks (WA-ASK).
+"""
+import argparse
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLUGIN = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import session_links  # noqa: E402
+import wa_config  # noqa: E402
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), os.path.join(HERE, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+FLOW = load("wa-flow")
+LENSES = ("style", "elegance", "structure", "correctness")
+SEVERITY = {"critical": "🔴", "major": "🟠", "minor": "🟡"}
+BLOCKING = ("critical", "major")
+MAX_ROUNDS = 3
+GUARD_ROUNDS = 3  # fix rounds the coder gets after the script's build + tests come back red
+MAX_WAVE = 3
+YES = ("yes", "y", "ok", "oui", "go", "sure")
+
+
+class Halt(Exception):
+    """The task stops here, with this reason; resumable."""
+
+
+class Ask(Exception):
+    def __init__(self, ident, question, options, recommended):
+        super().__init__(question)
+        self.ident, self.question, self.options, self.recommended = ident, question, options, recommended
+
+
+# ---------------------------------------------------------------- roles, schemas
+
+
+def obj(required, **props):
+    return {"type": "object", "required": required, "properties": props}
+
+
+STR, INT = {"type": "string"}, {"type": "integer"}
+STRS = {"type": "array", "items": STR}
+FINDING = obj(["sev", "file", "line", "lens", "problem", "fix"], sev={"enum": list(SEVERITY)}, file=STR, line=INT,
+              lens={"enum": list(LENSES)}, problem=STR, fix=STR)
+RECEIPT = obj(["result"], result={"enum": ["done", "blocked"]}, files=STRS, build=STR, checks=STRS, screenshots=STR,
+              notes=STRS, blocked=STR, summary=STR, done=STRS, to_test=STRS, changes=STRS, behavior=STRS)
+BUCKETS = ["defect", "adjustment", "rule", "scope", "question"]
+QUESTION = obj(["question", "options", "recommended"], question=STR, options=STRS, recommended=STR)
+TRIAGE = obj(["items"], items={"type": "array", "items": obj(
+    ["note", "bucket", "line"], note=STR, bucket={"enum": BUCKETS}, line=STR, criterion=STR, replaces=STR, files=STRS, context=STR, context_replaces=STR, scope=STR, owner=STR,
+    rule=obj(["topic", "line"], topic=STR, line=STR), question=QUESTION)})
+BRICK = obj(["title"], title=STR, files=STRS, tests=STRS, detail=STRS)
+PLAN = obj(["files", "reuse", "layout", "boundaries", "bricks"],
+           files={"type": "array", "items": obj(["path"], path=STR, lines=INT, ranges=STR, why=STR)},
+           reuse=STRS, layout=STRS, boundaries=STRS, gaps=STRS, bricks={"type": "array", "items": BRICK}, tests=STR, wiki=STRS, blocked=STR)
+SCHEMAS = {
+    "planner": PLAN, "coder": RECEIPT, "triage": TRIAGE,
+    "verifier": obj(["findings", "lenses"], findings={"type": "array", "items": FINDING},
+                    lenses={"type": "array", "items": {"enum": list(LENSES)}}),
+    "implementer": obj(["result", "fixed"], result={"enum": ["done", "blocked"]}, fixed=STRS, behavior=STRS,
+                       blocked=STR, notes=STR),
+    "wiki": obj(["result", "pages"], result={"enum": ["done", "question", "blocked"]},
+                pages={"type": "array", "items": obj(["path", "content"], path=STR, content=STR)},
+                glossary={"type": "array", "items": obj(["term", "definition"], term=STR, definition=STR)},
+                question=obj(["question", "options", "recommended"], question=STR, options=STRS, recommended=STR),
+                notes=STR),
+    "commit-split": obj(["result"], result={"enum": ["split", "fallback"]}, reason=STR,
+                        steps={"type": "array", "items": obj(["subject", "files"], subject=STR, files=STRS)}),
+    "pr-writer": obj(["title", "body"], title=STR, body=STR, shots=STRS),
+}
+# agent file, default model, tools, reference sections it needs (wa-flow read specs).
+ROLES = {
+    "planner": ("wa-planner", "opus", "Read,Grep,Glob,Bash", []),
+    "coder": ("wa-implementer", "sonnet", "Read,Edit,Write,Grep,Glob,Bash", ["build=Runs", "lint=Size limits", "voice=User style,Tics"]),
+    "triage": (None, "sonnet", "Read,Grep,Glob", ["voice=Tics"]),
+    "verifier": ("wa-verifier", "opus", "Read,Grep,Glob,Bash", ["lint=Size limits", "build=Runs"]),
+    "implementer": ("wa-implementer", "sonnet", "Read,Edit,Write,Grep,Glob,Bash", ["build=Runs", "lint=Size limits"]),
+    "wiki": ("wa-wiki", "sonnet", "Read,Grep,Glob,Bash", ["voice=Readers,Learning", "components=Question"]),
+    "commit-split": ("wa-commit-split", "sonnet", "Read,Grep,Glob,Bash", ["steps", "voice=Human style,Tics"]),
+    "pr-writer": ("wa-pr-writer", "sonnet", "Read,Grep,Glob,Bash",
+                  ["pr", "phrasing", "how-it-works", "voice=Human style,Tics", "steps"]),
+}
+TRIAGE_PROMPT = """# wa-triage
+
+Sorts the user's feedback notes on one coded task. Read-only: Read, Grep, Glob.
+
+One item per note, `bucket`:
+- defect: misses an acceptance criterion. Fixed, criteria unchanged.
+- adjustment: works, but is not what the user wants. Fixed. `criterion` = the new criterion, one line. `replaces` = the
+  criterion it contradicts, copied verbatim from the task file's Acceptance criteria (absent when none).
+  `context` = one line for the task's Context / Decisions, only when the note changes what a line there describes
+  (display, behavior, a decision); `context_replaces` = that line, verbatim, absent when none. Keeps the file true to the code.
+- rule: a durable preference ("always X", "never Y"). `rule` = {topic: a section name such as UI or Style, line: the
+  rule, one line}. Fixed too, as an adjustment.
+- scope: the task never covered it. Not coded. `scope` = the one-line description for a new task.
+- question: unclear. `question` = {question, options, recommended}: never a bare question, always your pick.
+
+`files` = the repo paths the fix would edit (tests not counted), your best guess from one Grep: the script routes by how
+many. Absent when you can't tell.
+
+Never widen scope. Note's code unknown: one Grep, then a ranged Read. `line` = what the log says about the note, one
+plain sentence. `owner` = the task key whose branch holds the code, only when the caller lists tasks."""
+READ_ONLY_BASH = ("git diff", "git log", "git status", "git show", "git ls-files", "git rev-parse", "git merge-base",
+                  "wc", "head", "tail", "ls")
+PLUGIN_SCRIPTS = ("wa-build", "voice-check", "pr-check", "wa-plan")
+
+
+def validate(schema, value, where="$"):
+    """Minimal JSON-schema check (type, enum, required, properties, items). None = valid, else the first error."""
+    if "enum" in schema:
+        return None if value in schema["enum"] else f"{where}: {value!r} not in {schema['enum']}"
+    kind = schema.get("type")
+    names = {"object": dict, "array": list, "string": str, "integer": int}
+    if kind and (not isinstance(value, names[kind]) or isinstance(value, bool)):
+        return f"{where}: want {kind}"
+    for key in schema.get("required", []):
+        if key not in value:
+            return f"{where}.{key}: missing"
+    for key, sub in schema.get("properties", {}).items():
+        if key in value and (err := validate(sub, value[key], f"{where}.{key}")):
+            return err
+    if kind == "array":
+        for i, item in enumerate(value):
+            if err := validate(schema.get("items", {}), item, f"{where}[{i}]"):
+                return err
+    return None
+
+
+# ---------------------------------------------------------------- run file
+
+
+def now():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+class Run:
+    def __init__(self, cfg, data, path):
+        self.cfg, self.d, self.path = cfg, data, path
+        self.lock = threading.Lock()
+
+    def save(self):
+        with self.lock:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.d, f, indent=1, ensure_ascii=False)
+            os.replace(tmp, self.path)
+
+    def __getitem__(self, key):
+        return self.d[key]
+
+    @property
+    def tasks(self):
+        return self.d["tasks"]
+
+    def cost(self):
+        return round(sum(j["cost_usd"] for j in self.d["judges"]), 6)
+
+
+def runs_dir(cfg):
+    return os.path.join(cfg.common, "whackagent", "runs")
+
+
+def new_run(cfg, command, args):
+    ident = f"{command}-{dt.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+    data = {"id": ident, "command": command, "repo": cfg.root, "args": args, "status": "running", "created": now(),
+            "order": [], "tasks": {}, "judges": [], "ask": None, "answers": {}, "flow": {}, "glossary": []}
+    return Run(cfg, data, os.path.join(runs_dir(cfg), ident + ".json"))
+
+
+def find_run(cfg, ident):
+    folder = runs_dir(cfg)
+    names = sorted(f for f in os.listdir(folder) if f.endswith(".json")) if os.path.isdir(folder) else []
+    if ident == "last":
+        names = [n for n in names if json.load(open(os.path.join(folder, n)))["status"] != "done"] or names
+        if not names:
+            raise FLOW.Stop("no run to resume")
+        ident = names[-1][:-5]
+    path = os.path.join(folder, ident + ".json")
+    if not os.path.exists(path):
+        raise FLOW.Stop(f"no run {ident}")
+    return Run(cfg, json.load(open(path)), path)
+
+
+# ---------------------------------------------------------------- calls: plumbing and judges
+
+
+def sh(*argv, cwd=None, stdin=None, timeout=None, env=None):
+    return subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, input=stdin, timeout=timeout, env=env)
+
+
+def script(name, *argv, cwd=None, stdin=None):
+    """One plugin script: (exit code, text, WA-JSON data)."""
+    result = sh(os.path.join(HERE, name), *argv, cwd=cwd, stdin=stdin)
+    text, data = [], None
+    for line in result.stdout.splitlines():
+        if line.startswith("WA-JSON: "):
+            data = json.loads(line[len("WA-JSON: "):])
+        else:
+            text.append(line)
+    if result.stderr.strip():
+        text.append(result.stderr.strip())
+    return result.returncode, "\n".join(text).strip("\n"), data
+
+
+def flow(run, *argv, stdin=None):
+    return script("wa-flow", "close", *argv, cwd=run["repo"], stdin=stdin)
+
+
+def af(run, phase, *argv, stdin=None):
+    """`wa-flow autopilot <phase> <repo> …`."""
+    return script("wa-flow", "autopilot", phase, run["repo"], *argv, cwd=run["repo"], stdin=stdin)
+
+
+def ff(run, phase, *argv, stdin=None):
+    """`wa-flow feedback <phase> …` (it reads the repo from its cwd)."""
+    return script("wa-flow", "feedback", phase, *argv, cwd=run["repo"], stdin=stdin)
+
+
+def flow_state(run):
+    return json.load(open(run.cfg.state_file("close")))
+
+
+def flow_update(run, key, **fields):
+    """wa-flow's own close state: what `close finish` reports (outcome, stop text)."""
+    state = flow_state(run)
+    state["tasks"][key].update(fields)
+    FLOW.save_state(run.cfg, state, "close")
+
+
+def changed(root):
+    """Paths git sees as changed or new, untracked ones too (a new wiki page)."""
+    found = sh("git", "status", "--porcelain", "--untracked-files=all", cwd=root).stdout.splitlines()
+    return {l[3:].split(" -> ")[-1].strip('"') for l in found if l.strip()}
+
+
+def env_models():
+    """WA_RUN_MODELS="planner=sonnet,coder=opus" → {role: model}."""
+    pairs = (x.split("=", 1) for x in os.environ.get("WA_RUN_MODELS", "").split(",") if "=" in x)
+    return {k.strip(): v.strip() for k, v in pairs if v.strip()}
+
+
+def model_for(cfg, role):
+    if role in env_models():
+        return env_models()[role]
+    """Config `models.<role>`, empty or absent → the role's default (coder: `models.implementer` first)."""
+    default = (wa_config.config_value(cfg.text, "models", "implementer", "") if role == "coder" else "") or ROLES[role][1]
+    return wa_config.config_value(cfg.text, "models", role, "") or default
+
+
+def effort_for(cfg, role):
+    """`--effort` level of a judge: env WA_RUN_EFFORT, then config `models.effort_<role>`, `models.effort`, default medium.
+    The lean call reads no user settings, so the user's effortLevel never applies by itself."""
+    return (os.environ.get("WA_RUN_EFFORT") or wa_config.config_value(cfg.text, "models", f"effort_{role}", "")
+            or wa_config.config_value(cfg.text, "models", "effort", "") or "medium")
+
+
+def system_prompt(cfg, role):
+    agent, _, _, refs = ROLES[role]
+    if agent is None:
+        body = TRIAGE_PROMPT
+    else:
+        body = open(os.path.join(PLUGIN, "agents", agent + ".md")).read()
+        body = re.sub(r"\A---\n.*?\n---\n", "", body, flags=re.S)
+        body = re.sub(r"^## Return\n.*?(?=^## |\Z)", "", body, flags=re.S | re.M).replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+    text = ""
+    if refs:
+        code, text, _ = script("wa-flow", "read", *refs, cwd=cfg.root)
+        if code != 0:
+            raise Halt(f"reference for {role}: {text}")
+    reference = f"# Reference (already loaded, never re-read)\n\n{text}\n\n" if text else ""
+    return (f"{body.strip()}\n\n{reference}"
+            "# Output\n\nYour final answer is one JSON object matching the given schema, nothing else. "
+            "The Return format of the role text above does not apply.")
+
+
+def mcp_config():
+    """Runtime checks need a device server: WA_RUN_MCP_CONFIG = a JSON file with only that server. Default none."""
+    return os.environ.get("WA_RUN_MCP_CONFIG") or None
+
+
+def allowed_tools(cfg, write, mcp=False):
+    tools = ["Read", "Grep", "Glob"]
+    if mcp:
+        tools += ["ToolSearch", "mcp__XcodeBuildMCP", "mcp__mobile-mcp"]
+    tools += [f"Bash({c}:*)" for c in READ_ONLY_BASH]
+    tools += [f"Bash({os.path.join(PLUGIN, 'scripts', s)}:*)" for s in PLUGIN_SCRIPTS]
+    if write:
+        for block, key in (("build", "command"), ("build", "test_command"), ("lint", "fix_command")):
+            value = cfg.get(block, key, "")
+            if value:
+                tools.append(f"Bash({value}:*)")
+    return ",".join(tools)
+
+
+def extract(done, schema):
+    """(data, error, claude's JSON) of one finished call."""
+    try:
+        out = json.loads(done.stdout)
+    except ValueError:
+        return None, f"no JSON from claude: {(done.stderr or done.stdout).strip()[-200:]}", {}
+    if out.get("is_error"):
+        return None, f"claude error: {(out.get('result') or out.get('subtype') or '')[:200]}", out
+    data = out.get("structured_output")
+    if data is None:
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (out.get("result") or "").strip())
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None, "answer is not JSON", out
+    err = validate(schema, data)
+    return (None, f"answer breaks the schema: {err}", out) if err else (data, None, out)
+
+
+def judge(run, t, role, prompt, cwd=None, write=False, session=None, threaded=False):
+    """One lean `claude -p`, JSON validated against the role's schema. (data, session id).
+    Invalid or missing JSON → one retry (resumed) with the error, then Halt.
+    `threaded`: called from a wave thread, which never saves the run file (the main thread does after the join)."""
+    cfg, schema = run.cfg, SCHEMAS[role]
+    model, tools = model_for(cfg, role), ROLES[role][2]
+    if not write:
+        tools = ",".join(x for x in tools.split(",") if x not in ("Edit", "Write"))
+    mcp = bool(write and role == "coder" and mcp_config())
+    if mcp:
+        tools += ",ToolSearch"
+    argv = [os.environ.get("WA_RUN_CLAUDE", "claude"), "-p", None, "--system-prompt", system_prompt(cfg, role), "--tools", tools,
+            "--strict-mcp-config", "--mcp-config", mcp_config() if mcp else '{"mcpServers":{}}', "--setting-sources", "",
+            "--disable-slash-commands", "--output-format", "json", "--json-schema", json.dumps(schema), "--model", model,
+            "--effort", effort_for(cfg, role),
+            "--permission-mode", os.environ.get("WA_RUN_PERMISSION_MODE") or ("acceptEdits" if write else "default"),
+            "--allowedTools", allowed_tools(cfg, write, mcp)]
+    if cwd and os.path.realpath(cwd) != os.path.realpath(cfg.root):
+        argv += ["--add-dir", cfg.root]
+    if os.environ.get("WA_RUN_JUDGE_BUDGET"):
+        argv += ["--max-budget-usd", os.environ["WA_RUN_JUDGE_BUDGET"]]
+    err = None
+    for attempt in (0, 1):
+        call = list(argv)
+        call[2] = prompt if attempt == 0 else (f"Your last answer failed: {err}. Answer again with only the JSON object "
+                                               "that matches the schema.")
+        if session:
+            call += ["--resume", session]
+        started = time.monotonic()
+        try:
+            done = sh(*call, cwd=cwd or cfg.root, timeout=int(os.environ.get("WA_RUN_JUDGE_TIMEOUT", "1800")),
+                      env={**os.environ, "WA_PLAN_KEY": t["key"]} if role == "coder" and t else None)
+            data, err, out = extract(done, schema)
+        except subprocess.TimeoutExpired:
+            data, err, out = None, "timed out", {}
+        usage = out.get("usage") or {}
+        session = out.get("session_id") or session
+        with run.lock:
+            run["judges"].append({
+            "role": role, "model": model, "task": t["key"] if t else None, "state": t["state"] if t else None,
+            "session_id": out.get("session_id"), "cost_usd": out.get("total_cost_usd") or 0,
+            "tokens": {"in": usage.get("input_tokens", 0), "out": usage.get("output_tokens", 0),
+                       "cache_read": usage.get("cache_read_input_tokens", 0),
+                       "cache_write": usage.get("cache_creation_input_tokens", 0)},
+            "wall_ms": round((time.monotonic() - started) * 1000), "ok": err is None})
+        if not threaded:
+            run.save()
+        if err is None:
+            return data, session
+    raise Halt(f"judge failed ({role}): {err}")
+
+
+def render(**parts):
+    return "\n".join(f"{k.replace('_', ' ')}: {v}" for k, v in parts.items() if v not in (None, ""))
+
+
+# ---------------------------------------------------------------- asking
+
+
+def chosen(answer, options, recommended):
+    """The option an answer picks: exact, 'ok / recommended / yes' → the recommendation, else the raw text."""
+    low = answer.strip().lower()
+    for option in options:
+        if low == option.lower():
+            return option
+    if low in YES or "recommended" in low:
+        return recommended
+    return answer.strip()
+
+
+def ask(run, ident, question, options, recommended):
+    """The answer to a question, or Ask: the run stops, the caller asks the user."""
+    if ident in run["answers"]:
+        return chosen(run["answers"][ident], options, recommended)
+    raise Ask(ident, question, options, recommended)
+
+
+# ---------------------------------------------------------------- build proof
+
+
+def proof(run, folder, key, full=False):
+    """Build + tests through wa-build, in `folder`: (ok, first red line or '', the Status line words). No command → skipped.
+    `full`: the red text is wa-build's whole output (error lines, log path), last 3000 chars, to hand back to the coder."""
+    cfg, ran = run.cfg, []
+    for kind, cmd in (("build", cfg.get("build", "command", "")), ("test", cfg.get("build", "test_command", ""))):
+        if not cmd:
+            continue
+        code, text, _ = script("wa-build", kind, folder, key, cmd, cwd=folder)
+        if code == 1:
+            return False, (text[-3000:] if full else text.splitlines()[0]) if text else f"{kind} red", ""
+        if code not in (0, 2):
+            return False, f"{kind}: wa-build exit {code}", ""
+        ran.append(f"{'tests' if kind == 'test' else 'build'} ✅")
+    return True, "", " · ".join(ran)
+
+
+def prove(run, t, rec):
+    ok, red, _ = proof(run, run["repo"], t["key"])
+    return ok, red
+
+
+# ---------------------------------------------------------------- close: payloads
+
+
+def modules(cfg):
+    found = re.search(r"^review:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+modules:[ \t]*\[(.*?)\]", cfg.text, re.M)
+    names = [m.strip().strip("\"'") for m in found.group(1).split(",") if m.strip()] if found else []
+    return [os.path.join(cfg.conventions, n) for n in names]
+
+
+def stat(run, rec):
+    cfg = run.cfg
+    if rec["mode"] == "branch" and rec["branch"]:
+        out = sh("git", "diff", "--stat", f"{rec['base']}...{rec['branch']}", cwd=run["repo"]).stdout
+        more = sh("git", "diff", "--stat", rec["base"], cwd=run["repo"]).stdout
+        return out.strip() + ("\n+ working tree:\n" + more.strip() if more.strip() else "")
+    out = sh("git", "diff", "--stat", "HEAD", cwd=run["repo"]).stdout.strip()
+    new = sh("git", "ls-files", "--others", "--exclude-standard", cwd=run["repo"]).stdout.split()
+    new = [n for n in new if not n.startswith(tuple(cfg.rel(p) for p in (cfg.tasks, cfg.reports, cfg.wiki)))]
+    return out + ("\nuntracked:\n" + "\n".join(new) if new else "")
+
+
+def verifier_prompt(run, t, rec, resumed=False):
+    cfg = run.cfg
+    if resumed:
+        prev = "\n".join(line_of(f) for f in t["findings"])
+        return ("Autofix round done. Files changed since your last turn (stat):\n" + stat(run, rec)
+                + f"\nYour previous findings, to restate fixed or still open (return only what is open or new now):\n{prev}\n"
+                "Files changed since your last turn — re-read the ones listed; your memory of them is stale. Same bar, all four lenses.")
+    scope = (f"base {rec['base']}, branch {rec['branch']}: `git diff {rec['base']}...{rec['branch']}` + working tree (`git diff {rec['base']}`)"
+             if rec["mode"] == "branch" and rec["branch"]
+             else f"working tree on {rec['branch'] or FLOW.now_branch(cfg)}: `git diff HEAD` + untracked files")
+    return render(Task=f"{rec['n']} {rec['title']}", task_ref=rec["task_file"], modules=", ".join(modules(cfg)),
+                  scope=scope, stat="\n" + stat(run, rec), target_files=", ".join(rec["files"]),
+                  toggles=f"review.public_doc: {cfg.get('review', 'public_doc', 'true')}",
+                  archtest_command=cfg.get("archtest", "command", "") if cfg.get("archtest", "tool", "none") != "none" else "none",
+                  conventions=cfg.conventions,
+                  task_file_rule="no agent can edit the task file: a mismatch between it and the code is 🟡 at most, never 🟠 or 🔴")
+
+
+def line_of(f):
+    return f"{f['id']} {SEVERITY[f['sev']]} {f['file']}:{f['line']} [{f['lens']}] {f['problem']} → {f['fix']}"
+
+
+def number(findings, start=1):
+    return [{**f, "id": f"F{i}"} for i, f in enumerate(findings, start)]
+
+
+def blocking(t):
+    return [f for f in t["findings"] if f["sev"] in BLOCKING]
+
+
+def autofix_on(cfg):
+    return cfg.get("review", "autofix", "true") != "false"
+
+
+def uneditable(cfg, path):
+    """A path no agent of the flow may edit: task files, reports, the backlog, the config."""
+    rel = os.path.normpath(os.path.relpath(path, cfg.root) if os.path.isabs(path) else path)
+    return any(rel == p or rel.startswith(p + os.sep) for p in
+               (cfg.rel(cfg.tasks), cfg.rel(cfg.reports), cfg.rel(cfg.backlog), os.path.join(".whackagent", "config.md")))
+
+
+def cap_unfixable(cfg, findings):
+    """A blocking finding on a file no agent may edit would block landing for good: capped at 🟡, the cap noted in the problem."""
+    return [{**f, "sev": "minor", "problem": f"{f['problem']} (was {SEVERITY[f['sev']]}, capped: no agent edits this file)"}
+            if f["sev"] in BLOCKING and uneditable(cfg, f["file"]) else f for f in findings]
+
+
+def sweep(run, t, rec, prompt, session=None):
+    """One verifier call, all four lenses or one send-back, else Halt (a lens skipped is skipped for good)."""
+    data, session = judge(run, t, "verifier", prompt, session=session)
+    missing = [l for l in LENSES if l not in data["lenses"]]
+    if missing:
+        data, session = judge(run, t, "verifier", f"LENSES short of four: missing {', '.join(missing)}. "
+                              "Sweep them now, then return the full result.", session=session)
+        missing = [l for l in LENSES if l not in data["lenses"]]
+        if missing:
+            raise Halt(f"review incomplete: lens {', '.join(missing)} never swept")
+    t["verifier_session"] = session
+    return cap_unfixable(run.cfg, data["findings"])
+
+
+# ---------------------------------------------------------------- close: states
+
+
+def rec_of(run, t):
+    return flow_state(run)["tasks"][t["key"]]
+
+
+def g_blockers(run, t):
+    for slug in rec_of(run, t)["blocked_by"]:
+        other = run.tasks.get(slug)
+        if other and other["state"] != "landed":
+            return f"stacked on {other['n']}, not landed"
+    return None
+
+
+def a_take(run, t):
+    rec = rec_of(run, t)
+    argv = ["take", t["key"]]
+    answer = run["answers"].get(f"take:{t['key']}")
+    if answer:
+        argv += ["--dirty", chosen(answer, ["carry", "stash"], "carry")]
+    code, text, data = flow(run, *argv)
+    if text:
+        out(run, text)
+    if code == 0:
+        t["data"] = data
+        if rec["mode"] != "in-place":
+            hold(run, t, data["branch"])
+        return "review"
+    if re.search(r"stop .*dirty", text):
+        raise Ask(f"take:{t['key']}", f"{t['n']}: the tree has changes. Carry them onto the task branch or stash?",
+                  ["carry", "stash"], "carry")
+    if data and data.get("skipped"):
+        return "skipped"
+    raise Halt(text.splitlines()[0] if text else "take failed")
+
+
+def a_review(run, t):
+    rec = rec_of(run, t)
+    if rec["review"] == "fresh":
+        t["findings"], t["fixed"] = [], []
+        out(run, f"{t['n']} review fresh, kept")
+        return "wiki"
+    start_wiki(run, t, rec)
+    t["findings"] = number(sweep(run, t, rec, verifier_prompt(run, t, rec)))
+    t["fixed"], t["rounds"], t["autofix_ran"] = [], 0, False
+    show_findings(run, t)
+    return "autofix" if t["findings"] and autofix_on(run.cfg) else "record"
+
+
+def g_autofix(run, t):
+    return None if t.get("findings") and autofix_on(run.cfg) else "autofix guard: review.autofix off or nothing open"
+
+
+def implementer_prompt(run, t, rec, text):
+    cfg = run.cfg
+    parts = [f"Fix mode. Task {rec['n']} {rec['title']}: read {rec['task_file']} (read only, never write it).",
+             f"Conventions: {cfg.conventions}",
+             f"Work in {run['repo']} (current checkout, current branch, no branch change).",
+             f"verify.mode: {cfg.get('verify', 'mode', 'off')}"]
+    for label, value in (("build.command", cfg.get("build", "command", "")), ("build.test_command", cfg.get("build", "test_command", "")),
+                         ("lint.fix_command", cfg.get("lint", "fix_command", ""))):
+        if value:
+            parts.append(f"{label}: {value}")
+    parts.append(text)
+    return "\n".join(parts)
+
+
+def a_autofix(run, t):
+    """One round per call: implementer → proof → re-verify while 🔴/🟠 stay (cap 3). Substeps survive a crash."""
+    rec = rec_of(run, t)
+    sub = t.setdefault("sub", "implement")
+    if sub == "implement":
+        listing = "\n".join(line_of(f) for f in t["findings"])
+        prompt = (implementer_prompt(run, t, rec, "Findings: fix each one, minimal diff. Return the ids you fixed in `fixed`.\n" + listing)
+                  if not t.get("implementer_session")
+                  else "More findings, re-read each file before touching it. Fix mode, minimal diff.\n" + listing)
+        ident = t.pop("blocked_ident", None)
+        if ident and ident in run["answers"]:
+            reply = run["answers"][ident]
+            if chosen(reply, ["leave findings open"], "leave findings open") == "leave findings open":
+                t["rounds"] = MAX_ROUNDS
+                return "record"
+            prompt = reply
+        data, t["implementer_session"] = judge(run, t, "implementer", prompt, write=True, session=t.get("implementer_session"))
+        t["autofix_ran"] = True
+        if data["result"] == "blocked":
+            t["blocked_ident"] = f"blocked:{t['key']}:{len(t['history'])}"
+            raise Ask(t["blocked_ident"], f"{t['n']}: the implementer is blocked: {data.get('blocked', '?')}",
+                      ["leave findings open"], "leave findings open")
+        t["fixed_ids"] = [i for i in data["fixed"] if i in {f["id"] for f in t["findings"]}]
+        t["behavior"] = t.get("behavior", []) + [b for b in data.get("behavior", []) if b not in t.get("behavior", [])]
+        t["sub"] = "build"
+        run.save()
+        sub = "build"
+    if sub == "build":
+        ok, red = prove(run, t, rec)
+        if not ok and not t.get("build_retried"):
+            t["build_retried"] = True
+            data, t["implementer_session"] = judge(run, t, "implementer", f"Build or tests are red: {red}. Fix it, minimal diff.",
+                                                   write=True, session=t.get("implementer_session"))
+            ok, red = prove(run, t, rec)
+        t["build_retried"] = False
+        if not ok:
+            t["findings"] = [f for f in t["findings"] if f["id"] not in t["fixed_ids"]] + number(
+                [{"sev": "critical", "file": "build", "line": 0, "lens": "correctness", "problem": f"build or tests red after autofix: {red}",
+                  "fix": "make it green"}], len(t["findings"]) + 100)
+            t["rounds"] = MAX_ROUNDS
+            t["sub"] = "implement"
+            return "record"
+        t["sub"] = "reverify"
+        run.save()
+    # reverify: only 🔴/🟠 get another look; 🟡 reported fixed are recorded, build + tests are their proof
+    t["rounds"] += 1
+    fixed_now = [f for f in t["findings"] if f["id"] in t["fixed_ids"] and f["sev"] not in BLOCKING]
+    t["fixed"] += fixed_now
+    still = [f for f in t["findings"] if f not in fixed_now]
+    t["sub"] = "implement"
+    if not any(f["sev"] in BLOCKING for f in still):
+        t["findings"] = still
+        return "record"
+    t["findings"] = number(sweep(run, t, rec, verifier_prompt(run, t, rec, resumed=True), t.get("verifier_session")))
+    show_findings(run, t)
+    if blocking(t) and t["rounds"] < MAX_ROUNDS:
+        return "autofix"
+    return "record"
+
+
+def review_text(t, with_open=True):
+    lines = [f"- {SEVERITY[f['sev']]} {f['file']}:{f['line']} — [{f['lens']}] {f['problem']} → {f['fix']}" for f in t["findings"]]
+    lines += [f"- ✅ fixed · {f['file']}:{f['line']} — [{f['lens']}] {f['problem']}" for f in t["fixed"]]
+    return "\n".join(lines)
+
+
+def a_record(run, t):
+    rec = rec_of(run, t)
+    ok, red = prove(run, t, rec)
+    if not ok and not blocking(t):
+        t["findings"] = t["findings"] + number([{"sev": "critical", "file": "build", "line": 0, "lens": "correctness",
+                                                 "problem": f"build or tests red: {red}", "fix": "make it green"}], 100)
+    argv = ["reviewed", t["key"]]
+    if blocking(t):
+        argv.append("--blocking")
+    if t.get("autofix_ran"):
+        argv.append("--autofixed")
+    for line in t.get("behavior", []):
+        argv += ["--behavior", line]
+    code, text, _ = flow(run, *argv, stdin=review_text(t))
+    if text:
+        out(run, text)
+    if code != 0:
+        raise Halt(text.splitlines()[0] if text else "reviewed failed")
+    return "open" if blocking(t) else "wiki"
+
+
+WIKI = {}  # task key → the wiki judge running beside its review: (Future, files changed before it started)
+
+
+def wiki_prompt(run, t, rec):
+    cfg = run.cfg
+    base = rec["base"] or cfg.base
+    return render(
+        format="json", mode="close", repo_root=run["repo"], wiki=cfg.wiki, conventions=cfg.conventions, task_file=rec["task_file"],
+        diff_range=f"{base}..HEAD + working tree", report_path=os.path.join(cfg.reports, f"{t['key']}.md"),
+        compress_wiki="true" if compress_wiki(cfg) else "false")
+
+
+def compress_wiki(cfg):
+    return bool(re.search(r"^compress_wiki:[ \t]*true", cfg.text, re.M))
+
+
+def start_wiki(run, t, rec):
+    """The wiki judge (read-only) in a thread, while the review and the autofix go on. a_wiki joins it."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    WIKI[t["key"]] = (pool.submit(judge, run, t, "wiki", wiki_prompt(run, t, rec), threaded=True), None)
+    pool.shutdown(wait=False)
+
+
+def settle_wiki(run, t):
+    """A task that leaves the table before its wiki step (open, stopped): join the thread. The judge wrote nothing,
+    the script writes only in a_wiki, so there is nothing to drop."""
+    pending = WIKI.pop(t["key"], None)
+    if not pending:
+        return
+    try:
+        pending[0].result()
+    except Halt:
+        pass
+    run.save()
+
+
+
+
+def wiki_path(cfg, path):
+    """Absolute path of a page inside the wiki dir, or None: absolute, `..` and symlink escapes refused."""
+    base = os.path.realpath(cfg.wiki)
+    full = os.path.realpath(os.path.join(base, path))
+    return full if path and not os.path.isabs(path) and full.startswith(base + os.sep) else None
+
+
+def glossary_add(path, rows):
+    """Rows `{term, definition}` appended to the glossary in its own shape (table row: term first, definition
+    last; or a `- term — definition` list), skipping terms already there (case-insensitive). → terms added."""
+    if not os.path.isfile(path):
+        return []
+    lines = open(path).read().rstrip("\n").split("\n")
+    is_row = lambda l: l.lstrip().startswith("|")
+    is_item = lambda l: re.match(r"\s*[-*]\s", l)
+    first = lambda l: (l.strip().strip("|").split("|")[0] if is_row(l) else re.split(r"\s+[—:-]\s+", re.sub(r"^\s*[-*]\s+", "", l))[0]).strip().strip("*").lower()
+    table = [i for i, l in enumerate(lines) if is_row(l)]
+    seen = {first(lines[i]) for i in table[2:]} if table else {first(l) for l in lines if is_item(l)}
+    added = []
+    for row in rows:
+        term, text = row["term"].strip(), " ".join(row["definition"].split())
+        if not term or term.lower() in seen:
+            continue
+        seen.add(term.lower())
+        if table:
+            width = max(2, lines[table[0]].strip().strip("|").count("|") + 1)
+            at = max(i for i, l in enumerate(lines) if is_row(l)) + 1
+            lines.insert(at, "|" + "".join(f" {c} |" if c else " |" for c in [term] + [""] * (width - 2) + [text]))
+        else:
+            at = max([i for i, l in enumerate(lines) if is_item(l)] or [len(lines) - 1]) + 1
+            lines.insert(at, f"- {term} — {text}")
+        added.append(term)
+    if added:
+        open(path, "w").write("\n".join(lines) + "\n")
+    return added
+
+
+def wiki_errors(cfg, pages):
+    """{page: its errors}: path outside the wiki dir, voice-check --ai ❌ lines (voice → Readers)."""
+    bad = {}
+    for page, content in pages.items():
+        if not wiki_path(cfg, page):
+            bad[page] = [f"path outside the wiki dir, give it relative to {cfg.rel(cfg.wiki)}/"]
+            continue
+        code, text, _ = script("voice-check", "--ai", "-", stdin=content)
+        if code == 1:
+            bad[page] = [l for l in text.splitlines() if l.startswith("❌")]
+    return bad
+
+
+def a_wiki(run, t):
+    cfg, rec = run.cfg, rec_of(run, t)
+    session = t.get("wiki_session")
+    answer = run["answers"].get(f"wiki:{t['key']}")
+    pending = WIKI.pop(t["key"], None)
+    if pending and not (answer and session):
+        data, t["wiki_session"] = pending[0].result()
+        run.save()
+    else:
+        prompt = f"Answer to your question: {answer}" if answer and session else wiki_prompt(run, t, rec)
+        data, t["wiki_session"] = judge(run, t, "wiki", prompt, session=session)
+    if data["result"] == "blocked":
+        raise Halt(f"wiki blocked: {data.get('notes', '?')}")
+    if data["result"] == "question":
+        q = data["question"]
+        raise Ask(f"wiki:{t['key']}", q["question"], q["options"], q["recommended"])
+    pages = {p["path"]: p["content"].rstrip("\n") + "\n" for p in data["pages"]}
+    glossary = {}
+    for g in data.get("glossary", []):
+        glossary.setdefault(g["term"].strip().lower(), g)
+    bad = wiki_errors(cfg, pages)
+    if bad:  # one resumed round, then a page still red is dropped: never written red
+        fix, t["wiki_session"] = judge(run, t, "wiki", "The script refused these pages. Return in `pages` only the corrected ones, "
+                                       "full markdown each, then the result:\n" + "\n".join(
+                                           f"{page}: {e}" for page, errs in bad.items() for e in errs), session=t["wiki_session"])
+        pages.update({p["path"]: p["content"].rstrip("\n") + "\n" for p in fix.get("pages", [])})
+        for g in fix.get("glossary", []):
+            glossary.setdefault(g["term"].strip().lower(), g)
+        for page, errs in wiki_errors(cfg, pages).items():
+            del pages[page]
+            print(f"⚠️ {t['n']} wiki page {page} dropped: {errs[0] if errs else 'red'}")
+    t["pages"] = []
+    for page, content in pages.items():
+        full = wiki_path(cfg, page)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        open(full, "w").write(content)
+        t["pages"].append(os.path.relpath(full, os.path.realpath(cfg.root)))
+    added = glossary_add(os.path.join(cfg.conventions, "glossary.md"), list(glossary.values()))
+    t["glossary_changed"] = bool(added)
+    t["glossary"] = [f"+ {g['term']} — {g['definition']}" for g in glossary.values() if g["term"] in added]
+    run["glossary"].extend(t["glossary"])
+    return "gate"
+
+
+def a_gate(run, t):
+    d = run["flow"]
+    if not d["gate"]:
+        return "land"
+    target = d["target"]
+    reply = ask(run, f"gate:{t['key']}", f"Merge {t['n']} {t['title']} into {target}, no PR. ok?", ["yes", "no"], "yes")
+    if reply.lower() in YES:
+        return "land"
+    flow_update(run, t["key"], outcome="stopped", stop="not merged: you said no, wiki pages left in the tree")
+    return "declined"
+
+
+def land_args(t):
+    argv = ["land", t["key"]]
+    if t.get("pages"):
+        argv += ["--pages", *t["pages"]]
+    if t.get("glossary_changed"):
+        argv.append("--glossary")
+    return argv
+
+
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_test\.\w+$|Tests?\.\w+$|\.(test|spec)\.\w+$")
+
+
+def changes_count(task_file):
+    """Lines of the Changes block of the task's `## Implementation` (a `Changes` heading, bold or bullet, then bullets); None = no block."""
+    body = FLOW.section(open(task_file).read(), "Implementation")
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        found = re.match(r"^\s*(?:#+\s*|[-*]\s*)?(?:\*\*)?Changes(?:\*\*)?:?\s*(.*)$", line)
+        if not found:
+            continue
+        if found.group(1).strip():
+            return 1
+        rows = []
+        for nxt in lines[i + 1:]:
+            if not nxt.strip() and rows:
+                break
+            if re.match(r"^\s*[-*]\s+\S", nxt):
+                rows.append(nxt)
+            elif nxt.strip() and not rows:
+                break
+        return len(rows) or None
+    return None
+
+
+def split_skip(run, info):
+    """The deterministic skip of wa-commit-split: (rule that applies or None, the figures), from the diff base..head
+    without tests and `.whackagent/`."""
+    cfg = run.cfg
+    low_files = int(cfg.get("steps", "split_min_files", "2"))
+    low_lines = int(cfg.get("steps", "split_min_lines", "150"))
+    rows = sh("git", "diff", "--numstat", f"{info['base']}..{info['head'] or 'HEAD'}", cwd=run["repo"]).stdout.splitlines()
+    files = lines = 0
+    for row in rows:
+        added, removed, path = (row.split("\t") + ["", "", ""])[:3]
+        if path.startswith(".whackagent/") or TEST_PATH.search(path):
+            continue
+        files += 1
+        lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
+    figures = f"{files} code files, {lines} lines"
+    changes = changes_count(info["task_file"])
+    if files <= low_files:
+        return f"{files} code files <= {low_files}", figures
+    if lines <= low_lines:
+        return f"{lines} lines <= {low_lines}", figures
+    if changes == 1:
+        return "one Changes line", figures
+    return None, figures
+
+
+SPLIT_MAX = 8
+
+
+def split_files(repo, base, head):
+    """{path: A|M|D} changed base..head, a rename as a delete + an add (file-level steps)."""
+    rows = sh("git", "diff", "--no-renames", "--name-status", base, head, cwd=repo).stdout.splitlines()
+    return {r.split("\t", 1)[1]: r[0] for r in rows if "\t" in r}
+
+
+def split_errors(files, steps):
+    """Why the steps are refused (None = fine): every changed file in exactly one step, no unknown path, subjects voice-checked."""
+    if not steps or len(steps) > SPLIT_MAX:
+        return f"want 1 to {SPLIT_MAX} steps, got {len(steps)}"
+    seen, bad = {}, []
+    for i, step in enumerate(steps, 1):
+        if not step["subject"].strip() or not step["files"]:
+            bad.append(f"step {i}: empty subject or no file")
+        for path in step["files"]:
+            if path not in files:
+                bad.append(f"unknown path {path}")
+            elif path in seen:
+                bad.append(f"{path} in steps {seen[path]} and {i}")
+            seen.setdefault(path, i)
+        code, text, _ = script("voice-check", "--human", "-", stdin=step["subject"])
+        bad += [f"step {i}: {l}" for l in text.splitlines() if l.startswith("❌")] if code == 1 else []
+    bad += [f"{p} in no step" for p in files if p not in seen]
+    return "; ".join(bad[:8]) or None
+
+
+def split_commit(folder, steps, files, head, build, key):
+    """Commits the steps in the scratch worktree, builds after each code step. -> why it failed, or None."""
+    for i, step in enumerate(steps, 1):
+        for path in step["files"]:
+            done = sh("git", "rm", "-q", "--", path, cwd=folder) if files[path] == "D" else sh("git", "checkout", head, "--", path, cwd=folder)
+            if done.returncode != 0:
+                return f"step {i}: {done.stderr.strip()[:120]}"
+        made = sh("git", "commit", "-q", "-m", step["subject"].strip(), cwd=folder)
+        if made.returncode != 0:
+            return f"step {i}: commit failed: {(made.stderr or made.stdout).strip()[:120]}"
+        if build and not step["subject"].startswith("docs:"):
+            code, text, _ = script("wa-build", "build", folder, f"split-{key}", build, cwd=folder)
+            if code not in (0, 2):
+                return f"step {i} does not build alone: {text.splitlines()[0] if text else 'build red'}"
+    return None
+
+
+def split_build(run, steps, files, head, base, key):
+    """The steps as commits on a scratch branch `wa-split/<key>` (a worktree, removed after): each step's files whole at
+    head, the build after each code step. -> (branch, None) with the tree equal to head, or (None, why)."""
+    repo, branch = run["repo"], f"wa-split/{key}"
+    folder = os.path.join(os.path.dirname(os.path.abspath(repo)), ".wa-worktrees", f"split-{key}")
+    sh("git", "worktree", "remove", "--force", folder, cwd=repo)
+    sh("git", "branch", "-D", branch, cwd=repo)
+    made = sh("git", "worktree", "add", "-q", "-b", branch, folder, base, cwd=repo)
+    if made.returncode != 0:
+        return None, f"split worktree: {made.stderr.strip()[:120]}"
+    try:
+        why = split_commit(folder, steps, files, head, run.cfg.get("build", "command", ""), key)
+    finally:
+        sh("git", "worktree", "remove", "--force", folder, cwd=repo)
+    if not why and sh("git", "diff", "--quiet", head, branch, cwd=repo).returncode != 0:
+        why = "tree differs after split"
+    if why:
+        sh("git", "branch", "-D", branch, cwd=repo)
+        return None, why
+    return branch, None
+
+
+def split(run, t, rec, head, info):
+    """wa-commit-split (read-only) returns the steps; the script checks the coverage, builds each step on a scratch
+    branch, asserts the final tree equals head. -> (branch, None) or (None, the fallback reason)."""
+    repo, base = run["repo"], info["base"]
+    head = head or sh("git", "rev-parse", "HEAD", cwd=repo).stdout.strip()
+    files = split_files(repo, base, head)
+    if not files:
+        return None, "no changed file"
+    prompt = render(format="json", task_file=info["task_file"], base=base, head=head, build_command=info["build"],
+                    pr_language=run["flow"]["pr_language"], task_type=rec["type"], key=t["key"], repo_root=repo,
+                    changed_files="\n" + "\n".join(f"{s}\t{p}" for p, s in files.items()))
+    session = None
+    for _ in (0, 1):
+        try:
+            data, session = judge(run, t, "commit-split", prompt, session=session)
+        except Halt as halt:
+            return None, f"split judge failed: {halt}"
+        if data["result"] != "split":
+            return None, data.get("reason") or "commit-split fell back"
+        err = split_errors(files, data.get("steps", []))
+        if not err:
+            break
+        prompt = f"The script refused your steps: {err}. Return the whole steps list again, every changed file in exactly one step."
+    else:
+        return None, f"steps refused: {err}"
+    return split_build(run, data["steps"], files, head, base, t["key"])
+
+
+def a_land(run, t):
+    rec = rec_of(run, t)
+    code, text, data = flow(run, *land_args(t))
+    if data and data.get("needs_split"):
+        rule, figures = split_skip(run, data)
+        if rule:
+            out(run, f"{t['n']} split skipped: {rule} ({figures})")
+            code, text, data = flow(run, *land_args(t), "--split-fallback", f"skip: {rule}")
+        else:
+            out(run, f"{t['n']} split: no skip rule ({figures})")
+            branch, why = split(run, t, rec, data["head"], data)
+            code, text, data = flow(run, *land_args(t), *(["--split", branch] if branch else ["--split-fallback", why]))
+            t["stepped"] = bool(branch) and code == 0
+    if text:
+        out(run, text)
+    if code != 0:
+        first = (text.splitlines() or ["land failed"])[0]
+        if "in progress" not in first:  # wa-flow freed the lock itself
+            t.pop("lock", None)
+        if re.search(r"conflict|dirty|unmerged", first):
+            ident = f"land:{t['key']}:{len(t['history'])}"
+            reply = run["answers"].get(ident)
+            if reply is None:
+                raise Ask(ident, f"{t['n']}: {first}. Design call: nothing resolved for you.",
+                          ["retry after I resolved it", "leave the task at to-close"], "leave the task at to-close")
+            if chosen(reply, ["retry after I resolved it", "leave the task at to-close"], "leave the task at to-close").startswith("retry"):
+                return "land"
+        raise Halt(first)
+    t["land"] = data
+    return "publish" if data.get("needs_publish") else ("sprint" if data.get("sprint_complete") else "landed")
+
+
+PR_ROUNDS = 2  # resumed rounds the PR writer gets after pr-check comes back red
+
+
+def write_pr(run, t, prompt, out_file, base, folder, steps=False):
+    """The PR writer (read-only) returns title + body; the script writes the body to `out_file` and runs pr-check on it.
+    ❌ → the writer resumed with the lines, PR_ROUNDS times, then Halt. -> the title."""
+    session = t.get("writer_session")
+    for turn in range(PR_ROUNDS + 1):
+        data, session = judge(run, t, "pr-writer", prompt, cwd=folder, session=session)
+        t["writer_session"] = session
+        os.makedirs(os.path.dirname(out_file), exist_ok=True)
+        with open(out_file, "w") as f:
+            f.write(data["body"].rstrip("\n") + "\n")
+        code, text, _ = script("pr-check", "check", out_file, base, *(["--steps"] if steps else []), cwd=folder)
+        bad = [l for l in text.splitlines() if l.startswith("❌")]
+        if code == 0:
+            return data["title"]
+        if code != 1 or not bad:
+            raise Halt(f"pr-check: {(text.splitlines() or ['failed'])[0]}")
+        if turn == PR_ROUNDS:
+            raise Halt(f"pr-check red after {PR_ROUNDS} fix rounds: {bad[0]}")
+        prompt = ("pr-check refused the body. Return the whole corrected title and body, shots again, fixing only these lines:\n"
+                  + "\n".join(bad))
+
+
+def a_publish(run, t):
+    cfg, rec = run.cfg, rec_of(run, t)
+    writer = rec.get("writer") or {}
+    template = os.path.join(run["repo"], ".github", "pull_request_template.md")
+    prefix = re.search(r"^pr_title_prefix:[ \t]*(\S.*)$", cfg.text, re.M)
+    prompt = render(format="json", mode="close", repo_root=run["repo"], task_file=writer.get("task_file", rec["task_file"]),
+                    base=writer.get("base", rec["base"]), pr_number=rec.get("pr") or "none",
+                    template=template if os.path.exists(template) else os.path.join(cfg.conventions, "pr.md"),
+                    glossary=writer.get("glossary"), pr_language=run["flow"]["pr_language"],
+                    pr_title_prefix=prefix.group(1) if prefix else "none", commit_steps="on" if t.get("stepped") else "off",
+                    shots_on="no", surfaces="none", reference_dir=os.path.join(PLUGIN, "reference"),
+                    out_file=writer.get("out", os.path.join(cfg.reports, t["key"], "pr-body.md")))
+    steps = bool(t.get("stepped"))
+    out_file = writer.get("out", os.path.join(cfg.reports, t["key"], "pr-body.md"))
+    title = write_pr(run, t, prompt, out_file, writer.get("base", rec["base"]) or cfg.base, run["repo"], steps)
+    code, text, _ = flow(run, "publish", t["key"], "--title", title, "--body-file", out_file)
+    if code == 0:
+        out(run, text)
+    elif "pr-check" in text:
+        raise Halt("pr-check: " + next((l for l in text.splitlines() if l.startswith("❌")), "red"))
+    else:
+        flow_update(run, t["key"], warnings=rec["warnings"] + [f"{rec['n']} publish failed, branch kept: {text.splitlines()[0] if text else '?'}"])
+    return "sprint" if t["land"].get("sprint_complete") else "landed"
+
+
+def a_sprint(run, t):
+    cfg, name = run.cfg, t["land"]["sprint_complete"]
+    strategy = cfg.get("close", "strategy", "nothing")
+    if cfg.pr_flow or strategy == "pr":
+        out(run, f"⚠️ sprint {name} complete: its PR text is not drafted by wa-run, run /wa-close's sprint landing by hand")
+        return "landed"
+    reply = ask(run, f"sprint:{name}", f"Sprint {name} is complete. Apply `{strategy}` onto {cfg.get('close', 'target', cfg.base)}?",
+                ["yes", "no"], "yes")
+    code, text, _ = flow(run, "sprint", *(["--ship"] if reply.lower() in YES else []))
+    out(run, text)
+    return "landed"
+
+
+class Row:
+    """A state: its guard, its action (returns the next state), the state a failed guard leads to (None = the task stops),
+    `par` = the tasks of one wave sitting in this state run their actions in threads (judge calls only)."""
+
+    def __init__(self, guard, action, fail=None, par=False):
+        self.guard, self.action, self.fail, self.par = guard, action, fail, par
+
+
+def none(run, t):
+    return None
+
+
+# One table per command. state → Row(guard, action → next state). A guard returns a reason or None.
+CLOSE = {
+    "take": Row(g_blockers, a_take, fail="blocked"),
+    "review": Row(none, a_review),
+    "autofix": Row(g_autofix, a_autofix),
+    "record": Row(none, a_record),
+    "wiki": Row(none, a_wiki),
+    "gate": Row(none, a_gate),
+    "land": Row(none, a_land),
+    "publish": Row(none, a_publish),
+    "sprint": Row(none, a_sprint),
+}
+HOLD = {"ready"}
+TERMINAL = {"landed", "open", "declined", "skipped", "blocked", "delivered", "nofix"}
+TABLES = {"close": CLOSE}
+
+
+def out(run, text):
+    print(text)
+
+
+def show_findings(run, t):
+    lines = [f"{SEVERITY[f['sev']]} {f['file']}:{f['line']} — [{f['lens']}] {f['problem']} → {f['fix']}" for f in t["findings"]]
+    print(f"⏳ {t['n']} review — round {t['rounds'] + 1}" if lines else f"{t['n']} ✅ review clean")
+    if lines:
+        print("\n".join(lines))
+
+
+# ---------------------------------------------------------------- driver
+
+
+def drive(run, t):
+    """Runs one task through the table until a terminal state, a stop, or a question."""
+    try:
+        run_group(run, [t])
+    finally:
+        settle_wiki(run, t)
+
+
+def move(run, t, nxt, note=None):
+    t["history"].append({"at": now(), "from": t["state"], "to": nxt, **({"note": note} if note else {})})
+    t["state"] = nxt
+
+
+def run_group(run, tasks):
+    """Advances tasks (one wave, or one task) through the command's table until each is terminal or stopped.
+    One state at a time, table order; a `par` state with several tasks runs their actions in threads."""
+    table = TABLES[run.d["command"]]
+    while True:
+        live = [t for t in tasks if t["state"] not in TERMINAL | HOLD and not t.get("stop")]
+        if not live:
+            return
+        state = min((t["state"] for t in live), key=list(table).index)
+        group = []
+        for t in (t for t in live if t["state"] == state):
+            row = table[state]
+            why = row.guard(run, t)
+            if why and row.fail:
+                move(run, t, row.fail, why)
+            elif why:
+                stop_task(run, t, why)
+            else:
+                group.append(t)
+        results = {}
+        row = table[state]
+        if row.par and len(group) > 1:
+            with ThreadPoolExecutor(max_workers=len(group)) as pool:
+                futures = {t["key"]: pool.submit(row.action, run, t) for t in group}
+            for key, future in futures.items():
+                results[key] = future.exception() or future.result()
+        else:
+            for t in group:
+                try:
+                    results[t["key"]] = row.action(run, t)
+                except Halt as halt:
+                    results[t["key"]] = halt
+        for t in group:
+            got = results[t["key"]]
+            if isinstance(got, Halt):
+                stop_task(run, t, str(got))
+            elif isinstance(got, BaseException):
+                raise got
+            else:
+                move(run, t, got)
+        run.save()
+
+
+def remote_tip(run, branch):
+    found = sh("git", "ls-remote", "origin", f"refs/heads/{branch}", cwd=run["repo"]).stdout.split()
+    return found[0] if found else ""
+
+
+def hold(run, t, branch, came_from=None):
+    """github: the lock a take just won (store-github → Locks), with the branch tip it was won at. `came_from` None
+    = review claim (`--keep-state`)."""
+    if not run.cfg.board:
+        return
+    t["lock"] = {"n": t["key"].split("-")[0], "branch": branch, "from": came_from, "tip": remote_tip(run, branch)}
+    run.save()
+
+
+def free(run, t):
+    """The run halts after a take: the lock goes (store-github → Locks → Abort). Coding claim and nothing pushed
+    since → the card back to the state it came from, unassigned from `todo`. A WA-ASK never frees: the run resumes."""
+    lock = t.pop("lock", None)
+    if not lock:
+        return
+    argv = ["release", lock["n"], "coding"]
+    back = lock["from"] if lock["from"] and remote_tip(run, lock["branch"]) == lock["tip"] else None
+    if back:
+        argv += ["--reset-to", back] + (["--unassign", "me"] if back == "todo" else [])
+    code, _, err = FLOW.board(run.cfg, *argv)
+    print(f"{t['n']} released" + (f", back to {back}" if back else "") if code == 0 else f"⚠️ {t['n']} lock kept: {err or 'release failed'}")
+    run.save()
+
+
+def stop_task(run, t, why):
+    free(run, t)
+    command = run.d["command"]
+    if command == "autopilot":
+        return stop_autopilot(run, t, why)
+    if command == "feedback":
+        return stop_feedback(run, t, why)
+    t["stop"] = f"stop at {t['state']}: {why}"
+    flow_update(run, t["key"], outcome="stopped", stop=t["stop"])
+    run.save()
+    print(f"⛔ {t['n']} {t['stop']}")
+
+
+def finish(run):
+    code, text, data = flow(run, "finish")
+    print(text)
+    if run["glossary"]:
+        print("\n" + "\n".join(run["glossary"]))
+    return code, data or {}
+
+
+def summary(run, status, extra=None):
+    run.d["status"] = status
+    run.save()
+    print("WA-JSON: " + json.dumps({"run": run["id"], "status": status, "cost_usd": run.cost(), "judges": len(run["judges"]),
+                                    **(extra or {})}, ensure_ascii=False))
+
+
+def close(args):
+    os.chdir(args.repo)
+    cfg = FLOW.here_cfg()
+    if args.resume:
+        run = find_run(cfg, args.resume)
+        if run.d["ask"] and args.answer is not None:
+            run["answers"][run.d["ask"]["id"]] = args.answer
+        run.d["ask"] = None
+        for t in run.tasks.values():
+            if t.get("stop"):
+                t.pop("stop")
+                flow_update(run, t["key"], outcome="pending", stop=None)
+    else:
+        run = new_run(cfg, "close", args.ids)
+        if args.answer is not None:
+            run["answers"].update({"gate:*": args.answer})
+        code, text, data = script("wa-flow", "close", "prepare", " ".join(args.ids), cwd=cfg.root)
+        if text:
+            print(text)
+        if data is None:
+            summary(run, "stopped")
+            return code or 1
+        run.d["flow"] = {k: v for k, v in data.items() if k != "tasks"}
+        for rec in data["tasks"]:
+            run.tasks[rec["key"]] = {"key": rec["key"], "n": rec["n"], "title": rec["title"], "state": "take", "history": [],
+                                     "findings": [], "fixed": [], "rounds": 0}
+            run["order"].append(rec["key"])
+        run.save()
+    if run["answers"].get("gate:*"):
+        for key in run["order"]:
+            run["answers"].setdefault(f"gate:{key}", run["answers"]["gate:*"])
+    try:
+        for key in run["order"]:
+            drive(run, run.tasks[key])
+    except Ask as q:
+        run.d["ask"] = {"id": q.ident, "question": q.question, "options": q.options, "recommended": q.recommended}
+        run.d["status"] = "asking"
+        run.save()
+        print("WA-ASK: " + json.dumps({"id": q.ident, "run": run["id"], "question": q.question, "options": q.options,
+                                       "recommended": q.recommended}, ensure_ascii=False))
+        return 3
+    code, data = finish(run)
+    stopped = any(t.get("stop") for t in run.tasks.values())
+    summary(run, "stopped" if stopped else "done", {"landed": data.get("landed", []), "next": data.get("next")})
+    return 1 if stopped else code
+
+
+# ---------------------------------------------------------------- shared by autopilot and feedback
+
+
+def voice_bad(text):
+    code, out_, _ = script("voice-check", "--ai", "-", stdin=text)
+    return [l for l in out_.splitlines() if l.startswith("❌")] if code == 1 else []
+
+
+def pr_lang(cfg):
+    return (re.search(r"^pr_language:[ \t]*(\S+)", cfg.text, re.M) or [None, "en"])[1]
+
+
+def receipt_merge(old, new):
+    """Later receipts add to earlier ones: lists union, text overrides when given."""
+    merged = dict(old or {})
+    for key, value in new.items():
+        if isinstance(value, list):
+            merged[key] = list(dict.fromkeys((merged.get(key) or []) + value))
+        elif value not in (None, ""):
+            merged[key] = value
+    return merged
+
+
+def rel_files(run, t, folder):
+    """The paths this task changed, from git and the receipt: what the receipt names and git sees changed;
+    none of those → everything new since the start, minus caches."""
+    cfg = run.cfg
+    skip = tuple(cfg.rel(p) for p in (cfg.tasks, cfg.backlog, cfg.reports, cfg.wiki))
+    now_ = {p for p in changed(folder) if not p.startswith(skip)}
+    named = set()
+    for p in (t.get("receipt") or {}).get("files", []):
+        p = os.path.relpath(p, folder) if os.path.isabs(p) else p
+        named.add(p.strip("`"))
+    hit = named & now_
+    if not hit:
+        hit = {p for p in now_ - set(t.get("before", [])) if "__pycache__" not in p and not p.endswith(".pyc")}
+    return sorted(hit)
+
+
+def task_head(t, round_no=None):
+    d = t["data"]
+    line = FLOW.task_line(SimpleNamespace(index=t["n"], size=d.get("size", ""), title=t["title"], sprint=""))
+    return line + (f" · round {round_no}" if round_no else "") + " — to test"
+
+
+def check_ok(checks):
+    return bool(checks) and all(c.strip().startswith("✅") for c in checks)
+
+
+def report_text(run, t, command):
+    r, d = t["receipt"], t["data"]
+    asked = []
+    if command == "feedback":
+        asked = ["**Asked**"] + [f"- {i['note']}" for i in t["items"]] + [""]
+    lines = [task_head(t, d.get("round") if command == "feedback" else None), f"    {r['summary']}", ""] + asked
+    lines += ["**Done**"] + [f"- {x}" for x in r["done"][:5]] + ["", "**To test**"]
+    lines += [f"- [ ] {x}" for x in r.get("to_test") or []] or ["- nothing required"]
+    ok = [re.sub(r"^✅\s*", "", c.strip()) for c in r.get("checks", []) if c.strip().startswith("✅")]
+    lines += [""] + [f"✅ agent: {c}" for c in ok] + ([""] if ok else [])
+    lines.append(" · ".join(x for x in (t.get("proof"), "run ✅" if check_ok(r.get("checks")) else "run yours") if x))
+    lines.append(f"→ next: test it, then /wa-feedback {t['n']} or /wa-close {t['n']}" if command == "autopilot"
+                 else f"→ next: retest, then /wa-close {t['n']}")
+    return "\n".join(lines) + "\n"
+
+
+def reword(run, t, bad):
+    data, t["session"] = judge(run, t, "coder", "The report text broke voice-check:\n" + "\n".join(bad)
+                               + "\nReword `summary`, `done`, `to_test` and `changes` in plain short words, without those. "
+                               "Return the same JSON receipt, nothing else changed.", cwd=t["dir"], session=t.get("session"))
+    t["receipt"] = receipt_merge(t["receipt"], {k: data[k] for k in ("summary", "done", "to_test", "changes") if k in data})
+    for key in ("done", "to_test", "changes"):
+        if key in data:
+            t["receipt"][key] = data[key]
+
+
+def guard_round(run, t, folder):
+    """The final build + test gate: red → the coder resumed with the error, up to GUARD_ROUNDS times, then Halt.
+    Green → (True, the Status words); a fix round done → (False, '') and the caller runs the gate again."""
+    ok, red, line = proof(run, folder, t["key"], full=True)
+    if ok:
+        return True, line
+    done = t.get("guard_round", 0)
+    if done >= GUARD_ROUNDS:
+        raise Halt(f"build or tests red after {GUARD_ROUNDS} fix rounds: {red.splitlines()[0]}")
+    t["guard_round"] = done + 1
+    data, t["session"] = judge(run, t, "coder", f"The script ran build and tests: red (fix round {done + 1} of {GUARD_ROUNDS}).\n{red}\n"
+                               "Fix it, minimal diff, same JSON receipt.", cwd=folder, write=True, session=t.get("session"))
+    t["receipt"] = receipt_merge(t.get("receipt"), data)
+    return False, ""
+
+
+def a_guard(run, t):
+    """Build + tests, run by the script once the coder returned, never taken from the receipt. The plan is done by the script."""
+    ok, line = guard_round(run, t, t["dir"])
+    if not ok:
+        return "guard"
+    t["proof"] = line
+    script("wa-plan", "step", t["key"], "999", cwd=run["repo"])
+    return "report"
+
+
+def a_report(run, t):
+    command = run.d["command"]
+    r = t["receipt"]
+    if not (r.get("summary") and r.get("done")) and not t.get("prose_asked"):
+        t["prose_asked"] = True
+        data, t["session"] = judge(run, t, "coder", "The receipt lacks `summary` or `done`: add them (summary one plain line, done "
+                                   "up to 5 bullets in the app user's words, to_test the checks to try). Same JSON receipt.",
+                                   cwd=t["dir"], session=t.get("session"))
+        t["receipt"] = r = receipt_merge(r, data)
+    if not (r.get("summary") and r.get("done")):
+        raise Halt("receipt without summary or done")
+    text = report_text(run, t, command)
+    bad = voice_bad(text)
+    if bad:
+        reword(run, t, bad)
+        text = report_text(run, t, command)
+        bad = voice_bad(text)
+    t["report"] = "" if bad else text
+    if bad:
+        print(f"⚠️ {t['n']} report dropped: " + bad[0])
+    return "deliver"
+
+
+def draft_pr(run, t, publish):
+    """wa-pr-writer in `draft` mode (**write_pr**), then `publish(title, body_file)` -> (code, text)."""
+    cfg = run.cfg
+    w = t["deliver"].get("writer") or {}
+    folder = w.get("folder") or t["dir"]
+    template = os.path.join(run["repo"], ".github", "pull_request_template.md")
+    prefix = re.search(r"^pr_title_prefix:[ \t]*(\S.*)$", cfg.text, re.M)
+    prompt = render(format="json", mode="draft", repo_root=folder, task_file=w.get("task_file"), base=w.get("base"), pr_number=t["data"].get("pr") or "none",
+                    template=template if os.path.exists(template) else os.path.join(cfg.conventions, "pr.md"),
+                    glossary=w.get("glossary"), pr_language=pr_lang(cfg), pr_title_prefix=prefix.group(1) if prefix else "none",
+                    commit_steps="off", reference_dir=os.path.join(PLUGIN, "reference"), out_file=w.get("out"))
+    out_file = w.get("out") or os.path.join(cfg.reports, t["key"], "pr-body.md")
+    title = write_pr(run, t, prompt, out_file, w.get("base") or cfg.base, folder)
+    code, text = publish(title, out_file)
+    if code == 0:
+        return
+    if "pr-check" in text:
+        raise Halt("pr-check: " + next((l for l in text.splitlines() if l.startswith("❌")), "red"))
+    print(f"⚠️ {t['n']} publish failed, branch kept: {text.splitlines()[0] if text else '?'}")
+
+
+# ---------------------------------------------------------------- autopilot: briefs, waves
+
+PLAN_ASK = ("Plan this task. Answer with the JSON object: files (each with its line count), reuse, boundaries, layout, gaps, "
+            "bricks ({title, files, tests, detail} in build order), tests (the test sketch). Every fact keeps its file:line. "
+            "Every brick has a `detail` list, one line a step: each function or type to add or change with its signature and "
+            "its file:line, the behavior and edge cases from the acceptance criteria it covers, each test with its name and "
+            "what it asserts. Enough that the coder writes it without exploring. Signatures inline, no code blocks.")
+RECEIPT_ASK = ("Return the receipt as the JSON object: result, files (paths touched), build (your success line), checks (✅/❌ lines "
+               "only for a runtime proof you ran), screenshots, notes, blocked (the question, when result is blocked), "
+               "summary (one plain line: what the app does now), done (up to 5 bullets, what the app user can do now, in their "
+               "words), to_test (checks to try by hand).")
+
+
+def brief_text(b):
+    if not b:
+        return "BRIEF: none, explore before editing."
+    files = " · ".join(f["path"] + (f" ({f['lines']} lines" + (f", {f['ranges']}" if f.get("ranges") else "") + ")" if f.get("lines") else "")
+                       for f in b["files"])
+    lines = [f"BRIEF\nFILES: {files}"]
+    for label, key in (("REUSE", "reuse"), ("BOUNDARIES", "boundaries"), ("LAYOUT", "layout"), ("GAPS", "gaps")):
+        if b.get(key):
+            lines.append(f"{label}: " + " · ".join(b[key]))
+    lines += [f"Brick {i}: {brick_title(x)}" + (f" ({', '.join(x['files'])})" if isinstance(x, dict) and x.get("files") else "")
+              + (f" · tests: {', '.join(x['tests'])}" if isinstance(x, dict) and x.get("tests") else "")
+              + "".join(f"\n  - {d}" for d in (x.get("detail") or [] if isinstance(x, dict) else []))
+              for i, x in enumerate(b["bricks"], 1)]
+    if b.get("tests"):
+        lines.append(f"Tests: {b['tests']}")
+    return "\n".join(lines)
+
+
+def brick_title(brick):
+    return brick["title"] if isinstance(brick, dict) else brick
+
+
+def a_brief(run, t):
+    cfg = run.cfg
+    prompt = render(repo_root=run["repo"], conventions=cfg.conventions, wiki=cfg.wiki, task_file=t["data"]["task_file"]) \
+        + "\n" + PLAN_ASK
+    try:
+        data, _ = judge(run, t, "planner", prompt, threaded=True)
+    except Halt:
+        data = None
+    t["brief"] = None if not data or data.get("blocked") else data
+    return "ready"
+
+
+def stem_set(paths):
+    return {os.path.splitext(os.path.basename(p.strip("`")))[0].lower() for p in paths if len(os.path.splitext(os.path.basename(p))[0]) >= 3}
+
+
+def folder_of(path):
+    path = path.strip().strip("`").rstrip("/")
+    return os.path.dirname(path) if os.path.splitext(path)[1] else path
+
+
+def nested(a, b):
+    return a == b or (a and b and (a.startswith(b + "/") or b.startswith(a + "/")))
+
+
+def independent(a, b):
+    """Two briefs can be coded side by side: no shared file, no shared target folder, neither reuses what the other creates,
+    no shared boundary. A brief missing or empty is a doubt → sequential."""
+    if not a or not b or not a.get("files") or not b.get("files"):
+        return False
+    fa, fb = {f["path"].strip("`") for f in a["files"]}, {f["path"].strip("`") for f in b["files"]}
+    la, lb = {p.strip("`") for p in a["layout"]}, {p.strip("`") for p in b["layout"]}
+    if (fa | la) & (fb | lb):
+        return False
+    if any(nested(folder_of(x), folder_of(y)) for x in la for y in lb):
+        return False
+    if any(s in " ".join(a["reuse"]).lower() for s in stem_set(lb)) or any(s in " ".join(b["reuse"]).lower() for s in stem_set(la)):
+        return False
+    norm = lambda xs: {re.sub(r"\s+", " ", x.lower().strip()) for x in xs}
+    return not (norm(a["boundaries"]) & norm(b["boundaries"]))
+
+
+def plan_waves(run):
+    """Waves from wa-flow when it fixed them (in place: one task a wave), else from the briefs: a task goes after every task
+    of its `after`, joins the first wave with room (≤ 3) whose members it is independent of."""
+    if run["flow"]["sequential"] and run["flow"]["waves"]:
+        return run["flow"]["waves"]
+    waves, at = [], {}
+    for key in run["order"]:
+        t = run.tasks[key]
+        w = max([at[k] + 1 for k in t["data"]["after"] if k in at] or [0])
+        while True:
+            while w >= len(waves):
+                waves.append([])
+            if len(waves[w]) < MAX_WAVE and all(independent(t.get("brief"), run.tasks[m].get("brief")) for m in waves[w]):
+                break
+            w += 1
+        waves[w].append(key)
+        at[key] = w
+    return waves
+
+
+# ---------------------------------------------------------------- autopilot: states
+
+
+def take_wave(run, tasks, number):
+    code, text, data = af(run, "take", *[t["key"] for t in tasks], "--wave", str(number))
+    if text:
+        print(text)
+    got = {r["key"]: r for r in (data or {}).get("tasks", [])}
+    for t in tasks:
+        r = got.get(t["key"])
+        if r and r["outcome"] == "taken":
+            owed = "runtime check owed" in r["payload"]
+            t.update(taken=True, dir=r["dir"], payload=r["payload"], hold_check=owed and len(tasks) > 1)
+            move(run, t, "implement")
+        else:
+            move(run, t, "skipped", (r or {}).get("outcome") or "take failed")
+    run.save()
+
+
+def after_receipt(t, data):
+    if data["result"] == "blocked":
+        t["question"] = data.get("blocked") or "blocked without a question"
+        return "block"
+    t["receipt"] = receipt_merge(t.get("receipt"), data)
+    return "check" if t.get("hold_check") and not t.get("checked") else "guard"
+
+
+def set_plan(run, t):
+    """The plan the TUI shows: one step per brick of the planner, set by the script before the coder starts."""
+    bricks = [brick_title(b) for b in (t.get("brief") or {}).get("bricks", [])] or ["Code the task"]
+    script("wa-plan", "set", t["key"], *bricks, cwd=run["repo"])
+    t["plan_steps"] = len(bricks)
+
+
+def coder_payload(t):
+    """wa-flow's payload, its `Plan:` line swapped for the wa-run rules: the script owns the plan, the coder only advances it
+    (`wa-plan next`, key from env WA_PLAN_KEY); the coder builds as its agent file says, the script's gate builds again."""
+    plan = os.path.join(HERE, "wa-plan")
+    rule = (f"Plan: the script set it, one step a brick. Code the bricks in order. After each brick's last edit, run "
+            f"`{plan} next` in the SAME turn as that edit: alongside the Edit or Write in one message, or chained after a build "
+            f"in one Bash call (`<build> && {plan} next`). Build and test when you need to, as your Steps say. "
+            "Never `set`, `step` or `clear`, never touch the plan otherwise.")
+    return re.sub(r"^Plan: .*$", lambda _: rule, t["payload"], flags=re.M)
+
+
+def a_implement(run, t):
+    t["before"] = sorted(changed(t["dir"]))
+    set_plan(run, t)
+    parts = [coder_payload(t), "", brief_text(t.get("brief"))]
+    if t.get("hold_check"):
+        parts.append("Runtime check on hold: the device is shared. Code, build and test now, never launch the app: the script "
+                     "tells you when the device is yours.")
+    data, t["session"] = judge(run, t, "coder", "\n".join(parts) + "\n\n" + RECEIPT_ASK, cwd=t["dir"], write=True, threaded=True)
+    return after_receipt(t, data)
+
+
+def a_check(run, t):
+    """The held runtime check, one task at a time (this state never runs in threads): the one device rule."""
+    t["checked"] = True
+    data, t["session"] = judge(run, t, "coder", "The device is yours now: run the runtime check, full checklist, from launch, "
+                               "reinstalled. Same JSON receipt (checks, screenshots).", cwd=t["dir"], write=True, session=t["session"])
+    return after_receipt(t, data)
+
+
+def block_out(run, t, why):
+    t["question"] = why
+    code, text, data = af(run, "deliver", t["key"], "--blocked", why, stdin="=== REPORT ===\n")
+    if text:
+        print(text)
+    return "blocked"
+
+
+def a_block(run, t):
+    return block_out(run, t, t["question"])
+
+
+def a_deliver(run, t):
+    r = t["receipt"]
+    files = rel_files(run, t, t["dir"])
+    text = "\n".join(["RESULT: done", f"TASK: {t['n']} {t['title']}", "FILES: " + ", ".join(files), f"BUILD: {t.get('proof') or 'n/a'}"]
+                     + (["CHECKS:"] + [f"  {c}" for c in r["checks"]] if r.get("checks") else [])
+                     + ([f"SCREENSHOTS: {r['screenshots']}"] if r.get("screenshots") else [])
+                     + (["NOTES:"] + [f"  {n}" for n in r["notes"]] if r.get("notes") else []))
+    code, out_, data = af(run, "deliver", t["key"], stdin=text + "\n" + FLOW.SEPARATOR + "\n" + t["report"])
+    if out_:
+        print(out_)
+    if data and data.get("state") == "blocked":
+        t["question"] = data.get("question")
+        return "blocked"
+    if code != 0 or not data:
+        raise Halt((out_.splitlines() or ["deliver failed"])[-1])
+    t["deliver"] = data
+    return "publish" if data.get("needs_publish") else "delivered"
+
+
+def a_publish_ap(run, t):
+    def publish(title, body_file):
+        code, text, _ = af(run, "publish", t["key"], "--title", title, "--body-file", body_file)
+        if text:
+            print(text)
+        return code, text
+    draft_pr(run, t, publish)
+    return "delivered"
+
+
+AUTOPILOT = {
+    "brief": Row(none, a_brief, par=True),
+    "implement": Row(none, a_implement, par=True),
+    "check": Row(none, a_check),
+    "block": Row(none, a_block),
+    "guard": Row(none, a_guard),
+    "report": Row(none, a_report),
+    "deliver": Row(none, a_deliver),
+    "publish": Row(none, a_publish_ap),
+}
+TABLES["autopilot"] = AUTOPILOT
+
+
+def stop_autopilot(run, t, why):
+    """A task that stops after its take goes back to todo with the question, like a blocked receipt: the batch goes on."""
+    if t.get("taken") and t["state"] != "blocked":
+        print(f"⛔ {t['n']} stop at {t['state']}: {why}")
+        block_out(run, t, f"{t['state']}: {why}")
+        move(run, t, "blocked", why)
+    else:
+        move(run, t, "skipped", why)
+        print(f"⛔ {t['n']} stop at {t['history'][-1]['from']}: {why}")
+
+
+def autopilot_waves(run):
+    briefs = [run.tasks[k] for k in run["order"] if run.tasks[k]["state"] == "brief"]
+    if briefs:
+        run_group(run, briefs)
+    if "wave_plan" not in run["flow"]:
+        run["flow"]["wave_plan"] = plan_waves(run)
+        run.save()
+    for number, wave in enumerate(run["flow"]["wave_plan"], 1):
+        tasks = [run.tasks[k] for k in wave if k in run.tasks]
+        ready = [t for t in tasks if t["state"] == "ready"]
+        if ready:
+            take_wave(run, ready, number)
+        run_group(run, tasks)
+
+
+def asked(run, q):
+    run.d["ask"] = {"id": q.ident, "question": q.question, "options": q.options, "recommended": q.recommended}
+    run.d["status"] = "asking"
+    run.save()
+    print("WA-ASK: " + json.dumps({"id": q.ident, "run": run["id"], "question": q.question, "options": q.options,
+                                   "recommended": q.recommended}, ensure_ascii=False))
+    return 3
+
+
+def reopen(cfg, args):
+    run = find_run(cfg, args.resume)
+    if run.d["ask"] and args.answer is not None:
+        run["answers"][run.d["ask"]["id"]] = args.answer
+    run.d["ask"] = None
+    for t in run.tasks.values():
+        t.pop("stop", None)
+    return run
+
+
+def autopilot(args):
+    os.chdir(args.repo)
+    cfg = FLOW.here_cfg()
+    if args.resume:
+        run = reopen(cfg, args)
+    else:
+        run = new_run(cfg, "autopilot", args.ids)
+        code, text, data = script("wa-flow", "autopilot", "prepare", cfg.root, *args.ids, cwd=cfg.root)
+        if text:
+            print(text)
+        if data is None:
+            summary(run, "stopped")
+            return code or 1
+        run.d["flow"] = {k: data.get(k) for k in ("sequential", "waves", "base", "pr_flow", "skipped")}
+        for rec in data["tasks"]:
+            run.tasks[rec["key"]] = {"key": rec["key"], "n": rec["n"], "title": rec["title"], "state": "brief", "history": [],
+                                     "rounds": 0, "data": rec}
+            run["order"].append(rec["key"])
+        run.save()
+    try:
+        autopilot_waves(run)
+    except Ask as q:
+        return asked(run, q)
+    code, text, data = af(run, "finish")
+    if text:
+        print(text)
+    summary(run, "done", {"delivered": (data or {}).get("delivered", []), "report": (data or {}).get("report"),
+                          "blocked": [k for k, t in run.tasks.items() if t["state"] == "blocked"]})
+    return 0
+
+
+# ---------------------------------------------------------------- feedback: states
+
+
+def criteria_of(t):
+    if "data" not in t:
+        return []
+    text = open(t["data"]["task_file"]).read()
+    return [l.strip().lstrip("-").strip() for l in FLOW.section(text, "Acceptance criteria").splitlines() if l.strip()
+            and not l.strip().startswith("<!--")]
+
+
+def context_of(t):
+    if "data" not in t:
+        return []
+    text = open(t["data"]["task_file"]).read()
+    return [l.strip().lstrip("-").strip() for l in FLOW.section(text, "Context / Decisions").splitlines() if l.strip()
+            and not l.strip().startswith("<!--")]
+
+
+def bad_replaces(t, field="replaces", have=None):
+    """Items whose `field` is not a line of `have` verbatim: a single close match is corrected, the rest listed."""
+    have = criteria_of(t) if have is None else have
+    bad = []
+    if not have:
+        return []
+    for item in t["items"]:
+        want = (item.get(field) or "").strip().lstrip("-").strip()
+        if not want or want in have:
+            continue
+        near = [c for c in have if want.lower() in c.lower() or c.lower() in want.lower()]
+        if len(near) == 1:
+            item[field] = near[0]
+        else:
+            bad.append(item)
+    return bad
+
+
+def empty_replacements(t):
+    """Items that would delete a line: `replaces` without a real `criterion`, `context_replaces` without a real `context`."""
+    blank = lambda v: not (v or "").strip().lstrip("-").strip()
+    return [i for i in t["items"] if (i.get("replaces") and blank(i.get("criterion")))
+            or (i.get("context_replaces") and blank(i.get("context")))]
+
+
+def sort_notes(run, t, prompt):
+    """Triage with its guards: every question asked before anything is fixed (answers resume the same judge), `replaces` verbatim."""
+    if "items" not in t:
+        data, t["triage_session"] = judge(run, t, "triage", prompt)
+        t["items"], t["triage_round"] = data["items"], 0
+    while any(i["bucket"] == "question" for i in t["items"]):
+        if t["triage_round"] >= 2:
+            raise Halt("notes still unclear after two questions")
+        answers, number = [], t["triage_round"]
+        for k, item in enumerate(i for i in t["items"] if i["bucket"] == "question"):
+            q = item.get("question")
+            if not q:
+                raise Halt(f"unclear note without a question: {item['note']}")
+            reply = ask(run, f"q:{number}:{k}", q["question"], q["options"], q["recommended"])
+            answers.append(f"- {q['question']} → {reply}")
+        t["triage_round"] += 1
+        data, t["triage_session"] = judge(run, t, "triage", "The user answered:\n" + "\n".join(answers)
+                                          + "\nReturn the full triage again, those notes sorted now.", session=t["triage_session"])
+        t["items"] = data["items"]
+    for attempt in (0, 1):
+        errors = []
+        if bad_replaces(t):
+            errors.append(("a criterion to replace is not in the task file",
+                           "`replaces` must be a criterion copied verbatim. Criteria:\n- " + "\n- ".join(criteria_of(t))))
+        if bad_replaces(t, "context_replaces", context_of(t)) or (not context_of(t) and any(i.get("context_replaces") for i in t["items"])):
+            errors.append(("a Context / Decisions line to replace is not in the task file",
+                           "`context_replaces` must be a Context / Decisions line copied verbatim. Lines:\n- " + "\n- ".join(context_of(t))))
+        if empty_replacements(t):
+            errors.append(("a replacement is empty: a criterion or context line is never deleted",
+                           "A line is only replaced by a non-empty one: give `criterion` with `replaces`, `context` with "
+                           "`context_replaces`, or drop the replaces. Never delete."))
+        if not errors:
+            break
+        if attempt:
+            raise Halt(errors[0][0])
+        data, t["triage_session"] = judge(run, t, "triage", "\n".join(e[1] for e in errors) + "\nReturn the full triage again.",
+                                          session=t["triage_session"])
+        t["items"] = data["items"]
+    for item in t["items"]:
+        for key in ("criterion", "context"):
+            if not (item.get(key) or "").strip().lstrip("-").strip():
+                item.pop(key, None)
+
+
+def fixable(t):
+    return [i for i in t["items"] if i["bucket"] in ("defect", "adjustment", "rule")]
+
+
+def a_switch(run, t):
+    d = t["data"]
+    if d.get("switch"):
+        reply = ask(run, f"switch:{t['key']}", f"{t['n']}: the code is on {d['branch']}, you're on another branch. Switch to it?", ["yes", "no"], "yes")
+        if reply.lower() not in YES:
+            raise Halt(f"not switched: the code is on {d['branch']}")
+        code, text, _ = ff(run, "take", t["key"], "--dirty", "carry")
+        if text:
+            print(text)
+        if code != 0:
+            raise Halt((text.splitlines() or ["take failed"])[0])
+    elif d.get("take"):  # github: the round claims its ticket, already on the branch (store-github → Locks)
+        code, text, _ = ff(run, "take", t["key"])
+        if text:
+            print(text)
+        if code != 0:
+            raise Halt((text.splitlines() or ["take failed"])[0])
+    if d.get("take"):
+        hold(run, t, d["branch"], d["status"])
+    return "triage"
+
+
+def a_triage(run, t):
+    d = t["data"]
+    sort_notes(run, t, render(task=f"{d['n']} {d['title']}", task_file=d["task_file"], conventions=d["conventions"], wiki=d["wiki"],
+                              files=", ".join(d["files"]) or "none", round=d["round"], notes="\n" + d["notes"]))
+    for item in t["items"]:
+        print(f"{t['n']} {item['bucket']} · {item['line']}")
+    if not fixable(t):
+        for item in t["items"]:
+            if item["bucket"] == "scope":
+                print(f"{t['n']} new scope: {item.get('scope') or item['note']} → /wa-task {item.get('scope') or item['note']}")
+        return "nofix"
+    return "rules"
+
+
+def add_rule(path, topic, line):
+    """The rule as a bullet at the end of `## <topic>` (section added when missing)."""
+    lines = open(path).read().split("\n") if os.path.exists(path) else []
+    head = f"## {topic}"
+    if head in lines:
+        top = lines.index(head)
+        i = next((j for j in range(top + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
+        while i - 1 > top and not lines[i - 1].strip():
+            i -= 1
+        lines.insert(i, f"- {line}")
+        if i + 1 < len(lines) and lines[i + 1].startswith("## "):
+            lines.insert(i + 1, "")
+    else:
+        lines += ([""] if any(l.strip() for l in lines) else []) + [head, "", f"- {line}"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write("\n".join(lines).rstrip("\n") + "\n")
+
+
+def a_rules(run, t):
+    done = t.setdefault("rules_done", [])
+    for i, item in enumerate(t["items"]):
+        if item["bucket"] != "rule" or i in done:
+            continue
+        rule = item.get("rule")
+        if not rule:
+            raise Halt(f"rule note without a rule: {item['note']}")
+        reply = ask(run, f"rule:{t['key']}:{i}", f"Add to {os.path.basename(run.cfg.conventions)}/project.md, under {rule['topic']}: \"{rule['line']}\"?",
+                    ["yes", "no"], "yes")
+        if reply.lower() in YES:
+            add_rule(os.path.join(run.cfg.conventions, "project.md"), rule["topic"], rule["line"])
+            t.setdefault("rules", []).append(rule["line"])
+        done.append(i)
+        run.save()
+    return "fix"
+
+
+def fix_prompt(run, t):
+    cfg, d = run.cfg, t["data"]
+    fixes = fixable(t)
+    parts = [f"Fix mode, feedback round {d['round']}. Task {d['n']} {d['title']}: read {d['task_file']} (read only, never write it).",
+             f"Conventions: {d['conventions']}", f"Work in {run['repo']} (current checkout, current branch, no branch change).",
+             f"verify.mode: {d['verify']}"]
+    for label, value in (("build.command", d["build"]), ("build.test_command", d["test"]), ("lint.fix_command", d["lint"])):
+        if value:
+            parts.append(f"{label}: {value}")
+    parts += ["autopilot: false", "Files the task touched so far: " + (", ".join(d["files"]) or "none"), "",
+              "Notes, verbatim:", d["notes"], "", "Triage (fix each, minimal diff):"]
+    parts += [f"{i}. {x['bucket']}: {x['line']}" for i, x in enumerate(fixes, 1)]
+    moved = [x for x in fixes if x.get("criterion")]
+    if moved:
+        parts += ["Criteria moved: " + " · ".join(f"\"{x['criterion']}\"" + (f" replaces \"{x['replaces']}\"" if x.get("replaces") else "") for x in moved)]
+    ctx = [x for x in fixes if x.get("context")]
+    if ctx:
+        parts.append("Context lines the script rewrites in the task file after you (never write it yourself): " + " · ".join(f"\"{x['context']}\"" for x in ctx))
+    if t.get("rules"):
+        parts.append("Rules captured, obey them: " + " · ".join(t["rules"]))
+    if t.get("brief"):
+        parts += ["Plan for this change, code the bricks in order (the script advances the plan):", brief_text(t["brief"])]
+    parts.append(RECEIPT_ASK + " Plus changes (one line a hunk, plain words, in the order of the triage).")
+    return "\n".join(parts)
+
+
+def new_behavior(x):
+    """An adjustment that adds a criterion without replacing one: the change grows the task instead of reshaping it."""
+    return x["bucket"] == "adjustment" and bool(x.get("criterion")) and not x.get("replaces")
+
+
+def feedback_route(run, t, fixes):
+    """(route, why): `direct` = the coder fixes at once; `planned` = the planner plans the change first.
+    Big = more triaged files than `steps.feedback_plan_files` (default 2), or no file estimate on a new behavior."""
+    limit = int(run.cfg.get("steps", "feedback_plan_files", "2"))
+    files = sorted({f.strip("`") for x in fixes for f in x.get("files") or []})
+    if len(files) > limit:
+        return "planned", f"{len(files)} files > {limit}"
+    if not files and any(new_behavior(x) for x in fixes):
+        return "planned", "new behavior, no file estimate"
+    return "direct", f"{len(files)} files <= {limit}" if files else "small fix"
+
+
+def plan_feedback(run, t, fixes):
+    """The planner's brief for the change only; None when it gives none."""
+    d = t["data"]
+    prompt = render(repo_root=run["repo"], conventions=d["conventions"], wiki=d["wiki"], task_file=d["task_file"]) \
+        + "\nFeedback mode: plan only the change below, not the whole task.\nFiles the task touched so far: " \
+        + (", ".join(d["files"]) or "none") + "\nTriaged items, verbatim:\n" \
+        + "\n".join(f"- {x['bucket']}: {x['note']} ({x['line']})" for x in fixes) + "\n" + PLAN_ASK
+    try:
+        data, _ = judge(run, t, "planner", prompt)
+    except Halt:
+        return None
+    return None if data.get("blocked") or not data.get("bricks") else data
+
+
+def a_fix(run, t):
+    fixes = fixable(t)
+    if not t.get("planned"):
+        route, why = feedback_route(run, t, fixes)
+        t["brief"] = plan_feedback(run, t, fixes) if route == "planned" else None
+        if route == "planned" and not t["brief"]:
+            route, why = "direct", "the planner gave no plan"
+        print(f"{t['n']} feedback route: {route} ({why})")
+        steps = [brick_title(b) for b in t["brief"]["bricks"]] if t["brief"] else [x["line"] for x in fixes]
+        script("wa-plan", "set", t["key"], *steps, cwd=run["repo"])
+        t["plan_steps"], t["planned"] = len(steps), True
+        t["before"] = sorted(changed(run["repo"]))
+    ident = t.pop("blocked_ident", None)
+    prompt = fix_prompt(run, t)
+    if ident and ident in run["answers"]:
+        if chosen(run["answers"][ident], ["leave it as is"], "leave it as is") == "leave it as is":
+            raise Halt("left as is: the implementer was blocked")
+        prompt = run["answers"][ident]
+    data, t["session"] = judge(run, t, "coder", prompt, cwd=run["repo"], write=True, session=t.get("session"))
+    if data["result"] == "blocked":
+        t["blocked_ident"] = f"blocked:{t['key']}:{len(t['history'])}"
+        raise Ask(t["blocked_ident"], f"{t['n']}: the implementer is blocked: {data.get('blocked', '?')}", ["leave it as is"], "leave it as is")
+    t["receipt"] = receipt_merge(t.get("receipt"), data)
+    script("wa-plan", "step", t["key"], str(t["plan_steps"] + 1), cwd=run["repo"])
+    return "guard"
+
+
+def clean(text):
+    """Notes go in a part of the deliver text: a line shaped like a part header would split it."""
+    return "\n".join(re.sub(r"^=== ([A-Z]+) ===$", r"\1", l) for l in text.splitlines())
+
+
+def a_deliver_fb(run, t):
+    r = t["receipt"]
+    fixes = t["items"]
+    moved = [x for x in fixable(t) if x.get("criterion")]
+    parts = [("ASKED", clean(t["data"]["notes"])), ("TRIAGE", "\n".join(f"{x['bucket']}: {x['line']}" for x in fixes)),
+             ("CHANGES", "\n".join(r.get("changes") or [r["summary"]])), ("VERIFY", "\n".join(r.get("checks") or [])),
+             ("RULE", "\n".join(t.get("rules") or [])), ("CRITERIA", "\n".join(x["criterion"] for x in moved)),
+             ("REPLACES", "\n".join(x["replaces"] for x in moved if x.get("replaces"))),
+             ("CONTEXT", "\n".join(x["context"] for x in fixable(t) if x.get("context"))),
+             ("SUPERSEDES", "\n".join(x["context_replaces"] for x in fixable(t) if x.get("context") and x.get("context_replaces"))),
+             ("FILES", "\n".join(rel_files(run, t, run["repo"]))), ("REPORT", t["report"])]
+    code, out_, data = ff(run, "deliver", t["key"], stdin="".join(f"=== {k} ===\n{v}\n" for k, v in parts if v.strip()))
+    if out_:
+        print(out_)
+    if code != 0 or not data:
+        raise Halt((out_.splitlines() or ["deliver failed"])[-1])
+    t["deliver"] = data
+    return "publish" if data.get("needs_publish") else "delivered"
+
+
+def a_publish_fb(run, t):
+    def publish(title, body_file):
+        code, text, _ = ff(run, "publish", t["key"], "--title", title, "--body-file", body_file)
+        if text:
+            print(text)
+        return code, text
+    draft_pr(run, t, publish)
+    return "delivered"
+
+
+FEEDBACK = {
+    "take": Row(none, a_switch),
+    "triage": Row(none, a_triage),
+    "rules": Row(none, a_rules),
+    "fix": Row(none, a_fix),
+    "guard": Row(none, a_guard),
+    "report": Row(none, a_report),
+    "deliver": Row(none, a_deliver_fb),
+    "publish": Row(none, a_publish_fb),
+}
+TABLES["feedback"] = FEEDBACK
+
+
+# Test branch round: fixes stay on the test branch, one commit each, no task file or report.
+
+
+def round_commit(run, t, message, paths, body=()):
+    argv = [sys.executable, os.path.join(HERE, "wa-round"), "commit", run["repo"], t["key"], "--title", t["title"], "--message", message]
+    if t["data"].get("type"):
+        argv += ["--type", t["data"]["type"]]
+    for line in body:
+        argv += ["--body", line]
+    done = sh(*argv, "--", *paths, cwd=run["repo"])
+    return done.returncode, done.stdout.strip()
+
+
+def a_round_fix(run, t):
+    t["data"]["notes"] = "\n".join(i["note"] for i in t["items"])
+    t["data"]["files"] = []
+    return a_fix(run, t)
+
+
+def a_round_commit(run, t):
+    r = t["receipt"]
+    paths = rel_files(run, t, run["repo"])
+    line = (r.get("changes") or [r["summary"]])[0].rstrip(".")
+    code, text = round_commit(run, t, f"fix(#{t['key']}): {line}", paths,
+                              [f"criteria: {x['criterion']}" for x in fixable(t) if x.get("criterion")])
+    if code != 0:
+        raise Halt(text.splitlines()[0] if text else "commit failed")
+    if t.get("rules"):
+        round_commit(run, t, f"fix(#{t['key']}): rule project", [run.cfg.rel(os.path.join(run.cfg.conventions, "project.md"))])
+    script("wa-plan", "clear", t["key"], cwd=run["repo"])
+    t["line"] = f"{t['n']} {t['title']} : {line}"
+    return "delivered"
+
+
+def a_round_guard(run, t):
+    ok, line = guard_round(run, t, run["repo"])
+    if not ok:
+        return "guard"
+    t["proof"] = line
+    return "commit"
+
+
+ROUND = {"rules": Row(none, a_rules), "fix": Row(none, a_round_fix), "guard": Row(none, a_round_guard), "commit": Row(none, a_round_commit)}
+
+
+def feedback_round(run, data, raw):
+    """`feedback prepare` found a test branch holding several tasks: sort the notes by owner, fix each on the branch."""
+    head = run.d.setdefault("head", {"key": "round", "n": "", "title": "test branch round", "state": "triage", "history": []})
+    owners = {x["key"]: x for x in data["tasks"]}
+    sort_notes(run, head, render(task="the tasks on the test branch, one owner per note", conventions=run.cfg.conventions, wiki=run.cfg.wiki,
+                                 notes="\n" + data["notes"], tasks=" · ".join(f"{k} ({x['title']})" for k, x in owners.items()))
+               + "\nSet `owner` on every note: the task key whose code it concerns.")
+    by = {}
+    for item in head["items"]:
+        if item["bucket"] == "scope":
+            print(f"new scope: {item.get('scope') or item['note']} → /wa-task {item.get('scope') or item['note']}")
+        elif item.get("owner") in owners:
+            by.setdefault(item["owner"], []).append(item)
+        else:
+            raise Halt(f"no task owns this note: {item['note']}")
+    if "order" not in run.d or not run["order"]:
+        for key in by:
+            x = owners[key]
+            task = FLOW.read_task(os.path.join(run.cfg.tasks, key + ".md"))
+            run.tasks[key] = {"key": key, "n": x["n"], "title": x["title"], "state": "rules", "history": [], "rounds": 0, "dir": run["repo"],
+                              "items": by[key], "data": {"key": key, "n": x["n"], "title": x["title"], "type": task.type, "round": 0,
+                                                         "task_file": task.path, "conventions": run.cfg.conventions, "wiki": run.cfg.wiki,
+                                                         "notes": "", "files": [], "verify": run.cfg.get("verify", "mode", "autopilot"),
+                                                         "build": data["build"], "test": run.cfg.get("build", "test_command", ""),
+                                                         "lint": run.cfg.get("lint", "fix_command", "")}}
+            run["order"].append(key)
+        run.save()
+    TABLES["feedback"] = ROUND
+    run.d["round"] = True
+    for key in run["order"]:
+        drive(run, run.tasks[key])
+    done = [t for t in run.tasks.values() if t["state"] == "delivered"]
+    if done:
+        print("\n".join(t["line"] for t in done) + f"\n\n{run.tasks[done[0]['key']].get('proof') or ''}\n"
+              f"→ next: retest, then /wa-close " + " ".join(t["n"] for t in done))
+
+
+def stop_feedback(run, t, why):
+    t["stop"] = f"stop at {t['state']}: {why}"
+    run.save()
+    print(f"⛔ {t['n']} {t['stop']}")
+
+
+def hide_task_block(text):
+    return re.sub(r"\n?```task\n.*?\n```\n?", "\n", text, flags=re.S).strip("\n")
+
+
+def feedback(args):
+    raw = sys.stdin.read() if args.stdin else " ".join(args.text)
+    os.chdir(args.repo)
+    cfg = FLOW.here_cfg()
+    if args.resume:
+        run = reopen(cfg, args)
+        data, raw = run.d["flow"], run.d["flow"]["raw"]
+    else:
+        run = new_run(cfg, "feedback", [])
+        code, text, data = script("wa-flow", "feedback", "prepare", "--", raw.strip(), cwd=cfg.root)
+        if text:
+            print(hide_task_block(text))
+        if data is None:
+            summary(run, "stopped")
+            return code or 1
+        data["raw"] = raw
+        run.d["flow"] = data
+        if data.get("mode") != "test-branch-round":
+            run.tasks[data["key"]] = {"key": data["key"], "n": data["n"], "title": data["title"], "history": [], "rounds": 0,
+                                      "state": "take", "data": data, "dir": cfg.root}
+            run["order"].append(data["key"])
+        run.save()
+    try:
+        if data.get("mode") == "test-branch-round":
+            feedback_round(run, data, raw)
+        else:
+            for key in run["order"]:
+                drive(run, run.tasks[key])
+    except Ask as q:
+        return asked(run, q)
+    except Halt as halt:
+        print(f"⛔ {halt}")
+        for t in run.tasks.values():
+            free(run, t)
+        summary(run, "stopped")
+        return 1
+    stopped = any(t.get("stop") for t in run.tasks.values())
+    summary(run, "stopped" if stopped else "done", {"states": {k: t["state"] for k, t in run.tasks.items()}})
+    return 1 if stopped else 0
+
+
+# ---------------------------------------------------------------- probe
+
+
+def probe(args):
+    """One real lean call of a role with the real system prompt, a tiny prompt, in a temp dir: its context size."""
+    cfg = FLOW.Config(os.getcwd())
+    run = new_run(cfg, "probe", [args.role])
+    run.path = os.path.join(tempfile.mkdtemp(prefix="wa-run-probe-run-"), "probe.json")  # never in the project's git dir
+    ROLES[args.role] = (ROLES[args.role][0], args.model or ROLES[args.role][1], *ROLES[args.role][2:])
+    tmp = tempfile.mkdtemp(prefix="wa-run-probe-")
+    try:
+        judge(run, None, args.role, "Probe: there is nothing to do. Return the emptiest valid result for the schema.", cwd=tmp, write=False)
+    except Halt as halt:
+        print(f"probe: {halt}")
+    for j in run["judges"]:
+        total = j["tokens"]["in"] + j["tokens"]["cache_read"] + j["tokens"]["cache_write"]
+        print(f"{args.role} · {j['model']} · context {total} tokens (in {j['tokens']['in']}, cache read {j['tokens']['cache_read']}, "
+              f"cache write {j['tokens']['cache_write']}, out {j['tokens']['out']}) · ${j['cost_usd']:.4f} · {j['wall_ms']} ms · ok {j['ok']}")
+    return 0
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="wa-run")
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("close")
+    s.add_argument("repo")
+    s.add_argument("ids", nargs="*")
+    s.add_argument("--resume")
+    s.add_argument("--answer")
+    s.set_defaults(func=close)
+    s = sub.add_parser("autopilot")
+    s.add_argument("repo")
+    s.add_argument("ids", nargs="*")
+    s.add_argument("--resume")
+    s.add_argument("--answer")
+    s.set_defaults(func=autopilot)
+    s = sub.add_parser("feedback")
+    s.add_argument("repo")
+    s.add_argument("text", nargs="*")
+    s.add_argument("--stdin", action="store_true", help="the raw `[id] notes` text comes from stdin, never from a shell argument")
+    s.add_argument("--resume")
+    s.add_argument("--answer")
+    s.set_defaults(func=feedback)
+    s = sub.add_parser("probe")
+    s.add_argument("role", choices=sorted(ROLES))
+    s.add_argument("--model")
+    s.set_defaults(func=probe)
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        return args.func(args) or 0
+    except FLOW.Stop as stop:
+        if str(stop):
+            print(f"wa-run: {stop}")
+        return stop.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

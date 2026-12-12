@@ -38,6 +38,9 @@ Product objects and notions, their states, roles, plans.
 | Thread | request, conversation | | `Session` (TUI) | one session the user launched, shown in the inbox |
 | Récents | recents | history | `Recents` | finished threads before today, kept 7 days, folded |
 | Archive | | delete | `x` | move a thread to `Récents` before midnight |
+| Runner | | | `wa-run` | the script that drives autopilot, feedback and close |
+| Planner | | | `agents/wa-planner.md` | agent splitting a task into detailed bricks before coding |
+| Route | | | `route` | path a feedback round takes: direct or planned |
 
 ## Screens
 
