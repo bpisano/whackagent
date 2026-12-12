@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Proves scripts/voice-check: good fixtures pass, bad fixtures fail every rule of their mode,
+# words come from reference/voice.md. Run before any commit touching scripts/voice-check.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+F=scripts/voice-check-fixtures
+fail=0
+err() { echo "❌ $1"; fail=1; }
+has() { echo "$1" | grep -qF -- "$2" || err "$3: missing \"$2\""; }
+
+for mode in --human --ai; do
+  out=$(scripts/voice-check $mode $F/good-human.md) || err "good human $mode red: $out"
+done
+out=$(scripts/voice-check --ai $F/good-ai.md) || err "good ai --ai red: $out"
+[ "$fail" = 0 ] && echo "✅ good fixtures green (fences, inline code, headings, comments, checklist ignored)"
+
+out=$(scripts/voice-check --human $F/bad-human.md) && err "bad human green"
+has "$out" "banned word \`désormais\`" "bad human"
+has "$out" "banned word \`seamless\`" "bad human"
+has "$out" "several \`→\` in a sentence" "bad human"
+has "$out" "dash as separator (voice → Human style): Le bouton — en haut." "bad human"
+has "$out" "dash as separator (voice → Human style): La barre revient - après" "bad human"
+has "$out" "lone bullet (voice → Human style): - Seamless task renaming" "bad human"
+has "$out" "bullets past 2 levels (voice → Human style): - Nom" "bad human"
+echo "$out" | grep -qF "lone bullet (voice → Human style): - Board" && err "bad human: list of 2 flagged lone"
+[ "$fail" = 0 ] && echo "✅ bad human fails every rule"
+
+out=$(scripts/voice-check --ai $F/bad-ai.md) && err "bad ai green"
+has "$out" "filler word \`simplement\`" "bad ai"
+has "$out" "filler word \`just\`" "bad ai"
+has "$out" "banned word \`permet de\`" "bad ai"
+out=$(scripts/voice-check --human $F/bad-ai.md)
+echo "$out" | grep -q "simplement\|filler" && err "--human flags filler words"
+[ "$fail" = 0 ] && echo "✅ bad ai fails every rule, filler words --ai only"
+
+out=$(printf 'Le bouton désormais visible.\n' | scripts/voice-check --human -) && err "stdin: banned word green"
+has "$out" "banned word \`désormais\`" "stdin"
+[ "$fail" = 0 ] && echo "✅ stdin read"
+
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/scripts" "$t/reference"; cp scripts/voice-check "$t/scripts/"
+sed 's/^\*\*Banned words\*\*[^:]*: /&`tartine` · /' reference/voice.md > "$t/reference/voice.md"
+out=$("$t/scripts/voice-check" --human $F/good-human.md) || err "voice.md word: good fixture red: $out"
+out=$(printf 'Une tartine au matin.\n' | "$t/scripts/voice-check" --human -) && err "voice.md word not flagged"
+has "$out" "banned word \`tartine\`" "voice.md word"
+[ "$fail" = 0 ] && echo "✅ words read from voice.md"
+
+scripts/voice-check >/dev/null 2>&1; [ $? = 2 ] || err "no args: exit not 2"
+scripts/voice-check --user $F/good-human.md >/dev/null 2>&1; [ $? = 2 ] || err "--user: exit not 2"
+scripts/voice-check --human "$t/missing.md" >/dev/null 2>&1; [ $? = 2 ] || err "missing file: exit not 2"
+[ "$fail" = 0 ] && echo "✅ usage errors exit 2"
+
+[ "$fail" = 0 ] && echo "✅ voice-check proven"
+exit "$fail"
