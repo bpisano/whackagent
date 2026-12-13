@@ -7,7 +7,7 @@ description: Brings a project up to the installed plugin version as a task: runs
 
 Run after a plugin update, from a conversation or the TUI row. One task on its own branch: the user's checkout stays clean. Safe to re-run.
 
-Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, build, store
+Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, build, store, round
 
 ## Steps
 
@@ -22,15 +22,15 @@ Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, buil
 5. **Task** — title `Update whackagent to <installed>`, type `refactor`, no sprint, size `quickwin`. Criteria: one per row, last `config holds whackagent_version: <installed>`.
    - `files` → key = slug of the title (**tasks → Ids**), file written in step 6.
    - `board` → `create`, `set-state <n> todo` (setup op, **store → Helper**), `claim <n> coding` (**store → Locks**), `develop` on `branch.base`.
-6. **Worktree** at `../.wa-worktrees/<key>` on the task branch, as **wa-autopilot** step 4. Every later step runs there.
+6. **Worktree** at `../.wa-worktrees/<key>` on the task branch: `round take --worktree` (**round → Jobs**). Every later step runs there.
    - `files` → create the task there (**store**), state `coding`: the main checkout stays clean.
 7. **Plan** — echo the rows as one **Plan**, migrations first, then sync, stamp last. No `ok?`: the PR is the review.
 8. **Apply** in plan order: migration → its `## Apply` (own branch or commit there → as it says), sync row → its **Sync** step.
    - Failure → stop, rows after it untouched. Task stays `coding`, lock held: say so.
 9. **Stamp** — `whackagent_version: <installed>` at the top of `.whackagent/config.md`, under the header comment. Key there → value replaced, the one value this skill changes.
 10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included. `files` PR flow: moved to the main checkout, never committed (**pr-flow → Files**).
-    - PR flow → push, PR per **pr-flow → Rounds** then **wa-close → Board landing** 5. Body (**pr**): what changes for the team, each copied module and moved section named.
-    - Local flow → **wa-close → Land**, standalone.
+    - PR flow → push, PR per **pr-flow → Rounds** then `round publish --ready` (**round → Jobs**). Body (**pr**): what changes for the team, each copied module and moved section named.
+    - Local flow → `round close`, standalone (**round → Jobs**).
     - Remove the worktree. Branch stays.
 11. **Report** — the **Plan** rows, each ✅ / ❌ / skipped, PR link, then **Next**.
 

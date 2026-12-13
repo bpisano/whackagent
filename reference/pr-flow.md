@@ -13,7 +13,7 @@ Every round pushed, one draft PR per task, `done` only on merge. Skills say `PR 
 
 - `branch.per_task: true`.
 - `commit.auto_commit_after_validation` ignored: every round commits.
-- `close.strategy`, `close.target`, `close.delete_branch`, `branch.checkout_next` ignored. `/wa-close` → **wa-close → Board landing**.
+- `close.strategy`, `close.target`, `close.delete_branch`, `branch.checkout_next` ignored. `/wa-close` → `round close` + `round publish --ready` (**round → Jobs**): PR ready, never merged.
 - Never set `done`: merge does (**Reconcile**).
 
 ## Rounds
@@ -38,7 +38,7 @@ Every round pushed, one draft PR per task, `done` only on merge. Skills say `PR 
 ## Reconcile
 
 `files` only (`board` → **store → Reconcile**). Plugin hooks run `${CLAUDE_PLUGIN_ROOT}/scripts/files-board reconcile`, origin on GitHub only:
-- after `git push`, `gh pr merge|close` → that branch or PR
+- after `git push` (`wa-round` pushes: by itself), `gh pr merge|close` → that branch or PR
 - session start → every task with `pr:`, background
 
 | PR | task |

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Fake github-board for test-wa-flow and test-wa-run: the verbs the runner calls, on a JSON board.
+
+Board = $WA_FAKE_BOARD (JSON): {"tickets": {"<n>": {title, state, size, type, sprint, blocked_by: [n]}},
+"claims": {"<n>": {"phase", "agent", "since", "mine"}}}. A claim held with mine: false → exit 3.
+Each call is appended to $WA_FAKE_BOARD.log. Reconcile reads the task file on origin/<branch>.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+PATH = os.environ["WA_FAKE_BOARD"]
+CLAIM_FROM = {"todo", "to-test", "to-close"}
+
+
+def load():
+    return json.load(open(PATH))
+
+
+def save(board):
+    json.dump(board, open(PATH, "w"), indent=1)
+
+
+def branch_of(n):
+    out = subprocess.run(["git", "ls-remote", "--heads", "origin", f"refs/heads/wa/{n}-*"],
+                         capture_output=True, text=True).stdout
+    found = re.findall(r"refs/heads/(\S+)", out)
+    return found[0] if found else None
+
+
+def flag(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def main(args):
+    with open(PATH + ".log", "a") as log:
+        log.write(" ".join(args) + "\n")
+    board = load()
+    verb, rest = args[0], args[1:]
+    tickets, claims = board["tickets"], board.setdefault("claims", {})
+    if verb == "list":
+        print(json.dumps([{"number": int(n), **{k: v for k, v in t.items() if k != "blocked_by"}} for n, t in tickets.items()]))
+    elif verb == "get":
+        t = tickets[rest[0]]
+        print(json.dumps({"number": int(rest[0]), **t, "branch": branch_of(rest[0]),
+                          "blocked_by": [{"number": b, "state": "OPEN"} for b in t.get("blocked_by", [])]}))
+    elif verb == "claim":
+        n, held = rest[0], claims.get(rest[0])
+        if held and not held.get("mine"):
+            print(json.dumps({"number": int(n), "taken": True, "agent": held["agent"], "since": held["since"]}))
+            return 3
+        if tickets[n]["state"] not in CLAIM_FROM:
+            return 4
+        claims[n] = {"phase": rest[1], "agent": "me", "since": "2026-12-12T08:00:00Z", "mine": True}
+        if "--keep-state" not in rest:
+            tickets[n]["state"] = rest[1]
+    elif verb == "release":
+        claims.pop(rest[0], None)
+        if flag(rest, "--reset-to"):
+            tickets[rest[0]]["state"] = flag(rest, "--reset-to")
+    elif verb == "reconcile":
+        n = rest[0]
+        branch = branch_of(n)
+        shown = subprocess.run(["git", "show", f"origin/{branch}:.whackagent/tasks/{branch[3:]}.md"],
+                               capture_output=True, text=True).stdout if branch else ""
+        state = re.search(r"^status:[ \t]*(\S+)", shown, re.M)
+        if state:
+            tickets[n]["state"] = state.group(1)
+            claims.pop(n, None)
+    elif verb == "link-pr":
+        tickets[rest[0]]["pr"] = int(rest[1])
+    else:
+        print(f"fake github-board: {verb}", file=sys.stderr)
+        return 1
+    save(board)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

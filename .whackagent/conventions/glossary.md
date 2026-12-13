@@ -38,6 +38,9 @@ Product objects and notions, their states, roles, plans.
 | Thread | request, conversation | | `Session` (TUI) | one session the user launched, shown in the inbox |
 | Récents | recents | history | `Recents` | finished threads before today, kept 7 days, folded |
 | Archive | | delete | `x` | move a thread to `Récents` before midnight |
+| Runner | | | `wa-run` | the script that drives autopilot, feedback and close |
+| Planner | | | `agents/wa-planner.md` | agent splitting a task into detailed bricks before coding |
+| Route | | | `route` | path a feedback round takes: direct or planned |
 
 ## Screens
 
@@ -55,3 +58,4 @@ A named piece of UI, reused or talked about on its own. UI projects only.
 |---|---|---|---|---|
 | Selection box | action bar | | Web board | floating box of actions on picked tasks |
 | Modale projet | project dialog | `project_details` | TUI board | `p`: open project's details + color picker → [[protos/141-add-project-color-picker]] |
+| Brick | | | | one build step of the planner's plan, coded in order |

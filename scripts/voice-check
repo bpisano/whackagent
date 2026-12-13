@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""whackagent wording check: internal, called by the skills and pr-check, never by the user.
+
+  voice-check --human <file>|-
+  voice-check --ai <file>|-
+
+--human (PR, commits, task file, pitch): banned words, `→` chains, `—` or ` - ` as separator,
+lone bullet, bullets nested past 2 levels.
+--ai (wiki, reports, ## Implementation): banned words, filler words.
+Never checked: fenced blocks, inline code, headings, HTML comments.
+
+Words are read from reference/voice.md (`**Banned words**`, `**Filler words**`), never hardcoded.
+Exit 0 clean · 1 a miss · 2 usage. One `❌ <rule>: <line>` per miss.
+"""
+import os
+import re
+import sys
+
+VOICE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "reference", "voice.md")
+BULLET = re.compile(r"^(\s*)[-*+] ")
+CHECKBOX = re.compile(r"^\s*[-*+] \[[ xX]\]")
+FOLD = re.compile(r"^\s*(<[^>]+>\s*)*</details>")
+
+
+def usage():
+    print("usage: voice-check --human|--ai <file>|-", file=sys.stderr)
+    sys.exit(2)
+
+
+def listed(label):
+    """Backticked words after `**<label>**` on its line of reference/voice.md."""
+    try:
+        line = next(l for l in open(VOICE) if f"**{label}**" in l)
+    except (OSError, StopIteration):
+        return []
+    return re.findall(r"`([^`]+)`", line.split(f"**{label}**", 1)[1])
+
+
+def outside_fences(text):
+    """Text lines, fenced blocks blanked."""
+    out, fence = [], False
+    for l in text.split("\n"):
+        if l.lstrip().startswith("```"):
+            fence = not fence
+            out.append("")
+        else:
+            out.append("" if fence else l)
+    return out
+
+
+def blocks(text):
+    """Lines outside fences and HTML comments, tabs expanded: the structure lists are read from."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return [l.expandtabs(4) for l in outside_fences(text)]
+
+
+def prose(lines):
+    """[(line, prose)]: prose is what readers see, no heading, code span, URL, tag."""
+    out = []
+    for l in lines:
+        p = "" if l.startswith("#") else re.sub(r"`[^`]*`", "x", l)
+        p = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", p)
+        out.append((l, re.sub(r"<[^>]+>", " ", p)))
+    return out
+
+
+def words(lines, label, rule, cite):
+    """`<rule> `word` (<cite>)` per listed word found in a line."""
+    found = listed(label)
+    miss = []
+    for l, p in lines:
+        low = p.lower()
+        for w in found:
+            if re.search(rf"(?<!\w){re.escape(w.lower())}(?!\w)", low):
+                miss.append((f"{rule} `{w}` ({cite})", l))
+    return miss
+
+
+def arrows(lines):
+    """`→` chains whose parts are sentences (one arrow a sentence), a path stays."""
+    return [("several `→` in a sentence (voice → Human style)", l) for l, p in lines
+            if len(p.split("→")) > 2 and any(len(part.split()) > 5 for part in p.split("→"))]
+
+
+def dashes(lines):
+    """`—` or ` - ` between words: a bullet marker is not a separator, a table cell `—` is empty."""
+    rule = "dash as separator (voice → Human style)"
+    return [(rule, l) for l, p in lines if not p.lstrip().startswith("|")
+            and ("—" in p or " - " in BULLET.sub("", p).strip())]
+
+
+def bullets(lines):
+    """Lists of one bullet, bullets deeper than 2 levels. A checklist is not a fact list;
+    a PR fold (`</details>`) is an item beside the bullets."""
+    miss, stack = [], []  # stack: [indent, items, first bullet or None, checklist]
+
+    def close(keep):
+        while len(stack) > keep:
+            _, items, first, checklist = stack.pop()
+            if items == 1 and first and not checklist:
+                miss.append(("lone bullet (voice → Human style)", first))
+
+    for l in lines:
+        if not l.strip():
+            continue
+        m, fold = BULLET.match(l), FOLD.match(l)
+        indent = len(l) - len(l.lstrip())
+        if not m and not fold:
+            close(sum(1 for s in stack if s[0] < indent))
+            continue
+        close(sum(1 for s in stack if s[0] <= indent))
+        if stack and stack[-1][0] == indent:
+            stack[-1][1] += 1
+        else:
+            stack.append([indent, 1, l if m else None, False])
+        stack[-1][3] |= bool(CHECKBOX.match(l))
+        if m and len(stack) > 2:
+            miss.append(("bullets past 2 levels (voice → Human style)", l))
+    close(0)
+    return miss
+
+
+def misses(text, mode):
+    """[(rule, line)] for mode `human` or `ai`, in rule order."""
+    structure = blocks(text)
+    lines = prose(structure)
+    found = words(lines, "Banned words", "banned word", "voice → Tics")
+    if mode == "ai":
+        return found + words(lines, "Filler words", "filler word", "voice → Readers")
+    return found + arrows(lines) + dashes(lines) + bullets(structure)
+
+
+def main(argv):
+    if len(argv) != 2 or argv[0] not in ("--human", "--ai"):
+        usage()
+    try:
+        text = sys.stdin.read() if argv[1] == "-" else open(argv[1]).read()
+    except OSError as e:
+        print(f"❌ {e.strerror}: {argv[1]}", file=sys.stderr)
+        return 2
+    miss = misses(text, argv[0][2:])
+    for rule, line in miss:
+        print(f"❌ {rule}: {line.strip()[:60]}")
+    if not miss:
+        print("✅ wording clean")
+    return 1 if miss else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
