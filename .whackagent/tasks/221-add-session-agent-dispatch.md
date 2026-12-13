@@ -1,6 +1,6 @@
 ---
 issue: 221
-status: todo
+status: to-test
 wiki: [[scripts-and-hooks]]
 note: "Measured experiment decided 2026-12-13. Mode claude -p stays until the bench says otherwise."
 created: 2026-12-13
@@ -33,8 +33,16 @@ created: 2026-12-13
 
 ## Implementation
 
+- Files: `scripts/wa-run`, `scripts/test-wa-run`, `reference/runner.md`, `skills/wa-autopilot/SKILL.md`, `skills/wa-close/SKILL.md`, `skills/wa-feedback/SKILL.md`, `templates/config.md`
+- Build: lint ✅ · tests ✅ (`test-wa-run`; `test-wa-flow` red only on "close from the task branch: stored base", red on main before)
+- Protocol differs from Context: no separate `next` / `submit` commands. Exit 4 + `WA-AGENT:` lines, then `--resume <run> --submit <id> <file> <agent-id>`; `--resume` alone reprints pending agents.
+- Session mode: read-only roles are a prompt line only (subagents keep their own tools); wiki runs after review, not beside it.
+- Bench (todo fixture, 2 runs each, v1.1.0 from cache): runner 45f095b6 $1.81 · 2m56s · 12/12 · quality 4.4; process d326a5c7 $2.62 · 3m36s · 12/12 · 4.5; session d326a5c7 $3.93 · 5m37s · 12/12 · 4.3. Session loses on cost and time: default stays `process`.
+
 ## Review
 
 ## Verification
+
+- manual validation — not run by agent
 
 ## Feedback
