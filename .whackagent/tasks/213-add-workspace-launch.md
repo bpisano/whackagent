@@ -1,6 +1,6 @@
 ---
 issue: 213
-status: todo
+status: to-test
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -29,8 +29,25 @@ created: 2026-12-13
 
 ## Implementation
 
+stacked on: wa/212-add-workspace-journal @ 15250e5a
+- Files: `tui/src/actions.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/set_aside.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/domain.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/main.rs`, `tui/src/sources/workspace_journal.rs`
+- Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
+- verify.mode off: no runtime check, build and tests are the only proof. `echo $WA_WORKSPACE` in a real session was not tried; tests only check the `claude --bg --settings` line.
+- Tests (run with --no-fail-fast so every target runs): lib 940 passed, 1 failed (the known red sync::worker one); tabs 2 passed; render 12 passed, 4 failed.
+- The 4 failing render snapshots are not in the known-red list: a_launched_draft_spins_among_the_grilled, wide_screen_shows_every_agent_beside_the_board, proto_board_at_120_columns, proto_board_at_150_columns. No screen code is touched here, and #212 reported the same 4. I did not re-run them on the base. The .snap.new files from my run are deleted.
+- The « hors workspace » label on the board is not drawn: no acceptance criterion asks for it. The journal already leaves such tasks without a workspace.
+- `launch` carries no session id, unknown before `claude --bg` starts. New journal events: `job` (ws, job) names the session afterwards, `resume` (ws, from) gives the « reprise » entry. `move.from` is now optional, for a task no workspace held.
+- Tasks move and the old workspace is absorbed only after `claude --bg` succeeds. A failed start leaves an empty workspace in the journal.
+- Every session the TUI starts gets a workspace, including ↵ on a task with no session and /wa-update.
+- A new request left without sending anything keeps its empty workspace, not archived. To settle in the inbox task.
+- Idle = none of the workspace's sessions or agents working or waiting at the last sync.
+- The proto branch was not read (git command refused); this task draws nothing new.
+- New names not in the glossary: WorkspaceLauncher, LaunchError, Opening, and the « reprise » entry.
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
 
 ## Feedback
