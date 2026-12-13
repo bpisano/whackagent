@@ -21,7 +21,7 @@ Plugin scripts in `scripts/`, run by skills and by Claude Code hooks.
 - Test branch round: notes sorted by owner task, one fix commit each, no task file or report.
 - Guard: script reruns build + tests after coder, red → coder resumed ≤ 3 rounds. Receipt never trusted.
 - Baseline: autopilot runs tests once on the base before any call. Red by name → those tests never block a task (`tests ⚠️ n already red on the base`), coder told. Red, no name readable → batch stops before any call.
-- Output: line-buffered, `⏳` / `✓` / `✗` line per model call. Skills follow it live (`reference/runner.md`: background + Monitor). User lines in `discussion_language` (fr/en), models write receipt text in it.
+- Output: line-buffered, `⏳` / `✓` / `✗` line per model call. Skills run it in background, never relay it: user follows in Claude Code's task list (relay via Monitor measured +45% cost, dropped). User lines in `discussion_language` (fr/en), models write receipt text in it.
 
 ### Model calls
 

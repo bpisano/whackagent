@@ -1,7 +1,7 @@
 ---
 name: wa-autopilot
 description: Codes several tasks unattended, in parallel when they don't overlap.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*)
 ---
 
 # /wa-autopilot
@@ -21,7 +21,7 @@ Read: runner
 ## Never
 
 - Never ask, never wait for a yes. It skips and logs.
-- Never skip **runner → Run**: no blocking Bash call, the user follows live.
+- Never skip **runner → Run**: no blocking Bash call.
 
 ## Next
 

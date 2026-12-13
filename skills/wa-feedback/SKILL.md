@@ -1,7 +1,7 @@
 ---
 name: wa-feedback
 description: Applies your notes on a coded task, then re-checks it. Use after /wa-code or /wa-autopilot.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*)
 ---
 
 # /wa-feedback
@@ -24,7 +24,7 @@ Read: runner
 
 ## Never
 
-- Never skip **runner → Run**: no blocking Bash call, the user follows live.
+- Never skip **runner → Run**: no blocking Bash call.
 
 ## Next
 

@@ -1,7 +1,7 @@
 ---
 name: wa-close
 description: Finishes tested tasks: reviews them if needed, updates the wiki, commits, lands each branch.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*)
 ---
 
 # /wa-close
@@ -21,7 +21,7 @@ Read: runner
 
 ## Never
 
-- Never skip **runner → Run**: no blocking Bash call, the user follows live.
+- Never skip **runner → Run**: no blocking Bash call.
 
 ## Next
 

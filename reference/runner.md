@@ -1,17 +1,11 @@
 # Runner
 
-How a skill drives `scripts/wa-run`. `<cmd>` = the skill's `wa-run` line. The user sees progress live, never a silent wait.
+How a skill drives `scripts/wa-run`. `<cmd>` = the skill's `wa-run` line.
 
 ## Run
 
-1. **Start** — Bash, `run_in_background: true`: `<cmd>`. Keep the output file path it returns.
-2. **Follow** — Monitor, `timeout_ms` 1800000, description `wa-run <command>`:
-   ```
-   tail -n +1 -F <output file> | grep --line-buffered -E '^(⏳|✓|✗) '
-   ```
-   - Each event → its lines as they are, nothing added.
-   - Expired, run still going → same Monitor, `tail -n 0 -F`.
-3. **End** — run's completion notice → TaskStop the Monitor. Read the output file, show it as it is, minus `⏳ ✓ ✗` lines and the `WA-JSON:` line.
+1. **Start** — Bash, `run_in_background: true`: `<cmd>`. No timeout, never a blocking call. Its output streams line by line in the user's task list (`⏳` / `✓` a model call): never relay it.
+2. **End** — run's completion notice → read its output file, show it as it is, minus `⏳ ✓ ✗` lines and the `WA-JSON:` line.
 
 ## Ask
 
