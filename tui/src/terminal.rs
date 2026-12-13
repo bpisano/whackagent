@@ -9,4 +9,4 @@ mod pty_session;
 
 pub use mouse::MouseCapture;
 pub use outer_modes::OuterModes;
-pub use pty_session::{Output, PtyError, PtySession};
+pub use pty_session::{Delivery, Output, PtyError, PtySession};

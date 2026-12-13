@@ -2,6 +2,7 @@
 
 use ratatui::{
     buffer::Buffer,
+    crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
     widgets::Widget,
 };
@@ -10,8 +11,12 @@ mod thread_task_row;
 
 use thread_task_row::ThreadTaskRow;
 
+use super::board;
 use crate::{
-    domain::{BatchTaskState, PlanStep, Project, Selection, Session, Task, TaskKey, ThreadLevel},
+    app::{App, Msg},
+    domain::{
+        BatchTaskState, NextStep, PlanStep, Project, Selection, Session, Task, TaskKey, ThreadLevel,
+    },
     domain_components::{
         picked_emphasis,
         plan_step::{self, PlanStepRow, Stage},
@@ -22,8 +27,39 @@ use crate::{
 /// Where the steps of a task start: under its number, past its state glyph.
 const STEP_INDENT: u16 = 1 + spacing::WORD_GAP;
 
-/// What marks a thread's task rows: the one under the cursor, the picked ones. Nothing in the
-/// inbox.
+/// What ⇥ on `cursor`, a task of a thread in `project`, runs in that thread's conversation: the
+/// board's step for the picked tasks of `project`, else for `cursor`, without its merges (their
+/// confirm shows on the board only), when one command runs it.
+pub(super) fn thread_step(app: &App, project: &Project, cursor: &Task) -> Option<NextStep> {
+    board::next_step(project, app.selection_of(project.root()), Some(cursor))
+        .and_then(NextStep::without_merges)
+        .filter(|step| step.command().is_some())
+}
+
+/// The message `key` asks for on `cursor`, a task of the thread of `session` in `project`, from
+/// the thread's panel or the inbox: `espace` picks it, ⇥ sends its step to the thread, ↵ opens
+/// its conversation.
+pub(super) fn on_task_key(
+    app: &App,
+    project: &Project,
+    session: &Session,
+    cursor: &Task,
+    key: KeyCode,
+) -> Option<Msg> {
+    let root = || project.root().to_path_buf();
+    match key {
+        KeyCode::Char(' ') => cursor
+            .state
+            .is_live()
+            .then(|| Msg::ToggleSelection(root(), cursor.key.clone())),
+        KeyCode::Tab => thread_step(app, project, cursor)
+            .map(|step| Msg::RunInThread(session.id.clone(), step)),
+        KeyCode::Enter => Some(Msg::OpenTask(root(), cursor.key.clone())),
+        _ => None,
+    }
+}
+
+/// What marks a thread's task rows: the one under the cursor, the picked ones.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Marks<'a> {
     /// The task under the cursor.

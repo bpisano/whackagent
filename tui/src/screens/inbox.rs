@@ -14,12 +14,12 @@ mod thread_row;
 use thread_row::ThreadRow;
 
 use super::board::NEW_CONVERSATION;
-use super::thread_tasks::{Marks, TaskLine};
+use super::thread_tasks::{Marks, TaskLine, on_task_key};
 use crate::{
     app::{App, Focus, Msg, PanelRow},
     components::{Badge, Emphasis, EmptyState, List, ListLine, ListMove, Panel, Row, Scroll},
     domain::{
-        Project, Session, SessionId, SessionStatus, SessionTree, ThreadAction, ThreadLevel,
+        Project, Session, SessionId, SessionStatus, SessionTree, Task, ThreadAction, ThreadLevel,
         ThreadPlace, today,
     },
     domain_components::state_badge,
@@ -51,7 +51,7 @@ enum Entry<'a> {
     Thread(&'a Project, &'a Session, ThreadLevel, Option<ThreadAction>),
     Question(&'a Session),
     Message(&'a Session, ThreadLevel),
-    Task(TaskLine<'a>, ThreadLevel),
+    Task(&'a Project, &'a Session, TaskLine<'a>, ThreadLevel),
     Recents { count: usize, unfolded: bool },
     Day(NaiveDate),
     Archived(&'a Project, &'a Session),
@@ -104,8 +104,10 @@ impl<'a> Inbox<'a> {
         Self { today, ..self }
     }
 
-    /// What the inbox does with `key` while it has the focus. `x` archives the picked threads,
-    /// else the one under the cursor, never from `Récents`.
+    /// What the inbox does with `key` while it has the focus. `↑↓` walk the threads and the
+    /// tasks under them, `{` `}` jump from thread to thread. `x` archives the picked threads,
+    /// else the one under the cursor, never from `Récents`. On a task, `espace`, `⇥` and `↵`
+    /// as in its thread's panel.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> PanelKey {
         let entries = self.entries();
@@ -120,14 +122,39 @@ impl<'a> Inbox<'a> {
                 ListMove::Down | ListMove::SectionUp | ListMove::SectionDown => moved,
             });
         }
-        let under = entries
+        let at = entries
             .iter()
-            .find(|entry| cursor.is_some_and(|cursor| row(entry).as_ref() == Some(cursor)));
+            .position(|entry| cursor.is_some_and(|cursor| row(entry).as_ref() == Some(cursor)));
+        let under = at.and_then(|at| entries.get(at));
         let root = under.and_then(root);
+        let under_task = under.and_then(task);
         let picked = self.app.picked_sessions();
+        let hide = |ids: Vec<SessionId>| {
+            let (above, below) = entries.split_at(at.unwrap_or_default());
+            let next = below
+                .iter()
+                .chain(above.iter().rev())
+                .filter_map(self::root)
+                .find(|id| !ids.contains(id))
+                .map(|id| PanelRow::Session(id.clone()));
+            Msg::HideSessions(ids, next)
+        };
         let msg = match key.code {
             KeyCode::Left | KeyCode::Char('h') => Some(Msg::Focus(Focus::Board)),
             KeyCode::Right | KeyCode::Char('l') => None,
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Tab if under_task.is_some() => {
+                under_task.and_then(|(project, session, task)| {
+                    on_task_key(self.app, project, session, task, key.code)
+                })
+            }
+            KeyCode::Esc if picked.is_empty() && under_task.is_some() => {
+                under_task.and_then(|(project, _, _)| {
+                    let root = project.root();
+                    self.app
+                        .selection_of(root)
+                        .map(|_| Msg::ClearSelection(root.to_path_buf()))
+                })
+            }
             KeyCode::Enter => match under {
                 Some(Entry::Recents { .. }) => Some(Msg::ToggleRecents),
                 Some(entry) => session(entry).map(|session| Msg::OpenSession(session.id.clone())),
@@ -136,12 +163,28 @@ impl<'a> Inbox<'a> {
             KeyCode::Char(' ') => root.cloned().map(Msg::ToggleSessionSelection),
             KeyCode::Esc if !picked.is_empty() => Some(Msg::ClearSessionSelection),
             KeyCode::Char('x') if root.is_some() && !picked.is_empty() => {
-                Some(Msg::HideSessions(picked.iter().cloned().collect()))
+                Some(hide(picked.iter().cloned().collect()))
             }
-            KeyCode::Char('x') => root.map(|root| Msg::HideSessions(vec![root.clone()])),
+            KeyCode::Char('x') => root.map(|root| hide(vec![root.clone()])),
             _ => return PanelKey::Passed,
         };
         PanelKey::Taken(msg)
+    }
+
+    /// The task under the cursor while the inbox has the keys, with its project and thread,
+    /// none on any other row.
+    #[must_use]
+    pub fn cursor_task(&self) -> Option<(&'a Project, &'a Session, &'a Task)> {
+        if self.app.focus() != Focus::Sessions {
+            return None;
+        }
+        let entries = self.entries();
+        let rows: Vec<PanelRow> = entries.iter().filter_map(row).collect();
+        let cursor = self.cursor(&rows)?;
+        entries
+            .iter()
+            .find(|entry| row(entry).as_ref() == Some(cursor))
+            .and_then(task)
     }
 
     /// The thread the inbox lists first, none while it lists none. `Récents` don't count.
@@ -316,8 +359,15 @@ impl<'a> Inbox<'a> {
                 Widget::render(row, detail, buf);
                 fade_at_rest(level, detail, buf);
             }
-            Entry::Task(line, level) => {
-                line.render(detail, frame, level, Marks::default(), buf);
+            Entry::Task(project, _, line, level) => {
+                let marks = Marks {
+                    cursor: match line {
+                        TaskLine::Task(task, _) if selected => Some(&task.key),
+                        _ => None,
+                    },
+                    selection: self.app.selection_of(project.root()),
+                };
+                line.render(detail, frame, level, marks, buf);
                 fade_at_rest(level, detail, buf);
             }
             Entry::Recents { count, unfolded } => {
@@ -397,7 +447,7 @@ fn details<'a>(project: &'a Project, session: &'a Session, level: ThreadLevel) -
     details.extend(
         TaskLine::of(project, session)
             .into_iter()
-            .map(|line| Entry::Task(line, level)),
+            .map(|line| Entry::Task(project, session, line, level)),
     );
     if details.is_empty() && session.last_message.is_some() {
         details.push(Entry::Message(session, level));
@@ -434,11 +484,26 @@ fn session<'a>(entry: &Entry<'a>) -> Option<&'a Session> {
     }
 }
 
-/// The row the cursor stands on at `entry`: a thread's title or the `Récents` header.
+/// The row the cursor stands on at `entry`: a thread's title, a task it works on, or the
+/// `Récents` header.
 fn row(entry: &Entry) -> Option<PanelRow> {
     match entry {
         Entry::Recents { .. } => Some(PanelRow::Recents),
+        Entry::Task(_, session, TaskLine::Task(task, _), _) => {
+            Some(PanelRow::Task(session.id.clone(), task.key.clone()))
+        }
         _ => session(entry).map(|session| PanelRow::Session(session.id.clone())),
+    }
+}
+
+/// The task `entry` shows on a row of its own, with its project and thread, none for a plan
+/// step or any other line.
+fn task<'a>(entry: &Entry<'a>) -> Option<(&'a Project, &'a Session, &'a Task)> {
+    match entry {
+        Entry::Task(project, session, TaskLine::Task(task, _), _) => {
+            Some((*project, *session, *task))
+        }
+        _ => None,
     }
 }
 
@@ -462,15 +527,19 @@ fn has_parent_in(session: &Session, project: &Project) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::{
-        app::{Flow, update},
+        app::{Flow, Mode, update},
+        components::snapshot::styled,
         domain::{
-            AgentId, AutopilotProgress, LinkEvent, Plan, SessionKind, SessionLink, StateChange,
-            Task, TaskId, TaskKey, TaskState, TitleSource,
+            AgentId, AutopilotProgress, LinkEvent, Plan, Selection, SessionKind, SessionLink,
+            SessionTarget, StateChange, Task, TaskId, TaskKey, TaskState, TitleSource,
             testing::{noon, today},
         },
-        theme::colors,
+        screens::{ActiveScreen, ScreenState},
+        theme::{colors, styles},
     };
     use chrono::Days;
     use ratatui::{
@@ -946,7 +1015,7 @@ mod tests {
         let app = App::new(vec![project]);
         let entries = inbox(&app).entries();
         assert!(entries.iter().any(
-            |entry| matches!(entry, Entry::Task(TaskLine::Task(task, None), _) if task.title == "Add TUI inbox")
+            |entry| matches!(entry, Entry::Task(_, _, TaskLine::Task(task, None), _) if task.title == "Add TUI inbox")
         ));
     }
 
@@ -1031,6 +1100,301 @@ mod tests {
         press_and_apply(&mut app, KeyCode::Char('x'));
         assert_eq!(threads(&app), ["y2"]);
         assert!(app.hidden().contains(&SessionId("t".to_owned())));
+    }
+
+    /// Three threads running today, in the inbox's order.
+    fn three_threads() -> (App, Vec<String>) {
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.sessions = ["a", "b", "c"]
+            .map(|id| session(id, &format!("Thread {id}"), SessionStatus::Running))
+            .into();
+        let app = App::new(vec![project]);
+        let order = threads(&app);
+        assert_eq!(order.len(), 3, "{order:?}");
+        (app, order)
+    }
+
+    fn thread_row(id: &str) -> PanelRow {
+        PanelRow::Session(SessionId(id.to_owned()))
+    }
+
+    fn hide_at(app: &mut App, id: &str) {
+        update(app, Msg::SelectPanel(thread_row(id)));
+        press_and_apply(app, KeyCode::Char('x'));
+    }
+
+    /// Threads `a` on #134 and #136 to test, and `b` on #140 to test, in that order, the inbox
+    /// beside the board with the keys.
+    fn threads_with_tasks() -> App {
+        let link = |number: u32, session: &str| SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId(session.to_owned()),
+            ..SessionLink::sample()
+        };
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            task(134, "Trim the brief", TaskState::ToTest),
+            task(136, "Cut the README", TaskState::ToTest),
+            task(140, "Drop the wiki", TaskState::ToTest),
+        ];
+        project.links = vec![link(134, "a"), link(136, "a"), link(140, "b")];
+        project.sessions = ["a", "b"]
+            .map(|id| session(id, &format!("Thread {id}"), SessionStatus::Running))
+            .into();
+        focused(vec![project])
+    }
+
+    /// [`threads_with_tasks`], both threads done with their turn, in the background.
+    fn idle_threads_with_tasks() -> App {
+        let mut projects = threads_with_tasks().projects().to_vec();
+        for session in &mut projects[0].sessions {
+            session.status = SessionStatus::Idle;
+            session.job = Some(session.id.job());
+        }
+        focused(projects)
+    }
+
+    /// `projects` on a screen wide enough for the inbox, which has the keys.
+    fn focused(projects: Vec<Project>) -> App {
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        app
+    }
+
+    fn task_row(id: &str, number: u32) -> PanelRow {
+        PanelRow::Task(SessionId(id.to_owned()), TaskKey::Number(TaskId(number)))
+    }
+
+    fn cursor_after(app: &mut App, codes: &[KeyCode]) -> Option<PanelRow> {
+        for &code in codes {
+            press_and_apply(app, code);
+        }
+        app.panel_cursor().cloned()
+    }
+
+    fn root_of_tasks() -> PathBuf {
+        PathBuf::from("/Users/me/Dev/whackagent")
+    }
+
+    #[test]
+    fn arrows_walk_the_threads_and_their_tasks() {
+        let mut app = threads_with_tasks();
+        assert_eq!(threads(&app), ["a", "b"]);
+        let (up, down) = (KeyCode::Up, KeyCode::Down);
+        assert_eq!(cursor_after(&mut app, &[down]), Some(task_row("a", 134)));
+        assert_eq!(cursor_after(&mut app, &[down]), Some(task_row("a", 136)));
+        assert_eq!(cursor_after(&mut app, &[down]), Some(thread_row("b")));
+        assert_eq!(cursor_after(&mut app, &[down]), Some(task_row("b", 140)));
+        assert_eq!(cursor_after(&mut app, &[up, up]), Some(task_row("a", 136)));
+    }
+
+    #[test]
+    fn braces_jump_from_thread_to_thread_over_tasks() {
+        let mut app = threads_with_tasks();
+        let (next, previous) = (KeyCode::Char('}'), KeyCode::Char('{'));
+        assert_eq!(
+            cursor_after(&mut app, &[KeyCode::Down, next]),
+            Some(thread_row("b"))
+        );
+        assert_eq!(press(&app, next), PanelKey::Taken(None));
+        assert_eq!(cursor_after(&mut app, &[previous]), Some(thread_row("a")));
+        assert_eq!(
+            cursor_after(&mut app, &[KeyCode::Down, KeyCode::Down, previous]),
+            Some(thread_row("a"))
+        );
+    }
+
+    /// ⇥ on the inbox row under the cursor, then what the event loop does with it: the thread
+    /// `a` opens and attaches, no session starts. The command waiting for its conversation.
+    fn tab_in_inbox(app: &mut App) -> Option<String> {
+        let PanelKey::Taken(Some(msg)) = press(app, KeyCode::Tab) else {
+            return None;
+        };
+        assert!(
+            matches!(&msg, Msg::RunInThread(thread, _) if thread.0 == "a"),
+            "{msg:?}"
+        );
+        let job = SessionId("a".to_owned()).job();
+        let target = SessionTarget::Attach { job: job.clone() };
+        assert_eq!(update(app, msg), Flow::Open(target.clone()));
+        update(app, Msg::Attached { target, job });
+        assert_eq!(app.mode(), Mode::Conversation);
+        app.command_to_send().map(str::to_owned)
+    }
+
+    #[test]
+    fn tab_on_a_task_sends_its_step_to_its_thread() {
+        let mut app = idle_threads_with_tasks();
+        cursor_after(&mut app, &[KeyCode::Down]);
+        assert_eq!(tab_in_inbox(&mut app), Some("/wa-close #134".to_owned()));
+        assert!(!app.projects()[0].tasks[0].is_in_progress());
+        update(&mut app, Msg::StepSent);
+        assert!(app.projects()[0].tasks[0].is_in_progress());
+        assert_eq!(app.command_to_send(), None);
+    }
+
+    #[test]
+    fn tab_on_picked_tasks_sends_their_step_to_the_thread() {
+        let mut app = idle_threads_with_tasks();
+        let (down, space) = (KeyCode::Down, KeyCode::Char(' '));
+        cursor_after(&mut app, &[down, space, down, space]);
+        assert_eq!(
+            app.selection_of(&root_of_tasks()).map(Selection::len),
+            Some(2)
+        );
+        assert_eq!(
+            tab_in_inbox(&mut app),
+            Some("/wa-close #134,#136".to_owned())
+        );
+        update(&mut app, Msg::StepSent);
+        assert_eq!(app.selection_of(&root_of_tasks()), None);
+    }
+
+    #[test]
+    fn tab_on_a_busy_thread_sends_nothing_and_says_so() {
+        let mut app = threads_with_tasks();
+        cursor_after(&mut app, &[KeyCode::Down]);
+        let PanelKey::Taken(Some(msg)) = press(&app, KeyCode::Tab) else {
+            panic!("⇥ asks nothing");
+        };
+        assert_eq!(update(&mut app, msg), Flow::Continue);
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.notice().is_some());
+        assert!(!app.projects()[0].tasks[0].is_in_progress());
+    }
+
+    #[test]
+    fn enter_on_a_task_opens_it() {
+        let mut app = threads_with_tasks();
+        cursor_after(&mut app, &[KeyCode::Down]);
+        let key = TaskKey::Number(TaskId(134));
+        assert_eq!(
+            press(&app, KeyCode::Enter),
+            PanelKey::Taken(Some(Msg::OpenTask(root_of_tasks(), key)))
+        );
+    }
+
+    #[test]
+    fn esc_empties_the_picked_tasks() {
+        let mut app = threads_with_tasks();
+        cursor_after(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]);
+        let esc = ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(esc, Some(Msg::ClearSelection(root_of_tasks())));
+        if let Some(esc) = esc {
+            update(&mut app, esc);
+        }
+        assert_eq!(app.selection_of(&root_of_tasks()), None);
+    }
+
+    #[test]
+    fn a_task_row_shows_the_cursor_and_the_picks() -> anyhow::Result<()> {
+        let mut app = threads_with_tasks();
+        let (down, space) = (KeyCode::Down, KeyCode::Char(' '));
+        cursor_after(&mut app, &[down, space, down]);
+        let backend = draw(&app, 8)?;
+        insta::assert_snapshot!(backend);
+        let title = |y: u16| &backend.buffer()[(14, y)];
+        assert!(styled(title(3), styles::MARKED_TITLE), "#134 picked");
+        assert!(
+            styled(title(4), styles::SELECTED_ROW),
+            "#136 under the cursor"
+        );
+        assert!(!styled(title(3), styles::SELECTED_ROW));
+        Ok(())
+    }
+
+    /// The toolbar of the whole screen.
+    fn toolbar(app: &App) -> anyhow::Result<String> {
+        let height = 16;
+        let mut terminal =
+            Terminal::new(TestBackend::new(spacing::PANEL_MIN_SCREEN_WIDTH, height))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                ActiveScreen::new(app),
+                frame.area(),
+                &mut ScreenState::default(),
+            );
+        })?;
+        Ok(line(terminal.backend(), height - 2))
+    }
+
+    #[test]
+    fn the_toolbar_follows_the_row_under_the_cursor() -> anyhow::Result<()> {
+        let mut app = threads_with_tasks();
+        let on_thread = toolbar(&app)?;
+        assert!(on_thread.contains("archiver"), "{on_thread}");
+        assert!(!on_thread.contains("espace"), "{on_thread}");
+        cursor_after(&mut app, &[KeyCode::Down]);
+        let on_task = toolbar(&app)?;
+        for key in ["espace", "close", "conversation"] {
+            assert!(on_task.contains(key), "{on_task}");
+        }
+        assert!(!on_task.contains("archiver"), "{on_task}");
+        Ok(())
+    }
+
+    #[test]
+    fn x_from_a_thread_with_tasks_lands_on_the_next_thread() {
+        let mut app = threads_with_tasks();
+        hide_at(&mut app, "a");
+        assert_eq!(app.panel_cursor(), Some(&thread_row("b")));
+        let mut app = threads_with_tasks();
+        hide_at(&mut app, "b");
+        assert_eq!(app.panel_cursor(), Some(&thread_row("a")));
+    }
+
+    #[test]
+    fn picks_in_the_inbox_leave_the_board_on_its_project() {
+        let mut other = Project::new("/Users/me/Dev/other");
+        other.tasks = vec![task(1, "Elsewhere", TaskState::Todo)];
+        let mut projects = idle_threads_with_tasks().projects().to_vec();
+        projects.insert(0, other);
+        let mut app = focused(projects);
+        assert_eq!(app.open_project().map(Project::name), Some("other"));
+        let (down, space) = (KeyCode::Down, KeyCode::Char(' '));
+        cursor_after(&mut app, &[down, space, down, space]);
+        assert_eq!(app.open_project().map(Project::name), Some("other"));
+        assert_eq!(app.selection(), None, "the board's picks are its own");
+        assert_eq!(
+            app.selection_of(&root_of_tasks()).map(Selection::len),
+            Some(2)
+        );
+        assert_eq!(
+            tab_in_inbox(&mut app),
+            Some("/wa-close #134,#136".to_owned())
+        );
+        assert_eq!(app.open_project().map(Project::name), Some("other"));
+    }
+
+    #[test]
+    fn x_puts_the_cursor_on_the_thread_below() {
+        let (mut app, order) = three_threads();
+        hide_at(&mut app, &order[1]);
+        assert_eq!(app.panel_cursor(), Some(&thread_row(&order[2])));
+    }
+
+    #[test]
+    fn x_on_the_last_thread_walks_up_never_to_the_top() {
+        let (mut app, order) = three_threads();
+        hide_at(&mut app, &order[2]);
+        assert_eq!(app.panel_cursor(), Some(&thread_row(&order[1])));
+        press_and_apply(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.panel_cursor(), Some(&thread_row(&order[0])));
+    }
+
+    #[test]
+    fn x_on_picked_threads_lands_from_the_cursor_row() {
+        let (mut app, order) = three_threads();
+        for id in [&order[0], &order[2]] {
+            update(&mut app, Msg::SelectPanel(thread_row(id)));
+            press_and_apply(&mut app, KeyCode::Char(' '));
+        }
+        press_and_apply(&mut app, KeyCode::Char('x'));
+        for id in [&order[0], &order[2]] {
+            assert!(app.hidden().contains(&SessionId(id.clone())));
+        }
+        assert_eq!(app.panel_cursor(), Some(&thread_row(&order[1])));
     }
 
     #[test]

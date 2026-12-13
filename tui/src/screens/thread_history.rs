@@ -10,8 +10,8 @@ use ratatui::{
 use crate::{
     components::{Badge, Row},
     domain::{
-        CLOSE, HistoryEntry, HistorySource, Session, SessionKind, StateChange, TouchedTask,
-        command_name,
+        CLOSE, CommandRun, HistoryEntry, HistorySource, Session, SessionKind, StateChange,
+        TouchedTask, command_name,
     },
     domain_components::state_badge,
     theme::{Tone, glyphs, spacing},
@@ -68,7 +68,7 @@ impl<'a> HistoryLine<'a> {
 fn render_entry(entry: &HistoryEntry, selected: bool, area: Rect, buf: &mut Buffer) {
     let pull_request;
     let row = match entry.source {
-        HistorySource::Session(session) => session_row(session),
+        HistorySource::Session(session) => session_row(session, entry.run),
         HistorySource::PullRequest(pr) => {
             pull_request = format!("PR #{}", pr.number);
             Row::new(Badge::new(glyphs::CLOSE, Tone::Normal), &pull_request)
@@ -86,9 +86,23 @@ fn render_entry(entry: &HistoryEntry, selected: bool, area: Rect, buf: &mut Buff
     }
 }
 
-fn session_row(session: &Session) -> Row<'_> {
-    let name = session.command.as_deref().map(command_name);
-    let icon = match (name, session.kind) {
+/// The row of `session`, telling its command `run`, else the session as a whole: its first
+/// command and request.
+fn session_row<'a>(session: &'a Session, run: Option<&'a CommandRun>) -> Row<'a> {
+    let (command, request, kind) = match run {
+        Some(run) => (
+            Some(run.command.as_str()),
+            run.request.as_deref(),
+            SessionKind::of_command(Some(&run.command)),
+        ),
+        None => (
+            session.command.as_deref(),
+            session.request.as_deref(),
+            session.kind,
+        ),
+    };
+    let name = command.map(command_name);
+    let icon = match (name, kind) {
         (Some(FEEDBACK), _) => glyphs::FEEDBACK,
         (Some(CLOSE), _) => glyphs::CLOSE,
         (_, SessionKind::Request) => glyphs::REQUEST,
@@ -96,15 +110,14 @@ fn session_row(session: &Session) -> Row<'_> {
         (_, SessionKind::Grill) => glyphs::GRILL,
     };
     let icon = Badge::new(icon, Tone::Normal);
-    let request = session.request.as_deref().unwrap_or(&session.title);
-    match (session.command.as_deref(), name) {
+    let given = request.is_some();
+    let request = request.unwrap_or(&session.title);
+    match (command, name) {
         (None, _) => Row::new(icon, request).with_title_tone(Tone::Dim),
-        (Some(command), Some(FEEDBACK | CLOSE)) if session.request.is_some() => {
-            Row::new(icon, request)
-                .with_reference(command)
-                .with_reference_tone(Tone::Normal)
-                .with_title_tone(Tone::Dim)
-        }
+        (Some(command), Some(FEEDBACK | CLOSE)) if given => Row::new(icon, request)
+            .with_reference(command)
+            .with_reference_tone(Tone::Normal)
+            .with_title_tone(Tone::Dim),
         (Some(command), _) => Row::new(icon, command),
     }
 }

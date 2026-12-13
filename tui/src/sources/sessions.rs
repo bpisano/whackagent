@@ -13,8 +13,8 @@ use super::{
     transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{
-    AutopilotProgress, JobId, RECENTS_KEPT, Running, Session, SessionId, SessionKind, SessionStatus,
-    TitleSource, command_name,
+    AutopilotProgress, CommandRun, JobId, RECENTS_KEPT, Running, Session, SessionId, SessionKind,
+    SessionStatus, TitleSource, command_name,
 };
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
@@ -190,6 +190,7 @@ impl SessionsSource {
                         kind: SessionKind::Request,
                         command: None,
                         request: None,
+                        runs: Vec::new(),
                         last_message: None,
                         question: None,
                         ended: false,
@@ -218,6 +219,7 @@ impl SessionsSource {
                 kind,
                 command: scan.first_command().map(short_command),
                 request: scan.request().map(str::to_owned),
+                runs: runs_of(scan),
                 last_message: transcript.last_message(),
                 question: transcript.question(),
                 ended: false,
@@ -378,6 +380,7 @@ fn ended_session(
         kind: SessionKind::of_command(scan.first_command()),
         command: scan.first_command().map(short_command),
         request: scan.request().map(str::to_owned),
+        runs: runs_of(scan),
         last_message: transcript.last_message(),
         question: transcript.question(),
         ended: true,
@@ -388,6 +391,17 @@ fn ended_session(
 /// The slash `command` as the user knows it: `/whackagent:wa-code` → `/wa-code`.
 fn short_command(command: &str) -> String {
     format!("/{}", command_name(command))
+}
+
+/// The slash commands `scan` read, plugin prefix left out.
+fn runs_of(scan: &TranscriptScan) -> Vec<CommandRun> {
+    scan.runs()
+        .iter()
+        .map(|run| CommandRun {
+            command: short_command(&run.command),
+            ..run.clone()
+        })
+        .collect()
 }
 
 /// Whether `at` is longer ago than a session shows, as of `now`.
@@ -692,6 +706,7 @@ mod tests {
                 kind: SessionKind::Request,
                 command: None,
                 request: None,
+                runs: Vec::new(),
                 last_message: None,
                 question: None,
                 ended: false,

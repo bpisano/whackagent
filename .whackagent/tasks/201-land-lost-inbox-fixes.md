@@ -1,6 +1,6 @@
 ---
 issue: 201
-status: todo
+status: to-test
 wiki:
 note: "Fixes from #148, #150, #155 made on the local test branch sprint/inbox-test (copies on sprint/context-diet-test), never merged to main. Absorbs #200."
 created: 2026-12-12
@@ -39,8 +39,21 @@ created: 2026-12-12
 
 ## Implementation
 
+- Files: `tui/examples/demo.rs`, `tui/src/app.rs`, `tui/src/domain.rs`, `tui/src/domain/next_step.rs`, `tui/src/domain/session.rs`, `tui/src/domain/thread_history.rs`, `tui/src/main.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/thread_history.rs`, `tui/src/screens/thread_tasks.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sync/worker.rs`, `tui/src/terminal.rs`, `tui/src/terminal/pty_session.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
+- Build: build ✅ · tests ✅
+- L'envoi à un vrai `claude attach` n'est pas essayé : seuls des programmes simulés le testent. Commande envoyée après 300 ms de silence, abandon après 20 s.
+- Écart avec la référence `a881d9e1` : les 20 s comptent depuis la demande d'envoi, pas depuis l'ouverture du terminal. Sinon une vieille conversation qui venait de se redessiner échouait aussitôt.
+- Hors périmètre, corrigé pour avoir `cargo test` vert : `sync/worker.rs` avait une date de merge fixe (1er déc.), périmée après 7 jours. La date est maintenant relative.
+- Les 4 snapshots de `tests/render.rs` étaient déjà périmés sur main : diffs identiques à ceux de `3c2fa69d`.
+- Déjà là avant, pas touché : dans un fil à 102 colonnes, les raccourcis recouvrent le titre de la barre du haut (`wespace sélectionner`). Visible dans les snapshots, car le test attache maintenant la session.
+- Wiki `.whackagent/wiki/tui.md`, section « Task selection in threads » : périmée (`shift+tab` n'ouvre plus le projet du fil, `⇥` ne lance plus de session). Non modifiée.
+- Inbox : `⇥` sur la ligne d'un fil, pas d'une tâche, agit toujours sur le curseur du board, comme avant.
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
+- Screenshots: none (verify.mode off, no surface)
 
 ## Feedback

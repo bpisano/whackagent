@@ -17,14 +17,14 @@ pub(super) use footer::{
 use sections::Sections;
 use task_list::TaskList;
 
-use super::{Inbox, ScreenState};
+use super::{Inbox, ScreenState, thread_tasks::thread_step};
 use crate::{
     actions::{Action, INSTALL_STEPS},
     app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
     components::{
         Badge, EmptyState, ListMove, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState,
     },
-    domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
+    domain::{Mark, NextStep, Project, Selection, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -95,8 +95,18 @@ impl<'a> Board<'a> {
                     }
                 },
             }),
-            KeyCode::Char(' ') => pick(self.cursor_task()),
-            KeyCode::Esc => self.app.selection().map(|_| Msg::ClearSelection),
+            KeyCode::Char(' ') => self
+                .cursor_task()
+                .filter(|task| task.state.is_live())
+                .zip(self.app.open_project())
+                .map(|(task, project)| {
+                    Msg::ToggleSelection(project.root().to_path_buf(), task.key.clone())
+                }),
+            KeyCode::Esc => self
+                .app
+                .open_project()
+                .filter(|_| self.app.selection().is_some())
+                .map(|project| Msg::ClearSelection(project.root().to_path_buf())),
             KeyCode::Char('o') => self
                 .cursor_task()
                 .filter(|task| task.plan.is_some())
@@ -183,12 +193,16 @@ impl<'a> Board<'a> {
 
     /// The picked tasks, else the cursor's live task.
     fn targets(&self) -> Option<Vec<TaskKey>> {
-        targets(self.app, self.cursor_task())
+        targets(self.app.selection(), self.cursor_task())
     }
 
     /// What ⇥ runs on [`Self::targets`], none when none of them has a next step.
     fn next_step(&self) -> Option<NextStep> {
-        next_step(self.app, self.cursor_task())
+        next_step(
+            self.app.open_project()?,
+            self.app.selection(),
+            self.cursor_task(),
+        )
     }
 
     /// The [`Self::targets`] the project can change: every one in task files, only the
@@ -319,9 +333,19 @@ impl StatefulWidget for Board<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
-        let next_step = self.next_step();
+        // A task row of the inbox under the cursor has the toolbar offer its keys.
+        let inbox_task = Inbox::new(self.app).cursor_task();
+        let (next_step, picks) = match inbox_task {
+            Some((project, _, task)) => (
+                thread_step(self.app, project, task),
+                self.app.selection_of(project.root()),
+            ),
+            None => (self.next_step(), self.app.selection()),
+        };
         let footer = Footer::new(self.app, self.release_purpose().is_some())
             .on_update(on_update)
+            .on_inbox_task(inbox_task.is_some())
+            .with_picks(picks)
             .with_next(next_step.as_ref())
             .with_plan(
                 self.app.focus() == Focus::Board
@@ -389,10 +413,9 @@ impl StatefulWidget for Board<'_> {
     }
 }
 
-/// The tasks of the open project the actions take: the picked ones, else `cursor` while it is
-/// live.
-fn targets(app: &App, cursor: Option<&Task>) -> Option<Vec<TaskKey>> {
-    match app.selection() {
+/// The tasks of a project the actions take: the picked ones, else `cursor` while it is live.
+fn targets(selection: Option<&Selection>, cursor: Option<&Task>) -> Option<Vec<TaskKey>> {
+    match selection {
         Some(selection) => Some(selection.tasks().cloned().collect()),
         None => cursor
             .filter(|task| task.state.is_live())
@@ -400,11 +423,14 @@ fn targets(app: &App, cursor: Option<&Task>) -> Option<Vec<TaskKey>> {
     }
 }
 
-/// What ⇥ runs on the [`targets`] of `cursor` in the open project, none when none of them has
-/// a next step.
-pub(super) fn next_step(app: &App, cursor: Option<&Task>) -> Option<NextStep> {
-    let project = app.open_project()?;
-    let targets = targets(app, cursor)?;
+/// What ⇥ runs on the [`targets`] of `selection` and `cursor` in `project`, none when none of
+/// them has a next step.
+pub(super) fn next_step(
+    project: &Project,
+    selection: Option<&Selection>,
+    cursor: Option<&Task>,
+) -> Option<NextStep> {
+    let targets = targets(selection, cursor)?;
     NextStep::of(
         project
             .tasks
@@ -420,12 +446,6 @@ pub(super) fn run_next(step: NextStep) -> Msg {
     } else {
         Msg::OpenField(Purpose::Next(step))
     }
-}
-
-/// What `espace` sends on `task`: pick it or take it out, while it is live.
-pub(super) fn pick(task: Option<&Task>) -> Option<Msg> {
-    task.filter(|task| task.state.is_live())
-        .map(|task| Msg::ToggleSelection(task.key.clone()))
 }
 
 /// Tab index of a digit key, `1` being the first tab.
@@ -882,8 +902,11 @@ mod tests {
     }
 
     fn pick(app: &mut App, numbers: &[u32]) {
+        let root = app.open_project().map(|project| project.root().to_path_buf());
+        let root = root.unwrap_or_default();
         for &number in numbers {
-            update(app, Msg::ToggleSelection(TaskKey::Number(TaskId(number))));
+            let key = TaskKey::Number(TaskId(number));
+            update(app, Msg::ToggleSelection(root.clone(), key));
         }
     }
 

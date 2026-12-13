@@ -37,7 +37,7 @@ use whackagent::{
     screens::{ActiveScreen, ScreenState},
     sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
     sync::{Cache, SyncConfig, Ttls, Worker},
-    terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
+    terminal::{Delivery, MouseCapture, OuterModes, Output, PtyError, PtySession},
     thread_events::ThreadEventsFile,
 };
 
@@ -262,6 +262,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
             Some(Err(error)) => fail(&mut app, &mut conversation, error),
         }
+        msgs.extend(deliver_waiting_step(&app, conversation.as_mut()));
         mouse
             .follow(
                 &mut io::stdout(),
@@ -332,6 +333,17 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             ready =
                 !typed.is_empty() || event::poll(Duration::ZERO).context("waiting for a key")?;
         }
+    }
+}
+
+/// Types the command of the step waiting in `app` in its `conversation` once Claude is ready:
+/// what came of it, none while it still waits.
+fn deliver_waiting_step(app: &App, conversation: Option<&mut PtySession>) -> Option<Msg> {
+    let command = app.command_to_send()?;
+    match conversation?.deliver(command, Instant::now()) {
+        Delivery::Waiting => None,
+        Delivery::Sent => Some(Msg::StepSent),
+        Delivery::Failed(why) => Some(Msg::StepNotSent(why)),
     }
 }
 

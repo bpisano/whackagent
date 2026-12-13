@@ -9,14 +9,17 @@ use ratatui::{
 use tui_term::widget::PseudoTerminal;
 
 use super::{
-    board::{self, CLEAR_SELECTION, OPEN, PICK, next_label},
+    board::{CLEAR_SELECTION, OPEN, PICK, next_label},
     thread_history::HistoryLine,
-    thread_tasks::{Marks, TaskLine},
+    thread_tasks::{self, Marks, TaskLine, thread_step},
 };
 use crate::{
     app::{App, Msg, Subject, ThreadCursor, ThreadFocus},
     components::{Badge, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
-    domain::{HistoryEntry, HistorySource, NextStep, Project, Session, Task, TaskKey, ThreadLevel},
+    domain::{
+        HistoryEntry, HistorySource, NextStep, Project, Selection, Session, SessionStatus, Task,
+        TaskKey, ThreadLevel,
+    },
     theme::{Tone, glyphs, spacing},
 };
 
@@ -26,6 +29,7 @@ const TO_CLAUDE: Shortcut = Shortcut::new(glyphs::SHIFT_TAB, "claude");
 const TO_INBOX: Shortcut = Shortcut::new("esc", "inbox");
 const WALK_HISTORY: Shortcut = Shortcut::new(glyphs::UP_DOWN, "historique");
 const STARTING: &str = "démarrage de la session…";
+const SENDING: &str = "envoi de la commande…";
 const NEW: &str = "nouvelle conversation";
 const NO_TASKS: &str = "Aucune tâche";
 /// Blank lines between a thread's tasks and its history.
@@ -80,8 +84,11 @@ impl<'a> Conversation<'a> {
         if key.code == KeyCode::Esc {
             return Some(
                 self.app
-                    .selection()
-                    .map_or(Msg::Detach, |_| Msg::ClearSelection),
+                    .thread()
+                    .filter(|_| self.picks().is_some())
+                    .map_or(Msg::Detach, |(project, _)| {
+                        Msg::ClearSelection(project.root().to_path_buf())
+                    }),
             );
         }
         let (project, session) = self.app.thread()?;
@@ -97,9 +104,10 @@ impl<'a> Conversation<'a> {
             return moved.cloned().map(Msg::SelectThreadCursor);
         }
         match (key.code, &cursor) {
-            (KeyCode::Char(' '), ThreadCursor::Task(key)) => board::pick(self.task(key)),
-            (KeyCode::Tab, ThreadCursor::Task(key)) => self.next_step(key).map(board::run_next),
-            (KeyCode::Enter, ThreadCursor::Task(key)) => Some(Msg::Open(key.clone())),
+            (KeyCode::Tab, ThreadCursor::Task(key)) if self.next_step(key).is_none() => None,
+            (code, ThreadCursor::Task(key)) => {
+                thread_tasks::on_task_key(self.app, project, session, self.task(key)?, code)
+            }
             (KeyCode::Enter, ThreadCursor::History(index)) => match history.get(*index)?.source {
                 HistorySource::Session(entry) if entry.id == session.id => {
                     Some(Msg::ToggleThreadFocus)
@@ -140,19 +148,29 @@ impl<'a> Conversation<'a> {
         self.cursor(project, session, entries)
     }
 
-    /// The task `key` of the open project: the thread's, once its tasks took the keys.
+    /// The task `key` of the thread's project.
     fn task(&self, key: &TaskKey) -> Option<&'a Task> {
         self.app
-            .open_project()?
+            .thread()?
+            .0
             .tasks
             .iter()
             .find(|task| task.key == *key)
     }
 
-    /// What ⇥ runs from the task `key`, as on the board, without its merges: their confirm
-    /// shows on the board only.
+    /// The tasks picked in the thread's project.
+    fn picks(&self) -> Option<&'a Selection> {
+        self.app.selection_of(self.app.thread()?.0.root())
+    }
+
+    /// What ⇥ sends to the thread from the task `key`, only once the thread's turn ended with
+    /// nothing asked: the command never answers a question or waits behind a turn.
     fn next_step(&self, key: &TaskKey) -> Option<NextStep> {
-        board::next_step(self.app, self.task(key)).and_then(NextStep::without_merges)
+        let (project, session) = self.app.thread()?;
+        if session.status != SessionStatus::Idle {
+            return None;
+        }
+        thread_step(self.app, project, self.task(key)?)
     }
 
     /// The terminal column, and the thread's tasks at the right end.
@@ -179,7 +197,7 @@ impl<'a> Conversation<'a> {
         if self.app.thread_focus() == ThreadFocus::Conversation {
             return vec![TO_TASKS, DETACH];
         }
-        let leave = if self.app.selection().is_some() {
+        let leave = if self.picks().is_some() {
             CLEAR_SELECTION
         } else {
             TO_INBOX
@@ -231,7 +249,7 @@ impl<'a> Conversation<'a> {
                 Some(ThreadCursor::Task(key)) if on_tasks => Some(key),
                 _ => None,
             },
-            selection: self.app.selection(),
+            selection: self.picks(),
         };
         for (line, row) in tasks.into_iter().zip(&mut rows) {
             line.render(
@@ -293,6 +311,10 @@ impl StatefulWidget for Conversation<'_> {
             .map(|code| format!("claude attach s'est arrêté (code {code})"));
         if let Some(failure) = &failure {
             nav_bar = nav_bar.with_notice(Badge::new(failure, Tone::Danger));
+        } else if let Some(notice) = self.app.notice() {
+            nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
+        } else if self.app.command_to_send().is_some() {
+            nav_bar = nav_bar.with_notice(Badge::new(SENDING, Tone::Dim));
         } else if self.app.is_starting() {
             nav_bar = nav_bar.with_notice(Badge::new(STARTING, Tone::Dim));
         }
@@ -326,16 +348,18 @@ fn list(tasks: &[TaskLine], history: &[HistoryLine]) -> List<ThreadCursor> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::{
+        path::PathBuf,
+        time::{Duration, UNIX_EPOCH},
+    };
 
     use crate::{
-        actions::Action,
         app::{Flow, Focus, Mode, ReleaseMsg, update},
         components::snapshot,
         domain::{
-            AgentId, AutopilotProgress, Backend, LinkEvent, Plan, PlanStep, PrState, Project,
-            PullRequest, Selection, Session, SessionId, SessionKind, SessionLink, SessionTarget,
-            StateChange, Task, TaskId, TaskKey, TaskState,
+            AgentId, AutopilotProgress, Backend, CommandRun, LinkEvent, Plan, PlanStep, PrState,
+            Project, PullRequest, Selection, Session, SessionId, SessionKind, SessionLink,
+            SessionStatus, SessionTarget, StateChange, Task, TaskId, TaskKey, TaskState,
         },
         theme::styles,
     };
@@ -510,8 +534,19 @@ mod tests {
         let mut app = App::new(vec![project]);
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         update(&mut app, Msg::Focus(Focus::Sessions));
-        update(&mut app, Msg::OpenSession(SessionId(session.to_owned())));
+        let opened = update(&mut app, Msg::OpenSession(SessionId(session.to_owned())));
+        attach(&mut app, opened);
         app
+    }
+
+    /// What the event loop does once `flow` opened a background job: its attach.
+    fn attach(app: &mut App, flow: Flow) {
+        if let Flow::Open(target) = flow
+            && let SessionTarget::Attach { job } = &target
+        {
+            let job = job.clone();
+            update(app, Msg::Attached { target, job });
+        }
     }
 
     /// An autopilot coding #12 along its plan, #13 delivered, its thread open.
@@ -769,6 +804,66 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn each_feedback_round_is_an_entry_of_its_own() -> anyhow::Result<()> {
+        let at = |minutes: u64| UNIX_EPOCH + Duration::from_mins(minutes);
+        let run = |command: &str, request: Option<&str>, minutes| CommandRun {
+            command: command.to_owned(),
+            request: request.map(str::to_owned),
+            at: at(minutes),
+        };
+        let moved = |number: u32, from, to, minutes| SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId("code".to_owned()),
+            event: LinkEvent::State,
+            change: Some(StateChange {
+                from: Some(from),
+                to,
+            }),
+            at: at(minutes),
+            ..SessionLink::sample()
+        };
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            Task::new(TaskKey::Number(TaskId(148)), "Add inbox", TaskState::ToTest),
+            Task::new(
+                TaskKey::Number(TaskId(149)),
+                "Link sessions",
+                TaskState::Coding,
+            ),
+        ];
+        project.sessions = vec![Session {
+            kind: SessionKind::Code,
+            command: Some("/wa-code".to_owned()),
+            runs: vec![
+                run("/wa-code", None, 1),
+                run("/wa-feedback", Some("menu trop large"), 10),
+                run("/wa-feedback", Some("liens cassés"), 20),
+            ],
+            ..session("code", "Coder")
+        }];
+        project.links = vec![
+            moved(148, TaskState::Todo, TaskState::ToTest, 2),
+            moved(149, TaskState::Todo, TaskState::ToTest, 3),
+            moved(148, TaskState::ToTest, TaskState::Coding, 11),
+            moved(148, TaskState::Coding, TaskState::ToTest, 12),
+            moved(149, TaskState::ToTest, TaskState::Coding, 21),
+        ];
+        let mut app = open_thread(project, "code");
+        press(&mut app, SHIFT_TAB);
+        let width = spacing::PANEL_MIN_SCREEN_WIDTH;
+        let mut terminal = Terminal::new(TestBackend::new(width, 16))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
+        })?;
+        insta::assert_snapshot!(terminal.backend());
+        Ok(())
+    }
+
     fn history_row(index: usize) -> Msg {
         Msg::SelectThreadCursor(ThreadCursor::History(index))
     }
@@ -878,6 +973,11 @@ mod tests {
         assert_eq!(press(&mut app, DOWN), Some(history_row(3)));
     }
 
+    /// The root of the project of [`to_test_thread`].
+    fn root() -> PathBuf {
+        PathBuf::from("/Users/me/Dev/whackagent")
+    }
+
     /// #134 and #136 to test, worked on by the open thread `t`.
     fn to_test_thread() -> App {
         let link = |number: u32| SessionLink {
@@ -899,7 +999,10 @@ mod tests {
             ),
         ];
         project.links = vec![link(134), link(136)];
-        project.sessions = vec![session("t", "Coder Context diet")];
+        project.sessions = vec![Session {
+            status: SessionStatus::Idle,
+            ..session("t", "Coder Context diet")
+        }];
         open_thread(project, "t")
     }
 
@@ -941,38 +1044,96 @@ mod tests {
     }
 
     #[test]
-    fn space_picks_tasks_and_tab_runs_the_boards_next_step_on_them() -> anyhow::Result<()> {
+    fn space_picks_tasks_and_tab_sends_their_step_to_the_thread() -> anyhow::Result<()> {
         let mut app = to_test_thread();
         press(&mut app, SHIFT_TAB);
         press(&mut app, SPACE);
         press(&mut app, DOWN);
         assert_eq!(
             press(&mut app, SPACE),
-            Some(Msg::ToggleSelection(TaskKey::Number(TaskId(136))))
+            Some(Msg::ToggleSelection(root(), TaskKey::Number(TaskId(136))))
         );
-        assert_eq!(app.selection().map(Selection::len), Some(2));
+        assert_eq!(app.selection_of(&root()).map(Selection::len), Some(2));
         let backend = draw_thread(&app)?;
         assert!(row_styled(&backend, 2, styles::MARKED_TITLE));
         insta::assert_snapshot!(backend);
-        let step = NextStep::of(&app.projects()[0].tasks);
-        assert!(step.is_some());
         assert_eq!(
-            Conversation::new(&app, None).on_key(TAB),
-            step.map(|step| Msg::Act(Action::Next(step)))
+            tab_in_thread(&mut app),
+            Some("/wa-close #134,#136".to_owned())
         );
+        update(&mut app, Msg::StepSent);
+        assert!(app.projects()[0].tasks[1].is_in_progress());
+        assert_eq!(app.selection_of(&root()), None);
         Ok(())
     }
 
+    /// ⇥ in the thread's tasks: the step the board takes for the same tasks sent to this
+    /// thread, the command then waiting for its conversation. No session starts, the
+    /// conversation stays on screen with the keys.
+    fn tab_in_thread(app: &mut App) -> Option<String> {
+        let tasks = &app.projects()[0].tasks;
+        let step = app.selection_of(&root()).map_or_else(
+            || NextStep::of(&tasks[..1]),
+            |selection| NextStep::of(tasks.iter().filter(|task| selection.contains(&task.key))),
+        );
+        let msg = Conversation::new(app, None).on_key(TAB);
+        let thread = SessionId("t".to_owned());
+        assert_eq!(msg, step.map(|step| Msg::RunInThread(thread, step)));
+        let flow = msg.map_or(Flow::Continue, |msg| update(app, msg));
+        assert_eq!(flow, Flow::Continue, "no session starts");
+        assert_eq!(app.mode(), Mode::Conversation);
+        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        app.command_to_send().map(str::to_owned)
+    }
+
     #[test]
-    fn tab_without_a_pick_runs_the_next_step_of_the_cursors_task() {
+    fn tab_without_a_pick_sends_the_cursors_task_step_to_the_thread() {
         let mut app = to_test_thread();
         press(&mut app, SHIFT_TAB);
-        let step = NextStep::of(&app.projects()[0].tasks[..1]);
-        assert!(step.is_some());
-        assert_eq!(
-            Conversation::new(&app, None).on_key(TAB),
-            step.map(|step| Msg::Act(Action::Next(step)))
+        assert_eq!(tab_in_thread(&mut app), Some("/wa-close #134".to_owned()));
+        assert!(
+            !app.projects()[0].tasks[0].is_in_progress(),
+            "launched only once typed"
         );
+        update(&mut app, Msg::StepSent);
+        assert!(app.projects()[0].tasks[0].is_in_progress());
+        assert_eq!(app.command_to_send(), None);
+    }
+
+    #[test]
+    fn tab_waits_for_the_threads_turn_to_end() {
+        let mut project = to_test_thread().projects()[0].clone();
+        project.sessions[0].status = SessionStatus::Running;
+        let mut app = open_thread(project, "t");
+        press(&mut app, SHIFT_TAB);
+        assert_eq!(Conversation::new(&app, None).on_key(TAB), None);
+    }
+
+    #[test]
+    fn a_step_one_command_cant_run_is_not_offered_in_the_thread() {
+        let mut project = to_test_thread().projects()[0].clone();
+        project.tasks[1].state = TaskState::Todo;
+        let mut app = open_thread(project, "t");
+        press(&mut app, SHIFT_TAB);
+        press(&mut app, SPACE);
+        press(&mut app, DOWN);
+        press(&mut app, SPACE);
+        assert_eq!(app.selection_of(&root()).map(Selection::len), Some(2));
+        assert_eq!(Conversation::new(&app, None).on_key(TAB), None);
+    }
+
+    #[test]
+    fn a_command_not_typed_says_why_and_leaves_its_tasks_as_they_were() {
+        let mut app = to_test_thread();
+        press(&mut app, SHIFT_TAB);
+        press(&mut app, TAB);
+        update(
+            &mut app,
+            Msg::StepNotSent("terminal : broken pipe".to_owned()),
+        );
+        assert_eq!(app.notice(), Some("terminal : broken pipe"));
+        assert_eq!(app.command_to_send(), None);
+        assert!(!app.projects()[0].tasks[0].is_in_progress());
     }
 
     #[test]
@@ -981,7 +1142,7 @@ mod tests {
         press(&mut app, SHIFT_TAB);
         assert_eq!(
             Conversation::new(&app, None).on_key(ENTER),
-            Some(Msg::Open(TaskKey::Number(TaskId(134))))
+            Some(Msg::OpenTask(root(), TaskKey::Number(TaskId(134))))
         );
     }
 
@@ -990,15 +1151,15 @@ mod tests {
         let mut app = to_test_thread();
         press(&mut app, SHIFT_TAB);
         press(&mut app, SPACE);
-        assert_eq!(press(&mut app, ESC), Some(Msg::ClearSelection));
-        assert_eq!(app.selection(), None);
+        assert_eq!(press(&mut app, ESC), Some(Msg::ClearSelection(root())));
+        assert_eq!(app.selection_of(&root()), None);
         assert_eq!(app.mode(), Mode::Conversation);
         assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
         assert_eq!(app.focus(), Focus::Sessions);
     }
 
     #[test]
-    fn the_tasks_open_the_threads_project_for_the_boards_keys() {
+    fn the_tasks_of_a_thread_elsewhere_leave_the_board_on_its_project() {
         let mut other = Project::new("/Users/me/Dev/other");
         other.tasks = vec![Task::new(
             TaskKey::Number(TaskId(1)),
@@ -1008,14 +1169,16 @@ mod tests {
         let thread = to_test_thread();
         let mut app = App::new(vec![other, thread.projects()[0].clone()]);
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
-        update(&mut app, Msg::OpenSession(SessionId("t".to_owned())));
+        let opened = update(&mut app, Msg::OpenSession(SessionId("t".to_owned())));
+        attach(&mut app, opened);
         press(&mut app, SHIFT_TAB);
-        assert_eq!(app.open_project().map(Project::name), Some("whackagent"));
         assert_eq!(
             press(&mut app, SPACE),
-            Some(Msg::ToggleSelection(TaskKey::Number(TaskId(134))))
+            Some(Msg::ToggleSelection(root(), TaskKey::Number(TaskId(134))))
         );
-        assert!(app.selection().is_some());
+        assert_eq!(app.open_project().map(Project::name), Some("other"));
+        assert_eq!(app.selection(), None);
+        assert_eq!(app.selection_of(&root()).map(Selection::len), Some(1));
     }
 
     #[test]
@@ -1030,27 +1193,19 @@ mod tests {
         thread = open_thread(project, "t");
         press(&mut thread, SHIFT_TAB);
         press(&mut thread, SHIFT_TAB);
-        update(
-            &mut thread,
-            Msg::ToggleSelection(TaskKey::Number(TaskId(140))),
-        );
-        update(
-            &mut thread,
-            Msg::ToggleSelection(TaskKey::Number(TaskId(136))),
-        );
+        let toggle = |number| Msg::ToggleSelection(root(), TaskKey::Number(TaskId(number)));
+        update(&mut thread, toggle(140));
+        update(&mut thread, toggle(136));
         press(&mut thread, SHIFT_TAB);
         let picked = thread
-            .selection()
+            .selection_of(&root())
             .map(|selection| selection.tasks().cloned().collect::<Vec<_>>());
         assert_eq!(picked, Some(vec![TaskKey::Number(TaskId(136))]));
-        update(
-            &mut thread,
-            Msg::ToggleSelection(TaskKey::Number(TaskId(136))),
-        );
+        update(&mut thread, toggle(136));
         let step = NextStep::of(&thread.projects()[0].tasks[..1]);
         assert_eq!(
             Conversation::new(&thread, None).on_key(TAB),
-            step.map(|step| Msg::Act(Action::Next(step))),
+            step.map(|step| Msg::RunInThread(SessionId("t".to_owned()), step)),
             "⇥ runs on the task under the cursor"
         );
         assert_eq!(press(&mut thread, ESC), Some(Msg::Detach));
@@ -1078,7 +1233,7 @@ mod tests {
         let step = NextStep::of(&app.projects()[0].tasks[..1]);
         assert_eq!(
             Conversation::new(&app, None).on_key(TAB),
-            step.map(|step| Msg::Act(Action::Next(step)))
+            step.map(|step| Msg::RunInThread(SessionId("t".to_owned()), step))
         );
     }
 

@@ -26,6 +26,14 @@ use crate::{
 };
 
 const NO_SESSION_KNOWN: &str = "Aucune session connue";
+/// Why ⇥ typed nothing in a thread still working or asking.
+const THREAD_BUSY: &str = "Le fil travaille ou attend une réponse : rien envoyé";
+/// Why ⇥ typed nothing in a thread running in a terminal tab.
+const THREAD_IN_TAB: &str = "Le fil tourne dans un onglet : rien envoyé";
+/// Why a step waiting for its thread was given up once the user left.
+const STEP_DROPPED: &str = "Conversation quittée : commande non envoyée";
+/// Why a step waiting for its thread was given up when its attach failed.
+const ATTACH_ENDED: &str = "La conversation s'est arrêtée : commande non envoyée";
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +106,8 @@ pub enum PanelRow {
     Session(SessionId),
     /// The header of `Récents`: threads archived or finished before today.
     Recents,
+    /// A task the inbox thread of this session works on.
+    Task(SessionId, TaskKey),
 }
 
 /// Where the open project's update stands, once asked here.
@@ -116,6 +126,15 @@ pub enum ThreadCursor {
     Task(TaskKey),
     /// The entry of its history at this index, newest first.
     History(usize),
+}
+
+/// A next step waiting for its thread's conversation to be ready for its command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WaitingStep {
+    thread: SessionId,
+    root: PathBuf,
+    step: NextStep,
+    command: String,
 }
 
 /// What the conversation on screen is about.
@@ -277,9 +296,9 @@ pub enum Msg {
     Focus(Focus),
     /// Put the panel cursor on this row.
     SelectPanel(PanelRow),
-    /// Hide these sessions from the inbox, with every row under them, and empty its
-    /// selection.
-    HideSessions(Vec<SessionId>),
+    /// Hide these sessions from the inbox, with every row under them, empty its selection,
+    /// and put the cursor on this row: the thread that followed them.
+    HideSessions(Vec<SessionId>, Option<PanelRow>),
     /// Add this session to the inbox's selection, or take it out.
     ToggleSessionSelection(SessionId),
     /// Empty the inbox's selection.
@@ -290,6 +309,16 @@ pub enum Msg {
     FocusSession(SessionId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
+    /// Run this next step in the conversation of the thread of this session: shown, then its
+    /// command typed once Claude is ready for it.
+    RunInThread(SessionId, NextStep),
+    /// The command of the step waiting for its thread was typed there.
+    StepSent,
+    /// The command of the step waiting for its thread could not be typed: why, in the user's
+    /// words.
+    StepNotSent(String),
+    /// Open the project at this root, then go to the session of this task of it.
+    OpenTask(PathBuf, TaskKey),
     /// Give the keys of the thread on screen to its tasks, or back to its conversation.
     ToggleThreadFocus,
     /// Put the cursor of the thread's tasks on this row.
@@ -320,10 +349,10 @@ pub enum Msg {
     /// The conversation's `claude attach` failed with this exit code: its screen stays, to say
     /// why, until `ctrl+z`.
     AttachFailed(u32),
-    /// Add this task of the open project to its selection, or take it out.
-    ToggleSelection(TaskKey),
-    /// Empty the open project's selection.
-    ClearSelection,
+    /// Add this task of the project at this root to its selection, or take it out.
+    ToggleSelection(PathBuf, TaskKey),
+    /// Empty the selection of the project at this root.
+    ClearSelection(PathBuf),
     /// Open a text field above the toolbar.
     OpenField(Purpose),
     /// Edit the open field's text.
@@ -444,7 +473,10 @@ pub struct App {
     thread: Option<ThreadSession>,
     thread_focus: ThreadFocus,
     thread_cursor: Option<ThreadCursor>,
-    starting: Option<(SessionTarget, SubjectKey)>,
+    /// Whether the `claude attach` of the conversation on screen was asked for.
+    attached: bool,
+    waiting_step: Option<WaitingStep>,
+    starting:Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
     new_request: Option<NewRequest>,
@@ -497,6 +529,8 @@ impl App {
             thread: None,
             thread_focus: ThreadFocus::Conversation,
             thread_cursor: None,
+            attached: false,
+            waiting_step: None,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
@@ -817,7 +851,27 @@ impl App {
     /// The tasks picked in the open project, none when nothing is.
     #[must_use]
     pub fn selection(&self) -> Option<&Selection> {
-        self.selections.get(self.open.as_ref()?)
+        self.selection_of(self.open.as_ref()?)
+    }
+
+    /// The tasks picked in the project at `root`, none when nothing is.
+    #[must_use]
+    pub fn selection_of(&self, root: &Path) -> Option<&Selection> {
+        self.selections.get(root)
+    }
+
+    /// The command to type in the conversation on screen once Claude is ready for it: its
+    /// thread is shown and attached.
+    #[must_use]
+    pub fn command_to_send(&self) -> Option<&str> {
+        let waiting = self.waiting_step.as_ref()?;
+        (self.attached && self.shows_session(&waiting.thread)).then_some(waiting.command.as_str())
+    }
+
+    /// Whether the conversation of the session `id` is on screen.
+    fn shows_session(&self, id: &SessionId) -> bool {
+        self.mode == Mode::Conversation
+            && matches!(&self.conversation, Some(SubjectKey::Session(shown)) if shown == id)
     }
 
     /// The text field open above the toolbar.
@@ -1117,8 +1171,10 @@ impl App {
         }
     }
 
-    /// Hides the sessions `ids` from now, and empties the inbox's selection.
-    fn hide_sessions(&mut self, ids: &[SessionId]) -> Flow {
+    /// Hides the sessions `ids` from now, empties the inbox's selection, and puts its cursor
+    /// on `next`.
+    fn hide_sessions(&mut self, ids: &[SessionId], next: Option<PanelRow>) -> Flow {
+        self.panel_cursor = next;
         let now = SystemTime::now();
         let listed: Vec<&Session> = self
             .projects
@@ -1176,6 +1232,7 @@ impl App {
             self.thread_focus = ThreadFocus::Conversation;
             self.thread_cursor = None;
             self.attach_failed = None;
+            self.attached = false;
         }
     }
 
@@ -1340,10 +1397,82 @@ impl App {
                 self.thread = Some(ThreadSession::Job(job.clone()));
                 self.bind_thread();
             }
+            self.attached = true;
             Flow::Attach(job)
         } else {
             Flow::Continue
         }
+    }
+
+    /// Shows the conversation of the thread `id`, Claude with the keys, and keeps `step`
+    /// waiting there until its command is typed. A thread still working or asking, or running
+    /// in a terminal tab, gets nothing: a notice says why.
+    fn run_in_thread(&mut self, id: &SessionId, step: &NextStep) -> Flow {
+        let Some(command) = step.command() else {
+            return Flow::Continue;
+        };
+        let Some((root, session)) = self.projects().iter().find_map(|project| {
+            let session = project.sessions.iter().find(|session| session.id == *id)?;
+            Some((project.root().to_path_buf(), session))
+        }) else {
+            return Flow::Continue;
+        };
+        if session.status != SessionStatus::Idle {
+            self.notice = Some(THREAD_BUSY.to_owned());
+            return Flow::Continue;
+        }
+        let target = session.target();
+        if !target.takes_terminal() {
+            self.notice = Some(THREAD_IN_TAB.to_owned());
+            return Flow::Continue;
+        }
+        self.notice = None;
+        self.waiting_step = Some(WaitingStep {
+            thread: id.clone(),
+            root,
+            step: step.clone(),
+            command,
+        });
+        if self.shows_session(id) {
+            self.thread_focus = ThreadFocus::Conversation;
+            return Flow::Continue;
+        }
+        self.thread_events_seen |= self.thread_events.see(id);
+        self.enter_conversation(&target, SubjectKey::Session(id.clone()));
+        Flow::Open(target)
+    }
+
+    /// The waiting step's command was typed: its tasks show launched, the picks of its project
+    /// emptied, as on the board.
+    fn step_sent(&mut self) {
+        let Some(waiting) = self.waiting_step.take() else {
+            return;
+        };
+        self.launch(&waiting.root, &waiting.step, Instant::now());
+        self.clear_selection(&waiting.root);
+    }
+
+    /// Says `why` the waiting step's command was not typed, and forgets it.
+    fn step_not_sent(&mut self, why: String) {
+        if self.waiting_step.take().is_some() {
+            self.notice = Some(why);
+        }
+    }
+
+    /// The conversation's `claude attach` failed with `code`: its screen stays, the job of its
+    /// task is forgotten, and a step waiting for it is given up.
+    fn attach_ended(&mut self, code: u32) {
+        if let Some(SubjectKey::Task(key)) = &self.conversation {
+            self.jobs.remove(key);
+        }
+        self.attach_failed = Some(code);
+        self.step_not_sent(ATTACH_ENDED.to_owned());
+    }
+
+    /// Opens the project at `root`, then the conversation of its task `key`.
+    fn open_task_in(&mut self, root: PathBuf, key: TaskKey) -> Flow {
+        self.open = Some(root);
+        self.open_task(key)
     }
 
     /// Stops `job` when it belongs to a new request in `target`'s folder left before its job
@@ -1367,8 +1496,8 @@ impl App {
     }
 
     /// Gives the keys of the thread on screen to its tasks while they show, the cursor on the
-    /// first one and the thread's project open for the board's keys, else to Claude. Picks
-    /// left on the board outside the thread are dropped: the panel neither shows nor runs them.
+    /// first one, else to Claude. Picks of the thread's project outside the thread are dropped:
+    /// the panel neither shows nor runs them. The board's project is left as it was.
     fn toggle_thread_focus(&mut self) {
         if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
             let Some((project, session)) = self.thread() else {
@@ -1387,7 +1516,6 @@ impl App {
                 }
             }
             self.thread_cursor = tasks.first().cloned().map(ThreadCursor::Task);
-            self.open = Some(root);
             self.thread_focus = ThreadFocus::Tasks;
         } else {
             self.thread_focus = ThreadFocus::Conversation;
@@ -1401,26 +1529,31 @@ impl App {
         self.conversation = None;
         self.thread = None;
         self.attach_failed = None;
+        self.attached = false;
+        if self.waiting_step.take().is_some() && self.notice.is_none() {
+            self.notice = Some(STEP_DROPPED.to_owned());
+        }
     }
 
-    fn toggle_selection(&mut self, task: TaskKey) {
-        if !self.task(&task).is_some_and(|task| task.state.is_live()) {
+    fn toggle_selection(&mut self, root: &Path, task: TaskKey) {
+        let live = self
+            .projects()
+            .iter()
+            .find(|project| project.root() == root)
+            .and_then(|project| project.tasks.iter().find(|listed| listed.key == task))
+            .is_some_and(|task| task.state.is_live());
+        if !live {
             return;
         }
-        let Some(open) = self.open.clone() else {
-            return;
-        };
-        let selection = self.selections.entry(open).or_default();
+        let selection = self.selections.entry(root.to_path_buf()).or_default();
         selection.toggle(task);
         if selection.is_empty() {
-            self.clear_selection();
+            self.clear_selection(root);
         }
     }
 
-    fn clear_selection(&mut self) {
-        if let Some(open) = &self.open {
-            self.selections.remove(open);
-        }
+    fn clear_selection(&mut self, root: &Path) {
+        self.selections.remove(root);
     }
 
     fn edit_field(&mut self, edit: Edit) {
@@ -1469,7 +1602,7 @@ impl App {
             self.launch(&request.root, step, Instant::now());
             grill = step.lone_grill().cloned();
         }
-        self.clear_selection();
+        self.clear_selection(&request.root);
         self.notice = None;
         match grill {
             Some(task) => self.open_grill(request.root, task),
@@ -1713,7 +1846,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Focus(focus) => app.move_focus(focus),
         Msg::SelectPanel(row) => app.panel_cursor = Some(row),
-        Msg::HideSessions(ids) => return app.hide_sessions(&ids),
+        Msg::HideSessions(ids, next) => return app.hide_sessions(&ids, next),
         Msg::ToggleSessionSelection(id) => app.toggle_session_selection(id),
         Msg::ClearSessionSelection => app.picked_sessions.clear(),
         Msg::ToggleRecents => app.recents_unfolded = !app.recents_unfolded,
@@ -1727,6 +1860,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 return Flow::Open(target);
             }
         }
+        Msg::RunInThread(thread, step) => return app.run_in_thread(&thread, &step),
+        Msg::StepSent => app.step_sent(),
+        Msg::StepNotSent(why) => app.step_not_sent(why),
+        Msg::OpenTask(root, key) => return app.open_task_in(root, key),
         Msg::ToggleThreadFocus => app.toggle_thread_focus(),
         Msg::SelectThreadCursor(row) => app.thread_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
@@ -1744,15 +1881,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             return Flow::Paste(text);
         }
         Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
-        Msg::AttachFailed(code) => {
-            if let Some(SubjectKey::Task(key)) = &app.conversation {
-                app.jobs.remove(key);
-            }
-            app.attach_failed = Some(code);
-        }
+        Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
-        Msg::ToggleSelection(task) => app.toggle_selection(task),
-        Msg::ClearSelection => app.clear_selection(),
+        Msg::ToggleSelection(root, task) => app.toggle_selection(&root, task),
+        Msg::ClearSelection(root) => app.clear_selection(&root),
         Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
         Msg::EditField(edit) => app.edit_field(edit),
         Msg::CompleteField => app.complete_field(),
@@ -1779,6 +1911,106 @@ mod tests {
     use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
     use std::time::{Duration, Instant, SystemTime};
 
+    /// #134 to test in `/repo`, worked on by the thread `t` in the background, `status`, and
+    /// the step closing it.
+    fn thread_with_a_task(status: SessionStatus) -> anyhow::Result<(App, NextStep)> {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(134)),
+            "Trim the brief",
+            TaskState::ToTest,
+        )];
+        project.links = vec![SessionLink {
+            task: TaskKey::Number(TaskId(134)),
+            session: SessionId("t".to_owned()),
+            ..SessionLink::sample()
+        }];
+        project.sessions = vec![Session {
+            id: SessionId("t".to_owned()),
+            status,
+            job: Some(SessionId("t".to_owned()).job()),
+            ..Session::sample()
+        }];
+        let step =
+            NextStep::of(&project.tasks).ok_or_else(|| anyhow::anyhow!("a task to close"))?;
+        Ok((App::new(vec![project]), step))
+    }
+
+    fn run_in(app: &mut App, step: &NextStep) -> Flow {
+        update(
+            app,
+            Msg::RunInThread(SessionId("t".to_owned()), step.clone()),
+        )
+    }
+
+    /// Runs `step` in the thread `t`, then attaches it as the event loop does.
+    fn run_and_attach(app: &mut App, step: &NextStep) {
+        let job = SessionId("t".to_owned()).job();
+        let target = SessionTarget::Attach { job: job.clone() };
+        assert_eq!(run_in(app, step), Flow::Open(target.clone()));
+        assert_eq!(app.command_to_send(), None, "not attached yet");
+        let attached = update(
+            app,
+            Msg::Attached {
+                target,
+                job: job.clone(),
+            },
+        );
+        assert_eq!(attached, Flow::Attach(job));
+    }
+
+    fn in_progress(app: &App) -> bool {
+        app.projects()[0].tasks[0].is_in_progress()
+    }
+
+    #[test]
+    fn a_step_waits_for_its_thread_then_launches_once_sent() -> anyhow::Result<()> {
+        let (mut app, step) = thread_with_a_task(SessionStatus::Idle)?;
+        run_and_attach(&mut app, &step);
+        assert_eq!(app.command_to_send(), Some("/wa-close #134"));
+        assert!(!in_progress(&app));
+        update(&mut app, Msg::StepSent);
+        assert!(in_progress(&app));
+        assert_eq!(app.command_to_send(), None);
+        assert_eq!(app.selection_of(Path::new("/repo")), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_thread_gets_nothing_and_says_so() -> anyhow::Result<()> {
+        let (mut app, step) = thread_with_a_task(SessionStatus::Running)?;
+        assert_eq!(run_in(&mut app, &step), Flow::Continue);
+        assert_eq!(app.mode(), Mode::Board);
+        assert_eq!(app.notice(), Some(THREAD_BUSY));
+        assert!(!in_progress(&app));
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_not_sent_says_why_and_launches_nothing() -> anyhow::Result<()> {
+        let (mut app, step) = thread_with_a_task(SessionStatus::Idle)?;
+        run_and_attach(&mut app, &step);
+        update(
+            &mut app,
+            Msg::StepNotSent("terminal : broken pipe".to_owned()),
+        );
+        assert_eq!(app.notice(), Some("terminal : broken pipe"));
+        assert_eq!(app.command_to_send(), None);
+        assert!(!in_progress(&app));
+        Ok(())
+    }
+
+    #[test]
+    fn leaving_before_the_command_is_sent_says_so() -> anyhow::Result<()> {
+        let (mut app, step) = thread_with_a_task(SessionStatus::Idle)?;
+        run_and_attach(&mut app, &step);
+        update(&mut app, Msg::Detach);
+        assert_eq!(app.notice(), Some(STEP_DROPPED));
+        update(&mut app, Msg::StepSent);
+        assert!(!in_progress(&app));
+        Ok(())
+    }
+
     #[test]
     fn a_done_task_is_never_picked() {
         let mut project = Project::new("/repo/weathr");
@@ -1788,7 +2020,11 @@ mod tests {
             TaskState::Done,
         )];
         let mut app = App::new(vec![project]);
-        update(&mut app, Msg::ToggleSelection(TaskKey::Number(TaskId(12))));
+        let root = PathBuf::from("/repo/weathr");
+        update(
+            &mut app,
+            Msg::ToggleSelection(root, TaskKey::Number(TaskId(12))),
+        );
         assert_eq!(app.selection(), None);
     }
 
@@ -2507,7 +2743,7 @@ mod tests {
     #[test]
     fn a_waiting_session_folded_under_recents_animates_only_unfolded() {
         let mut app = panel_with(SessionStatus::Question);
-        update(&mut app, Msg::HideSessions(vec![Session::sample().id]));
+        update(&mut app, Msg::HideSessions(vec![Session::sample().id], None));
         assert!(!app.is_animating());
         update(&mut app, Msg::ToggleRecents);
         assert!(app.is_animating());

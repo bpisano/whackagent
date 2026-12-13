@@ -2,11 +2,13 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
+use chrono::DateTime;
 use serde_json::Value;
 
-use crate::domain::{TaskKey, command_name};
+use crate::domain::{CommandRun, TaskKey, command_name};
 
 const TAIL_BYTES: u64 = 256 * 1024;
 const BLOCKED: &str = "BLOCKED";
@@ -127,14 +129,15 @@ impl Transcript {
     }
 }
 
-/// What a transcript says about its whole conversation, read up to `offset`: the user's first
-/// and last slash commands, what they asked first and the conversation title. The transcript only grows: each scan reads the lines
-/// added since the last one.
+/// What a transcript says about its whole conversation, read up to `offset`: the user's slash
+/// commands with when they ran, what they asked first and the conversation title. The
+/// transcript only grows: each scan reads the lines added since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TranscriptScan {
     offset: u64,
     first_command: Option<String>,
     command: Option<String>,
+    runs: Vec<CommandRun>,
     opened: bool,
     request: Option<String>,
     ai_title: Option<String>,
@@ -179,6 +182,12 @@ impl TranscriptScan {
     /// The user's last slash command.
     pub(super) fn command(&self) -> Option<&str> {
         self.command.as_deref()
+    }
+
+    /// Every slash command the user ran with a time, oldest first, as typed:
+    /// `/whackagent:wa-code`.
+    pub(super) fn runs(&self) -> &[CommandRun] {
+        &self.runs
     }
 
     /// The conversation title Claude shows: the user's `/rename` first, else Claude's own.
@@ -230,6 +239,14 @@ impl TranscriptScan {
                                 self.tasks.push(key);
                             }
                         }
+                    }
+                    if let Some(at) = timestamp(&turn) {
+                        self.runs.push(CommandRun {
+                            command: command.clone(),
+                            request: tagged(&turn, ARGS_OPEN, ARGS_CLOSE)
+                                .and_then(|args| without_tasks(&args)),
+                            at,
+                        });
                     }
                     self.first_command.get_or_insert_with(|| command.clone());
                     self.command = Some(command);
@@ -302,6 +319,12 @@ fn without_tasks(args: &str) -> Option<String> {
         .skip_while(|word| word.trim_end_matches(',').split(',').all(is_task))
         .collect();
     (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// When `turn` was written.
+fn timestamp(turn: &Value) -> Option<SystemTime> {
+    let at = turn["timestamp"].as_str()?;
+    DateTime::parse_from_rfc3339(at).ok().map(SystemTime::from)
 }
 
 /// The slash command a user turn carries.
@@ -534,6 +557,42 @@ mod tests {
         scan.update(&path)?;
         assert_eq!(scan.first_command(), Some("/whackagent:wa-task"));
         assert_eq!(scan.command(), Some("/whackagent:wa-code"));
+        Ok(())
+    }
+
+    #[test]
+    fn every_command_is_kept_with_its_time_and_request() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.jsonl");
+        let run = |minute: u32, args: &str| {
+            format!(
+                r#"{{"type":"user","timestamp":"2026-12-09T10:{minute:02}:00.000Z","message":{{"content":"<command-name>/whackagent:wa-feedback</command-name>\n<command-args>{args}</command-args>"}}}}"#
+            ) + "\n"
+        };
+        std::fs::write(&path, run(0, "148 menu trop large") + &user("/wa-untimed"))?;
+        let mut scan = TranscriptScan::default();
+        scan.update(&path)?;
+        std::fs::write(
+            &path,
+            run(0, "148 menu trop large") + &user("/wa-untimed") + &run(5, "149"),
+        )?;
+        let runs: Vec<_> = scan
+            .update(&path)?
+            .runs()
+            .iter()
+            .map(|run| (run.command.as_str(), run.request.as_deref(), run.at))
+            .collect();
+        let at = |minute: u32| -> anyhow::Result<SystemTime> {
+            let at = format!("2026-12-09T10:{minute:02}:00Z");
+            Ok(SystemTime::from(DateTime::parse_from_rfc3339(&at)?))
+        };
+        assert_eq!(
+            runs,
+            [
+                ("/whackagent:wa-feedback", Some("menu trop large"), at(0)?),
+                ("/whackagent:wa-feedback", None, at(5)?),
+            ]
+        );
         Ok(())
     }
 

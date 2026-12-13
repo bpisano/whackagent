@@ -52,6 +52,7 @@ fn session(name: &str, status: SessionStatus) -> Session {
         kind: SessionKind::Request,
         command: None,
         request: None,
+        runs: Vec::new(),
         last_message: None,
         question: None,
         ended: false,

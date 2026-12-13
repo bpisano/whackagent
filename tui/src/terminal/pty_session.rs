@@ -2,11 +2,12 @@ use std::{
     io::{self, Read, Write},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::{Duration, Instant},
 };
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::{
-    crossterm::event::{KeyEvent, MouseEvent},
+    crossterm::event::{KeyCode, KeyEvent, MouseEvent},
     layout::{Rect, Size},
 };
 
@@ -16,6 +17,24 @@ use super::{keys, mouse};
 const READ_CHUNK: usize = 4096;
 /// The program's lines kept above the screen.
 const SCROLLBACK: usize = 0;
+/// How long the program stays quiet, once it drew, before a command is typed in it: keys sent
+/// while `claude attach` starts are lost.
+const SETTLE: Duration = Duration::from_millis(300);
+/// How long a command waits for the program to be ready before it is given up.
+const READY_PATIENCE: Duration = Duration::from_secs(20);
+const ENDED: &str = "La conversation s'est arrêtée : commande non envoyée";
+const NOT_READY: &str = "Claude n'est pas prêt : commande non envoyée";
+
+/// Where a command waiting for the program stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// The program is not ready yet: ask again later.
+    Waiting,
+    /// Typed and submitted.
+    Sent,
+    /// Given up: why, in the user's words.
+    Failed(String),
+}
 
 /// A pseudo-terminal that failed.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +67,9 @@ pub struct PtySession {
     parser: Box<vt100::Parser>,
     output: Receiver<Vec<u8>>,
     ended: bool,
+    last_output: Option<Instant>,
+    /// Since when the command being delivered waits, none while none does.
+    waiting_since: Option<Instant>,
 }
 
 impl PtySession {
@@ -74,6 +96,8 @@ impl PtySession {
             parser: Box::new(vt100::Parser::new(size.height, size.width, SCROLLBACK)),
             output: read_in_background(reader),
             ended: false,
+            last_output: None,
+            waiting_since: None,
         })
     }
 
@@ -93,6 +117,7 @@ impl PtySession {
         loop {
             match self.output.try_recv() {
                 Ok(bytes) => {
+                    self.last_output = Some(Instant::now());
                     self.parser.process(&bytes);
                     output = Output::Changed;
                 }
@@ -124,6 +149,38 @@ impl PtySession {
     pub fn paste(&mut self, text: &str) -> Result<(), PtyError> {
         let bytes = keys::pasted(text, self.screen().bracketed_paste());
         self.send(&bytes)
+    }
+
+    /// Types `command` and submits it once the program is ready at `now`: it drew, then stayed
+    /// quiet for a moment. Given up when it ended, or wasn't ready long after the first ask.
+    pub fn deliver(&mut self, command: &str, now: Instant) -> Delivery {
+        let since = *self.waiting_since.get_or_insert(now);
+        let settled = self
+            .last_output
+            .is_some_and(|at| now.saturating_duration_since(at) >= SETTLE);
+        let delivery = if self.ended {
+            Delivery::Failed(ENDED.to_owned())
+        } else if settled {
+            match self.submit(command) {
+                Ok(()) => Delivery::Sent,
+                Err(error) => Delivery::Failed(error.to_string()),
+            }
+        } else if now.saturating_duration_since(since) >= READY_PATIENCE {
+            Delivery::Failed(NOT_READY.to_owned())
+        } else {
+            Delivery::Waiting
+        };
+        if delivery != Delivery::Waiting {
+            self.waiting_since = None;
+        }
+        delivery
+    }
+
+    /// Types `command` then ↵.
+    fn submit(&mut self, command: &str) -> Result<(), PtyError> {
+        self.send(command.as_bytes())?;
+        // ↵ on its own: in one write with the text, it would read as part of a paste.
+        self.press(KeyEvent::from(KeyCode::Enter))
     }
 
     /// Sends `event` to the program as a terminal would, its screen drawn at `area`: nothing
@@ -214,8 +271,7 @@ const fn pty_size(size: Size) -> PtySize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-    use std::time::{Duration, Instant};
+    use ratatui::crossterm::event::KeyModifiers;
 
     const SIZE: Size = Size::new(80, 24);
     const PATIENCE: Duration = Duration::from_secs(5);
@@ -277,6 +333,78 @@ mod tests {
         assert_eq!(session.screen().size(), (30, 100));
         type_text(&mut session, "")?;
         assert!(wait_for(&mut session, "30 100"));
+        Ok(())
+    }
+
+    /// A program like `claude attach` starting: keys sent in its first 300 ms are lost, then it
+    /// draws its prompt and writes the line it reads to `out`.
+    fn slow_prompt(out: &std::path::Path) -> Result<PtySession, PtyError> {
+        sh(&format!(
+            "sleep 0.3; stty -icanon min 0 time 0; dd bs=4096 count=1 of=/dev/null 2>/dev/null; \
+             stty icanon; printf 'prompt> '; read -r line; printf '%s' \"$line\" > '{}'; sleep 5",
+            out.display()
+        ))
+    }
+
+    /// Waits for `out` to hold something: what it holds, empty after the patience.
+    fn read_back(out: &std::path::Path, patience: Duration) -> String {
+        let deadline = Instant::now() + patience;
+        while Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(out)
+                && !text.is_empty()
+            {
+                return text;
+            }
+            thread::sleep(TICK);
+        }
+        String::new()
+    }
+
+    #[test]
+    fn a_command_waits_for_the_program_to_be_ready_then_arrives_whole() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("typed");
+        let mut session = slow_prompt(&out)?;
+        let started = Instant::now();
+        let deadline = started + PATIENCE;
+        let delivery = loop {
+            session.pump()?;
+            match session.deliver("/wa-close #148,#149", Instant::now()) {
+                Delivery::Waiting if Instant::now() < deadline => thread::sleep(TICK),
+                delivery => break delivery,
+            }
+        };
+        assert_eq!(delivery, Delivery::Sent);
+        assert!(
+            started.elapsed() >= Duration::from_millis(600),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(read_back(&out, PATIENCE), "/wa-close #148,#149");
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_typed_as_the_program_starts_is_lost() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("typed");
+        let mut session = slow_prompt(&out)?;
+        session.submit("/wa-close #148")?;
+        assert_eq!(read_back(&out, Duration::from_millis(1500)), "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_that_never_draws_gives_the_command_up() -> anyhow::Result<()> {
+        let mut session = sh("sleep 5")?;
+        let now = Instant::now();
+        let later = now + READY_PATIENCE;
+        session.pump()?;
+        assert_eq!(session.deliver("/wa-close #148", now), Delivery::Waiting);
+        assert_eq!(
+            session.deliver("/wa-close #148", later),
+            Delivery::Failed(NOT_READY.to_owned())
+        );
         Ok(())
     }
 

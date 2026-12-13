@@ -1,8 +1,8 @@
 use std::{cmp::Reverse, collections::BTreeMap, time::SystemTime};
 
 use super::{
-    HeldPr, PrState, Project, PullRequest, Session, SessionId, SessionLink, StateChange, Task,
-    TaskState, ThreadEvents,
+    CommandRun, HeldPr, PrState, Project, PullRequest, Session, SessionId, SessionLink,
+    StateChange, Task, TaskState, ThreadEvents,
 };
 
 /// Who did what an entry of a thread's history tells.
@@ -26,11 +26,14 @@ pub struct TouchedTask<'a> {
     pub change: Option<StateChange>,
 }
 
-/// One session, or one merged or held pull request, that touched some of a thread's tasks.
+/// One command a session ran, a session with no command known, or one merged or held pull
+/// request, that touched some of a thread's tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry<'a> {
     /// Who.
     pub source: HistorySource<'a>,
+    /// The command of the session it tells, none for the session as a whole or a pull request.
+    pub run: Option<&'a CommandRun>,
     /// When it last touched them.
     pub at: SystemTime,
     /// The thread's tasks it touched, in the thread's order.
@@ -39,9 +42,9 @@ pub struct HistoryEntry<'a> {
 
 impl<'a> HistoryEntry<'a> {
     /// What happened to the tasks of the thread of `session` in `project`, newest first: one
-    /// entry per session of this machine its links show touching them, one per pull request of
-    /// theirs merged with no session moving its task to done, one per held pull request of
-    /// `events` it was told.
+    /// entry per command a session of this machine ran that its links show touching them, one
+    /// per pull request of theirs merged with no session moving its task to done, one per held
+    /// pull request of `events` it was told.
     #[must_use]
     pub fn history(project: &'a Project, session: &Session, events: &'a ThreadEvents) -> Vec<Self> {
         let tasks: Vec<&Task> = project
@@ -57,12 +60,13 @@ impl<'a> HistoryEntry<'a> {
         }
         let mut history: Vec<Self> = by_session
             .into_iter()
-            .filter_map(|(id, links)| Self::of_session(project, id, &links, &tasks))
+            .flat_map(|(id, links)| Self::of_session(project, id, &links, &tasks))
             .collect();
         history.extend(Self::merges(project, &tasks));
         history.extend(events.of(&session.id).map(|event| {
             Self {
                 source: HistorySource::Held(&event.held),
+                run: None,
                 at: event.at,
                 tasks: project
                     .tasks
@@ -76,18 +80,52 @@ impl<'a> HistoryEntry<'a> {
         history
     }
 
-    /// The entry of the session `id` from its `links` to `tasks`, none when the session is
-    /// not known anymore.
+    /// The entries of the session `id` from its `links` to `tasks`, none when the session is
+    /// not known anymore. One per command its user ran that touched them, taking the links up
+    /// to the next command. Links before the first command go to it when the session started
+    /// with it, else to an entry of the session as a whole, as does every link of a session
+    /// with no command known.
     fn of_session(
         project: &'a Project,
         id: &SessionId,
         links: &[&SessionLink],
         tasks: &[&'a Task],
-    ) -> Option<Self> {
-        let session = project
+    ) -> Vec<Self> {
+        let Some(session) = project
             .sessions
             .iter()
-            .find(|session| session.id == *id && session.parent.is_none())?;
+            .find(|session| session.id == *id && session.parent.is_none())
+        else {
+            return Vec::new();
+        };
+        let started_with_first = session
+            .runs
+            .first()
+            .is_some_and(|run| session.command.as_ref() == Some(&run.command));
+        let mut by_run: BTreeMap<Option<usize>, Vec<&SessionLink>> = BTreeMap::new();
+        for &link in links {
+            let run = session
+                .runs
+                .iter()
+                .rposition(|run| run.at <= link.at)
+                .or(started_with_first.then_some(0));
+            by_run.entry(run).or_default().push(link);
+        }
+        by_run
+            .into_iter()
+            .filter_map(|(run, links)| {
+                Self::of_links(session, run.map(|run| &session.runs[run]), &links, tasks)
+            })
+            .collect()
+    }
+
+    /// The entry of `run` of `session` from its `links` to `tasks`, none without links.
+    fn of_links(
+        session: &'a Session,
+        run: Option<&'a CommandRun>,
+        links: &[&SessionLink],
+        tasks: &[&'a Task],
+    ) -> Option<Self> {
         let at = links.iter().map(|link| link.at).max()?;
         let touched = tasks
             .iter()
@@ -108,6 +146,7 @@ impl<'a> HistoryEntry<'a> {
             .collect();
         Some(Self {
             source: HistorySource::Session(session),
+            run,
             at,
             tasks: touched,
         })
@@ -142,6 +181,7 @@ impl<'a> HistoryEntry<'a> {
                 .entry(pr.number)
                 .or_insert_with(|| Self {
                     source: HistorySource::PullRequest(pr),
+                    run: None,
                     at: merged_at,
                     tasks: Vec::new(),
                 })
@@ -449,5 +489,127 @@ mod tests {
             )
         );
         assert_eq!(history.len(), 4);
+    }
+
+    fn run(command: &str, request: Option<&str>, minutes: u64) -> CommandRun {
+        CommandRun {
+            command: command.to_owned(),
+            request: request.map(str::to_owned),
+            at: at(minutes),
+        }
+    }
+
+    /// One session coding #148, then three feedback rounds: on #148, on #149, on both.
+    fn feedback_rounds() -> Project {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![
+            Task::new(key(148), "Add inbox", TaskState::ToTest),
+            Task::new(key(149), "Link sessions", TaskState::ToTest),
+        ];
+        project.sessions = vec![Session {
+            runs: vec![
+                run("/wa-code", None, 1),
+                run("/wa-feedback", Some("menu trop large"), 10),
+                run("/wa-feedback", Some("liens cassés"), 20),
+                run("/wa-feedback", None, 30),
+            ],
+            ..session("s", SessionKind::Code, Some("/wa-code"))
+        }];
+        project.links = vec![
+            moved(148, "s", TaskState::Todo, TaskState::ToTest, 2),
+            link(149, "s", LinkEvent::Claim, 3),
+            moved(148, "s", TaskState::ToTest, TaskState::Coding, 11),
+            moved(148, "s", TaskState::Coding, TaskState::ToTest, 12),
+            moved(149, "s", TaskState::ToTest, TaskState::Coding, 21),
+            link(148, "s", LinkEvent::Claim, 31),
+            moved(149, "s", TaskState::Coding, TaskState::ToTest, 32),
+        ];
+        project
+    }
+
+    #[test]
+    fn each_command_of_a_session_is_an_entry_with_the_tasks_it_moved() {
+        let project = feedback_rounds();
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        let runs: Vec<_> = history
+            .iter()
+            .map(|entry| entry.run.and_then(|run| run.request.as_deref()))
+            .collect();
+        assert_eq!(
+            runs,
+            [None, Some("liens cassés"), Some("menu trop large"), None]
+        );
+        assert_eq!(
+            summary(&history),
+            [
+                (
+                    "s".to_owned(),
+                    vec![
+                        (key(148), None),
+                        (key(149), Some(change(TaskState::Coding, TaskState::ToTest)))
+                    ]
+                ),
+                (
+                    "s".to_owned(),
+                    vec![(key(149), Some(change(TaskState::ToTest, TaskState::Coding)))]
+                ),
+                ("s".to_owned(), vec![(key(148), None)]),
+                (
+                    "s".to_owned(),
+                    vec![
+                        (key(148), Some(change(TaskState::Todo, TaskState::ToTest))),
+                        (key(149), None)
+                    ]
+                ),
+            ]
+        );
+        assert_eq!(
+            history[3].run.map(|run| run.command.as_str()),
+            Some("/wa-code")
+        );
+    }
+
+    #[test]
+    fn a_command_that_touched_no_task_shows_no_entry() {
+        let mut project = feedback_rounds();
+        project.links.retain(|link| link.at < at(20));
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        assert_eq!(history.len(), 2);
+    }
+
+    #[test]
+    fn a_session_of_one_command_shows_as_before() {
+        let mut project = feedback_project();
+        let before = summary(&HistoryEntry::history(
+            &project,
+            &project.sessions[1],
+            &NO_EVENTS,
+        ));
+        for (session, minutes) in project.sessions.iter_mut().zip([0, 3, 5]) {
+            let command = session.command.clone().unwrap_or_default();
+            session.runs = vec![run(&command, None, minutes)];
+        }
+        assert_eq!(
+            summary(&HistoryEntry::history(
+                &project,
+                &project.sessions[1],
+                &NO_EVENTS
+            )),
+            before
+        );
+    }
+
+    #[test]
+    fn links_before_a_first_command_typed_later_go_to_the_session() {
+        let mut project = feedback_project();
+        project.sessions[2].command = None;
+        project.sessions[2].runs = vec![run("/wa-feedback", None, 6)];
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
+        let feedback: Vec<_> = history
+            .iter()
+            .filter(|entry| matches!(entry.source, HistorySource::Session(session) if session.id.0 == "feedback"))
+            .map(|entry| entry.run.is_some())
+            .collect();
+        assert_eq!(feedback, [true, false]);
     }
 }

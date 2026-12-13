@@ -161,6 +161,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         kind: SessionKind::Request,
         command: None,
         request: None,
+        runs: Vec::new(),
         last_message: None,
         question: None,
         ended: false,

@@ -118,6 +118,15 @@ impl NextStep {
         &self.merges
     }
 
+    /// The command one conversation runs for it, none for several sessions or merges.
+    #[must_use]
+    pub fn command(&self) -> Option<String> {
+        match (self.launches.as_slice(), self.merges.is_empty()) {
+            ([launch], true) => Some(launch.to_string()),
+            _ => None,
+        }
+    }
+
     /// Its sessions to start without its merges, none when merging is all it does.
     #[must_use]
     pub fn without_merges(self) -> Option<Self> {
@@ -217,6 +226,19 @@ mod tests {
             }),
             ..task
         }
+    }
+
+    #[test]
+    fn one_conversation_runs_a_step_of_one_command_only() {
+        let close = [task(148, TaskState::ToTest), task(149, TaskState::ToTest)];
+        assert_eq!(
+            NextStep::of(&close).and_then(|step| step.command()),
+            Some("/wa-close #148,#149".to_owned())
+        );
+        let drafts = [task(9, TaskState::Draft), task(10, TaskState::Draft)];
+        assert_eq!(NextStep::of(&drafts).and_then(|step| step.command()), None);
+        let merge = [with_pr(task(41, TaskState::ToClose), 57, PrState::Open)];
+        assert_eq!(NextStep::of(&merge).and_then(|step| step.command()), None);
     }
 
     fn blocked_by(task: Task, blocker: &str) -> Task {

@@ -47,7 +47,7 @@ pub use pull_request::{PrState, PullRequest};
 pub use release::newer_release;
 pub use selection::Selection;
 pub use session::{
-    JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
+    CommandRun, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
 };
 pub use session_link::{AgentId, LinkEvent, Running, SessionLink, StateChange};
 pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};

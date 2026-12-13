@@ -90,6 +90,17 @@ pub fn command_name(command: &str) -> &str {
     command.rsplit([':', '/']).next().unwrap_or(command)
 }
 
+/// One slash command a session's user ran, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRun {
+    /// The command, plugin prefix left out: `/wa-feedback`.
+    pub command: String,
+    /// Its arguments in the user's words, task references left out.
+    pub request: Option<String>,
+    /// When the user ran it.
+    pub at: SystemTime,
+}
+
 /// Where a session's title comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TitleSource {
@@ -142,6 +153,9 @@ pub struct Session {
     /// first message.
     #[serde(default)]
     pub request: Option<String>,
+    /// Every slash command its user ran, oldest first.
+    #[serde(default)]
+    pub runs: Vec<CommandRun>,
     /// The first line of Claude's last text, none before it wrote any.
     #[serde(default)]
     pub last_message: Option<String>,
@@ -194,6 +208,7 @@ impl Session {
             kind: SessionKind::Request,
             command: None,
             request: None,
+            runs: Vec::new(),
             last_message: None,
             question: None,
             ended: false,

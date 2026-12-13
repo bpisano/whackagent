@@ -841,9 +841,13 @@ mod tests {
             {"number": 6, "title": "Add traits", "state": "done"},
             {"number": 10, "title": "Add collection", "state": "to-test"}]"#
             .to_owned())));
-        let prs = r#"[{"number": 17, "state": "MERGED", "isDraft": false,
-            "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "2026-12-01T10:00:00Z"}]"#;
-        let (worker, inbox) = delivery.start_with_prs(&board, prs, ttls(LONG, LONG))?;
+        // Merged just now: a done task older than a week is dropped from the board.
+        let prs = format!(
+            r#"[{{"number": 17, "state": "MERGED", "isDraft": false,
+            "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "{}"}}]"#,
+            chrono::Utc::now().to_rfc3339()
+        );
+        let (worker, inbox) = delivery.start_with_prs(&board, &prs, ttls(LONG, LONG))?;
         let shown = wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::ToTest)
         })?;

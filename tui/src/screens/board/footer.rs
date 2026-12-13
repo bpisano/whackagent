@@ -65,6 +65,10 @@ const SELECTION_SHORTCUTS: [Slot; 4] = [
     Slot::Key(CANCEL),
     Slot::Key(CLEAR_SELECTION),
 ];
+/// On a task row of the inbox: its thread's keys.
+const INBOX_TASK_SHORTCUTS: [Slot; 3] = [Slot::Key(OPEN), Slot::Next, Slot::Key(PICK)];
+const INBOX_SELECTION_SHORTCUTS: [Slot; 3] =
+    [Slot::Next, Slot::Key(PICK), Slot::Key(CLEAR_SELECTION)];
 const FIELD_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new("esc", "annuler"),
     Shortcut::new(glyphs::ENTER, "valider"),
@@ -76,19 +80,31 @@ const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
-    on_update: bool,
+    under: Under,
     next: Option<&'a NextStep>,
+    picks: Option<&'a Selection>,
     planned: bool,
+}
+
+/// What the cursor stands on, when it changes the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Under {
+    Other,
+    /// The offer to update whackagent.
+    Update,
+    /// A task of a thread in the inbox.
+    InboxTask,
 }
 
 impl<'a> Footer<'a> {
     /// The footer of `app`, offering `R` when the cursor's lock is `releasable`.
-    pub(super) const fn new(app: &'a App, releasable: bool) -> Self {
+    pub(super) fn new(app: &'a App, releasable: bool) -> Self {
         Self {
             app,
             releasable,
-            on_update: false,
+            under: Under::Other,
             next: None,
+            picks: app.selection(),
             planned: false,
         }
     }
@@ -96,7 +112,31 @@ impl<'a> Footer<'a> {
     /// The same footer, ↵ updating whackagent when `on_update`: the cursor is on its row. No ↵
     /// while that update runs, ↵ replying while it asks.
     pub(super) const fn on_update(self, on_update: bool) -> Self {
-        Self { on_update, ..self }
+        if on_update {
+            Self {
+                under: Under::Update,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The same footer, offering the keys of a task row of the inbox when `on_task`.
+    pub(super) const fn on_inbox_task(self, on_task: bool) -> Self {
+        if on_task {
+            Self {
+                under: Under::InboxTask,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The same footer, counting the tasks of `picks` instead of the open project's.
+    pub(super) const fn with_picks(self, picks: Option<&'a Selection>) -> Self {
+        Self { picks, ..self }
     }
 
     /// The same footer, offering ⇥ to run `next`.
@@ -133,7 +173,7 @@ impl<'a> Footer<'a> {
         if self.on_panel() && sessions > 0 {
             Some(sessions)
         } else {
-            self.app.selection().map(Selection::len)
+            self.picks.map(Selection::len)
         }
     }
 
@@ -143,10 +183,12 @@ impl<'a> Footer<'a> {
 
     fn shortcuts<'b>(&self, next: Option<&'b str>) -> Vec<Shortcut<'b>> {
         let on_panel = self.on_panel();
-        let slots: &[Slot] = if self.picked_count().is_some() {
-            &SELECTION_SHORTCUTS
-        } else {
-            &SHORTCUTS
+        let picked = self.picked_count().is_some();
+        let slots: &[Slot] = match (self.under == Under::InboxTask, picked) {
+            (true, true) => &INBOX_SELECTION_SHORTCUTS,
+            (true, false) => &INBOX_TASK_SHORTCUTS,
+            (false, true) => &SELECTION_SHORTCUTS,
+            (false, false) => &SHORTCUTS,
         };
         let mut offered: Vec<Shortcut<'b>> = slots
             .iter()
@@ -155,7 +197,7 @@ impl<'a> Footer<'a> {
                 Slot::Plan => self.planned.then_some(PLAN),
                 Slot::Key(CANCEL) if on_panel => Some(HIDE),
                 Slot::Key(PROJECT) if on_panel => None,
-                Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
+                Slot::Key(OPEN) if self.under == Under::Update => match self.app.update_progress() {
                     None => Some(UPDATE),
                     Some(UpdateProgress::Running) => None,
                     Some(UpdateProgress::Asking(_)) => Some(REPLY),
