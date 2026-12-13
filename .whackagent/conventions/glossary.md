@@ -34,8 +34,11 @@ Product objects and notions, their states, roles, plans.
 | Project color | hue | | `ProjectHue` | a project's hue, picked or derived from its name |
 | PR flow | GitHub flow | | `pr flow` | rounds pushed, draft PR, done only on merge |
 | Local flow | | | | no PR: `close.strategy` lands, `/wa-close` sets done |
-| Inbox | | agents panel | `inbox` | right third of the TUI: today's threads → [[tui]] |
+| Inbox | | agents panel | `inbox` | right third of the TUI: root workspaces, action needed first (sprint Workspaces) |
 | Thread | request, conversation | | `Session` (TUI) | one session the user launched, shown in the inbox |
+| Workspace | | thread | `Workspace` | one session the TUI launched + the tasks it works on, id `W15`; replaces Thread → [[protos/tui-workspaces]] |
+| Workspace journal | registry | links | `workspaces.jsonl` | append-only events that are the truth for workspaces, folded by the TUI |
+| Timeline | history | | `timeline` | a workspace's entries, one per command run, newest first |
 | Récents | recents | history | `Recents` | finished threads before today, kept 7 days, folded |
 | Archive | | delete | `x` | move a thread to `Récents` before midnight |
 | Runner | | | `wa-run` | the script that drives autopilot, feedback and close |
@@ -49,6 +52,7 @@ One precise screen. Team names, in the discussion language. UI projects only.
 | Name | Also | Code | Means |
 |---|---|---|---|
 | Web board | web UI | `whackagent web` | board + agents panel in the browser → [[protos/web-board]] |
+| Workspace view | thread view | `workspace` | `↵` on a workspace: conversation left, tasks + timeline right |
 
 ## Parts
 
@@ -59,3 +63,5 @@ A named piece of UI, reused or talked about on its own. UI projects only.
 | Selection box | action bar | | Web board | floating box of actions on picked tasks |
 | Modale projet | project dialog | `project_details` | TUI board | `p`: open project's details + color picker → [[protos/141-add-project-color-picker]] |
 | Brick | | | | one build step of the planner's plan, coded in order |
+| Toolbar | | `Toolbar` | TUI | line above the hint bar, shown while a confirm or search waits |
+| Hint bar | footer | `hints` | TUI | bottom line: keys of what has the cursor |
