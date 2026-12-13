@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::BTreeMap, time::SystemTime};
 
 use super::{
     CommandRun, HeldPr, PrState, Project, PullRequest, Session, SessionId, SessionLink,
-    StateChange, Task, TaskState, ThreadEvents,
+    SessionStatus, StateChange, Task, TaskState, ThreadEvents,
 };
 
 /// Who did what an entry of a thread's history tells.
@@ -41,6 +41,17 @@ pub struct HistoryEntry<'a> {
 }
 
 impl<'a> HistoryEntry<'a> {
+    /// Where what it tells stands: the live status of its session on its last command run, else
+    /// over, as a merge is. A held pull request blocks.
+    #[must_use]
+    pub fn status(&self) -> SessionStatus {
+        match self.source {
+            HistorySource::Session(session) if self.run == session.runs.last() => session.status,
+            HistorySource::Session(_) | HistorySource::PullRequest(_) => SessionStatus::Idle,
+            HistorySource::Held(_) => SessionStatus::Blocked,
+        }
+    }
+
     /// What happened to the tasks of the thread of `session` in `project`, newest first: one
     /// entry per command a session of this machine ran that its links show touching them, one
     /// per pull request of theirs merged with no session moving its task to done, one per held
@@ -567,6 +578,45 @@ mod tests {
             history[3].run.map(|run| run.command.as_str()),
             Some("/wa-code")
         );
+    }
+
+    #[test]
+    fn only_the_last_command_of_a_session_takes_its_live_status() {
+        let mut project = feedback_rounds();
+        project.sessions[0].status = SessionStatus::Running;
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        let statuses: Vec<_> = history.iter().map(HistoryEntry::status).collect();
+        assert_eq!(
+            statuses,
+            [
+                SessionStatus::Running,
+                SessionStatus::Idle,
+                SessionStatus::Idle,
+                SessionStatus::Idle
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_with_no_command_run_known_takes_its_live_status() {
+        let mut project = feedback_project();
+        project.sessions[1].status = SessionStatus::Question;
+        let history = HistoryEntry::history(&project, &project.sessions[1], &NO_EVENTS);
+        assert_eq!(history[1].status(), SessionStatus::Question);
+    }
+
+    #[test]
+    fn a_held_pull_request_blocks() {
+        let project = feedback_project();
+        let mut events = ThreadEvents::new();
+        let held = HeldPr {
+            pr: 140,
+            task: key(134),
+            reason: "checks en échec".to_owned(),
+        };
+        events.add(project.sessions[1].id.clone(), held, at(9));
+        let history = HistoryEntry::history(&project, &project.sessions[1], &events);
+        assert_eq!(history[0].status(), SessionStatus::Blocked);
     }
 
     #[test]

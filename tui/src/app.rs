@@ -18,9 +18,9 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark,
-        NextStep, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote,
-        Tabs, Task, TaskKey, ThreadEvents,
+        Backend, BatchTaskState, HiddenSessions, HistoryEntry, JobId, Launch as SkillLaunch,
+        Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
+        SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents,
     },
     theme::{ProjectHue, spacing},
 };
@@ -651,7 +651,8 @@ impl App {
 
     /// Whether something on screen moves: the first sync after launch or a refresh, a task in
     /// progress on the open board, its lock held here included, or the `?` of a session waiting.
-    /// Under a conversation, only the thread's tasks in progress or asking move.
+    /// Under a conversation, only the thread's tasks in progress or asking move, and its history
+    /// entries running or asking.
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
@@ -659,7 +660,7 @@ impl App {
                 *batch == Some(BatchTaskState::Coding)
                     || task.is_in_progress()
                     || task.mark == Some(Mark::Asking)
-            });
+            }) || self.history_moves();
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
@@ -670,6 +671,20 @@ impl App {
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
             || self.panel_shows(SessionStatus::Running)
             || self.shows_a_question()
+    }
+
+    /// Whether an entry of the thread's history spins or pulses.
+    fn history_moves(&self) -> bool {
+        self.thread().is_some_and(|(project, session)| {
+            HistoryEntry::history(project, session, self.thread_events())
+                .iter()
+                .any(|entry| {
+                    matches!(
+                        entry.status(),
+                        SessionStatus::Question | SessionStatus::Running
+                    )
+                })
+        })
     }
 
     /// Whether the inbox shows and lists a session in `status`, those folded under

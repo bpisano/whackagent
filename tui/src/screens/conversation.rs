@@ -266,7 +266,7 @@ impl<'a> Conversation<'a> {
         };
         let below_gap = rows.skip(usize::from(HISTORY_GAP));
         for (line, row) in history_lines.into_iter().zip(below_gap) {
-            line.render(row, marked, &mut page);
+            line.render(row, marked, self.app.frame(), &mut page);
         }
         list.viewport(page, Vec::new(), cursor)
             .show(content, buf, scroll);
@@ -348,6 +348,7 @@ fn list(tasks: &[TaskLine], history: &[HistoryLine]) -> List<ThreadCursor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
     use std::{
         path::PathBuf,
         time::{Duration, UNIX_EPOCH},
@@ -357,11 +358,12 @@ mod tests {
         app::{Flow, Focus, Mode, ReleaseMsg, update},
         components::snapshot,
         domain::{
-            AgentId, AutopilotProgress, Backend, CommandRun, LinkEvent, Plan, PlanStep, PrState,
-            Project, PullRequest, Selection, Session, SessionId, SessionKind, SessionLink,
+            AgentId, AutopilotProgress, Backend, CommandRun, HeldPr, LinkEvent, Plan, PlanStep,
+            PrState, Project, PullRequest, Selection, Session, SessionId, SessionKind, SessionLink,
             SessionStatus, SessionTarget, StateChange, Task, TaskId, TaskKey, TaskState,
+            ThreadEvents,
         },
-        theme::styles,
+        theme::{colors, styles},
     };
     use ratatui::{
         Terminal,
@@ -745,6 +747,7 @@ mod tests {
             kind,
             command: Some(command.to_owned()),
             request: request.map(str::to_owned),
+            status: SessionStatus::Idle,
             ..session(id, "Brief")
         };
         let mut project = Project::new("/Users/me/Dev/whackagent");
@@ -862,6 +865,114 @@ mod tests {
         })?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
+    }
+
+    /// One entry per state: #134 coding here, asked about and blocked on, #163 canceled by a
+    /// cleanup, #174 created, then a held pull request. The coding thread open, running.
+    fn history_states_thread() -> App {
+        let at = |minutes: u64| UNIX_EPOCH + Duration::from_mins(minutes);
+        let link = |number: u32, session: &str, event, minutes| SessionLink {
+            task: TaskKey::Number(TaskId(number)),
+            session: SessionId(session.to_owned()),
+            event,
+            at: at(minutes),
+            ..SessionLink::sample()
+        };
+        let moved = |number, session, from, to, minutes| SessionLink {
+            change: Some(StateChange {
+                from: Some(from),
+                to,
+            }),
+            ..link(number, session, LinkEvent::State, minutes)
+        };
+        let started = |id: &str, command: &str, status| Session {
+            command: Some(command.to_owned()),
+            status,
+            ..session(id, "Brief")
+        };
+        let task = |number, title, state| Task::new(TaskKey::Number(TaskId(number)), title, state);
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            task(134, "Trim the brief", TaskState::Coding),
+            task(163, "Old export", TaskState::Canceled),
+            task(174, "Dark mode", TaskState::Draft),
+        ];
+        project.sessions = vec![
+            started("add", "/wa-task", SessionStatus::Idle),
+            started("cleanup", "/wa-cleanup", SessionStatus::Idle),
+            started("code", "/wa-code", SessionStatus::Running),
+            started("ask", "/wa-grill", SessionStatus::Question),
+            started("stuck", "/wa-autopilot", SessionStatus::Blocked),
+        ];
+        project.links = vec![
+            link(174, "add", LinkEvent::Create, 1),
+            moved(163, "cleanup", TaskState::Todo, TaskState::Canceled, 2),
+            moved(134, "code", TaskState::Todo, TaskState::Coding, 3),
+            link(163, "code", LinkEvent::Touch, 3),
+            link(174, "code", LinkEvent::Touch, 3),
+            link(134, "ask", LinkEvent::Touch, 4),
+            link(134, "stuck", LinkEvent::Touch, 5),
+        ];
+        let mut events = ThreadEvents::new();
+        let held = HeldPr {
+            pr: 62,
+            task: TaskKey::Number(TaskId(134)),
+            reason: "checks".to_owned(),
+        };
+        events.add(SessionId("code".to_owned()), held, at(6));
+        open_thread(project, "code").with_thread_events(events)
+    }
+
+    /// The first cell of the lowest `text` drawn in `backend`.
+    fn cell_of(backend: &TestBackend, text: &str) -> Option<(u16, u16)> {
+        let buffer = backend.buffer();
+        (0..buffer.area.height).rev().find_map(|y| {
+            let line: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect();
+            let before = line.get(..line.find(text)?)?.chars().count();
+            Some((u16::try_from(before).ok()?, y))
+        })
+    }
+
+    #[test]
+    fn the_history_shows_where_each_entry_stands_and_what_it_created_or_canceled()
+    -> anyhow::Result<()> {
+        let app = history_states_thread();
+        let width = spacing::PANEL_MIN_SCREEN_WIDTH;
+        let mut terminal = Terminal::new(TestBackend::new(width, 32))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
+        })?;
+        let backend = terminal.backend();
+        insta::assert_snapshot!(backend);
+        for (line, mark, tone, tint) in [
+            ("└─#174", "+", colors::SUCCESS, colors::SUCCESS_SOFT),
+            ("└─#163", "−", colors::DANGER, colors::DANGER_SOFT),
+        ] {
+            let (x, y) = cell_of(backend, line).context("line not drawn")?;
+            let buffer = backend.buffer();
+            let (number, title, end) = (x + 2, x + 7, width - 3);
+            assert_ne!(buffer[(x, y)].bg, tint, "the guide stays bare");
+            assert_eq!(buffer[(end, y)].symbol(), mark);
+            for x in [number, title, end] {
+                assert_eq!(buffer[(x, y)].bg, tint);
+                assert_eq!(buffer[(x, y)].fg, tone);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_history_entry_running_or_asking_keeps_the_thread_moving() {
+        let mut project = history_thread().projects()[0].clone();
+        assert!(!open_thread(project.clone(), "code").is_animating());
+        project.sessions[0].status = SessionStatus::Question;
+        assert!(open_thread(project, "code").is_animating());
     }
 
     fn history_row(index: usize) -> Msg {

@@ -87,13 +87,14 @@ pub const REQUEST: &str = "\u{f075}";
 pub const CODE: &str = "\u{f109}";
 /// A thread grilling a task: Nerd Font `nf-oct-checklist`.
 pub const GRILL: &str = "\u{f4a0}";
-/// A `/wa-feedback` in a thread's history: Nerd Font `nf-md-sync`.
-pub const FEEDBACK: &str = "\u{f04e6}";
-/// A `/wa-close`, or a pull request merged, in a thread's history: Nerd Font
-/// `nf-oct-git_pull_request`.
-pub const CLOSE: &str = "\u{f407}";
-/// A task done, in a thread's history.
+/// A task done, or an entry over, in a thread's history.
 pub const FINISHED: &str = "✓";
+/// A task grilling or coding, in a thread's history: still.
+pub const IN_PROGRESS: &str = "◐";
+/// A task created, in a thread's history.
+pub const ADDED: &str = "+";
+/// A task canceled, in a thread's history.
+pub const REMOVED: &str = "−";
 /// Between the state a task left and the one it took.
 pub const STATE_ARROW: &str = "→";
 

@@ -19,6 +19,7 @@ pub(crate) const INTERRUPTED: Badge = Badge::new(glyphs::INTERRUPTED, Tone::Warn
 pub(crate) const HELD: Badge = Badge::new(glyphs::HELD, Tone::Dim);
 pub(crate) const ORPHAN: Badge = Badge::new(glyphs::HELD, Tone::Danger);
 pub(crate) const UNPUSHED: Badge = Badge::new(glyphs::UNPUSHED, Tone::Warning);
+pub(crate) const IN_PROGRESS: Badge = Badge::new(glyphs::IN_PROGRESS, Tone::Running);
 pub(crate) const FINISHED: Badge = Badge::new(glyphs::FINISHED, Tone::Dim);
 pub(crate) const CANCELED: Badge = Badge::new(glyphs::BLOCKED, Tone::Dim);
 
@@ -69,11 +70,11 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
 }
 
 /// The glyph of `state` alone, no session or pull request around it: a task's moves in its
-/// thread's history. Work in progress doesn't spin there, and done shows.
+/// thread's history. Work in progress stands still there, and done shows.
 pub(crate) const fn of_state(state: TaskState) -> Badge<'static> {
     match state {
         TaskState::Draft => IDEA,
-        TaskState::Grilling | TaskState::Coding => RUNNING,
+        TaskState::Grilling | TaskState::Coding => IN_PROGRESS,
         TaskState::Todo => READY,
         TaskState::ToTest => TO_TEST,
         TaskState::ToClose => TO_CLOSE,

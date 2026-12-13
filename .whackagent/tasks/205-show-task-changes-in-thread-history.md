@@ -1,6 +1,6 @@
 ---
 issue: 205
-status: todo
+status: to-test
 wiki:
 note: "Split from #203. Proto validated 2026-12-11: https://claude.ai/artifact/XP24BB1bP3VqsLh27EoFrL (views Thread and Tous les cas). Blocked by #201 (one history entry per command run)."
 created: 2026-12-12
@@ -39,8 +39,21 @@ created: 2026-12-12
 
 ## Implementation
 
+stacked on: wa/201-land-lost-inbox-fixes @ e6ba18c8
+- Files: `tui/src/app.rs`, `tui/src/components/row.rs`, `tui/src/domain/thread_history.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/thread_history.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`
+- Build: build ✅ · tests ✅
+- verify.mode off: no runtime check; build and tests are the only proof
+- The base commit e6ba18c8 (#201) has code and test changes but no snapshots, so tests could not pass there. I regenerated them all: 4 board snapshots in tui/tests/snapshots and the inbox `a_task_row_shows_the_cursor_and_the_picks` change for #201 reasons, not #205
+- In the regenerated thread snapshots at 102 columns, the nav bar title and shortcuts overlap (`wespace sélectionner`). The history code does not draw the nav bar; worth a separate look
+- The stale snapshot `space_picks_tasks_and_tab_runs_the_boards_next_step_on_them.snap` matches no test by that name; left in place
+- My picks, as I did not open the proto: background from `#n` to the right edge (tree guide bare), dim ✓, blue ◐, bold red for canceled lines (existing danger tone), RGB values for the soft backgrounds
+- The unused `FEEDBACK` and `CLOSE` glyphs are removed
+- The help legend does not list ◐
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
 
 ## Feedback
