@@ -10,6 +10,9 @@
 # build + tests as the guard (red → up to 3 resumed rounds → blocked), report voice-checked and assembled by the script,
 # held runtime checks one at a time, PR flow draft; feedback: notes through stdin (never a shell string), triage,
 # questions + rules asked, REPLACES guarded, fix → guard → deliver, test branch round commits;
+# session dispatch (WA_RUN_DISPATCH=session or config runner.dispatch): judge() never calls claude, exit 4 + WA-AGENT lines, the test plays the
+# session (answer files, --submit): parallel planner then coder actions, retry once with the error then the task stops, resume reprints pending,
+# unknown id, close verdict from a submitted answer;
 # run file: per call role, model, session, cost, tokens; lean flags (strict MCP, no settings, no skills,
 # schema, model per role, `models.<role>` override); `probe` prints a context size. github backend (fake
 # github-board from scripts/wa-flow-fixtures): autopilot claims, delivers a draft PR closing its issue, lock
@@ -1190,6 +1193,142 @@ ask_line = next((json.loads(l[8:]) for l in result.stdout.splitlines() if l.star
 check(result.returncode == 3 and "release" not in logs()[0] and "49" in board_state()["claims"], f"github WA-ASK keeps the lock: {result.returncode} {logs()[0]}")
 rc, text, data = gr(repo, "feedback", "--resume", ask_line.get("run", "?"), "--answer", "bigger")
 check(rc == 1 and "release 49 coding --reset-to to-test" in logs()[0] and not board_state()["claims"], f"github resumed halt frees the lock: {rc} {text} {logs()[0]}")
+
+# ================================================================ session dispatch
+# A fake session = this test: it runs wa-run with WA_RUN_DISPATCH=session, reads the WA-AGENT lines, writes each scripted
+# answer to its answer_file (and the coder's side effects in its cwd), then resumes with one --submit per agent.
+
+def session(repo, cmd, first=(), script=None, dispatch="session", env=None, input=None, limit=12):
+    """(exit, text, WA-JSON, WA-ASK, rounds): rounds = the WA-AGENT actions of every exit 4. Never the real claude."""
+    base = {k: v for k, v in os.environ.items() if k != "WA_RUN_DISPATCH"}
+    if dispatch:
+        base["WA_RUN_DISPATCH"] = dispatch
+    base.update(env or {})
+    script, used, rounds, cwds = script or {}, {}, [], {}
+    result = sh(run_bin, cmd, str(repo), *first, cwd=repo, env=base, input=input)
+    rid = None
+    while True:
+        actions = [json.loads(l[10:]) for l in result.stdout.splitlines() if l.startswith("WA-AGENT: ")]
+        data = next((json.loads(l[9:]) for l in result.stdout.splitlines() if l.startswith("WA-JSON: ")), None)
+        rid = rid or (data or {}).get("run")
+        if result.returncode != 4 or len(rounds) >= limit:
+            break
+        rounds.append(actions)
+        submits = []
+        for a in actions:
+            steps = script.get(a["role"], [{"out": {}}])
+            k = used[a["role"]] = used.get(a["role"], -1) + 1
+            step = steps[min(k, len(steps) - 1)]
+            found = re.search(r"Work only in (\S+?)\.(?:\s|$)", Path(a["prompt_file"]).read_text())
+            cwd = found.group(1) if found else cwds[a["resume"]]
+            cwds[a["resume"] or f"ag-{a['role']}-{k}"] = cwd
+            for path, text in (step.get("touch") or {}).items():
+                (Path(cwd) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(cwd) / path).write_text(text)
+            if step.get("sh"):
+                subprocess.run(step["sh"], shell=True, cwd=cwd)
+            Path(a["answer_file"]).write_text(step["raw"] if "raw" in step else json.dumps(step["out"]))
+            submits += ["--submit", a["id"], a["answer_file"], a["resume"] or f"ag-{a['role']}-{k}"]
+        result = sh(run_bin, cmd, str(repo), "--resume", rid, *submits, cwd=repo, env=base)
+    text = "\n".join(l for l in result.stdout.splitlines() if not l.startswith(("WA-JSON: ", "WA-ASK: ", "WA-AGENT: ")))
+    asked = next((json.loads(l[8:]) for l in result.stdout.splitlines() if l.startswith("WA-ASK: ")), None)
+    return result.returncode, text + result.stderr, data, asked, rounds
+
+
+# 2 independent tasks (worktrees): 2 planner actions, then 2 coder actions, in one message each; tasks end to-test
+repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")], WT)
+scenario()
+rc, text, data, asked, rounds = session(repo, "autopilot", script={
+    "planner": [brief(["a.py"], ["src/a/a.py"], boundaries=["UI"]), brief(["b.py"], ["src/b/b.py"], boundaries=["storage"])],
+    "coder": [{"out": receipt(("src/a/a.py",)), "touch": {"src/a/a.py": "x = 1\n"}}, {"out": receipt(("src/b/b.py",)), "touch": {"src/b/b.py": "x = 1\n"}}]})
+check(rc == 0 and data["status"] == "done" and len(data["delivered"]) == 2 and not calls(), f"session autopilot delivers, no claude -p: {rc} {text} {data}")
+check([[a["role"] for a in r] for r in rounds] == [["planner", "planner"], ["coder", "coder"]], f"2 planners then 2 coders: {[[a['role'] for a in r] for r in rounds]}")
+check(status(repo, "add-a") == "to-test" and status(repo, "add-b") == "to-test", "both to-test")
+first, second = rounds[0][0], rounds[1][0]
+check(first["agent"] == "whackagent:wa-planner" and first["model"] == "opus" and first["resume"] is None and first["task"] == "1"
+      and second["agent"] == "whackagent:wa-implementer" and second["model"] == "sonnet", f"action fields: {first} {second}")
+check(first["id"].startswith("add-a:") and first["id"].endswith(":0:planner") and rounds[0][1]["id"].startswith("add-b:"), f"call ids: {[a['id'] for r in rounds for a in r]}")
+planner_prompt, coder_prompt = Path(first["prompt_file"]).read_text(), Path(second["prompt_file"]).read_text()
+check("# Output" in planner_prompt and "Read-only: edit nothing" in planner_prompt and '"bricks"' in planner_prompt and "Prefix every wa-plan" not in planner_prompt
+      and "task file:" in planner_prompt and "WA_PLAN_KEY=" in coder_prompt and ".wa-worktrees" in coder_prompt and '"result"' in coder_prompt,
+      f"prompt files: {planner_prompt[:300]} … {coder_prompt[-300:]}")
+rf = run_file(repo)
+check(len(rf["judges"]) == 4 and all(j["dispatch"] == "session" and j["ok"] and j["cost_usd"] == 0 and j["session_id"].startswith("ag-") for j in rf["judges"])
+      and not rf["pending"], f"run file: judges recorded as session, nothing pending: {rf['judges']} {rf['pending']}")
+
+# --resume with nothing submitted, or a part: the same pending actions again, nothing runs
+repo = mk([("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")], WT)
+base = {**os.environ, "WA_RUN_DISPATCH": "session"}
+result = sh(run_bin, "autopilot", str(repo), cwd=repo, env=base)
+lines = [l for l in result.stdout.splitlines() if l.startswith("WA-AGENT: ")]
+rid = run_file(repo)["id"]
+check(result.returncode == 4 and len(lines) == 2 and run_file(repo)["status"] == "dispatching" and "WA-JSON: " in result.stdout, f"exit 4 + one WA-AGENT line each: {result.returncode} {result.stdout}")
+again = sh(run_bin, "autopilot", str(repo), "--resume", rid, cwd=repo, env=base)
+check(again.returncode == 4 and [l for l in again.stdout.splitlines() if l.startswith("WA-AGENT: ")] == lines, f"resume reprints the same actions: {again.stdout}")
+one = json.loads(lines[0][10:])
+Path(one["answer_file"]).write_text("Here it is:\n```json\n" + json.dumps(brief(["a.py"], ["src/a/a.py"])["out"]) + "\n```\n")
+part = sh(run_bin, "autopilot", str(repo), "--resume", rid, "--submit", one["id"], one["answer_file"], "ag-1", cwd=repo, env=base)
+check(part.returncode == 4 and [l for l in part.stdout.splitlines() if l.startswith("WA-AGENT: ")] == lines[1:] and "✓ 1 plan" in part.stdout,
+      f"one answer in, the other still pending, fenced answer read: {part.stdout}")
+bad = sh(run_bin, "autopilot", str(repo), "--resume", rid, "--submit", "nope:0:planner", one["answer_file"], "ag-9", cwd=repo, env=base)
+check(bad.returncode == 2 and "unknown agent id nope:0:planner" in bad.stdout, f"unknown id: {bad.returncode} {bad.stdout}")
+
+# an answer that breaks the schema: the same agent again (resume = its id) with the error, once; valid → on
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario()
+rc, text, data, asked, rounds = session(repo, "autopilot", script={
+    "planner": [{"raw": "no brief, sorry"}, brief(["a.py"], ["a.py"])], "coder": [code("a.py")]})
+retry = rounds[1][0]
+check([a["role"] for r in rounds for a in r] == ["planner", "planner", "coder"] and retry["resume"] == "ag-planner-0" and retry["id"] == rounds[0][0]["id"]
+      and "Your last answer failed: answer is not JSON" in Path(retry["prompt_file"]).read_text() and "# Output" not in Path(retry["prompt_file"]).read_text(),
+      f"retry: same agent, error in its prompt: {rounds}")
+check(rc == 0 and status(repo, "add-a") == "to-test" and [j["ok"] for j in run_file(repo)["judges"]] == [False, True, True], f"retry then done: {rc} {text}")
+# invalid twice: the call fails, the task stops with the reason
+repo = mk([("add-a", "Add a", "todo", "")])
+rc, text, data, asked, rounds = session(repo, "autopilot", script={
+    "planner": [brief(["a.py"], ["a.py"])], "coder": [{"out": {"result": "maybe"}}]})
+check([a["role"] for r in rounds for a in r] == ["planner", "coder", "coder"] and "judge failed (coder)" in text and "not in ['done', 'blocked']" in text
+      and status(repo, "add-a") != "to-test" and not run_file(repo)["pending"], f"invalid twice stops the task: {rc} {text}")
+
+# a state revisited never replays a stale answer: the guard's fix rounds are new calls (ids by state and count)
+repo = mk([("add-a", "Add a", "todo", "")])
+scenario()
+rc, text, data, asked, rounds = session(repo, "autopilot", script={
+    "planner": [brief(["a.py"], ["a.py"])],
+    "coder": [{"out": receipt(("a.py",)), "touch": {"a.py": "x\n", "RED": ""}}, {"out": receipt(("a.py",)), "sh": "rm -f RED"}]})
+ids = [a["id"] for r in rounds for a in r if a["role"] == "coder"]
+check(len(ids) == 2 and ids[0] != ids[1] and ids[0].endswith(":implement:0:coder") and ids[1].endswith(":guard:0:coder") and rounds[2][0]["resume"] == "ag-coder-0",
+      f"red build → a second coder call, resumed agent: {ids} {rc} {text}")
+check(rc == 0 and status(repo, "add-a") == "to-test", f"fixed by the second round: {text}")
+
+# close in session mode: the review verdict comes from a submitted verifier answer
+repo = project()
+scenario()
+rc, text, data, asked, rounds = session(repo, "close", ["--answer", "yes"], script={
+    "verifier": [{"out": CLEAN}], "wiki": [WIKI_NONE], "commit-split": [FALLBACK]})
+roles = [a["role"] for r in rounds for a in r]
+check(rc == 0 and data["status"] == "done" and data["landed"] == ["add-a"] and "verifier" in roles and roles.count("verifier") == 1 and not calls(),
+      f"session close lands on a submitted verdict: {rc} {text} {roles}")
+vact = next(a for r in rounds for a in r if a["role"] == "verifier")
+check(vact["agent"] == "whackagent:wa-verifier" and vact["model"] == "opus" and status(repo) == "done", f"verifier action: {vact}")
+
+# no env, config runner.dispatch: session → session mode; env process wins
+repo = mk([("add-a", "Add a", "todo", "")])
+cfgfile = repo / ".whackagent" / "config.md"
+cfgfile.write_text(cfgfile.read_text() + "\nrunner:\n  dispatch: session\n")
+git(repo, "add", "-A")
+git(repo, "commit", "-q", "-m", "cfg")
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code("a.py")])
+rc, text, data, asked, rounds = session(repo, "autopilot", dispatch=None, script={"planner": [brief(["a.py"], ["a.py"])], "coder": [code("a.py")]})
+check(rc == 0 and [a["role"] for r in rounds for a in r] == ["planner", "coder"] and not calls(), f"config runner.dispatch: session: {rc} {text} {rounds}")
+repo = mk([("add-a", "Add a", "todo", "")])
+cfgfile = repo / ".whackagent" / "config.md"
+cfgfile.write_text(cfgfile.read_text() + "\nrunner:\n  dispatch: session\n")
+git(repo, "add", "-A")
+git(repo, "commit", "-q", "-m", "cfg")
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code("a.py")])
+rc, text, data, asked, rounds = session(repo, "autopilot", dispatch="process")
+check(rc == 0 and not rounds and len(calls()) == 2, f"env WA_RUN_DISPATCH=process wins over the config: {rc} {text}")
 
 sys.exit(1 if fail else 0)
 EOF

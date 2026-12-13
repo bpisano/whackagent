@@ -202,6 +202,10 @@ models:                        # /wa-autopilot, /wa-feedback, /wa-close: model p
   effort_pr-writer: ""
                                # env WA_RUN_MODELS="planner=sonnet,…" / WA_RUN_EFFORT win over both.
 
+runner:                        # scripts/wa-run
+  dispatch: process            # process — wa-run calls each model itself (claude -p) · session — your Claude session runs each agent (subagents you see live), wa-run keeps every state
+                               # env WA_RUN_DISPATCH wins.
+
 steps:                         # rules wa-run decides by, no model
   split_min_files: 2           # /wa-close skips the commit split: code files ≤ this (tests,
   split_min_lines: 150         #   .whackagent/ aside), or lines ≤ this, or one Changes line

@@ -1,7 +1,7 @@
 ---
 name: wa-feedback
 description: Applies your notes on a coded task, then re-checks it. Use after /wa-code or /wa-autopilot.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop, Agent, SendMessage, Write
 ---
 
 # /wa-feedback
@@ -20,7 +20,8 @@ Read: runner
    ```
    Notes reach the script through stdin, never through a shell string.
 2. **Ask** — **runner → Ask**.
-3. **Cut off** — **runner → Cut off**.
+3. **Agents** — exit 4: **runner → Agents**.
+4. **Cut off** — **runner → Cut off**.
 
 ## Never
 

@@ -1,7 +1,7 @@
 ---
 name: wa-autopilot
 description: Codes several tasks unattended, in parallel when they don't overlap.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop, Agent, SendMessage, Write
 ---
 
 # /wa-autopilot
@@ -16,7 +16,8 @@ Read: runner
    ```
    ${CLAUDE_PLUGIN_ROOT}/scripts/wa-run autopilot "$PWD" $ARGUMENTS
    ```
-2. **Cut off** — **runner → Cut off**.
+2. **Agents** — exit 4: **runner → Agents**.
+3. **Cut off** — **runner → Cut off**.
 
 ## Never
 

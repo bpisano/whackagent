@@ -1,7 +1,7 @@
 ---
 name: wa-close
 description: Finishes tested tasks: reviews them if needed, updates the wiki, commits, lands each branch.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop
+allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*), Monitor, TaskStop, Agent, SendMessage, Write
 ---
 
 # /wa-close
@@ -17,7 +17,8 @@ Read: runner
    ${CLAUDE_PLUGIN_ROOT}/scripts/wa-run close "$PWD" $ARGUMENTS
    ```
 2. **Ask** — **runner → Ask**.
-3. **Cut off** — **runner → Cut off**.
+3. **Agents** — exit 4: **runner → Agents**.
+4. **Cut off** — **runner → Cut off**.
 
 ## Never
 

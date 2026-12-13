@@ -14,6 +14,12 @@ next state: the script does, from JSON validated against a schema. The plumbing 
 (role prompt = agents/<role>.md + the reference sections it needs, no plugin skills, no user
 settings, no MCP), `--json-schema`, one retry on invalid JSON, `--resume` to continue a role.
 
+Dispatch (env WA_RUN_DISPATCH, else config `runner.dispatch`): `process` (default) = the above. `session` = judge() never
+calls claude: it registers the call as a pending agent (prompt file + answer file under `<runs>/<run-id>/`), the run is saved
+and the command exits 4 with one `WA-AGENT: {...}` line per agent to run. The caller runs them (subagents), writes each
+final message to its answer file, then calls `--resume <run-id> --submit <id> <answer_file> <agent_id>` (repeatable): the
+script validates each answer against the role's schema (one retry with the error), the table goes on. States stay the script's.
+
 Run file `<git-common-dir>/whackagent/runs/<run-id>.json`: written after every transition and every
 judge call (role, model, session, cost, tokens, wall time), so a crash or a stop resumes with --resume.
 Questions for the user: exit 3 + one `WA-ASK: {...}` line, state kept; the caller asks, then calls
@@ -25,7 +31,7 @@ Models per role: ROLES below, overridden by config `models.<role>`, then by env 
 (bench experiments). Effort per judge: `--effort` from env WA_RUN_EFFORT, config `models.effort_<role>`, `models.effort`, else medium. Plans come from `planner`; the coder's progress is `wa-plan next` (env WA_PLAN_KEY).
 
 Output: the shapes of reference/components.md ready to show, then `WA-JSON: {...}` last.
-Exit 0 done · 1 a task stopped · 2 usage · 3 asks (WA-ASK).
+Exit 0 done · 1 a task stopped · 2 usage · 3 asks (WA-ASK) · 4 agents to run (WA-AGENT).
 """
 import argparse
 import datetime as dt
@@ -70,6 +76,17 @@ YES = ("yes", "y", "ok", "oui", "go", "sure")
 
 class Halt(Exception):
     """The task stops here, with this reason; resumable."""
+
+
+class Dispatch(Exception):
+    """Session dispatch: this call waits for an agent the caller runs. The pending action is already in run["pending"]."""
+
+
+class Exit(Exception):
+    """Leave the command with this exit code."""
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 class Ask(Exception):
@@ -304,23 +321,31 @@ def effort_for(cfg, role):
             or wa_config.config_value(cfg.text, "models", "effort", "") or "medium")
 
 
-def system_prompt(cfg, role):
-    agent, _, _, refs = ROLES[role]
+def role_body(role):
+    agent = ROLES[role][0]
     if agent is None:
-        body = TRIAGE_PROMPT
-    else:
-        body = open(os.path.join(PLUGIN, "agents", agent + ".md")).read()
-        body = re.sub(r"\A---\n.*?\n---\n", "", body, flags=re.S)
-        body = re.sub(r"^## Return\n.*?(?=^## |\Z)", "", body, flags=re.S | re.M).replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+        return TRIAGE_PROMPT
+    body = open(os.path.join(PLUGIN, "agents", agent + ".md")).read()
+    body = re.sub(r"\A---\n.*?\n---\n", "", body, flags=re.S)
+    return re.sub(r"^## Return\n.*?(?=^## |\Z)", "", body, flags=re.S | re.M).replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+
+
+def role_reference(cfg, role):
+    refs = ROLES[role][3]
     text = ""
     if refs:
         code, text, _ = script("wa-flow", "read", *refs, cwd=cfg.root)
         if code != 0:
             raise Halt(f"reference for {role}: {text}")
-    reference = f"# Reference (already loaded, never re-read)\n\n{text}\n\n" if text else ""
-    return (f"{body.strip()}\n\n{reference}"
-            "# Output\n\nYour final answer is one JSON object matching the given schema, nothing else. "
-            "The Return format of the role text above does not apply.")
+    return f"# Reference (already loaded, never re-read)\n\n{text}\n\n" if text else ""
+
+
+OUTPUT_RULE = ("# Output\n\nYour final answer is one JSON object matching the given schema, nothing else. "
+               "The Return format of the role text above does not apply.")
+
+
+def system_prompt(cfg, role):
+    return f"{role_body(role).strip()}\n\n{role_reference(cfg, role)}{OUTPUT_RULE}"
 
 
 def mcp_config():
@@ -370,6 +395,8 @@ def judge(run, t, role, prompt, cwd=None, write=False, session=None, threaded=Fa
     Invalid or missing JSON → one retry (resumed) with the error, then Halt.
     `threaded`: called from a wave thread, which never saves the run file (the main thread does after the join)."""
     cfg, schema = run.cfg, SCHEMAS[role]
+    if dispatch_mode(cfg) == "session":
+        return session_call(run, t, role, prompt, cwd, write, session)
     model, tools = model_for(cfg, role), ROLES[role][2]
     if not write:
         tools = ",".join(x for x in tools.split(",") if x not in ("Edit", "Write"))
@@ -420,6 +447,164 @@ def judge(run, t, role, prompt, cwd=None, write=False, session=None, threaded=Fa
         if err is None:
             return data, session
     raise Halt(f"judge failed ({role}): {err}")
+
+
+# ---------------------------------------------------------------- dispatch: session mode
+
+
+CALLS = {}  # task key → judge calls made by the current execution of its action (never saved: a resume starts again at 0)
+
+
+def dispatch_mode(cfg):
+    """`session` = the caller runs the agents; `process` (default) = judge() calls claude -p. Env WA_RUN_DISPATCH wins over config."""
+    mode = os.environ.get("WA_RUN_DISPATCH") or wa_config.config_value(cfg.text, "runner", "dispatch", "process")
+    return mode if mode in ("process", "session") else "process"
+
+
+def call_id(run, t, role):
+    """`<task key>:<state>:<n>:<role>`, n = judge calls of this execution of the action: the same on every re-execution."""
+    key = t["key"] if t else "run"
+    with run.lock:
+        n = CALLS[key] = CALLS.get(key, -1) + 1
+    return f"{key}:{t['state'] if t else '-'}:{n}:{role}"
+
+
+def purge_calls(run, t):
+    """A task changes state: its stored answers and pending calls go, so a state revisited never replays a stale answer."""
+    prefix = t["key"] + ":"
+    with run.lock:
+        for table in ("agents", "pending"):
+            for ident in [i for i in run.d.get(table, {}) if i.startswith(prefix)]:
+                del run.d[table][ident]
+
+
+def run_folder(run):
+    return os.path.join(runs_dir(run.cfg), run["id"])
+
+
+def schema_text(role):
+    return "Final message: only one JSON object matching this schema:\n" + json.dumps(SCHEMAS[role], indent=1)
+
+
+def agent_prompt(run, t, role, prompt, cwd, write, resumed):
+    """The prompt file: what the agent reads. A resumed agent already holds the rest."""
+    if resumed:
+        return f"{prompt}\n\n{schema_text(role)}\n"
+    cfg = run.cfg
+    agent = ROLES[role][0]
+    parts = [] if agent else [role_body(role).strip()]
+    reference = role_reference(cfg, role)
+    if reference:
+        parts.append(reference.strip())
+    parts.append(OUTPUT_RULE)
+    parts.append(f"Work only in {cwd or cfg.root}." + ("" if write else " Read-only: edit nothing."))
+    if role == "coder" and t:
+        parts.append(f"Prefix every wa-plan call with WA_PLAN_KEY={t['key']}.")
+    parts += [prompt, schema_text(role)]
+    return "\n\n".join(parts) + "\n"
+
+
+def session_call(run, t, role, prompt, cwd, write, session):
+    """judge() in session mode: the stored answer of this call, else a pending agent for the caller and Dispatch."""
+    ident = call_id(run, t, role)
+    got = run.d.setdefault("agents", {}).get(ident)
+    if got:
+        if "error" in got:
+            raise Halt(f"judge failed ({role}): {got['error']}")
+        return got["data"], got["agent"]
+    with run.lock:
+        fresh = ident not in run.d.setdefault("pending", {})
+    if fresh:
+        folder = run_folder(run)
+        os.makedirs(folder, exist_ok=True)
+        stem = re.sub(r"[^\w.-]+", "_", ident)
+        prompt_file, answer_file = os.path.join(folder, stem + ".prompt.md"), os.path.join(folder, stem + ".answer.json")
+        with open(prompt_file, "w") as f:
+            f.write(agent_prompt(run, t, role, prompt, cwd, write, bool(session)))
+        agent, model = ROLES[role][0], model_for(run.cfg, role)
+        with run.lock:
+            run.d["pending"][ident] = {
+                "id": ident, "role": role, "task": t["n"] if t else None, "agent": f"whackagent:{agent}" if agent else "general-purpose",
+                "model": model, "resume": session or None, "prompt_file": prompt_file, "answer_file": answer_file,
+                "task_key": t["key"] if t else None, "state": t["state"] if t else None, "attempt": 0, "t0": time.time()}
+        print(f"⏳ {t['n'] + ' ' if t else ''}{ROLE_WORDS.get(role, role)} ({model})", flush=True)
+    raise Dispatch(ident)
+
+
+AGENT_FIELDS = ("id", "role", "task", "agent", "model", "resume", "prompt_file", "answer_file")
+
+
+def dispatched(run):
+    """The run stops until the caller has run the pending agents: one WA-AGENT line each, exit 4."""
+    order = run["order"]
+    for action in sorted(run.d["pending"].values(), key=lambda a: (order.index(a["task_key"]) if a["task_key"] in order else -1, a["id"])):
+        print("WA-AGENT: " + json.dumps({k: action[k] for k in AGENT_FIELDS}, ensure_ascii=False))
+    summary(run, "dispatching", {"agents": len(run.d["pending"])})
+    return 4
+
+
+def read_answer(path):
+    """(JSON value, error) of an answer file: ``` fences stripped, else the last {...} block of the text."""
+    try:
+        text = open(path).read().strip()
+    except OSError as e:
+        return None, f"no answer file: {e.strerror}"
+    text = re.sub(r"\A```(?:json)?[ \t]*\n(.*?)\n?```\Z", r"\1", text, flags=re.S)
+    try:
+        return json.loads(text), None
+    except ValueError:
+        pass
+    decoder, i, last = json.JSONDecoder(), 0, None
+    while (i := text.find("{", i)) != -1:
+        try:
+            last, i = decoder.raw_decode(text, i)
+        except ValueError:
+            i += 1
+    return (last, None) if last is not None else (None, "answer is not JSON")
+
+
+def submit(run, ident, path, agent_id):
+    """One answer back from the caller: valid → stored for the call; invalid → asked again once, then the call fails."""
+    action = run.d["pending"][ident]
+    role = action["role"]
+    data, err = read_answer(path)
+    if err is None and (bad := validate(SCHEMAS[role], data)):
+        err = f"answer breaks the schema: {bad}"
+    who = f"{action['task']} " if action["task"] else ""
+    word = ROLE_WORDS.get(role, role)
+    retry = err is not None and action["attempt"] == 0
+    run.d["judges"].append({
+        "role": role, "model": action["model"], "task": action["task_key"], "state": action["state"], "session_id": agent_id,
+        "cost_usd": 0, "tokens": {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0},
+        "wall_ms": round((time.time() - action["t0"]) * 1000), "ok": err is None, "dispatch": "session"})
+    if retry:
+        action.update(attempt=1, resume=agent_id, t0=time.time())
+        with open(action["prompt_file"], "w") as f:
+            f.write(f"Your last answer failed: {err}. Answer again with only the JSON object that matches the schema.\n\n"
+                    f"{schema_text(role)}\n")
+        print(f"✗ {who}{word} · answer rejected, asked again: {err}", flush=True)
+        return
+    del run.d["pending"][ident]
+    run.d.setdefault("agents", {})[ident] = {"error": err} if err else {"data": data, "agent": agent_id}
+    print(f"{'✗' if err else '✓'} {who}{word}" + (f" · {err}" if err else ""), flush=True)
+
+
+def gate(run, args):
+    """On --resume in session mode: the submitted answers go in. Agents still pending → their lines again, exit 4, nothing runs.
+    None = nothing pending, the run goes on."""
+    agents = run.d.get("agents", {})
+    for ident in [i for i, a in agents.items() if "error" in a]:
+        del agents[ident]  # a failed call is asked again on a resume
+    pending = run.d.get("pending", {})
+    unknown = [i for i, _, _ in args.submit or [] if i not in pending]
+    if unknown:
+        print(f"wa-run: unknown agent id {', '.join(unknown)}")
+        raise Exit(2)
+    for ident, path, agent_id in args.submit or []:
+        submit(run, ident, path, agent_id)
+    if run.d.get("pending"):
+        dispatched(run)
+        raise Exit(4)
 
 
 def render(**parts):
@@ -838,6 +1023,8 @@ def compress_wiki(cfg):
 
 def start_wiki(run, t, rec):
     """The wiki judge (read-only) in a thread, while the review and the autofix go on. a_wiki joins it."""
+    if dispatch_mode(run.cfg) == "session":
+        return  # a_wiki asks its agent itself: a call id stays tied to its state
     pool = ThreadPoolExecutor(max_workers=1)
     WIKI[t["key"]] = (pool.submit(judge, run, t, "wiki", wiki_prompt(run, t, rec), threaded=True), None)
     pool.shutdown(wait=False)
@@ -1269,6 +1456,7 @@ def drive(run, t):
 def move(run, t, nxt, note=None):
     t["history"].append({"at": now(), "from": t["state"], "to": nxt, **({"note": note} if note else {})})
     t["state"] = nxt
+    purge_calls(run, t)
 
 
 def run_group(run, tasks):
@@ -1292,6 +1480,8 @@ def run_group(run, tasks):
                 group.append(t)
         results = {}
         row = table[state]
+        for t in group:
+            CALLS.pop(t["key"], None)
         if row.par and len(group) > 1:
             with ThreadPoolExecutor(max_workers=len(group)) as pool:
                 futures = {t["key"]: pool.submit(row.action, run, t) for t in group}
@@ -1301,17 +1491,22 @@ def run_group(run, tasks):
             for t in group:
                 try:
                     results[t["key"]] = row.action(run, t)
-                except Halt as halt:
-                    results[t["key"]] = halt
+                except (Halt, Dispatch) as stop:
+                    results[t["key"]] = stop
+        waiting = False
         for t in group:
             got = results[t["key"]]
             if isinstance(got, Halt):
                 stop_task(run, t, str(got))
+            elif isinstance(got, Dispatch):
+                waiting = True
             elif isinstance(got, BaseException):
                 raise got
             else:
                 move(run, t, got)
         run.save()
+        if waiting:
+            raise Dispatch
 
 
 def remote_tip(run, branch):
@@ -1379,6 +1574,7 @@ def close(args):
         if run.d["ask"] and args.answer is not None:
             run["answers"][run.d["ask"]["id"]] = args.answer
         run.d["ask"] = None
+        gate(run, args)
         for t in run.tasks.values():
             if t.get("stop"):
                 t.pop("stop")
@@ -1412,6 +1608,8 @@ def close(args):
         print("WA-ASK: " + json.dumps({"id": q.ident, "run": run["id"], "question": q.question, "options": q.options,
                                        "recommended": q.recommended}, ensure_ascii=False))
         return 3
+    except Dispatch:
+        return dispatched(run)
     code, data = finish(run)
     stopped = any(t.get("stop") for t in run.tasks.values())
     summary(run, "stopped" if stopped else "done", {"landed": data.get("landed", []), "next": data.get("next")})
@@ -1825,6 +2023,7 @@ def reopen(cfg, args):
     if run.d["ask"] and args.answer is not None:
         run["answers"][run.d["ask"]["id"]] = args.answer
     run.d["ask"] = None
+    gate(run, args)
     for t in run.tasks.values():
         t.pop("stop", None)
     return run
@@ -1857,6 +2056,8 @@ def autopilot(args):
         autopilot_waves(run)
     except Ask as q:
         return asked(run, q)
+    except Dispatch:
+        return dispatched(run)
     code, text, data = af(run, "finish")
     if text:
         print(text)
@@ -2283,6 +2484,8 @@ def feedback(args):
                 drive(run, run.tasks[key])
     except Ask as q:
         return asked(run, q)
+    except Dispatch:
+        return dispatched(run)
     except Halt as halt:
         print(f"⛔ {halt}")
         for t in run.tasks.values():
@@ -2323,12 +2526,16 @@ def parser():
     s.add_argument("ids", nargs="*")
     s.add_argument("--resume")
     s.add_argument("--answer")
+    s.add_argument("--submit", nargs=3, action="append", metavar=("ID", "ANSWER_FILE", "AGENT_ID"),
+                   help="session dispatch: the answer of one agent, with --resume (repeatable)")
     s.set_defaults(func=close)
     s = sub.add_parser("autopilot")
     s.add_argument("repo")
     s.add_argument("ids", nargs="*")
     s.add_argument("--resume")
     s.add_argument("--answer")
+    s.add_argument("--submit", nargs=3, action="append", metavar=("ID", "ANSWER_FILE", "AGENT_ID"),
+                   help="session dispatch: the answer of one agent, with --resume (repeatable)")
     s.set_defaults(func=autopilot)
     s = sub.add_parser("feedback")
     s.add_argument("repo")
@@ -2336,6 +2543,8 @@ def parser():
     s.add_argument("--stdin", action="store_true", help="the raw `[id] notes` text comes from stdin, never from a shell argument")
     s.add_argument("--resume")
     s.add_argument("--answer")
+    s.add_argument("--submit", nargs=3, action="append", metavar=("ID", "ANSWER_FILE", "AGENT_ID"),
+                   help="session dispatch: the answer of one agent, with --resume (repeatable)")
     s.set_defaults(func=feedback)
     s = sub.add_parser("probe")
     s.add_argument("role", choices=sorted(ROLES))
@@ -2349,6 +2558,8 @@ def main():
     args = parser().parse_args()
     try:
         return args.func(args) or 0
+    except Exit as leave:
+        return leave.code
     except FLOW.Stop as stop:
         if str(stop):
             print(f"wa-run: {stop}")
