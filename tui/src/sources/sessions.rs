@@ -191,7 +191,7 @@ impl SessionsSource {
                         command: None,
                         request: None,
                         last_message: None,
-                        question: None,
+                        questions: Vec::new(),
                         ended: false,
                         named_tasks: Vec::new(),
                     }),
@@ -219,7 +219,7 @@ impl SessionsSource {
                 command: scan.first_command().map(short_command),
                 request: scan.request().map(str::to_owned),
                 last_message: transcript.last_message(),
-                question: transcript.question(),
+                questions: transcript.questions(),
                 ended: false,
                 named_tasks: scan.tasks().to_vec(),
             });
@@ -379,7 +379,7 @@ fn ended_session(
         command: scan.first_command().map(short_command),
         request: scan.request().map(str::to_owned),
         last_message: transcript.last_message(),
-        question: transcript.question(),
+        questions: transcript.questions(),
         ended: true,
         named_tasks: scan.tasks().to_vec(),
     }))
@@ -625,8 +625,8 @@ mod tests {
         assert_eq!(session.kind, SessionKind::Grill);
         assert_eq!(session.status, SessionStatus::Question);
         assert_eq!(
-            session.question.as_deref(),
-            Some("Does a thread stay while it waits?")
+            session.questions,
+            ["Does a thread stay while it waits?"]
         );
         assert!(session.ended);
         Ok(())
@@ -693,7 +693,7 @@ mod tests {
                 command: None,
                 request: None,
                 last_message: None,
-                question: None,
+                questions: Vec::new(),
                 ended: false,
                 named_tasks: Vec::new(),
             }]

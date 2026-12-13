@@ -1,0 +1,14 @@
+---
+source: src/screens/inbox.rs
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆  ?  Inbox TUI                     weathr  "
+"┆     ▎ Does the cache keep a forecast      "
+"┆     ▎ once the city is gone ? Does the    "
+"┆     ▎ cache keep a forecast once the…     "
+"┆                                           "
+"┆                                           "
+"┆                                           "
+"┆                                           "

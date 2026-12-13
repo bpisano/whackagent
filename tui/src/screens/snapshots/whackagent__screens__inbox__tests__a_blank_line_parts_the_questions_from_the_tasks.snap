@@ -1,0 +1,14 @@
+---
+source: src/screens/inbox.rs
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆  ?  Inbox TUI                     weathr  "
+"┆     ▎ Keep the cache?                     "
+"┆                                           "
+"┆     ● #13 Link sessions                   "
+"┆                                           "
+"┆                                           "
+"┆                                           "
+"┆                                           "

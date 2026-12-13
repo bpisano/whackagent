@@ -67,19 +67,29 @@ impl Transcript {
         })
     }
 
-    /// What Claude asks in its last turn: the first question of its `AskUserQuestion`, else its
+    /// What Claude asks in its last turn: every question of its `AskUserQuestion`, else its
     /// last line ending in `?`, bold and italics left out.
-    pub(super) fn question(&self) -> Option<String> {
-        self.asking().find_map(|part| {
-            let line = match part["type"].as_str() {
-                Some("tool_use") if part["name"] == QUESTION_TOOL => {
-                    part["input"]["questions"][0]["question"].as_str()
-                }
-                Some("text") => part["text"].as_str().and_then(asking_line),
-                _ => None,
-            }?;
-            Some(plain(line).to_owned()).filter(|line| !line.is_empty())
-        })
+    pub(super) fn questions(&self) -> Vec<String> {
+        let cleaned = |line: &str| Some(plain(line).to_owned()).filter(|line| !line.is_empty());
+        self.asking()
+            .find_map(|part| {
+                let questions: Vec<String> = match part["type"].as_str() {
+                    Some("tool_use") if part["name"] == QUESTION_TOOL => part["input"]["questions"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|question| question["question"].as_str().and_then(cleaned))
+                        .collect(),
+                    Some("text") => part["text"]
+                        .as_str()
+                        .and_then(asking_line)
+                        .and_then(cleaned)
+                        .into_iter()
+                        .collect(),
+                    _ => return None,
+                };
+                Some(questions).filter(|questions| !questions.is_empty())
+            })
+            .unwrap_or_default()
     }
 
     /// The first line of Claude's last text, bold and italics left out.
@@ -447,19 +457,19 @@ mod tests {
             r#"{"type":"text","text":"**Where does the token live?**\n→ **Keychain** (recommended)"}"#,
         );
         assert_eq!(
-            Transcript::parse(&text).question().as_deref(),
-            Some("Where does the token live?")
+            Transcript::parse(&text).questions(),
+            ["Where does the token live?"]
         );
     }
 
     #[test]
-    fn the_question_tool_gives_its_first_question() {
+    fn the_question_tool_gives_each_of_its_questions() {
         let text = assistant(
-            r#"{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Keep the cache?"}]}}"#,
+            r#"{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Keep the cache?"},{"question":"Ship today?"}]}}"#,
         );
         assert_eq!(
-            Transcript::parse(&text).question().as_deref(),
-            Some("Keep the cache?")
+            Transcript::parse(&text).questions(),
+            ["Keep the cache?", "Ship today?"]
         );
     }
 
@@ -468,7 +478,7 @@ mod tests {
         let text = assistant(r#"{"type":"text","text":"On garde le cache ?"}"#)
             + "\n"
             + r#"{"type":"user","message":{"content":"oui"}}"#;
-        assert_eq!(Transcript::parse(&text).question(), None);
+        assert_eq!(Transcript::parse(&text).questions(), Vec::<String>::new());
     }
 
     #[test]

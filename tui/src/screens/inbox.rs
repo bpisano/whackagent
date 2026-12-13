@@ -5,7 +5,7 @@ use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
-    text::Span,
+    text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
 
@@ -17,7 +17,9 @@ use super::board::NEW_CONVERSATION;
 use super::thread_tasks::{Marks, TaskLine};
 use crate::{
     app::{App, Focus, Msg, PanelRow},
-    components::{Badge, Emphasis, EmptyState, List, ListLine, ListMove, Panel, Row, Scroll},
+    components::{
+        Badge, Emphasis, EmptyState, List, ListLine, ListMove, Panel, Row, Scroll, gap, wrap,
+    },
     domain::{
         Project, Session, SessionId, SessionStatus, SessionTree, ThreadAction, ThreadLevel,
         ThreadPlace, today,
@@ -38,18 +40,22 @@ const MONTHS: [&str; 12] = [
 ];
 /// Where what happens in a thread starts: under its title, past its icon.
 const DETAIL_INDENT: u16 = 1 + spacing::ICON_GAP;
+/// Where the text of a question starts: past its bar.
+const QUESTION_INDENT: u16 = DETAIL_INDENT + 1 + spacing::WORD_GAP;
+/// Lines a question takes at most.
+const QUESTION_LINES: usize = 3;
 /// Lines the empty inbox takes: its reason, a gap, its key.
 const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
 
-/// One line of the inbox: a thread's title, what happens in it (its question, a task it works
-/// on and the steps of its plan, else Claude's last message), each at the thread's level, a
-/// blank line, the `Récents` header, a day of `Récents`, or a thread under it. A thread's title
-/// carries the action it waits on the user for, if any.
-#[derive(Debug, Clone, Copy)]
+/// One line of the inbox: a thread's title, what happens in it (a line of its questions, a task
+/// it works on and the steps of its plan, else Claude's last message), each at the thread's
+/// level, a blank line, the `Récents` header, a day of `Récents`, or a thread under it. A
+/// thread's title carries the action it waits on the user for, if any.
+#[derive(Debug, Clone)]
 enum Entry<'a> {
     Gap,
     Thread(&'a Project, &'a Session, ThreadLevel, Option<ThreadAction>),
-    Question(&'a Session),
+    Question(String),
     Message(&'a Session, ThreadLevel),
     Task(TaskLine<'a>, ThreadLevel),
     Recents { count: usize, unfolded: bool },
@@ -153,7 +159,8 @@ impl<'a> Inbox<'a> {
     /// Threads of the inbox, ranked, each followed by what happens in it, a blank line between
     /// two of a level, two between levels. Then the `Récents` header, and once unfolded the
     /// threads under it by day, newest first. A new request left without a message is in none.
-    fn entries(self) -> Vec<Entry<'a>> {
+    /// Questions wrap to an inbox `width` cells wide.
+    fn entries_in(self, width: u16) -> Vec<Entry<'a>> {
         let mut threads: Vec<RankedThread> = self
             .app
             .projects()
@@ -214,7 +221,7 @@ impl<'a> Inbox<'a> {
                     }
                     shown_level = Some(level);
                     entries.push(Entry::Thread(project, session, level, action));
-                    entries.extend(details(project, session, level));
+                    entries.extend(details(project, session, level, width));
                 }
             }
         }
@@ -241,6 +248,12 @@ impl<'a> Inbox<'a> {
             }
         }
         entries
+    }
+
+    /// The entries with each question on one line: enough for the cursor and the keys, which
+    /// never stand on a question.
+    fn entries(self) -> Vec<Entry<'a>> {
+        self.entries_in(u16::MAX)
     }
 
     /// The row under the cursor: the one picked while it is still listed, else the first.
@@ -289,14 +302,12 @@ impl<'a> Inbox<'a> {
                     .with_emphasis(self.emphasis(&session.id))
                     .render(area, buf);
             }
-            Entry::Question(session) => {
-                let question = session.question.as_deref().unwrap_or_default();
-                let row = Row::new(state_badge::question(frame), question)
-                    .flush()
-                    .tight()
-                    .with_title_tone(Tone::Question);
-                Widget::render(row, detail, buf);
-            }
+            Entry::Question(ref text) => Line::from(vec![
+                Span::styled(glyphs::QUESTION_BAR, Tone::Faint),
+                gap(spacing::WORD_GAP),
+                Span::styled(text.as_str(), Tone::Dim),
+            ])
+            .render(detail, buf),
             Entry::Message(session, level) => {
                 let message = session.last_message.as_deref().unwrap_or_default();
                 let icon = match session.status {
@@ -355,7 +366,7 @@ impl StatefulWidget for Inbox<'_> {
             LOADING.render(inner, buf);
             return;
         }
-        let entries = self.entries();
+        let entries = self.entries_in(inner.width);
         if !entries
             .iter()
             .any(|entry| matches!(entry, Entry::Thread(..)))
@@ -386,19 +397,34 @@ impl StatefulWidget for Inbox<'_> {
     }
 }
 
-/// What happens in the thread of `session`, at its `level`: its question while it asks, then
-/// the tasks it works on, each coded one with the steps left in its plan. Neither → Claude's
-/// last message.
-fn details<'a>(project: &'a Project, session: &'a Session, level: ThreadLevel) -> Vec<Entry<'a>> {
+/// What happens in the thread of `session`, at its `level`: its questions while it asks,
+/// wrapped to an inbox `width` cells wide, then the tasks it works on, each coded one with the
+/// steps left in its plan, a blank line between two blocks. Neither → Claude's last message.
+fn details<'a>(
+    project: &'a Project,
+    session: &'a Session,
+    level: ThreadLevel,
+    width: u16,
+) -> Vec<Entry<'a>> {
     let mut details = Vec::new();
-    if session.status == SessionStatus::Question && session.question.is_some() {
-        details.push(Entry::Question(session));
+    if session.status == SessionStatus::Question {
+        for question in &session.questions {
+            if !details.is_empty() {
+                details.push(Entry::Gap);
+            }
+            let room = width.saturating_sub(QUESTION_INDENT);
+            details.extend(
+                wrap(question, room, QUESTION_LINES)
+                    .into_iter()
+                    .map(Entry::Question),
+            );
+        }
     }
-    details.extend(
-        TaskLine::of(project, session)
-            .into_iter()
-            .map(|line| Entry::Task(line, level)),
-    );
+    let tasks = TaskLine::of(project, session);
+    if !details.is_empty() && !tasks.is_empty() {
+        details.push(Entry::Gap);
+    }
+    details.extend(tasks.into_iter().map(|line| Entry::Task(line, level)));
     if details.is_empty() && session.last_message.is_some() {
         details.push(Entry::Message(session, level));
     }
@@ -601,7 +627,7 @@ mod tests {
             },
             Session {
                 kind: SessionKind::Grill,
-                question: Some("Un fil reste-t-il s'il attend ?".to_owned()),
+                questions: vec!["Un fil reste-t-il s'il attend ?".to_owned()],
                 ..session("g", "Inbox TUI", SessionStatus::Question)
             },
         ];
@@ -613,7 +639,16 @@ mod tests {
         let backend = draw(&whackagent(), 12)?;
         insta::assert_snapshot!(backend);
         assert!(line(&backend, 2).contains(glyphs::QUESTION));
-        assert_eq!(backend.buffer()[(6, 3)].fg, colors::QUESTION);
+        let bar = &backend.buffer()[(6, 3)];
+        assert_eq!(
+            (bar.symbol(), bar.fg),
+            (glyphs::QUESTION_BAR, colors::FAINT)
+        );
+        let text = &backend.buffer()[(8, 3)];
+        assert_eq!(text.fg, colors::DIM);
+        assert!(!text.modifier.contains(Modifier::BOLD));
+        assert!(!line(&backend, 4).contains(glyphs::QUESTION_BAR));
+        assert!(!line(&backend, 3).contains(glyphs::ELLIPSIS));
         assert!(line(&backend, 6).contains(glyphs::CODE));
         assert!(line(&backend, 6).contains("whackagent"));
         Ok(())
@@ -633,8 +668,64 @@ mod tests {
         Ok(())
     }
 
+    /// One thread asking `questions`, working on `tasks`.
+    fn asking(questions: &[&str], tasks: Vec<Task>) -> App {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.sessions = vec![Session {
+            questions: questions.iter().map(ToString::to_string).collect(),
+            named_tasks: tasks.iter().map(|task| task.key.clone()).collect(),
+            ..session("g", "Inbox TUI", SessionStatus::Question)
+        }];
+        project.tasks = tasks;
+        App::new(vec![project])
+    }
+
     #[test]
-    fn a_coded_task_shows_the_steps_left_without_a_bar() -> anyhow::Result<()> {
+    fn a_long_question_wraps_on_three_lines_cut_with_an_ellipsis() -> anyhow::Result<()> {
+        let question = "Does the cache keep a forecast once the city is gone ? ".repeat(4);
+        let backend = draw(&asking(&[&question], Vec::new()), 10)?;
+        insta::assert_snapshot!(backend);
+        for y in 3..6 {
+            assert!(line(&backend, y).contains(glyphs::QUESTION_BAR));
+        }
+        assert!(line(&backend, 5).contains(glyphs::ELLIPSIS));
+        assert!(!line(&backend, 6).contains(glyphs::QUESTION_BAR));
+        Ok(())
+    }
+
+    #[test]
+    fn a_short_question_takes_one_line_without_an_ellipsis() -> anyhow::Result<()> {
+        let backend = draw(&asking(&["Keep the cache?"], Vec::new()), 10)?;
+        assert!(line(&backend, 3).contains("▎ Keep the cache?"));
+        let below: String = (4..10).map(|y| line(&backend, y)).collect();
+        assert!(!below.contains(glyphs::QUESTION_BAR));
+        assert!(!below.contains(glyphs::ELLIPSIS));
+        Ok(())
+    }
+
+    #[test]
+    fn an_ask_with_two_questions_shows_two_blocks_a_line_apart() -> anyhow::Result<()> {
+        let backend = draw(&asking(&["Keep the cache?", "Ship today?"], Vec::new()), 10)?;
+        assert!(line(&backend, 3).contains("▎ Keep the cache?"));
+        assert!(!line(&backend, 4).contains(glyphs::QUESTION_BAR));
+        assert!(line(&backend, 5).contains("▎ Ship today?"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_blank_line_parts_the_questions_from_the_tasks() -> anyhow::Result<()> {
+        let tasks = vec![task(13, "Link sessions", TaskState::ToTest)];
+        let backend = draw(&asking(&["Keep the cache?"], tasks), 10)?;
+        insta::assert_snapshot!(backend);
+        assert!(line(&backend, 3).contains(glyphs::QUESTION_BAR));
+        let blank = line(&backend, 4);
+        assert!(!blank.contains(glyphs::QUESTION_BAR) && !blank.contains("#13"));
+        assert!(line(&backend, 5).contains("#13"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_coded_task_shows_the_steps_left_without_a_bar()-> anyhow::Result<()> {
         let backend = draw(&whackagent(), 12)?;
         let text: String = (0..12).map(|y| line(&backend, y)).collect();
         assert!(text.contains(&format!(

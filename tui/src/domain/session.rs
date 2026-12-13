@@ -145,9 +145,10 @@ pub struct Session {
     /// The first line of Claude's last text, none before it wrote any.
     #[serde(default)]
     pub last_message: Option<String>,
-    /// What it asks the user, while it asks in words.
+    /// What it asks the user while it asks in words, each question of its ask in order, none
+    /// otherwise.
     #[serde(default)]
-    pub question: Option<String>,
+    pub questions: Vec<String>,
     /// Its process ended: it shows from its transcript, for some days.
     #[serde(default)]
     pub ended: bool,
@@ -195,7 +196,7 @@ impl Session {
             command: None,
             request: None,
             last_message: None,
-            question: None,
+            questions: Vec::new(),
             ended: false,
             named_tasks: Vec::new(),
         }

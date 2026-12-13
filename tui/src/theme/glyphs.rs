@@ -21,6 +21,8 @@ pub const ELLIPSIS: &str = "…";
 
 /// Task waiting for an answer.
 pub const QUESTION: &str = "?";
+/// Left of each line of a question a thread asks.
+pub const QUESTION_BAR: &str = "▎";
 /// Task blocked.
 pub const BLOCKED: &str = "✗";
 /// Pull request ready to merge (Nerd Font).
