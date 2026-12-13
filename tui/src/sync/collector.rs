@@ -13,7 +13,7 @@ use std::{
 use super::{Board, Merge, SyncConfig, project_sync::ProjectSync};
 use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
-    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
+    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey, Workspaces},
     sources::{
         Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
         ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
@@ -58,6 +58,8 @@ pub(super) struct Collector {
     cached: HashMap<PathBuf, (Project, Merge)>,
     sessions: Vec<Session>,
     links: BTreeMap<PathBuf, Vec<SessionLink>>,
+    /// The workspaces last sent.
+    workspaces: Workspaces,
     /// Projects whose task files or refs changed since their last read: true when refs moved.
     touched: BTreeMap<PathBuf, bool>,
     /// The folder the board scripts stamp after each write, none when it can't be watched.
@@ -102,6 +104,7 @@ impl Collector {
             cached: HashMap::new(),
             sessions: Vec::new(),
             links: BTreeMap::new(),
+            workspaces: Workspaces::default(),
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
             refreshing: false,
@@ -113,6 +116,8 @@ impl Collector {
     }
 
     pub(super) fn run(mut self, inbox: &Receiver<Event>) {
+        // Before the snapshot: its projects show with their workspaces.
+        self.read_workspaces();
         if !self.load_snapshot() {
             return;
         }
@@ -196,6 +201,7 @@ impl Collector {
             self.sessions_at = Some(Instant::now());
             self.read_sessions();
             self.read_links();
+            self.read_workspaces();
         }
         if self
             .release_checked_at
@@ -367,6 +373,19 @@ impl Collector {
                 sync.links = links;
                 self.changed |= sync.rebuild(&self.sessions);
             }
+        }
+    }
+
+    /// Sends the journal's workspaces when they changed.
+    fn read_workspaces(&mut self) {
+        // An unreadable journal keeps the workspaces last seen.
+        let Ok(workspaces) = self.config.journal.read() else {
+            return;
+        };
+        if workspaces != self.workspaces {
+            self.workspaces.clone_from(&workspaces);
+            // The loop notices a closed UI at its next publish.
+            self.out.send(Msg::Workspaces(workspaces)).ok();
         }
     }
 
@@ -632,7 +651,7 @@ mod tests {
     use crate::{
         domain::{Machine, SyncTrouble, Task, TaskId},
         sources::{
-            LinksSource, PluginRoots,
+            LinksSource, PluginRoots, WorkspaceJournal,
             testing::{AllAlive, FakeRunner, plugin_folder},
         },
         sync::{Cache, Ttls},
@@ -726,6 +745,7 @@ mod tests {
                 runner,
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
+                journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls: Ttls::default(),
             };

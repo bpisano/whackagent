@@ -8,6 +8,8 @@ pub const FOREGROUND: Color = Color::Rgb(242, 243, 245);
 pub const BACKGROUND: Color = Color::Rgb(14, 16, 20);
 /// Secondary text: labels, numbers, hints.
 pub const DIM: Color = Color::Rgb(115, 119, 127);
+/// A question quoted under its task: brighter than [`DIM`], quieter than the text.
+pub const SECONDARY: Color = Color::Rgb(180, 184, 192);
 /// Structure: rails, borders, empty progress cells.
 pub const FAINT: Color = Color::Rgb(70, 73, 80);
 /// Background of the row under the cursor.
@@ -22,6 +24,10 @@ pub const QUESTION_DIM: Color = Color::Rgb(74, 58, 90);
 pub const DANGER: Color = Color::Rgb(239, 107, 107);
 /// Something is ready or finished well.
 pub const SUCCESS: Color = Color::Rgb(127, 209, 138);
+/// Behind a line telling something was added: the success color faded into the background.
+pub const SUCCESS_SOFT: Color = Color::Rgb(31, 45, 38);
+/// Behind a line telling something was removed: the danger color faded into the background.
+pub const DANGER_SOFT: Color = Color::Rgb(48, 30, 33);
 /// Something needs care soon.
 pub const WARNING: Color = Color::Rgb(240, 160, 75);
 /// Tasks the user picked.

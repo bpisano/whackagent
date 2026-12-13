@@ -178,6 +178,7 @@ fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: links_source(home),
+        journal: WorkspaceJournal::in_home(home),
         machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }

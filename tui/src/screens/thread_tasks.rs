@@ -44,8 +44,13 @@ impl<'a> TaskLine<'a> {
     /// The lines of the tasks the thread of `session` works on, each followed by the steps left
     /// in its plan.
     pub(super) fn of(project: &'a Project, session: &Session) -> Vec<Self> {
+        Self::listing(project.thread_tasks(session))
+    }
+
+    /// The lines of `tasks`, each followed by the steps left in its plan.
+    pub(super) fn listing(tasks: Vec<(&'a Task, Option<BatchTaskState>)>) -> Vec<Self> {
         let mut lines = Vec::new();
-        for (task, batch) in project.thread_tasks(session) {
+        for (task, batch) in tasks {
             lines.push(Self::Task(task, batch));
             let Some(plan) = &task.plan else {
                 continue;

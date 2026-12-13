@@ -7,6 +7,7 @@ mod inbox;
 mod project_details;
 mod thread_history;
 mod thread_tasks;
+mod workspace_timeline;
 
 pub use board::Board;
 pub use conversation::Conversation;
