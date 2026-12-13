@@ -39,7 +39,8 @@ impl ThreadAction {
             SessionStatus::Idle => HistoryEntry::history(project, session, events)
                 .into_iter()
                 .find(|entry| {
-                    matches!(entry.source, HistorySource::Session(own) if own.id == session.id)
+                    !entry.tasks.is_empty()
+                        && matches!(entry.source, HistorySource::Session(own) if own.id == session.id)
                 })?
                 .tasks
                 .into_iter()

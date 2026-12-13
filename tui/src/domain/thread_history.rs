@@ -1,8 +1,8 @@
 use std::{cmp::Reverse, collections::BTreeMap, time::SystemTime};
 
 use super::{
-    CommandRun, HeldPr, PrState, Project, PullRequest, Session, SessionId, SessionLink,
-    StateChange, Task, TaskState, ThreadEvents,
+    AskedQuestion, CommandRun, HeldPr, PrState, Project, PullRequest, Session, SessionId,
+    SessionLink, StateChange, Task, TaskState, ThreadEvents,
 };
 
 /// Who did what an entry of a thread's history tells.
@@ -27,7 +27,7 @@ pub struct TouchedTask<'a> {
 }
 
 /// One command a session ran, a session with no command known, or one merged or held pull
-/// request, that touched some of a thread's tasks.
+/// request, that touched some of a thread's tasks, or a command that only asked questions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry<'a> {
     /// Who.
@@ -38,13 +38,17 @@ pub struct HistoryEntry<'a> {
     pub at: SystemTime,
     /// The thread's tasks it touched, in the thread's order.
     pub tasks: Vec<TouchedTask<'a>>,
+    /// What Claude asked while it ran, oldest first.
+    pub questions: Vec<&'a AskedQuestion>,
 }
 
 impl<'a> HistoryEntry<'a> {
     /// What happened to the tasks of the thread of `session` in `project`, newest first: one
-    /// entry per command a session of this machine ran that its links show touching them, one
-    /// per pull request of theirs merged with no session moving its task to done, one per held
-    /// pull request of `events` it was told.
+    /// entry per command a session of this machine ran that its links show touching them, or
+    /// that asked questions and touched no task, one per pull request of theirs merged with no
+    /// session moving its task to done, one per held pull request of `events` it was told. The
+    /// commands read for questions are those of the thread's session and of the sessions that
+    /// touched its tasks.
     #[must_use]
     pub fn history(project: &'a Project, session: &Session, events: &'a ThreadEvents) -> Vec<Self> {
         let tasks: Vec<&Task> = project
@@ -57,6 +61,9 @@ impl<'a> HistoryEntry<'a> {
             if tasks.iter().any(|task| task.key == link.task) {
                 by_session.entry(&link.session).or_default().push(link);
             }
+        }
+        if let Some(own) = project.sessions.iter().find(|own| own.id == session.id) {
+            by_session.entry(&own.id).or_default();
         }
         let mut history: Vec<Self> = by_session
             .into_iter()
@@ -74,17 +81,18 @@ impl<'a> HistoryEntry<'a> {
                     .filter(|task| task.key == event.held.task)
                     .map(|task| TouchedTask { task, change: None })
                     .collect(),
+                questions: Vec::new(),
             }
         }));
         history.sort_by_key(|entry| Reverse(entry.at));
         history
     }
 
-    /// The entries of the session `id` from its `links` to `tasks`, none when the session is
-    /// not known anymore. One per command its user ran that touched them, taking the links up
-    /// to the next command. Links before the first command go to it when the session started
-    /// with it, else to an entry of the session as a whole, as does every link of a session
-    /// with no command known.
+    /// The entries of the session `id` from its `links` to `tasks` and its questions, none when
+    /// the session is not known anymore. One per command its user ran that touched them or
+    /// asked, taking the links and questions up to the next command. Those before the first
+    /// command go to it when the session started with it, else to an entry of the session as a
+    /// whole, as does every one of a session with no command known.
     fn of_session(
         project: &'a Project,
         id: &SessionId,
@@ -102,31 +110,53 @@ impl<'a> HistoryEntry<'a> {
             .runs
             .first()
             .is_some_and(|run| session.command.as_ref() == Some(&run.command));
-        let mut by_run: BTreeMap<Option<usize>, Vec<&SessionLink>> = BTreeMap::new();
-        for &link in links {
-            let run = session
+        let run_at = |at: SystemTime| {
+            session
                 .runs
                 .iter()
-                .rposition(|run| run.at <= link.at)
-                .or(started_with_first.then_some(0));
-            by_run.entry(run).or_default().push(link);
+                .rposition(|run| run.at <= at)
+                .or(started_with_first.then_some(0))
+        };
+        let mut by_run: BTreeMap<Option<usize>, (Vec<&SessionLink>, Vec<&AskedQuestion>)> =
+            BTreeMap::new();
+        for &link in links {
+            by_run.entry(run_at(link.at)).or_default().0.push(link);
+        }
+        for asked in &session.asked {
+            let run = run_at(asked.at);
+            // A command that only touched other tasks is another thread's.
+            let elsewhere = !by_run.contains_key(&run)
+                && project
+                    .links
+                    .iter()
+                    .any(|link| link.session == *id && run_at(link.at) == run);
+            if !elsewhere {
+                by_run.entry(run).or_default().1.push(asked);
+            }
         }
         by_run
             .into_iter()
-            .filter_map(|(run, links)| {
-                Self::of_links(session, run.map(|run| &session.runs[run]), &links, tasks)
+            .filter_map(|(run, (links, questions))| {
+                let run = run.map(|run| &session.runs[run]);
+                Self::of_run(session, run, &links, questions, tasks)
             })
             .collect()
     }
 
-    /// The entry of `run` of `session` from its `links` to `tasks`, none without links.
-    fn of_links(
+    /// The entry of `run` of `session` from its `links` to `tasks` and its `questions`, none
+    /// without either. Dated by its links, else by its last question.
+    fn of_run(
         session: &'a Session,
         run: Option<&'a CommandRun>,
         links: &[&SessionLink],
+        questions: Vec<&'a AskedQuestion>,
         tasks: &[&'a Task],
     ) -> Option<Self> {
-        let at = links.iter().map(|link| link.at).max()?;
+        let at = links
+            .iter()
+            .map(|link| link.at)
+            .max()
+            .or_else(|| questions.iter().map(|asked| asked.at).max())?;
         let touched = tasks
             .iter()
             .filter_map(|task| {
@@ -149,6 +179,7 @@ impl<'a> HistoryEntry<'a> {
             run,
             at,
             tasks: touched,
+            questions,
         })
     }
 
@@ -184,6 +215,7 @@ impl<'a> HistoryEntry<'a> {
                     run: None,
                     at: merged_at,
                     tasks: Vec::new(),
+                    questions: Vec::new(),
                 })
                 .tasks
                 .push(TouchedTask {
@@ -575,6 +607,76 @@ mod tests {
         project.links.retain(|link| link.at < at(20));
         let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
         assert_eq!(history.len(), 2);
+    }
+
+    fn asked(question: &str, minutes: u64) -> AskedQuestion {
+        AskedQuestion {
+            question: question.to_owned(),
+            answer: None,
+            at: at(minutes),
+        }
+    }
+
+    /// The questions of each entry.
+    fn questions<'a>(history: &[HistoryEntry<'a>]) -> Vec<Vec<&'a str>> {
+        history
+            .iter()
+            .map(|entry| {
+                entry
+                    .questions
+                    .iter()
+                    .map(|asked| asked.question.as_str())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_question_goes_to_the_command_running_when_asked() {
+        let mut project = feedback_rounds();
+        project.sessions[0].asked = vec![asked("Which menu?", 13), asked("Which link?", 22)];
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        assert_eq!(
+            questions(&history),
+            [vec![], vec!["Which link?"], vec!["Which menu?"], vec![]]
+        );
+    }
+
+    #[test]
+    fn a_command_that_only_asked_shows_with_its_questions() {
+        let mut project = feedback_rounds();
+        project.links.retain(|link| link.at < at(20));
+        project.sessions[0].asked = vec![asked("Which link?", 22)];
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        assert_eq!(history.len(), 3);
+        assert_eq!(questions(&history)[0], ["Which link?"]);
+        assert_eq!(history[0].tasks, []);
+    }
+
+    #[test]
+    fn a_session_that_only_asked_shows_in_its_own_thread() {
+        let mut project = Project::new("/repo");
+        project.sessions = vec![Session {
+            asked: vec![asked("Which scope?", 1)],
+            ..session("grill", SessionKind::Grill, Some("/wa-task"))
+        }];
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        assert_eq!(questions(&history), [["Which scope?"]]);
+    }
+
+    #[test]
+    fn a_command_on_another_threads_task_stays_out() {
+        let mut project = feedback_project();
+        project
+            .tasks
+            .push(Task::new(key(150), "Other work", TaskState::Coding));
+        project.sessions[1].runs = vec![run("/wa-code", None, 3), run("/wa-feedback", None, 10)];
+        project.sessions[1].asked = vec![asked("Other?", 11)];
+        project
+            .links
+            .push(link(150, "code", LinkEvent::Claim, 12));
+        let history = HistoryEntry::history(&project, &project.sessions[0], &NO_EVENTS);
+        assert!(questions(&history).iter().all(Vec::is_empty));
     }
 
     #[test]

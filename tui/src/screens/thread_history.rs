@@ -1,17 +1,18 @@
 //! A thread's history line by line: each session or merge that touched its tasks, the
-//! tasks under it.
+//! tasks under it, then what Claude asked and the answers.
 
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
     widgets::Widget,
 };
 
 use crate::{
-    components::{Badge, Row},
+    components::{Badge, Row, wrap},
     domain::{
-        CLOSE, CommandRun, HistoryEntry, HistorySource, Session, SessionKind, StateChange,
-        TouchedTask, command_name,
+        AskedQuestion, CLOSE, CommandRun, HistoryEntry, HistorySource, Session, SessionKind,
+        StateChange, TouchedTask, command_name,
     },
     domain_components::state_badge,
     theme::{Tone, glyphs, spacing},
@@ -21,20 +22,33 @@ use crate::{
 const FEEDBACK: &str = "wa-feedback";
 /// Where a task hangs under its entry: past the entry's icon, under its text.
 const TASK_INDENT: u16 = 1 + spacing::ICON_GAP;
+/// Where a question and its answer sit: one step past the tasks.
+const QUESTION_INDENT: u16 = TASK_INDENT + 2;
+/// Cells the mark before a question or an answer takes, the space after it included.
+const MARK_WIDTH: u16 = 1 + spacing::WORD_GAP;
+/// Lines a question, or an answer, takes at most.
+const TEXT_LINES: usize = 3;
 const ARROW: Badge = Badge::new(glyphs::STATE_ARROW, Tone::Faint);
 
 /// One line of a thread's history: an entry, a task it touched, the last one closing the
-/// entry's tree guide, or the blank line between two entries.
-#[derive(Debug, Clone, Copy)]
+/// entry's tree guide, a line of a question or of its answer, the blank line before a question,
+/// or the one between two entries.
+#[derive(Debug, Clone)]
 pub(super) enum HistoryLine<'a> {
     Entry(&'a HistoryEntry<'a>, usize),
     Task(TouchedTask<'a>, bool),
+    Question(String),
+    /// The first line of an answer is marked.
+    Answer(String, bool),
+    Space,
     Gap,
 }
 
 impl<'a> HistoryLine<'a> {
-    /// The lines of `history`, each entry followed by its tasks, a blank line between two.
-    pub(super) fn of(history: &'a [HistoryEntry<'a>]) -> Vec<Self> {
+    /// The lines of `history` in a panel `width` cells wide: each entry followed by its tasks
+    /// then its questions, a blank line between two.
+    pub(super) fn of(history: &'a [HistoryEntry<'a>], width: u16) -> Vec<Self> {
+        let room = width.saturating_sub(QUESTION_INDENT + MARK_WIDTH);
         let mut lines = Vec::new();
         for (index, entry) in history.iter().enumerate() {
             if index > 0 {
@@ -49,8 +63,25 @@ impl<'a> HistoryLine<'a> {
                     .enumerate()
                     .map(|(at, touched)| Self::Task(*touched, at == last)),
             );
+            for asked in &entry.questions {
+                lines.extend(Self::of_question(asked, room));
+            }
         }
         lines
+    }
+
+    /// A blank line, the question, then its answer once given, each wrapped to `room` cells.
+    fn of_question(asked: &AskedQuestion, room: u16) -> impl Iterator<Item = Self> {
+        let question = wrap(&asked.question, room, TEXT_LINES)
+            .into_iter()
+            .map(Self::Question);
+        let answer = asked
+            .answer
+            .iter()
+            .flat_map(move |answer| wrap(answer, room, TEXT_LINES))
+            .enumerate()
+            .map(|(at, line)| Self::Answer(line, at == 0));
+        [Self::Space].into_iter().chain(question).chain(answer)
     }
 
     /// Draws the line in `area`, the entry at `cursor` marked when the history has the keys.
@@ -58,9 +89,35 @@ impl<'a> HistoryLine<'a> {
         match self {
             Self::Entry(entry, index) => render_entry(entry, cursor == Some(index), area, buf),
             Self::Task(touched, last) => render_task(touched, last, area, buf),
-            Self::Gap => {}
+            Self::Question(text) => {
+                render_quoted(glyphs::QUOTE, Tone::Faint, &text, Tone::Dim, area, buf);
+            }
+            Self::Answer(text, first) => {
+                let mark = if first { glyphs::ANSWER } else { " " };
+                render_quoted(mark, Tone::Strong, &text, Tone::Normal, area, buf);
+            }
+            Self::Space | Self::Gap => {}
         }
     }
+}
+
+/// A line of a question or of an answer: its `mark`, then its `text`.
+fn render_quoted(
+    mark: &str,
+    mark_tone: Tone,
+    text: &str,
+    text_tone: Tone,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    let [_, line] =
+        Layout::horizontal([Constraint::Length(QUESTION_INDENT), Constraint::Fill(1)]).areas(area);
+    Line::from(vec![
+        Span::styled(mark, mark_tone),
+        Span::raw(" "),
+        Span::styled(text, text_tone),
+    ])
+    .render(line, buf);
 }
 
 /// The icon and words of an entry: its command, the request in gray for a request, a feedback or

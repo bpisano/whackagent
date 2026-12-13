@@ -96,6 +96,10 @@ pub const CLOSE: &str = "\u{f407}";
 pub const FINISHED: &str = "✓";
 /// Between the state a task left and the one it took.
 pub const STATE_ARROW: &str = "→";
+/// Before each line of a question, in a thread's history.
+pub const QUOTE: &str = "▎";
+/// Before the answer to a question, in a thread's history.
+pub const ANSWER: &str = "›";
 
 /// A folded section.
 pub const FOLDED: &str = "▸";

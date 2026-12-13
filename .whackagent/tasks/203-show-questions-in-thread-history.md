@@ -1,6 +1,6 @@
 ---
 issue: 203
-status: todo
+status: to-test
 wiki:
 note: "Proto validated 2026-12-11: https://claude.ai/artifact/XP24BB1bP3VqsLh27EoFrL, file .whackagent/wiki/protos/inbox-question-display.html. Blocked by #201 (one history entry per command run)."
 created: 2026-12-12
@@ -38,8 +38,20 @@ created: 2026-12-12
 
 ## Implementation
 
+stacked on: wa/201-land-lost-inbox-fixes @ e6ba18c8
+- Files: `tui/examples/demo.rs`, `tui/src/app.rs`, `tui/src/components.rs`, `tui/src/components/wrap.rs`, `tui/src/domain.rs`, `tui/src/domain/session.rs`, `tui/src/domain/thread_action.rs`, `tui/src/domain/thread_history.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/thread_history.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sources/transcript/asked.rs`, `tui/src/theme/glyphs.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
+- Build: build ✅ · tests ✅
+- Base #201 : son commit `e6ba18c8` ne touche aucun `.snap`. Des rendus étaient périmés ou absents (inbox, barre de navigation, `tui/tests/snapshots`). Je les ai régénérés : à vérifier dans le diff.
+- Rendu orphelin laissé en place : `..._tab_runs_the_boards_next_step_on_them.snap`.
+- Choix : une commande `/…` tapée après une question ne compte pas comme réponse.
+- Choix : une dernière action sans tâche ne masque plus l'action attendue dans l'inbox.
+- Limite : dans un long historique, les questions de la dernière entrée peuvent rester hors écran. Le curseur s'arrête sur l'en-tête.
+- Glossaire : terme absent pour `AskedQuestion` (question posée).
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
 
 ## Feedback

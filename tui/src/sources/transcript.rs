@@ -8,7 +8,11 @@ use std::{
 use chrono::DateTime;
 use serde_json::Value;
 
-use crate::domain::{CommandRun, TaskKey, command_name};
+use asked::AskedQuestions;
+
+use crate::domain::{AskedQuestion, CommandRun, TaskKey, command_name};
+
+mod asked;
 
 const TAIL_BYTES: u64 = 256 * 1024;
 const BLOCKED: &str = "BLOCKED";
@@ -130,8 +134,9 @@ impl Transcript {
 }
 
 /// What a transcript says about its whole conversation, read up to `offset`: the user's slash
-/// commands with when they ran, what they asked first and the conversation title. The
-/// transcript only grows: each scan reads the lines added since the last one.
+/// commands with when they ran, what they asked first, what Claude asked them and the
+/// conversation title. The transcript only grows: each scan reads the lines added since the
+/// last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TranscriptScan {
     offset: u64,
@@ -143,6 +148,7 @@ pub(super) struct TranscriptScan {
     ai_title: Option<String>,
     custom_title: Option<String>,
     tasks: Vec<TaskKey>,
+    asked: AskedQuestions,
 }
 
 impl TranscriptScan {
@@ -190,6 +196,11 @@ impl TranscriptScan {
         &self.runs
     }
 
+    /// Every question Claude asked, oldest first, with the user's answer.
+    pub(super) fn asked(&self) -> Vec<AskedQuestion> {
+        self.asked.all()
+    }
+
     /// The conversation title Claude shows: the user's `/rename` first, else Claude's own.
     pub(super) fn title(&self) -> Option<&str> {
         self.custom_title.as_deref().or(self.ai_title.as_deref())
@@ -219,12 +230,14 @@ impl TranscriptScan {
             .iter()
             .any(|mark| line.contains(mark))
             && (self.opened || !line.contains(USER_TURN))
+            && !self.asked.reads(line)
         {
             return;
         }
         let Ok(turn) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        self.asked.read(&turn);
         let text = |field: &str| turn[field].as_str().map(str::to_owned);
         match turn["type"].as_str() {
             Some("user") => {
@@ -286,7 +299,7 @@ fn tagged(turn: &Value, open: &str, close: &str) -> Option<String> {
 /// The first line the user typed in a turn: none for a tool result, a command or what Claude
 /// Code adds on its own.
 fn typed_text(turn: &Value) -> Option<String> {
-    if turn["isMeta"].as_bool() == Some(true) {
+    if added_by_claude_code(turn) {
         return None;
     }
     let message = &turn["message"]["content"];
@@ -304,6 +317,13 @@ fn typed_text(turn: &Value) -> Option<String> {
         .map(plain)
         .find(|line| !line.is_empty())
         .map(str::to_owned)
+}
+
+/// A user turn Claude Code wrote itself: a note to Claude, or a compacted conversation's summary.
+fn added_by_claude_code(turn: &Value) -> bool {
+    ["isMeta", "isCompactSummary"]
+        .iter()
+        .any(|flag| turn[*flag].as_bool() == Some(true))
 }
 
 /// `args` with the task references it starts with left out: `134 brief trop long` →
@@ -782,6 +802,124 @@ mod tests {
     #[test]
     fn no_title_line_gives_no_title() -> anyhow::Result<()> {
         assert_eq!(title_of(&[user("/whackagent:wa-feedback")])?, None);
+        Ok(())
+    }
+
+    fn claude(part: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-13T10:00:00Z","message":{{"content":[{part}]}}}}"#
+        )
+    }
+
+    fn says(text: &str) -> String {
+        claude(&format!(r#"{{"type":"text","text":"{text}"}}"#))
+    }
+
+    fn types(text: &str) -> String {
+        format!(r#"{{"type":"user","message":{{"content":"{text}"}}}}"#)
+    }
+
+    fn asks_two() -> String {
+        claude(
+            r#"{"type":"tool_use","name":"AskUserQuestion","input":{"questions":[{"question":"Which cache?"},{"question":"Which folder?"}]}}"#,
+        )
+    }
+
+    /// Each question of the transcript with its answer.
+    fn asked_in(lines: &[String]) -> anyhow::Result<Vec<(String, Option<String>)>> {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        Ok(scan_of(&lines)?
+            .asked()
+            .into_iter()
+            .map(|asked| (asked.question, asked.answer))
+            .collect())
+    }
+
+    fn answered(question: &str, answer: &str) -> (String, Option<String>) {
+        (question.to_owned(), Some(answer.to_owned()))
+    }
+
+    fn waiting(question: &str) -> (String, Option<String>) {
+        (question.to_owned(), None)
+    }
+
+    #[test]
+    fn each_turn_ending_on_a_question_is_answered_by_the_next_message() -> anyhow::Result<()> {
+        let lines = [
+            says("**Keep the cache?**"),
+            types(r"yes,\nkeep it"),
+            says("Done."),
+            types("thanks"),
+            says("Ship it?"),
+        ];
+        assert_eq!(
+            asked_in(&lines)?,
+            [
+                answered("Keep the cache?", "yes, keep it"),
+                waiting("Ship it?")
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_claude_works_past_is_not_asked() -> anyhow::Result<()> {
+        let lines = [
+            says("Why does it fail?"),
+            claude(r#"{"type":"tool_use","name":"Bash","input":{}}"#),
+            says("Fixed."),
+            says("```\\nwhat?\\n```"),
+            types("ok"),
+        ];
+        assert_eq!(asked_in(&lines)?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn each_question_of_the_tool_takes_the_option_picked() -> anyhow::Result<()> {
+        let result = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]},"toolUseResult":{"answers":{"Which folder?":"cache","Which cache?":"git"}}}"#;
+        assert_eq!(
+            asked_in(&[asks_two(), result.to_owned()])?,
+            [
+                answered("Which cache?", "git"),
+                answered("Which folder?", "cache")
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rejected_tool_question_is_answered_by_the_next_message() -> anyhow::Result<()> {
+        let rejected = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"rejected"}]},"toolUseResult":"User rejected tool use"}"#;
+        let interrupted = r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+        assert_eq!(
+            asked_in(&[
+                asks_two(),
+                rejected.to_owned(),
+                interrupted.to_owned(),
+                types("neither")
+            ])?,
+            [
+                answered("Which cache?", "neither"),
+                answered("Which folder?", "neither")
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_or_a_note_of_claude_code_answers_nothing() -> anyhow::Result<()> {
+        let lines = [
+            says("Close it?"),
+            user("/wa-close"),
+            types("go"),
+            says("Merge it?"),
+            types("<task-notification>done</task-notification>"),
+        ];
+        assert_eq!(
+            asked_in(&lines)?,
+            [waiting("Close it?"), waiting("Merge it?")]
+        );
         Ok(())
     }
 

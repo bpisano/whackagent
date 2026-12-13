@@ -101,6 +101,17 @@ pub struct CommandRun {
     pub at: SystemTime,
 }
 
+/// One question Claude asked in a session, and what its user answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedQuestion {
+    /// What Claude asked.
+    pub question: String,
+    /// The option picked, else the user's next message, none while it waits.
+    pub answer: Option<String>,
+    /// When Claude asked it.
+    pub at: SystemTime,
+}
+
 /// Where a session's title comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TitleSource {
@@ -156,6 +167,9 @@ pub struct Session {
     /// Every slash command its user ran, oldest first.
     #[serde(default)]
     pub runs: Vec<CommandRun>,
+    /// Every question Claude asked it, oldest first.
+    #[serde(default)]
+    pub asked: Vec<AskedQuestion>,
     /// The first line of Claude's last text, none before it wrote any.
     #[serde(default)]
     pub last_message: Option<String>,
@@ -209,6 +223,7 @@ impl Session {
             command: None,
             request: None,
             runs: Vec::new(),
+            asked: Vec::new(),
             last_message: None,
             question: None,
             ended: false,

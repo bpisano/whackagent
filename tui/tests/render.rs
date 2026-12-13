@@ -162,6 +162,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         command: None,
         request: None,
         runs: Vec::new(),
+        asked: Vec::new(),
         last_message: None,
         question: None,
         ended: false,

@@ -18,9 +18,9 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark,
-        NextStep, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote,
-        Tabs, Task, TaskKey, ThreadEvents,
+        Backend, BatchTaskState, HiddenSessions, HistoryEntry, JobId, Launch as SkillLaunch,
+        Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
+        SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents,
     },
     theme::{ProjectHue, spacing},
 };
@@ -944,17 +944,20 @@ impl App {
             .map_or_default(|(project, session)| project.thread_tasks(session))
     }
 
-    /// Whether the thread on screen lists tasks in its panel, its history under them: the
-    /// panel is empty without any.
+    /// Whether the panel of the thread on screen lists tasks or history: it is empty without
+    /// either.
     #[must_use]
-    pub fn shows_thread_tasks(&self) -> bool {
-        !self.thread_tasks().is_empty()
+    pub fn shows_thread_panel(&self) -> bool {
+        self.thread().is_some_and(|(project, session)| {
+            !project.thread_tasks(session).is_empty()
+                || !HistoryEntry::history(project, session, &self.thread_events).is_empty()
+        })
     }
 
     /// Where the keys go in the thread on screen: never its panel while it is empty.
     #[must_use]
     pub fn thread_focus(&self) -> ThreadFocus {
-        if self.shows_thread_tasks() {
+        if self.shows_thread_panel() {
             self.thread_focus
         } else {
             ThreadFocus::Conversation
@@ -1499,7 +1502,7 @@ impl App {
     /// first one, else to Claude. Picks of the thread's project outside the thread are dropped:
     /// the panel neither shows nor runs them. The board's project is left as it was.
     fn toggle_thread_focus(&mut self) {
-        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
+        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_panel() {
             let Some((project, session)) = self.thread() else {
                 return;
             };
@@ -1515,7 +1518,11 @@ impl App {
                     self.selections.remove(&root);
                 }
             }
-            self.thread_cursor = tasks.first().cloned().map(ThreadCursor::Task);
+            self.thread_cursor = Some(
+                tasks
+                    .first()
+                    .map_or(ThreadCursor::History(0), |key| ThreadCursor::Task(key.clone())),
+            );
             self.thread_focus = ThreadFocus::Tasks;
         } else {
             self.thread_focus = ThreadFocus::Conversation;
@@ -2895,7 +2902,7 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::New)
         );
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         update(&mut app, Msg::ToggleThreadFocus);
         assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
         let new = started("new");
@@ -2931,7 +2938,7 @@ mod tests {
             app.conversation(),
             Some((_, Subject::Task(task))) if task.key == task_14()
         ));
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         let new = started("new");
         let sync = synced(&app, std::slice::from_ref(&new), vec![created_14("new")]);
         update(&mut app, sync);
