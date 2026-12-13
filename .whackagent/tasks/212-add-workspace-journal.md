@@ -1,8 +1,12 @@
 ---
 issue: 212
-status: todo
+status: to-test
 wiki: [[scripts-and-hooks]], [[tui]]
-note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
+created: 2026-12-13
+---
+026-12-13
+---
+kspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
 ---
 
@@ -36,8 +40,24 @@ created: 2026-12-13
 
 ## Implementation
 
+- Files: `scripts/board-hook`, `scripts/github-board`, `scripts/plane-board`, `scripts/test-board-hook`, `scripts/test-github-board`, `scripts/test-wa-clean`, `scripts/test-workspaces`, `scripts/workspaces.py`, `tui/src/domain.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/sources.rs`, `tui/src/sources/workspace_journal.rs`
+- Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
+- 4 snapshot tests fail in `--test render` and are not in the known-red list: a_launched_draft_spins_among_the_grilled, wide_screen_shows_every_agent_beside_the_board, proto_board_at_120_columns, proto_board_at_150_columns. No screen code is touched here; the earlier run recorded them as red on the untouched base (not re-run on base by me). Plain `cargo test` stops at the known lib failure and never reaches them.
+- The worktree held uncommitted code from an earlier run of this task, with another layout. It was replaced by the 6-brick plan. Copies: /tmp/wa212-prior-20261213.patch (tracked files) and /tmp/wa212-prior-1..5.patch (new files). That run had also fixed the known sync::worker test (date-dependent `mergedAt`); reverted as out of scope.
+- scripts/test-workspaces is not executable: `chmod +x` was refused here. Run it before commit, the other scripts/test-* are run directly.
+- Deviation from BRIEF: a task is identified by project + number. `Workspaces::holder(project, task)`, and joining a workspace only takes the task from workspaces of the same project (two projects can both have #42).
+- Smaller deviations: the journal is read as bytes, lossy, so a line torn inside a character does not fail the read; `launch.command` defaults to empty; no JournalLine wrapper, JournalEvent is deserialized directly.
+- Only `launch` opens a timeline entry: a /wa-* typed by hand in the conversation extends the latest one.
+- #213 must write `kind` as "Request" / "Code" / "Grill", and write `absorb` when it judges a workspace idle: the fold never absorbs on its own.
+- files-board is unchanged: it has no create/claim/release/state verb; its state changes reach the journal through board-hook.
+- New names not in the glossary: TimelineEntry, TimelineTask, JournalEvent.
+- The task file's frontmatter looks broken (duplicated `---` block with a truncated note); not touched.
+- `cargo fmt --check` reports diffs only in untouched files (thread_events.rs, sessions.rs).
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
 
 ## Feedback

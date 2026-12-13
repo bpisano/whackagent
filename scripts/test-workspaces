@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Proves scripts/workspaces.py writes the workspace journal: one call, one line stamped `at`, two
+# writers side by side tear no line, `ws` only when $WA_WORKSPACE is set, a journal that can't be
+# written returns its error text.
+# Hermetic: temp repo, $WA_WORKSPACES_FILE in a temp folder. Run before any commit touching
+# scripts/workspaces.py.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+export WA_WORKSPACES_FILE="$TMP/a/workspaces.jsonl"
+unset WA_WORKSPACE CLAUDE_CODE_SESSION_ID
+git init -q "$TMP/repo" && git -C "$TMP/repo" commit -q --allow-empty -m init
+
+python3 -I - "$PWD/scripts" "$TMP" <<'EOF'
+import importlib.machinery, importlib.util, json, os, subprocess, sys
+from pathlib import Path
+
+scripts, tmp = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, scripts)
+import workspaces
+
+journal = Path(os.environ["WA_WORKSPACES_FILE"])
+repo = os.path.realpath(tmp / "repo")
+fail = False
+
+
+def check(ok, message):
+    global fail
+    if not ok:
+        print(f"❌ {message}")
+        fail = True
+
+
+def lines():
+    return [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+
+
+for _ in range(2):
+    workspaces.append({"event": "archive", "ws": "W1"})
+written = lines()
+check(len(written) == 2 and all(row["event"] == "archive" and isinstance(row["at"], int) for row in written),
+      f"one line per append, `at` stamped: got {written}")
+
+journal.unlink()
+writer = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import workspaces
+for i in range(300):
+    workspaces.append({"event": "state", "task": i, "pad": sys.argv[2] * 5000})
+"""
+writers = [subprocess.Popen([sys.executable, "-I", "-c", writer, scripts, name]) for name in "ab"]
+check([w.wait() for w in writers] == [0, 0], "both writers succeed")
+try:
+    written = lines()
+except ValueError as error:
+    written = []
+    check(False, f"torn line: {error}")
+check(len(written) == 600 and all(sum(row["pad"] == name * 5000 for row in written) == 300 for name in "ab"),
+      f"two writers, 600 whole lines: got {len(written)}")
+
+journal.unlink()
+os.chdir(repo)
+os.environ["WA_WORKSPACE"] = "W3"
+check(workspaces.record("claim", 42, "coding", "todo", "coding") is None, "record succeeds")
+claim = {"event": "claim", "task": 42, "phase": "coding", "from": "todo", "to": "coding", "project": repo}
+written = lines()
+last = written[-1] if written else {}
+last.pop("at", None)
+check(last == {**claim, "ws": "W3"}, f"record in a workspace: got {last}")
+
+os.environ.pop("WA_WORKSPACE")
+workspaces.record("claim", 42, "coding", "todo", "coding")
+last = lines()[-1]
+last.pop("at", None)
+check(last == claim, f"no var, no ws: got {last}")
+
+loader = importlib.machinery.SourceFileLoader("plane_board", str(Path(scripts) / "plane-board"))
+board = importlib.util.module_from_spec(importlib.util.spec_from_loader("plane_board", loader))
+loader.exec_module(board)
+board.op_claim = lambda args: ("todo", "coding")
+os.environ["WA_WORKSPACE"] = "W3"
+os.environ["WA_LINKS_FILE"] = str(tmp / "links.json")
+sys.argv = ["plane-board", "claim", "42", "coding"]
+board.main()
+last = lines()[-1]
+last.pop("at", None)
+check(last == {**claim, "ws": "W3"}, f"plane-board claim: got {last}")
+os.environ.pop("WA_WORKSPACE")
+
+(tmp / "blocked").write_text("a file where the cache folder should be")
+os.environ["WA_WORKSPACES_FILE"] = str(tmp / "blocked" / "x.jsonl")
+error = workspaces.record("claim", 42)
+check(str(error).startswith("workspace journal not written"), f"unwritable: got {error}")
+
+sys.exit(1 if fail else 0)
+EOF
+status=$?
+[ $status -eq 0 ] && echo "✅ workspace journal: one line per call, ws from the var, side by side writers, errors returned"
+exit $status

@@ -16,6 +16,7 @@ The board scripts link a claim / release to its session in ~/.cache/whackagent/l
 agent id to that row: only the hook sees it. /clear moves the links to the new session id.
 A session's task state changes, from task file edits or from the reconcile its tool call ran, land
 there as `state` rows (`from`, `to`): the TUI's thread history.
+Those state changes also land in the workspace journal (scripts/workspaces.py), `ws` = $WA_WORKSPACE.
 
 Calls `<backend>-board reconcile`: `files` too when origin is on GitHub (PR flow), its tasks
 follow their PRs. Never fails the tool call, never prints: an error lands in
@@ -37,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import session_links
 import wa_config
+import workspaces
 
 # `rtk git push`: RTK's hook rewrites the command before it runs.
 PUSH = re.compile(r"(^|[;&|(]\s*)(?:rtk\s+(?:proxy\s+)?)?git\s+push\b")
@@ -194,6 +196,13 @@ def tag_agent(event, command, cwd):
     session_links.edit_links(tag)
 
 
+def journal_states(changes, checkout):
+    """Journals `(task, before, after)` changes of the project `checkout` belongs to, `before`
+    none for a new task. A journal that can't be written is ignored: the hook never prints."""
+    for task, before, after in changes:
+        workspaces.record("create" if before is None else "state", task, before=before, after=after, checkout=checkout)
+
+
 def reconciled_states(event, cwd, root, changes):
     """Links the session whose tool call ran the reconcile to the states it gave."""
     states = [
@@ -202,6 +211,7 @@ def reconciled_states(event, cwd, root, changes):
         if isinstance(c, dict) and c.get("to") and c.get("from") != c.get("to")
     ]
     session_links.record_states(event.get("session_id"), event.get("agent_id"), cwd, states, root)
+    journal_states(states, root)
 
 
 def status_in(text):
@@ -252,7 +262,9 @@ def task_file_state(event, cwd):
     if status_in(before) == after:
         session_links.record_touch(session, agent, cwd, task, after, str(path.parent))
         return
-    session_links.record_states(session, agent, cwd, [(task, status_in(before), after)], str(path.parent))
+    changes = [(task, status_in(before), after)]
+    journal_states(changes, str(path.parent))
+    session_links.record_states(session, agent, cwd, changes, str(path.parent))
 
 
 def clear_ended(event, cwd):

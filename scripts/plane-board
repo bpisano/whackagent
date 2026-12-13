@@ -31,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_links
+import workspaces
 
 STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
 DEFAULT_STATE_NAMES = {
@@ -547,6 +548,7 @@ def op_create(args):
         set_sprint(config, item, args.sprint)
     number = item["sequence_id"]
     link_session(number, "grilling", "create")
+    journal(number, "create", "grilling", None, "draft")
     emit({"number": number, "key": key(config, number), "url": item_url(config, item), "state": "draft"})
 
 
@@ -1242,12 +1244,27 @@ def link_session(number, phase, event, moved=None):
         note(f"plane-board: {error}")
 
 
+def journal(number, event, phase=None, before=None, after=None):
+    """Writes a task event in the workspace journal. Best effort: the board is written."""
+    error = workspaces.record(event, number, phase, before, after)
+    if error:
+        note(f"plane-board: {error}")
+
+
 def main():
     args = parser().parse_args()
     try:
         moved = args.func(args)
         if args.op in ("claim", "release"):
             link_session(args.number, args.phase, args.op, moved)
+        if args.op == "claim":
+            journal(args.number, "claim", args.phase, *(moved or (None, None)))
+        elif args.op == "release":
+            journal(args.number, "release", args.phase, after=args.reset_to)
+        elif args.op == "set-state":
+            journal(args.number, "state", after=args.state)
+        elif args.op == "cancel":
+            journal(args.number, "state", after="canceled")
     except Failure as error:
         note(f"plane-board: {error}")
         sys.exit(error.code)
