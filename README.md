@@ -45,6 +45,8 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
 
+You follow each step live in the conversation: one line when a model starts, one when it ends, with its time and cost. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead.
+
 Each role has its own model. Change one with `models.<role>` in the config, for example `models.coder: opus`.
 
 | Role | Does | Default |

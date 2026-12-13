@@ -35,6 +35,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -360,6 +361,10 @@ def extract(done, schema):
     return (None, f"answer breaks the schema: {err}", out) if err else (data, None, out)
 
 
+ROLE_WORDS = {"planner": "plan", "coder": "code", "verifier": "review", "implementer": "fix", "triage": "triage",
+              "wiki": "wiki", "commit-split": "commits", "pr-writer": "PR"}
+
+
 def judge(run, t, role, prompt, cwd=None, write=False, session=None, threaded=False):
     """One lean `claude -p`, JSON validated against the role's schema. (data, session id).
     Invalid or missing JSON → one retry (resumed) with the error, then Halt.
@@ -389,6 +394,8 @@ def judge(run, t, role, prompt, cwd=None, write=False, session=None, threaded=Fa
         if session:
             call += ["--resume", session]
         started = time.monotonic()
+        who = f"{t['n']} " if t else ""
+        print(f"⏳ {who}{ROLE_WORDS.get(role, role)} ({model})", flush=True)
         try:
             done = sh(*call, cwd=cwd or cfg.root, timeout=int(os.environ.get("WA_RUN_JUDGE_TIMEOUT", "1800")),
                       env={**os.environ, "WA_PLAN_KEY": t["key"]} if role == "coder" and t else None)
@@ -407,6 +414,9 @@ def judge(run, t, role, prompt, cwd=None, write=False, session=None, threaded=Fa
             "wall_ms": round((time.monotonic() - started) * 1000), "ok": err is None})
         if not threaded:
             run.save()
+        minutes = max(1, round((time.monotonic() - started) / 60))
+        print(f"{'✓' if err is None else '✗'} {who}{ROLE_WORDS.get(role, role)} · {minutes} min · {out.get('total_cost_usd') or 0:.2f} $",
+              flush=True)
         if err is None:
             return data, session
     raise Halt(f"judge failed ({role}): {err}")
@@ -448,12 +458,117 @@ def proof(run, folder, key, full=False):
         if not cmd:
             continue
         code, text, _ = script("wa-build", kind, folder, key, cmd, cwd=folder)
+        old = base_red(run, text) if code == 1 and kind == "test" else []
+        if old:
+            ran.append(say(cfg, f"tests ⚠️ {len(old)} déjà rouges sur la base", f"tests ⚠️ {len(old)} already red on the base"))
+            continue
         if code == 1:
             return False, (text[-3000:] if full else text.splitlines()[0]) if text else f"{kind} red", ""
         if code not in (0, 2):
             return False, f"{kind}: wa-build exit {code}", ""
         ran.append(f"{'tests' if kind == 'test' else 'build'} ✅")
     return True, "", " · ".join(ran)
+
+
+# ---------------------------------------------------------------- baseline: tests already red on the base
+
+
+FAILED_NAME = (
+    re.compile(r"^test (\S+) \.\.\. FAILED"),  # cargo
+    re.compile(r"^FAILED (\S+)"),  # pytest
+    re.compile(r"--- FAIL: (\S+)"),  # go
+    re.compile(r"Test Case '-\[(\S+ \S+)\]' failed"),  # xctest
+    re.compile(r"^\s*✕ (.+?)(?: \(\d+ ?m?s\))?$"),  # jest, vitest
+)
+LANGUAGES = {"fr": "French", "en": "English", "es": "Spanish", "de": "German", "it": "Italian", "pt": "Portuguese"}
+
+
+def language(cfg):
+    """discussion_language as a word for the models: every text a user reads is written in it."""
+    found = re.search(r"^discussion_language:[ \t]*([\w-]+)", cfg.text, re.M)
+    code = found.group(1) if found else "en"
+    return LANGUAGES.get(code, code)
+
+
+def say(cfg, fr, en):
+    """A line of the script's own, in the user's language."""
+    return fr if language(cfg) == "French" else en
+
+
+def failed_names(text):
+    """The failing test names in a test log, per runner; none read → empty."""
+    names = set()
+    for line in text.splitlines():
+        for pattern in FAILED_NAME:
+            found = pattern.search(line)
+            if found:
+                names.add(found.group(1).strip())
+                break
+    return sorted(names)
+
+
+def full_log(text):
+    """wa-build's whole log (its `log:` line), else its output."""
+    found = re.search(r"^log: (.+)$", text, re.M)
+    try:
+        return open(found.group(1), encoding="utf-8", errors="replace").read() if found else text
+    except OSError:
+        return text
+
+
+def base_red(run, text):
+    """The tests failing in `text`, when every one of them already failed on the base: the task broke nothing."""
+    before = (run.d.get("flow") or {}).get("baseline") or []
+    names = failed_names(full_log(text))
+    return names if before and names and set(names) <= set(before) else []
+
+
+def base_ref(run):
+    base = run["flow"].get("base") or run.cfg.base
+    for ref in (f"origin/{base}", base):
+        if sh("git", "rev-parse", "--verify", "--quiet", ref + "^{commit}", cwd=run["repo"]).returncode == 0:
+            return base, ref
+    return base, None
+
+
+def baseline(run):
+    """Tests run once on the base before any coder: what is already red never blocks a task. Red with no test name the
+    script can read → the batch stops now, before a single call. Returns False to stop."""
+    cfg = run.cfg
+    cmd = cfg.get("build", "test_command", "")
+    base, ref = base_ref(run)
+    if not cmd or not ref:
+        return True
+    folder = os.path.join(cfg.common, "whackagent", f"baseline-{run['id']}")
+    shutil.rmtree(folder, ignore_errors=True)
+    if sh("git", "worktree", "add", "-q", "--detach", folder, ref, cwd=run["repo"]).returncode:
+        return True
+    print(say(cfg, f"⏳ tests de la base {base}", f"⏳ tests on the base {base}"), flush=True)
+    try:
+        code, text, _ = script("wa-build", "test", folder, f"baseline-{run['id']}", cmd, cwd=folder)
+    finally:
+        sh("git", "worktree", "remove", "--force", folder, cwd=run["repo"])
+    if code == 0:
+        run["flow"]["baseline"] = []
+        return True
+    names = failed_names(full_log(text))
+    if code == 1 and names:
+        run["flow"]["baseline"] = names
+        print(say(cfg, f"⚠️ {len(names)} tests déjà rouges sur {base}, ils ne bloquent aucune tâche : {', '.join(names)}",
+                  f"⚠️ {len(names)} tests already red on {base}, they block no task: {', '.join(names)}"))
+        return True
+    print(say(cfg, f"⛔ Les tests sont rouges sur {base} avant tout changement, et je ne lis pas quels tests échouent. "
+                   "Rien n'est lancé.", f"⛔ Tests are red on {base} before any change, and no failing test name can be read. "
+                                        "Nothing started."))
+    print("\n".join(text.splitlines()[:12]))
+    print(say(cfg, f"→ next: répare les tests de {base}, puis relance /wa-autopilot", f"→ next: fix the tests on {base}, then run /wa-autopilot again"))
+    return False
+
+
+def base_note(run):
+    red = (run.d.get("flow") or {}).get("baseline")
+    return (f"Already red on the base before your work: {', '.join(red)}. Not yours: never fix them, never stop or ask about "
+            "them; the script's gate ignores them.") if red else ""
 
 
 def prove(run, t, rec):
@@ -1389,7 +1504,7 @@ def guard_round(run, t, folder):
         raise Halt(f"build or tests red after {GUARD_ROUNDS} fix rounds: {red.splitlines()[0]}")
     t["guard_round"] = done + 1
     data, t["session"] = judge(run, t, "coder", f"The script ran build and tests: red (fix round {done + 1} of {GUARD_ROUNDS}).\n{red}\n"
-                               "Fix it, minimal diff, same JSON receipt.", cwd=folder, write=True, session=t.get("session"))
+                               + (base_note(run) + "\n" if base_note(run) else "") + "Fix it, minimal diff, same JSON receipt.", cwd=folder, write=True, session=t.get("session"))
     t["receipt"] = receipt_merge(t.get("receipt"), data)
     return False, ""
 
@@ -1459,6 +1574,11 @@ RECEIPT_ASK = ("Return the receipt as the JSON object: result, files (paths touc
                "only for a runtime proof you ran), screenshots, notes, blocked (the question, when result is blocked), "
                "summary (one plain line: what the app does now), done (up to 5 bullets, what the app user can do now, in their "
                "words), to_test (checks to try by hand).")
+
+
+def receipt_ask(cfg):
+    return (RECEIPT_ASK + f" Write `blocked`, `summary`, `done` and `to_test` in {language(cfg)}: the user reads them as they are. "
+            "`blocked`: one short question the user can answer, with your recommended answer, never a log.")
 
 
 def brief_text(b):
@@ -1597,7 +1717,9 @@ def a_implement(run, t):
     if t.get("hold_check"):
         parts.append("Runtime check on hold: the device is shared. Code, build and test now, never launch the app: the script "
                      "tells you when the device is yours.")
-    data, t["session"] = judge(run, t, "coder", "\n".join(parts) + "\n\n" + RECEIPT_ASK, cwd=t["dir"], write=True, threaded=True)
+    if base_note(run):
+        parts.append(base_note(run))
+    data, t["session"] = judge(run, t, "coder", "\n".join(parts) + "\n\n" + receipt_ask(run.cfg), cwd=t["dir"], write=True, threaded=True)
     return after_receipt(t, data)
 
 
@@ -1726,6 +1848,10 @@ def autopilot(args):
             run.tasks[rec["key"]] = {"key": rec["key"], "n": rec["n"], "title": rec["title"], "state": "brief", "history": [],
                                      "rounds": 0, "data": rec}
             run["order"].append(rec["key"])
+        run.save()
+        if run["order"] and not baseline(run):
+            summary(run, "stopped")
+            return 1
         run.save()
     try:
         autopilot_waves(run)
@@ -1925,7 +2051,7 @@ def fix_prompt(run, t):
         parts.append("Rules captured, obey them: " + " · ".join(t["rules"]))
     if t.get("brief"):
         parts += ["Plan for this change, code the bricks in order (the script advances the plan):", brief_text(t["brief"])]
-    parts.append(RECEIPT_ASK + " Plus changes (one line a hunk, plain words, in the order of the triage).")
+    parts.append(receipt_ask(run.cfg) + " Plus changes (one line a hunk, plain words, in the order of the triage).")
     return "\n".join(parts)
 
 
@@ -2219,6 +2345,7 @@ def parser():
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)
     args = parser().parse_args()
     try:
         return args.func(args) or 0

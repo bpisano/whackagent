@@ -186,7 +186,7 @@ b = task_text(repo, "add-b")
 check(code == 0 and status(repo, "add-b") == "todo" and "note: blocked" in b and "BLOCKED: Which store?" in b, f"blocked path: {text}\n{b}")
 check(data and data["state"] == "blocked", "blocked json")
 code, text, data = wa(repo, "finish", str(repo))
-check(code == 0 and "branch: main — you're on it" in text and "— blocked" in text and "**2 Which store?**" in text, f"in-place finish: {text}")
+check(code == 0 and "branch: main — you're on it" in text and "— blocked" in text and "**: blocked\nWhich store?" in text, f"in-place finish: {text}")
 check((repo / ".whackagent" / "reports" / f"autopilot-{__import__('datetime').date.today()}.md").exists(), "batch report saved")
 check("→ next: /wa-close 1" in text, "finish next")
 
@@ -234,7 +234,7 @@ check((repo / "a.py").exists() and (repo / "b.py").exists(), f"test branch holds
 code, text, data = wa(repo, "take", str(repo), "add-e")
 check("already" in text, f"retake refused: {text}")
 code, text, data = wa(repo, "deliver", str(repo), "add-e", "--blocked", "Where?", input="")
-check("worktree kept" in text and (repo.parent / ".wa-worktrees" / "add-e").is_dir(), f"blocked keeps the worktree: {text}")
+check("Code kept in" in text and "Where?" in text and (repo.parent / ".wa-worktrees" / "add-e").is_dir(), f"blocked keeps the worktree: {text}")
 
 # dependents skipped when their blocker blocks
 repo = project(cfg, tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "blocked_by: [add-a]\n")])

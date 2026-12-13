@@ -100,6 +100,12 @@ class Config:
         self.common = session_links.git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")
         base = get("branch", "base", "current")
         self.base = self.current_base() if base == "current" else base
+        found = re.search(r"^discussion_language:[ \t]*([\w-]+)", text, re.M)
+        self.fr = bool(found) and found.group(1) == "fr"
+
+    def say(self, fr, en):
+        """A line the user reads, in discussion_language (fr or en)."""
+        return fr if self.fr else en
 
     def current_base(self):
         """`branch.base: current`: where HEAD is. On a task or sprint branch, that branch's fork point: the base a
@@ -725,7 +731,7 @@ def take_one(cfg, state, rec):
     failed = blocker_failed(state, rec)
     if failed:
         rec["outcome"] = "skipped"
-        emit(f"{rec['n']} skipped: ⛔ {failed['n']} did not deliver")
+        emit(cfg.say(f"{rec['n']} sautée : ⛔ {failed['n']} pas livrée", f"{rec['n']} skipped: ⛔ {failed['n']} did not deliver"))
         return 0
     for slug in rec["blocked_by"]:
         other = state["tasks"].get(slug)
@@ -892,7 +898,8 @@ def deliver_blocked(cfg, state, rec, question):
     clear_plan(cfg, rec["key"])
     rec["outcome"], rec["question"] = "blocked", question
     save_state(cfg, state)
-    emit(f"⛔ {ref(rec)} blocked: {question}" + (f" · worktree kept {rec['dir']}" if rec["mode"] == "worktree" else ""))
+    emit(cfg.say(f"⛔ {ref(rec)} : bloquée", f"⛔ {ref(rec)}: blocked"), question,
+         *([cfg.say(f"Code gardé dans {rec['dir']}", f"Code kept in {rec['dir']}")] if rec["mode"] == "worktree" else []))
     if cfg.board:  # store-github → Locks, abort before any push: lock freed, card back to todo
         emit(*round_job("publish", rec["dir"], round_n(rec), "--base", rec["base"], "--blocked", question)[1])
     js({"key": rec["key"], "state": "blocked", "question": question, "dir": rec["dir"]})
@@ -1058,7 +1065,8 @@ def phase_finish(args):
     for rec in recs:
         task = SimpleNamespace(index=rec["n"], size=rec["size"], title=rec["title"], sprint=rec["sprint"] if mixed else "")
         stack = [f"⇡ {state['tasks'][b]['n']}" for b in rec["blocked_by"] if b in state["tasks"]] if cfg.per_task else []
-        word = {"delivered": "to test", "blocked": "blocked"}.get(rec["outcome"], "skipped")
+        word = {"delivered": cfg.say("à tester", "to test"), "blocked": cfg.say("bloquée", "blocked")}.get(
+            rec["outcome"], cfg.say("sautée", "skipped"))
         icon = SIZES.get(rec["size"], "")
         line = task_line(task, stack)
         recap.append(f"{line} — {word}")
@@ -1070,9 +1078,10 @@ def phase_finish(args):
         out += ["", "---", text]
     for rec in recs:
         if rec["outcome"] == "blocked":
-            kept = f"\nworktree kept {rec['dir']}" if rec["mode"] == "worktree" else ""
-            out += ["", "---", f"**{rec['n']} {rec['question']}**",
-                    f"→ **/wa-task {rec['n']}** (recommended): settle it, then /wa-autopilot {rec['n']}.{kept}"]
+            kept = [cfg.say(f"Code gardé dans {rec['dir']}", f"Code kept in {rec['dir']}")] if rec["mode"] == "worktree" else []
+            out += ["", "---", cfg.say(f"⛔ **{ref(rec)}** : bloquée", f"⛔ **{ref(rec)}**: blocked"), rec["question"], *kept,
+                    cfg.say(f"→ réponds avec /wa-task {rec['n']}, puis relance /wa-autopilot {rec['n']}",
+                            f"→ answer with /wa-task {rec['n']}, then run /wa-autopilot {rec['n']} again")]
     first = delivered[0]["n"] if delivered else None
     out += ["", f"→ next: /wa-close {first}" if first else "→ next: /wa-board"]
     text = "\n".join(out) + "\n"

@@ -700,7 +700,43 @@ check(rc == 0 and data["blocked"] == ["add-a"] and "— blocked" in text, f"the 
 repo = mk([("add-a", "Add a", "todo", "")])
 scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": {"result": "blocked", "blocked": "Which store?"}}])
 rc, text, data, asked = ap(repo)
-check(status(repo, "add-a") == "todo" and "BLOCKED: Which store?" in task_text(repo, "add-a") and "**1 Which store?**" in text and asked is None, f"blocked receipt: {text}")
+check(status(repo, "add-a") == "todo" and "BLOCKED: Which store?" in task_text(repo, "add-a") and "⛔ **1 Add a**: blocked\nWhich store?" in text and "→ answer with /wa-task 1, then run /wa-autopilot 1 again" in text and asked is None, f"blocked receipt: {text}")
+# tests already red on the base, by name: they block nothing; the coder is told, the proof says so
+NAMED = {'test_command: "test ! -e RED"': """test_command: "ls OLD NEW 2>/dev/null | sed 's/.*/test & ... FAILED/' | grep . && exit 1 || exit 0\""""}
+repo = mk([("add-a", "Add a", "todo", "")], NAMED)
+(repo / "OLD").write_text("")
+git(repo, "add", "-A")
+git(repo, "commit", "-q", "-m", "old red test")
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code("a.py")])
+rc, text, data, asked = ap(repo)
+check(rc == 0 and data["delivered"] == ["add-a"] and status(repo, "add-a") == "to-test", f"a test red on the base blocks nothing: {text} {data}")
+check("⚠️ 1 tests already red on main, they block no task: OLD" in text, f"said once, up front: {text}")
+check("Already red on the base before your work: OLD" in calls("implementer")[0]["prompt"], "the coder is told")
+check("tests ⚠️ 1 already red on the base" in task_text(repo, "add-a") and len(calls("implementer")) == 1, f"the proof says so, no fix round: {task_text(repo, 'add-a')}")
+check("in English" in calls("implementer")[0]["prompt"], "the receipt's text in discussion_language")
+# a new red test on top of the old one still blocks
+repo = mk([("add-a", "Add a", "todo", "")], NAMED)
+(repo / "OLD").write_text("")
+git(repo, "add", "-A")
+git(repo, "commit", "-q", "-m", "old red test")
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": receipt(), "touch": {"a.py": "x = 1\n", "NEW": ""}}, {"out": receipt()}])
+rc, text, data, asked = ap(repo)
+check(data["blocked"] == ["add-a"] and len(calls("implementer")) == 4, f"a new red test blocks after the fix rounds: {text}")
+# red on the base with no test name to read: stops before any call
+repo = mk([("add-a", "Add a", "todo", "")])
+(repo / "RED").write_text("")
+git(repo, "add", "-A")
+git(repo, "commit", "-q", "-m", "red base")
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code("a.py")])
+rc, text, data, asked = ap(repo)
+check(rc == 1 and not calls() and "Nothing started" in text and "→ next: fix the tests on main" in text and status(repo, "add-a") == "todo",
+      f"unreadable red base: stop before any call: {rc} {text}")
+# French: the script's lines and the blocked block
+repo = mk([("add-a", "Add a", "todo", "")], {"discussion_language: en": "discussion_language: fr"})
+scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[{"out": {"result": "blocked", "blocked": "Quel store ?"}}])
+rc, text, data, asked = ap(repo)
+check("⛔ **1 Add a** : bloquée\nQuel store ?" in text and "→ réponds avec /wa-task 1, puis relance /wa-autopilot 1" in text
+      and "in French" in calls("implementer")[0]["prompt"], f"blocked block in French: {text}")
 # a failed runtime check is a block, wa-flow's rule
 repo = mk([("add-a", "Add a", "todo", "")])
 scenario(planner=[brief(["a.py"], ["a.py"])], implementer=[code("a.py", checks=["❌ opens — expected the sheet, saw nothing"])])
