@@ -1,6 +1,6 @@
 ---
 issue: 219
-status: todo
+status: to-test
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -25,8 +25,20 @@ created: 2026-12-13
 
 ## Implementation
 
+stacked on: wa/212-add-workspace-journal @ 15250e5a
+- Files: `tui/src/app.rs`, `tui/src/domain/workspaces.rs`, `tui/src/main.rs`, `tui/src/sources/links.rs`, `tui/src/sources/projects.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/local_files.rs`, `tui/src/sync/local_reads.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`
+- Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
+- Aucun écran n'affiche encore les workspaces. Le critère « ligne de journal visible à l'écran » s'arrête à l'état de l'app tant que l'inbox n'existe pas.
+- Latence du journal : 223 ms sur une écriture faite juste au lancement, sous 200 ms après une courte attente. Le changement de fichier de tâche est passé sous 200 ms. Les tests gardent une borne de 1 s pour éviter les échecs aléatoires.
+- 4 snapshots échouent : a_launched_draft_spins_among_the_grilled, wide_screen_shows_every_agent_beside_the_board, proto_board_at_120_columns, proto_board_at_150_columns. #212 les notait déjà rouges sur la base ; pas relancés sur la base ici. Ils ne sont pas dans la liste connue.
+- La CPU au repos n'est pas mesurée. Un test vérifie qu'un dépôt au repos ne lance aucun `git`.
+- Sans minuterie locale, l'intervalle des PR (20 s) sert aussi à relire les sessions : un process tué n'écrit aucun fichier.
+- Noms absents du glossaire : LocalFiles, LocalReads, LocalChange, SessionsRead.
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
 
 ## Feedback

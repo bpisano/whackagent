@@ -39,6 +39,12 @@ impl WorkspaceJournal {
         Self::new(home.join(JOURNAL))
     }
 
+    /// The journal file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The workspaces the journal tells of, none before its first line.
     ///
     /// # Errors

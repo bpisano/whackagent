@@ -78,6 +78,14 @@ pub struct Workspaces {
 }
 
 impl Workspaces {
+    /// No workspace.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            workspaces: BTreeMap::new(),
+        }
+    }
+
     /// Applies the lines of `journal` in file order: the same text gives the same workspaces.
     #[must_use]
     pub fn fold(journal: &str) -> Self {
