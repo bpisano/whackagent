@@ -25,6 +25,10 @@ impl TaskSource for PlaneSource {
     fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
         self.script.list(checkouts)
     }
+
+    fn list_changed(&self, checkouts: &Checkouts) -> Result<Option<Vec<Listed>>, SourceError> {
+        self.script.list_changed(checkouts)
+    }
 }
 
 #[cfg(test)]

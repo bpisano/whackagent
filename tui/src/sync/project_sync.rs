@@ -273,18 +273,30 @@ impl ProjectSync {
         }
     }
 
-    /// Takes the board's answer; a failure keeps the last tasks and names its cause.
-    pub(super) fn board_answered(&mut self, answer: Result<Vec<Listed>, SourceError>) {
+    /// Takes the board's answer, none when it is the last one again; a failure keeps the last
+    /// tasks and names its cause. Whether the project must be rebuilt.
+    pub(super) fn board_answered(
+        &mut self,
+        answer: Result<Option<Vec<Listed>>, SourceError>,
+    ) -> bool {
         self.board.finish(answer.is_err());
         match answer {
-            Ok(listed) => {
+            Ok(Some(listed)) => {
                 self.board_trouble = None;
                 self.merge.board_answered(
                     listed.into_iter().map(|listed| listed.task),
                     SystemTime::now(),
                 );
+                true
             }
-            Err(error) => self.board_trouble = Some(trouble_of(&error)),
+            Ok(None) => {
+                self.merge.board_unchanged(SystemTime::now());
+                self.board_trouble.take().is_some()
+            }
+            Err(error) => {
+                self.board_trouble = Some(trouble_of(&error));
+                true
+            }
         }
     }
 
@@ -513,9 +525,33 @@ mod tests {
         sync.listed = Some(Vec::new());
         sync.board_answered(Err(offline()));
         sync.rebuild(&[]);
-        sync.board_answered(Ok(Vec::new()));
+        sync.board_answered(Ok(Some(Vec::new())));
         sync.rebuild(&[]);
         assert_eq!(sync.project.trouble, None);
+    }
+
+    #[test]
+    fn an_unchanged_board_needs_no_rebuild() {
+        let config = ProjectConfig {
+            backend: Backend::Github,
+            board: None,
+            tasks: PathBuf::from("/nowhere"),
+            backlog: PathBuf::from("/nowhere/BACKLOG.md"),
+            branch_prefix: "wa/".to_owned(),
+            version: None,
+        };
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(Some(config)),
+            Some(plugin()),
+            github,
+            &git(),
+            None,
+        );
+        assert!(sync.board_answered(Ok(Some(Vec::new()))));
+        assert!(!sync.board_answered(Ok(None)));
+        sync.board_answered(Err(offline()));
+        assert!(sync.board_answered(Ok(None)));
     }
 
     #[test]

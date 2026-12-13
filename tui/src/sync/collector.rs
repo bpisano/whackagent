@@ -32,7 +32,7 @@ const REF_PATHS: [&str; 4] = ["refs", "logs/refs", "packed-refs", "FETCH_HEAD"];
 /// What the sync thread waits on.
 #[derive(Debug)]
 pub(super) enum Event {
-    Board(PathBuf, Result<Vec<Listed>, SourceError>),
+    Board(PathBuf, Result<Option<Vec<Listed>>, SourceError>),
     PullRequests(PathBuf, Result<Vec<(TaskKey, PullRequest)>, SourceError>),
     Fetched(PathBuf, Result<(), RunError>),
     Release(Result<Option<String>, RunError>),
@@ -386,7 +386,7 @@ impl Collector {
                 thread::spawn(move || {
                     // A stopped sync drops the answer.
                     events
-                        .send(Event::Board(root, remote.list(&checkouts)))
+                        .send(Event::Board(root, remote.list_changed(&checkouts)))
                         .ok();
                 });
             }
@@ -439,8 +439,9 @@ impl Collector {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Board(root, answer) => {
-                if let Some(sync) = self.projects.get_mut(&root) {
-                    sync.board_answered(answer);
+                if let Some(sync) = self.projects.get_mut(&root)
+                    && sync.board_answered(answer)
+                {
                     self.changed |= sync.rebuild(&self.sessions);
                 }
                 self.fetch_done();
