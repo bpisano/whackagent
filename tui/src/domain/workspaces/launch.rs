@@ -94,7 +94,7 @@ impl Workspaces {
     fn next_id(&self) -> WorkspaceId {
         let last = self
             .iter()
-            .filter_map(|workspace| workspace.id.0.strip_prefix('W')?.parse::<u32>().ok())
+            .filter_map(|workspace| workspace.id.number())
             .max()
             .unwrap_or_default();
         WorkspaceId(format!("W{}", last + 1))

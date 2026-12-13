@@ -87,6 +87,12 @@ pub const REQUEST: &str = "\u{f075}";
 pub const CODE: &str = "\u{f109}";
 /// A thread grilling a task: Nerd Font `nf-oct-checklist`.
 pub const GRILL: &str = "\u{f4a0}";
+/// A workspace running an autopilot: Nerd Font `nf-md-robot`.
+pub const AUTOPILOT: &str = "\u{f06a9}";
+/// A workspace coding tasks: Nerd Font `nf-cod-code`.
+pub const WORKSPACE_CODE: &str = "\u{eac4}";
+/// Left of a quoted question.
+pub const QUOTE: &str = "▎";
 /// A `/wa-feedback` in a thread's history: Nerd Font `nf-md-sync`.
 pub const FEEDBACK: &str = "\u{f04e6}";
 /// A `/wa-close`, or a pull request merged, in a thread's history: Nerd Font

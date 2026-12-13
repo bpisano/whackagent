@@ -1,6 +1,6 @@
 ---
 issue: 214
-status: todo
+status: to-test
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -30,8 +30,24 @@ created: 2026-12-13
 
 ## Implementation
 
+stacked on: wa/213-add-workspace-launch @ c834fb47
+- Files: `tui/src/app.rs`, `tui/src/domain.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/inbox.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/thread_row.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
+- Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
+- verify.mode off: no runtime check; build and tests are the only proof.
+- cargo fmt not run: the command needed an approval. Formatting is by hand and unchecked.
+- Behavior beyond the task: a refused PR merge now also shows its reason in the notice. With threads gone from the inbox it would have shown only in the conversation history. Test renamed to match.
+- render__a_launched_draft_spins_among_the_grilled.snap was already stale on the base (thread panel missing). The base gate never reached it because cargo stops at the red lib test. Updated.
+- The kind icons other than autopilot are missing from the task file text. Code uses the proto glyph U+EAC4; request, grill and close use the existing glyphs.
+- Auto-archive is written by the sync to the journal. Edge case: a command launched on an already done task could be archived before its session is listed.
+- For #218: undoing an auto-archive needs an exception, else the sync archives the workspace again.
+- For #220: the question sits under its task thanks to Mark::Asking, which comes from session links. Removing them needs another source. Hidden sessions and ThreadPlace are now mostly unused and left for #220.
+- For #215: the cursor stops on workspaces only, not on task rows. Enter does nothing while no session of the workspace is listed.
+- Glossary rows Récents and Archive still describe threads.
+
 ## Review
 
 ## Verification
+
+- Build and tests are the proof, no runtime check.
 
 ## Feedback
