@@ -255,6 +255,24 @@ def green_file(folder):
     return os.path.join(git_dir, "whackagent", "green.json") if git_dir else None
 
 
+def surface_roots(root):
+    """`root:` of each `surfaces:` entry in the config, the repo root ones dropped."""
+    block = re.search(r"^surfaces:.*?(?=^\S|\Z)", cfg_text(root), re.M | re.S)
+    found = re.findall(r"^\s*(?:-\s+)?root:\s*([^\s#]+)", block.group(0), re.M) if block else []
+    return [r.strip("\"'").strip("/") for r in found if r.strip("\"'").strip("/") not in ("", ".")]
+
+
+def build_folder(root, folder):
+    """Where a default build runs: the one surface holding every changed file (an iOS app in a repo
+    whose root is Gradle builds with xcodebuild only), else the folder."""
+    files = changed(folder, cfg(root, "branch", "base", "main"))
+    homes = {next((r for r in sorted(surface_roots(root), key=len, reverse=True) if f.startswith(r + "/")), None) for f in files
+             if not f.startswith(".whackagent/")}
+    if len(homes) == 1 and None not in homes and os.path.isdir(os.path.join(folder, next(iter(homes)))):
+        return os.path.join(folder, next(iter(homes)))
+    return folder
+
+
 def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
     """✅/❌ per kind that can run; error lines on red. Returns True when all ran green. A kind
     already green on this exact tree (same command) is not run again: `wa check` then `wa done`
@@ -288,7 +306,8 @@ def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
             if udid:
                 command = on_simulator(command, udid)
                 env = {**os.environ, "WA_SIMULATOR": udid}
-        done = sh(BUILD, kind, folder, key, *([command] if command else []), *extra, env=env)
+        where = build_folder(root, folder) if kind in ("build", "test") and not command else folder
+        done = sh(BUILD, kind, where, key, *([command] if command else []), *extra, env=env)
         if done.returncode == 2:  # nothing to run for this kind here
             continue
         shown.append(done.stdout.strip())
