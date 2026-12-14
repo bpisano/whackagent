@@ -186,11 +186,13 @@ def fetch(cwd, step="fetch"):
         git(cwd, "fetch", "-q", "--prune", "origin", step=step)
 
 
-def rebase(cwd, onto, step, upstream=None, keep=False):
+def rebase(cwd, onto, step, upstream=None, keep=False, autostash=False):
     """Rebases on `onto` (`--onto` when `upstream`). Conflict → aborted, stop with the files: never
-    resolved here. `keep` → left in progress for the caller to resolve."""
-    need_clean(cwd, step)
-    argv = ["--onto", onto, upstream] if upstream else [onto]
+    resolved here. `keep` → left in progress for the caller to resolve. `autostash` → uncommitted
+    changes ride along (`take --dirty carry`), else the tree must be clean."""
+    if not autostash:
+        need_clean(cwd, step)
+    argv = (["--autostash"] if autostash else []) + (["--onto", onto, upstream] if upstream else [onto])
     result = run(cwd, "git", "rebase", "-q", *argv)
     if result.returncode == 0:
         return
@@ -525,7 +527,7 @@ def take(args):
         if args.stack:
             tags += restack(folder, pr, fork, args)
         elif args.unstack:
-            tags += unstack(folder, pr, branch, fork, args.unstack)
+            tags += unstack(folder, pr, branch, fork, args.unstack, args.dirty == "carry")
     except (Stop, Skipped):
         free(kind, root, args, ticket)
         raise
@@ -539,7 +541,7 @@ def restack(cwd, pr, fork, args):
     head = git(cwd, "rev-parse", blocker)
     if not is_ancestor(cwd, blocker, "HEAD"):
         point = args.stacked_at or git(cwd, "merge-base", "HEAD", tip(cwd, pr, fork) or fork, step="stack")
-        rebase(cwd, blocker, "stack", upstream=point)
+        rebase(cwd, blocker, "stack", upstream=point, autostash=args.dirty == "carry")
     tags = [f"stacked on {args.stack[0]} @ {short(cwd, head)}"]
     for other in args.stack[1:]:
         ref = tip(cwd, pr, other)
@@ -552,9 +554,9 @@ def restack(cwd, pr, fork, args):
     return tags
 
 
-def unstack(cwd, pr, branch, fork, point):
+def unstack(cwd, pr, branch, fork, point, carry=False):
     """Blocker merged: own commits back onto the real base, the PR base follows (PR flow)."""
-    rebase(cwd, tip(cwd, pr, fork) or fork, "unstack", upstream=point)
+    rebase(cwd, tip(cwd, pr, fork) or fork, "unstack", upstream=point, autostash=carry)
     if pr:
         found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
                               "--json", "number", "--limit", "1", step="pr") or "[]")

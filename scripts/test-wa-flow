@@ -263,6 +263,10 @@ code, text, data = wa(repo, "prepare", str(repo))
 check(code == 1 and "nothing to code" in text, f"no todo: {code} {text}")
 code, text, data = wa(repo, "prepare", str(repo), "nope")
 check(code == 1 and "unknown id or sprint: nope" in text, f"unknown: {text}")
+# a title in several words, accents aside → that task
+repo = project(tasks=[("reordonner-seance", "Réordonner séance", "todo", ""), ("add-b", "Add b", "todo", "")])
+code, text, data = wa(repo, "prepare", str(repo), "réordonner", "séance")
+check(code == 0 and [t["key"] for t in data["tasks"]] == ["reordonner-seance"], f"title words: {code} {text}")
 # sprint args echo what is left out
 repo = project(tasks=[("add-a", "Add a", "todo", "sprint: Login refacto\n"), ("add-b", "Add b", "to-test", "sprint: Login refacto\n"),
                       ("add-c", "Add c", "draft", "")])

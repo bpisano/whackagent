@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -460,6 +461,11 @@ def resolve(tokens, tasks, cfg):
     live = {t.index: t for t in tasks if t.status not in SETTLED}
     sprints = sorted({t.sprint for t in tasks if t.sprint})
     picked, named = [], []
+    plain = lambda text: kebab(unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode())
+    phrase = plain(" ".join(tokens))
+    whole = [t for t in tasks if phrase and phrase in (t.slug, plain(t.title))]
+    if len(whole) == 1 and " " in " ".join(tokens).strip():
+        return whole, []
     for token in [p.lstrip("#") if cfg.board else p for tok in tokens for p in re.split(r"[,\s]+", tok) if p]:
         span = re.fullmatch(r"(\d+)-(\d+)", token)
         if span and token not in by_slug:

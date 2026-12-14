@@ -694,8 +694,10 @@ def a_take(run, t):
         if rec["mode"] != "in-place":
             hold(run, t, data["branch"])
         return "review"
-    if re.search(r"stop .*dirty", text):
-        raise Ask(f"take:{t['key']}", f"{t['n']}: the tree has changes. Carry them onto the task branch or stash?",
+    stopped = re.search(r"stop at (\S+): dirty", text)
+    if stopped and not answer:
+        where = "rebasing it onto its blocker" if stopped.group(1) in ("stack", "unstack") else "switching to its branch"
+        raise Ask(f"take:{t['key']}", f"{t['n']}: the tree has changes, in the way of {where}. Carry them onto the task branch or stash?",
                   ["carry", "stash"], "carry")
     if data and data.get("skipped"):
         return "skipped"

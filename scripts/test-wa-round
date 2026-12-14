@@ -396,6 +396,17 @@ new=$(git -C "$OTHER" rev-parse --short HEAD)
 out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --stack wa/43-y --stacked-at "$old")
 [ "$out" = "#45 on wa/45-s (base: wa/43-y) · stacked on wa/43-y @ $new" ] || err "restack: got '$out'"
 [ "$(git -C "$WS" log --format=%s -2 | tr '\n' '|')" = "mine|feat: blocker step|" ] || err "restack: history $(git -C "$WS" log --format=%s -3 | tr '\n' '|')"
+# Uncommitted change in the way of a restack: stop without --dirty, rides along with --dirty carry.
+git -C "$OTHER" commit -q --allow-empty -m "feat: blocker more" && git -C "$OTHER" push -q origin wa/43-y
+more=$(git -C "$OTHER" rev-parse --short HEAD)
+echo wip >> "$WS/blocker.txt"
+out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --stack wa/43-y --stacked-at "$new"); code=$?
+[ "$code" = 1 ] && [ "$out" = "#45 stop at stack: dirty: blocker.txt" ] || err "dirty restack: got '$out' ($code)"
+out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --stack wa/43-y --stacked-at "$new" --dirty carry); code=$?
+[ "$code" = 0 ] && [ "$out" = "#45 on wa/45-s (base: wa/43-y) · stacked on wa/43-y @ $more" ] || err "carry restack: got '$out' ($code)"
+[ "$(tail -1 "$WS/blocker.txt")" = wip ] && [ -n "$(git -C "$WS" status --porcelain blocker.txt)" ] || err "carry restack: change lost or committed"
+git -C "$WS" checkout -q blocker.txt
+new=$more
 # Blocker change clashes with own commit → rebase aborted, stop, lock freed.
 reset_logs
 echo theirs > "$OTHER/mine.txt" && git -C "$OTHER" add -A && git -C "$OTHER" commit -q -m clash && git -C "$OTHER" push -q origin wa/43-y
