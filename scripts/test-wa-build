@@ -188,5 +188,27 @@ git -C "$REPO" worktree remove --force "$WT"
 [ -e "$REPO/.git/worktrees/wt" ] && err "worktree removed, DerivedData kept"
 [ "$fail" = 0 ] && echo "✅ worktree removal takes its DerivedData"
 
+# Surface: a default build at the repo root runs in the one surface the branch changes, the config read
+# from the main checkout even in a worktree (it may be untracked).
+S="$TMP/surf"
+git init -q -b main "$S"
+mkdir -p "$S/.whackagent" "$S/App" "$S/Web"
+printf -- '---\nsurfaces:\n  - kind: ios\n    root: App\n  - kind: web\n    root: Web\n---\n' > "$S/.whackagent/config.md"
+printf '.whackagent/\n' > "$S/.gitignore"
+touch "$S/Package.swift" "$S/App/Package.swift" "$S/Web/x.js"
+git -C "$S" add -A && git -C "$S" commit -q -m init
+git -C "$S" checkout -q -b wa/t
+echo x > "$S/App/a.swift" && git -C "$S" add -A && git -C "$S" commit -q -m app
+"$BUILD" build "$S" 9 "" > /dev/null
+[ "$(sed -n 1p "$TMP/swift.args")" = "$(cd "$S/App" && pwd -P)" ] || err "surface: built in $(sed -n 1p "$TMP/swift.args"), not App"
+git -C "$S" worktree add -q "$TMP/surf-wt" -b wa/u main
+echo x > "$TMP/surf-wt/App/b.swift"
+"$BUILD" build "$TMP/surf-wt" 10 "" > /dev/null
+[ "$(sed -n 1p "$TMP/swift.args")" = "$(cd "$TMP/surf-wt/App" && pwd -P)" ] || err "surface in a worktree: built in $(sed -n 1p "$TMP/swift.args")"
+echo y > "$S/Web/y.js"
+"$BUILD" build "$S" 11 "" > /dev/null
+[ "$(sed -n 1p "$TMP/swift.args")" = "$(cd "$S" && pwd -P)" ] || err "two surfaces changed: not the repo root"
+[ "$fail" = 0 ] && echo "✅ surface: build where the change is"
+
 [ "$fail" = 0 ] && echo "✅ wa-build"
 exit "$fail"

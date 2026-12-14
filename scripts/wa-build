@@ -209,6 +209,49 @@ def simulator(runtime, platform):
     return devices[0]["udid"]
 
 
+def surface_roots(root):
+    """`root:` of each `surfaces:` entry in the project config, the repo root ones dropped. The config
+    may be untracked: a worktree reads the main checkout's."""
+    common = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True).stdout.strip()
+    text = ""
+    for home in (root, os.path.dirname(common) if common else None):
+        if home and os.path.isfile(os.path.join(home, ".whackagent", "config.md")):
+            text = open(os.path.join(home, ".whackagent", "config.md")).read()
+            break
+    block = re.search(r"^surfaces:.*?(?=^\S|\Z)", text, re.M | re.S)
+    found = re.findall(r"^\s*(?:-\s+)?root:\s*([^\s#]+)", block.group(0), re.M) if block else []
+    return [r.strip("\"'").strip("/") for r in found if r.strip("\"'").strip("/") not in ("", ".")]
+
+
+def own_files(folder):
+    """Files this branch changes on its own: its commits found on no branch it doesn't hold (the base,
+    a sprint branch, a blocker; branches stacked above skipped), plus the working tree."""
+    run = lambda *a, stdin=None: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, input=stdin)
+    branch = run("branch", "--show-current").stdout.strip()
+    mine = {f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"} if branch else set()
+    listed = run("for-each-ref", "--no-contains=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.split() \
+        + run("for-each-ref", "--points-at=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.split()  # base at HEAD: no own commit
+    refs = [r for r in dict.fromkeys(listed) if r not in mine and not r.endswith("/HEAD")]
+    logged = run("log", "--format=", "--name-only", "--stdin", stdin="HEAD\n--not\n" + "\n".join(refs) + "\n")
+    files = set(logged.stdout.split()) if logged.returncode == 0 else set()
+    for line in run("status", "--porcelain", "-uall").stdout.splitlines():
+        files.add(line[3:].split(" -> ")[-1].strip('"'))
+    return [f for f in files if f and not any(part.startswith(".") for part in f.split("/"))]  # .whackagent, tool caches
+
+
+def surface_folder(root, folder):
+    """A default build at the repo root runs in the one surface holding every changed file (an iOS app
+    in a repo whose root is Gradle builds with xcodebuild only), else where it was asked."""
+    roots = sorted(surface_roots(root), key=len, reverse=True)
+    if not roots or os.path.realpath(folder) != os.path.realpath(root):
+        return folder
+    homes = {next((r for r in roots if f.startswith(r + "/")), None) for f in own_files(folder)}
+    if len(homes) == 1 and None not in homes and os.path.isdir(os.path.join(folder, next(iter(homes)))):
+        return os.path.join(folder, next(iter(homes)))
+    return folder
+
+
 def build_steps(kind, folder, git_dir, command):
     if command:
         return [command]
@@ -329,6 +372,8 @@ def main():
         git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
         common = git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
         files = [f for f in (os.path.join(folder, f) for f in files) if os.path.isfile(f)]
+        if kind in ("build", "test") and not command:
+            folder = surface_folder(root, folder)
         steps = steps_for(kind, folder, root, git_dir, command, files)
     except CantRun as reason:
         print(f"❌ {kind} · {reason}")
