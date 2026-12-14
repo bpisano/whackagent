@@ -19,7 +19,7 @@ Read: voice, components
    - Same wave only when the tasks' `## Design` files (else their criteria's screens) don't overlap and neither builds on the other. Any doubt → next wave.
    - A task after every task in its `after`. At most config `parallel.max` (default 3) agents at once.
 3. **Take** — per wave, `wa take <keys> --wave <n>`. JSON `tasks`: `brief` per taken task, skipped ones dropped.
-4. **Code** — one `wa-implementer` (model sonnet) per taken task, all in one message, `run_in_background: true`. Prompt = its `brief`. Keep each `agentId`.
+4. **Code** — one `wa-implementer` (model = JSON `coder_model`) per taken task, all in one message, `run_in_background: true`. Prompt = its `brief`. Keep each `agentId`.
    - Its end wakes you: go on with that task, the others keep running.
 5. **Each receipt**:
    - `RESULT: blocked` → keep its question for the end. `wa done <key>`, stdin = the receipt: the task waits with its question.

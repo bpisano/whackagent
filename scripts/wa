@@ -155,7 +155,8 @@ def cmd_autopilot(root, args):
     if not args or args[0] != "open":
         return usage()
     code, data = flow(root, "autopilot", "prepare", root, *args[1:])
-    if data is not None:
+    if data is not None:  # coder model: env (bench) > config `autopilot.coder_model` > sonnet
+        data["coder_model"] = os.environ.get("WA_CODER_MODEL") or cfg(root, "autopilot", "coder_model", "") or "sonnet"
         js(data)
     return code
 
