@@ -1787,7 +1787,7 @@ def phase_feedback_prepare(args):
             switch = f"⚠️ code on {rec['branch']}, you're on {here}: switch?"
             emit(switch)
     if task.status == "to-close":
-        emit("to close: stays to close, /wa-close reviews the new code")
+        emit("to close: stays to close, the PR stays ready; this round is published like any other")
     for other in tasks:
         if task.slug in other.blocked_by and other.status in ("coding", *CLOSABLE):
             emit(f"⚠️ {other.index} {other.title} is stacked above: stale until its next round")
@@ -1923,6 +1923,9 @@ def phase_feedback_deliver(args):
     if saved:
         emit(open(saved).read().rstrip("\n"))
     emit(*lines, *branch_lines, *[f"⚠️ notes: {w}" for w in warn])
+    if cfg.pr_flow:
+        emit(f"⇡ not pushed yet: PR text (wa-pr-writer, JSON `writer`), then "
+             f"`wa feedback publish {rec['key']} --title <t> --body-file <f>`")
     js({"key": rec["key"], "state": state, "round": number, "report": saved, "needs_publish": cfg.pr_flow,
         "writer": writer_inputs(cfg, rec) if cfg.pr_flow else None})
     return 0

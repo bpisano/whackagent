@@ -10,7 +10,7 @@ Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch. 
 
 Read: voice, components
 
-`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa close`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`. Exit 1 = stop, the message says why and what to run.
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa close`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`: read it, never filter it out (no `grep -v`). Exit 1 = stop, the message says why and what to run.
 
 ## Steps
 
