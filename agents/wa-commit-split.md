@@ -23,15 +23,18 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
 
 1. **Read** `git diff -M <base> <HEAD>` and `git log <base>..<HEAD>`. Sort files: generated, moved or renamed, code, tests, task / wiki / reports.
 2. **Plan** steps per **steps → Step**, from the bricks. Each code file gets one **last step**: where it reaches its final content.
-3. **Worktree** — `git worktree add -b wa-split/<key> ../.wa-worktrees/split-<key> <base>`. Exists → remove it first.
+3. **Worktree** — reuse `../.wa-worktrees/wa-split` (kept between splits: no fresh checkout, warm build):
+   - Free (no `.wa-busy` in it) → `touch .wa-busy`, `git reset -q --hard`, `git clean -fdq -e .wa-busy`, `git switch -C wa-split/<key> <base>`.
+   - Missing → `git worktree add -b wa-split/<key> ../.wa-worktrees/wa-split <base>`, then `touch .wa-busy`.
+   - Busy (another split runs) → `git worktree add -b wa-split/<key> ../.wa-worktrees/split-<key> <base>`, removed at **Clean**.
 4. **Build each step**, in order:
    - Files whose last step this is → `git checkout <HEAD> -- <paths>` (renames: `git rm` old path too).
    - Files changed again later → write the intermediate version by hand: final code minus what later steps bring. Never code absent from `<HEAD>`.
    - Commit per **steps → Message**. Author → **git → Commits**.
-   - Build in the worktree → `scripts/wa-build build`, key `split-<key>` (**build → Runs**). Red → **Merge**.
+   - Build in the worktree → `scripts/wa-build build`, key `wa-split` (own worktree: `split-<key>`) (**build → Runs**). Red → **Merge**.
 5. **Docs commit** per **steps → Docs commit**.
 6. **Verify** — `git diff <HEAD> wa-split/<key>` empty. Not empty → `FALLBACK: tree differs (<files>)`.
-7. **Clean** — remove the worktree, keep branch `wa-split/<key>`. `FALLBACK` → delete the branch too.
+7. **Clean** — `wa-split`: `git switch --detach`, `rm .wa-busy`, worktree kept. `split-<key>`: removed. Keep branch `wa-split/<key>`. `FALLBACK` → delete the branch too.
 
 ## Merge
 
