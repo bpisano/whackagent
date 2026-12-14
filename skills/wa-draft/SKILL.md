@@ -38,4 +38,4 @@ Read: voice, components, tasks, store
 
 ## Next
 
-- `→ next: /wa-task <id>` to grill it, or `/wa-board`.
+- `→ next: /wa-task <id>` to grill it.

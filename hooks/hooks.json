@@ -1,5 +1,5 @@
 {
-  "description": "whackagent hooks: board sync (task files, PRs, locks reconciled locally), tasks linked to the sessions that lock them or change their state, PR bodies checked before publish",
+  "description": "whackagent hooks: board sync (task files, PRs, locks reconciled locally), tasks linked to the sessions that lock them or change their state, PR bodies checked before publish, end-of-turn check (open work, answer wording)",
   "hooks": {
     "PreToolUse": [
       {
@@ -65,6 +65,17 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/board-hook\" clear-end",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wa-stop\"",
+            "timeout": 30
           }
         ]
       }

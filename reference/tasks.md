@@ -59,7 +59,7 @@ Optional `sprint:` on a task. Groups one body of work. Naming → **voice → Ti
 - Resolve an arg: exact, then case-insensitive / kebab match. None → list known sprints (no live task = complete, not a typo). Ambiguous → **Question**, best first.
 - Assign to a task: reuse a live name verbatim (`sprint:` values / open board sprints). No match → new sprint.
 - **Complete** when no task left in `draft`…`to-close`. Never `done`. `/wa-close` then offers to merge it.
-- Sprint args: `/wa-board`, `/wa-autopilot`, `/wa-task`. Other commands stay per task. `/wa-board` also takes a type.
+- Sprint args: `/wa-autopilot`, `/wa-task`. Other commands stay per task.
 - Branches → **git → Sprint branch**.
 
 ## Types
@@ -73,7 +73,7 @@ One per task. Test: user sees a difference? No → `refactor`. Yes: worked befor
 | `bug` | `Fix` | `fix:` |
 | `refactor` | `Split`, `Move`, `Upgrade`, `Remove` (no user change) | `refactor:` (`chore:` deps, CI) |
 
-- Set by `/wa-draft` from the title verb (unclear → none), required before `todo` (`/wa-task`). `/wa-pitch` split → `feature`.
+- Set by `/wa-draft` from the title verb (unclear → none), required before `todo` (`/wa-task`).
 - Title verb contradicts type → fix the title.
 - `files` → `type:`. `board` → **store → Helper**.
 

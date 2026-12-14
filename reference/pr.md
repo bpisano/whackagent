@@ -16,14 +16,13 @@ Every PR whackagent opens or edits, read by teammates who never saw the task. **
 
 - Template = `.github/pull_request_template.md` if the repo has one, else `{conventions}/pr.md`. Fill it as-is: sections, order (headings translated), `Closes` last (`plane`: **store → Other**). ≤ 20 lines, folds aside.
 - **Rewritten whole** at every write: end state, never round history.
-- **Sprint PR**: intro sums up the sprint, `Changes` → **steps → Sprint PR**.
 - No task slugs, sprint jargon, verifier rounds, test counts, process or follow-up section.
 - Rule doesn't fit → ask, never deviate.
 - Before publishing → drop `🤖`, `Generated with`, `Co-Authored-By` line, then **how-it-works → Check**.
 
 ## Changes
 
-One change a line, glossary terms. `commit.steps: on` → one line a step, build order (**steps → Changes**). Else by type:
+One change a line, glossary terms. By type:
 
 | type | en | fr |
 |---|---|---|

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""whackagent Stop hook: before a session ends its turn, checks what the turn should have left behind.
+
+Reads the hook input (stdin JSON: session_id, transcript_path, cwd). Only in a repo with .whackagent/config.md.
+Checks, deterministic:
+  - runs this session touched (<git-common-dir>/whackagent/{flow,close}.json changed since the session began):
+    a task taken and not delivered, a delivered PR-flow task without its draft PR, a close task not finalized,
+    a finalized PR-flow task whose PR is not ready.
+  - the turn's last answer to the user: voice-check --reply (banned words, dash as separator).
+Something missing → {"decision": "block", "reason": <the list>}: Claude goes on and fixes it. Never more than
+2 blocks in a row for a session: the 3rd time it lets the turn end and shows the list as ⚠️ (never a wall).
+Any error → silent, exit 0. Stdlib only.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TRIES = 2
+
+
+def git(cwd, *args):
+    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def last_answer(transcript):
+    """Text of the last assistant message that holds text."""
+    text = ""
+    try:
+        for line in open(transcript):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            msg = entry.get("message") if entry.get("type") == "assistant" else None
+            if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+                parts = [b.get("text", "") for b in msg["content"] if b.get("type") == "text"]
+                if any(p.strip() for p in parts):
+                    text = "\n".join(parts)
+    except OSError:
+        pass
+    return text
+
+
+def started(transcript):
+    try:
+        st = os.stat(transcript)
+        return getattr(st, "st_birthtime", st.st_ctime)
+    except OSError:
+        return 0
+
+
+def on_github(root):
+    url = git(root, "remote", "get-url", "origin")
+    return "github.com/" in url or "github.com:" in url
+
+
+def run_misses(root, since):
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    folder = os.path.join(common, "whackagent")
+    pr = on_github(root)
+    miss = []
+    for name in ("flow", "close"):
+        path = os.path.join(folder, f"{name}.json")
+        if not os.path.exists(path) or os.path.getmtime(path) < since:
+            continue
+        try:
+            tasks = json.load(open(path)).get("tasks", {})
+        except (OSError, ValueError):
+            continue
+        for key, rec in tasks.items():
+            label, out = rec.get("n") or key, rec.get("outcome")
+            if name == "flow":
+                if out == "taken":
+                    miss.append(f"{label}: taken, not delivered (`wa done {key}`, its coder's receipt on stdin)")
+                elif out == "delivered" and pr and not rec.get("pr"):
+                    miss.append(f"{label}: delivered, no draft PR (`wa publish {key}`)")
+            else:
+                if out in ("pending", "open", "taken"):
+                    miss.append(f"{label}: not finalized (review, then `wa close finalize {key} …`)")
+                elif out == "finalized" and pr and not rec.get("pr"):
+                    miss.append(f"{label}: finalized, PR not ready (writer, then `wa close publish {key} …`)")
+    return miss
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    cwd = data.get("cwd") or os.getcwd()
+    root = git(cwd, "rev-parse", "--show-toplevel")
+    if not root or not os.path.exists(os.path.join(root, ".whackagent", "config.md")):
+        return 0
+    transcript = data.get("transcript_path") or ""
+    miss = run_misses(root, started(transcript)) if transcript else []
+    answer = last_answer(transcript) if transcript else ""
+    if answer:
+        done = subprocess.run([os.path.join(HERE, "voice-check"), "--reply", "-"], input=answer,
+                              capture_output=True, text=True)
+        if done.returncode == 1:
+            miss += ["your last answer: " + l.lstrip("❌ ") for l in done.stdout.splitlines() if l.startswith("❌")]
+    counter = os.path.join(tempfile.gettempdir(), f"wa-stop-{data.get('session_id', 'x')}")
+    tries = int(open(counter).read() or 0) if os.path.exists(counter) else 0
+    if not miss:
+        if os.path.exists(counter):
+            os.remove(counter)
+        return 0
+    if tries >= TRIES:
+        os.remove(counter)
+        print(json.dumps({"systemMessage": "⚠️ whackagent: still open after 2 tries:\n" + "\n".join(f"- {m}" for m in miss)}))
+        return 0
+    open(counter, "w").write(str(tries + 1))
+    reason = ("whackagent end-of-turn check, fix these before ending (rewrite the answer when it is about wording):\n"
+              + "\n".join(f"- {m}" for m in miss))
+    print(json.dumps({"decision": "block", "reason": reason}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # a hook never breaks a session
+        sys.exit(0)

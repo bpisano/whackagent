@@ -6,7 +6,7 @@ Commits and branches.
 
 - **Author = this machine's git config**, read before each commit (`git config user.name` / `user.email`).
   - Plain `git commit` / `git merge`. Never `--author`, `-c user.*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`.
-- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Rounds keep it. Close subject used → `docs:` (notes only), else `fix(#n):`. Close with `commit.steps: on` → rewritten as build steps (**steps**).
+- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Rounds keep it. Close subject used → `docs:` (notes only), else `fix(#n):`.
 - **Never Claude.** No `Co-Authored-By`, no "Generated with", no 🤖 — commits and PRs (**pr → Body**).
 - Email unset → stop, ask `! git config --global user.email you@example.com`. Never invent one.
 

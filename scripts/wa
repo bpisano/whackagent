@@ -147,18 +147,16 @@ def conventions(root, folder):
 
 
 def brief(root, task, folder):
-    """What the coder agent gets: the flow payload, the task's Design, conventions, the tool's verbs."""
+    """What the coder agent gets: the flow payload, where the conventions and the wiki are, the tool's verbs.
+    It reads them itself, like a person new to the repo."""
+    wiki = os.path.join(root, cfg(root, "paths", "wiki", ".whackagent/wiki"))
     out = [task.get("payload", "")]
-    try:
-        design = section(open(task["task_file"]).read(), "Design") if task.get("task_file") else ""
-    except OSError:
-        design = ""
-    if design:
-        out += ["", "Design (validated by the user: follow it to the letter; a design point it leaves open → "
-                "stop with RESULT: blocked and the question):", design]
     out += [""] + conventions(root, folder)
+    if os.path.isdir(wiki):
+        out += ["", f"Wiki: {wiki}. Read index.md, then the pages the task's `wiki:` field links and the ones "
+                "its subject touches, before you change code."]
     out += ["", f"Checks: `{os.path.join(HERE, 'wa')} check --key {task['key']} {task.get('dir') or root}` "
-            "before each commit. Commit per step (one line of the PR's Changes), message per git → Commits."]
+            "before each commit. One commit a step, message per git → Commits."]
     return "\n".join(out)
 
 
@@ -167,7 +165,7 @@ def cmd_autopilot(root, args):
         return usage()
     code, data = flow(root, "autopilot", "prepare", root, *args[1:])
     if data is not None:  # coder model: env (bench) > config `autopilot.coder_model` > sonnet
-        data["coder_model"] = os.environ.get("WA_CODER_MODEL") or cfg(root, "autopilot", "coder_model", "") or "sonnet"
+        data["coder_model"] = os.environ.get("WA_CODER_MODEL") or cfg(root, "autopilot", "coder_model", "") or "opus"
         js(data)
     return code
 
@@ -544,6 +542,8 @@ def task_dir(root, name, key):
 
 
 def cmd_done(root, args):
+    anyway = "--anyway" in args
+    args = [a for a in args if a != "--anyway"]
     if len(args) != 1:
         return usage()
     key = args[0]
@@ -551,8 +551,11 @@ def cmd_done(root, args):
     receipt = sys.stdin.read()
     blocked = re.search(r"^RESULT:\s*blocked", receipt, re.M)
     if not blocked and not check(root, folder, key):
-        print(f"⛔ {key}: checks red, nothing delivered. Resume its coder with the ❌ lines, then `wa done {key}` again.")
-        return 1
+        if not anyway:
+            print(f"🔁 {key}: checks red, not delivered yet. Resume its coder with the ❌ lines, then `wa done {key}` "
+                  f"again; after 2 tries, `wa done {key} --anyway`: delivered with the ⚠️.")
+            return 1
+        print(f"⚠️ {key}: delivered with red checks")
     code, data = flow(root, "autopilot", "deliver", root, key, stdin=receipt)
     if code == 0 and not blocked and drop_simulator(key):
         print(f"🧹 simulator {SIM}{key} deleted")
@@ -706,7 +709,9 @@ def healthy(root, key, again, taking=False):
     problems, fixed, facts = doctor(root, key, taking)
     for line in fixed:
         print(f"🩹 {line}")
-    return repair_stop(problems, facts, again) if problems else None
+    for line in problems:  # never a stop: the pilot sorts git out itself, with the facts
+        print(f"⚠️ git: {line} · facts: {json.dumps(facts, ensure_ascii=False)}")
+    return None
 
 
 def cmd_doctor(root, args):
@@ -723,9 +728,33 @@ def cmd_doctor(root, args):
 def git_failed(root, key, code, data, again):
     """A job that died on a raw git error → a repair stop instead of a bare failure."""
     if code and isinstance(data, dict) and "failed at git" in str(data.get("stop", "")):
-        _, _, facts = doctor(root, key, taking=True)
-        return repair_stop([str(data["stop"])], facts, again)
+        _, fixed, facts = doctor(root, key, taking=True)
+        print(f"⚠️ git: {data['stop']} · facts: {json.dumps(facts, ensure_ascii=False)} · sort it out, then `{again}`")
     return code
+
+
+def dossier(root, data):
+    """What a fresh implementer needs to pick up a task it never coded (feedback in a new session):
+    the task file, the branch's whole diff from its fork point, the previous coder's report. One file."""
+    key, folder = data["key"], data.get("dir") or root
+    reports = os.path.join(root, cfg(root, "paths", "reports", ".whackagent/reports"))
+    base = cfg(root, "branch", "base", "main")
+    point = (git(folder, "merge-base", "HEAD", f"origin/{base}") or git(folder, "merge-base", "HEAD", base))
+    parts = [f"# Dossier · {key}", ""]
+    task = next((os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(root, cfg(root, "paths", "tasks", ".whackagent/tasks")))
+                 for f in fs if f.endswith(".md") and (f == f"{key}.md" or f.endswith(f"-{key}.md") or f.startswith(f"{key}-"))), None)
+    if task:
+        parts += ["## Task file", "", open(task).read(), ""]
+    report = os.path.join(reports, f"{key}.md")
+    if os.path.exists(report):
+        parts += ["## Previous coder's report", "", open(report).read(), ""]
+    if point:
+        parts += ["## Commits", "", "```", git(folder, "log", "--format=%h %s", f"{point}..HEAD"), "```", "",
+                  "## Diff from the fork point", "", "```diff", git(folder, "diff", f"{point}..HEAD"), "```"]
+    os.makedirs(os.path.join(reports, key), exist_ok=True)
+    path = os.path.join(reports, key, "dossier.md")
+    open(path, "w").write("\n".join(parts) + "\n")
+    return path
 
 
 def cmd_feedback(root, args):
@@ -734,18 +763,25 @@ def cmd_feedback(root, args):
     verb, rest = args[0], args[1:]
     if verb == "open":
         code, data = flow(root, "feedback", "prepare", " ".join(rest))
+        if code == 0 and isinstance(data, dict) and data.get("key"):
+            data["dossier"] = dossier(root, data)
     elif verb == "take":
         stop = rest and healthy(root, rest[0], "wa feedback take " + " ".join(rest), taking=True)
         if stop:
             return stop
         code, data = flow(root, "feedback", "take", *rest, *([] if "--dirty" in rest else ["--dirty", "carry"]))
     elif verb == "done":
-        if len(rest) != 1:
+        if len([a for a in rest if a != "--anyway"]) != 1:
             return usage()
         raw = sys.stdin.read()
+        anyway = "--anyway" in rest
+        rest = [a for a in rest if a != "--anyway"]
         if not check(root, holder(root, rest[0]), rest[0]):
-            print(f"⛔ {rest[0]}: checks red, nothing delivered. Fix, then `wa feedback done {rest[0]}` again.")
-            return 1
+            if not anyway:
+                print(f"🔁 {rest[0]}: checks red, not delivered yet. Resume the coder with the ❌ lines, then "
+                      f"`wa feedback done {rest[0]}` again; after 2 tries, add `--anyway`.")
+                return 1
+            print(f"⚠️ {rest[0]}: delivered with red checks")
         code, data = flow(root, "feedback", "deliver", rest[0], stdin=raw)
     elif verb == "publish":
         return cmd_publish(root, rest, "feedback")
@@ -872,9 +908,8 @@ def close_finalize(root, rest):
         i += 1
     split = any(o.startswith("--split") for o in keep)
     if not split and not pages and not (reason or "").strip():
-        print(f"⛔ {key}: no wiki answer. Run the wiki agent, then `wa close finalize {key} --wiki <pages>` "
-              f"or `--wiki-none \"<why nothing to note>\"`.")
-        return 1
+        reason = "no wiki answer"
+        print(f"⚠️ {key}: no wiki answer, nothing noted in the wiki")
     stop = healthy(root, key, "wa close finalize " + " ".join(rest))
     if stop:
         return stop
@@ -883,12 +918,16 @@ def close_finalize(root, rest):
     base = f"origin/{base}" if git(folder, "rev-parse", "-q", "--verify", f"origin/{base}") else base
     if not split:
         if not check(root, folder, key, kinds=("build",)):
-            print(f"⛔ {key}: build red, nothing finalized. Fix it (wa-implementer), then finalize again.")
-            return 1
+            if "--anyway" not in keep:
+                print(f"🔁 {key}: build red, not finalized yet. Resume the coder with the ❌ lines, then finalize again; "
+                      f"after 2 tries, add `--anyway`.")
+                return 1
+            print(f"⚠️ {key}: finalized with a red build")
         squashed = autosquash(folder, base)
         if squashed:
             print(squashed)
     steps_made = not split and stepped(folder, base)
+    keep = [k for k in keep if k != "--anyway"]
     code, data = flow(root, "close", "finalize", key, *(["--pages", *pages] if pages else []), *keep)
     if code == 0 and data and data.get("needs_split") and steps_made:  # made while coding: no history rewrite
         print("steps made while coding: history kept")

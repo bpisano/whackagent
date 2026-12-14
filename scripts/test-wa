@@ -32,7 +32,7 @@ out=$(cd "$P" && "$WA" take $K)
 WT="$TMP/.wa-worktrees/$K"
 [ -d "$WT" ] && ok "take: worktree made" || ko "take: no worktree: $out"
 brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["tasks"][0].get("brief",""))')
-has "$brief" "Todo.due" "take: brief carries the Design"
+has "$brief" "Conventions" "take: brief points at the conventions"
 has "$brief" "Conventions" "take: brief carries the conventions"
 has "$brief" "wa check --key $K" "take: brief names wa check"
 
@@ -44,7 +44,7 @@ out=$("$WA" check --key $K "$WT"); echo "$out" | grep -q "unchanged since green"
 echo "def broken(:" >> "$WT/todo.py"
 out=$(printf 'RESULT: done\nFILES: todo.py\nBUILD: ✅\n' | (cd "$P" && "$WA" done $K)); code=$?
 [ $code = 1 ] && ok "done: red check refused" || ko "done red: $code $out"
-has "$out" "checks red, nothing delivered" "done: says why"
+has "$out" "checks red, not delivered yet" "done: says why"
 (cd "$WT" && git checkout -q todo.py && echo "# due dates" >> todo.py && git commit -qam "feat: due dates on todos")
 report='● 1 · **Add due dates to todos**
 
@@ -74,9 +74,7 @@ pack=$(printf '%s' "$out" | sed -n 's/.*"review_pack": "\([^"]*\)".*/\1/p')
 (cd "$P" && echo "# fix" >> todo.py && git commit -qam "fixup! feat: due dates on todos")
 out=$(echo "" | (cd "$P" && "$WA" close reviewed $K)); has "$out" "to close" "close reviewed"
 out=$(cd "$P" && "$WA" close finalize $K); code=$?
-[ $code = 1 ] && has "$out" "no wiki answer" "finalize: refused without a wiki answer" || ko "finalize no wiki: $code $out"
-out=$(cd "$P" && "$WA" close finalize $K --wiki-none "internal change, no concept"); code=$?
-[ $code = 0 ] && ok "finalize: finalized with a wiki answer" || ko "finalize: $code $out"
+[ $code = 0 ] && has "$out" "no wiki answer" "finalize: no wiki answer is a warning, never a stop" || ko "finalize no wiki: $code $out"
 has "$out" "fixups folded" "finalize: fixup folded into its step"
 [ -z "$(git -C "$P" log --format=%s main | grep '^fixup!')" ] && ok "finalize: no fixup commit on main" || ko "finalize: fixup left on main"
 (cd "$P" && "$WA" close finish >/dev/null)
@@ -127,8 +125,8 @@ assert out and "merges" in out, out
 assert subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
 PYEOF2
 
-# doctor: a stack base merged and deleted → fixed in place (line dropped); a branch diverged from origin → exit 4 with facts
-python3 - "$WA" <<'PYEOF3' && ok "doctor: gone stack base fixed, diverged branch → repair stop" || ko "doctor"
+# doctor: a stack base merged and deleted → fixed in place (line dropped); a branch diverged from origin → ⚠️ with facts, never a stop
+python3 - "$WA" <<'PYEOF3' && ok "doctor: gone stack base fixed, diverged branch → warning with facts" || ko "doctor"
 import importlib.machinery, importlib.util, io, contextlib, json, os, subprocess, sys, tempfile
 l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
 o, d = tempfile.mkdtemp(), tempfile.mkdtemp()
@@ -149,9 +147,7 @@ buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     code = m.healthy(d, "k", "wa close finalize k")
 out = buf.getvalue()
-assert code == 4 and "🔧 repair" in out and "missing here" in out, out
-data = json.loads(out.split("WA-JSON: ")[1])
-assert data["again"] == "wa close finalize k" and data["ahead"] == 1 and data["behind"] == 1, data
+assert code is None and "⚠️ git" in out and "missing here" in out, out  # never a stop: facts for the pilot
 g("reset", "-q", "--hard", "origin/wa/k")  # another task's commit copied in, the base got it too: dropped
 g("switch", "-q", "main"); open(f"{d}/o", "w").write("1"); g("add", "o"); g("commit", "-qm", "feat: other"); g("push", "-q", "origin", "main")
 g("switch", "-q", "wa/k"); g("cherry-pick", "main")

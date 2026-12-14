@@ -51,7 +51,7 @@ Your session pilots each command on Sonnet. The mechanical steps go through one 
 
 Anything you type after the task goes to the agents as notes: `/wa-close 12 keep the old API name`.
 
-It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
+It works with tasks in Markdown files or on a GitHub project board.
 
 <details><summary>Bench</summary>
 
@@ -80,23 +80,20 @@ A real bench spends tokens on your subscription.
 ## Commands
 
 - `/wa-setup`: sets up the project
-- `/wa-pitch <idea>`: turns a project idea into sprints and tasks
 - `/wa-task <idea>`: turns an idea into a clear task
 - `/wa-draft <idea>`: notes an idea for later
 - `/wa-autopilot <tasks>`: codes one task or several, each in its worktree
 - `/wa-feedback <notes>`: fixes what you saw while testing
-- `/wa-close <tasks>`: reviews and finishes the tasks
-- `/wa-board`: shows the backlog and what to do next
-- `/wa-proto <idea>`: mocks up a screen you can click
-- `/wa-wiki <question>`: answers from the project wiki
-- `/wa-review`: reviews any code
+- `/wa-close <tasks>`: reviews, shoots the screens, writes the PR and the wiki, finishes the tasks
 - `/wa-update`: brings the project to the new plugin version
+
+Each command ends with a check: a hook looks at what the step should have left (task delivered, PR ready, wording). Something missing goes back to Claude, twice at most, then shows as a ⚠️. It never blocks you.
 
 ## More
 
 <details><summary>Where tasks live</summary>
 
-By default, each task is a Markdown file in your repo. You can switch to a GitHub project board or a Plane project during setup, and then a task is its card on the board. That's the way to go if you're several on the same project.
+By default, each task is a Markdown file in your repo. You can switch to a GitHub project board during setup, and then a task is its card on the board. That's the way to go if you're several on the same project.
 
 If your repo is on GitHub, tasks always go through a pull request, even when they're Markdown files. Each coding round pushes the branch and keeps one draft PR up to date. `/wa-close` marks it ready and the task waits in "to close". On iOS, the PR screenshots are one UI test per task, run by `wa shots run` on both sides at once, each on its own simulator, the app kept installed: a run takes one to three minutes. It moves to done when you merge the PR, or back to todo if you close it without merging. If you merge on github.com, it moves when your next session starts. Outside GitHub, `close.strategy` in the config says how `/wa-close` merges a task.
 
@@ -110,9 +107,9 @@ Put related tasks in a sprint and `/wa-autopilot` codes them while you do someth
 
 <details><summary>Cleanup</summary>
 
-On a GitHub or Plane board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and `.wa-worktrees` of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
+On a GitHub board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and `.wa-worktrees` of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
 
-It never deletes a remote branch, a branch you named yourself, the branch you're on, a worktree with uncommitted changes or commits you haven't pushed. Those stay, and `/wa-board` lists each one with the command to run. It also shows once how much space was freed.
+It never deletes a remote branch, a branch you named yourself, the branch you're on, a worktree with uncommitted changes or commits you haven't pushed. Those stay, and the TUI lists each one with the command to run. It also shows once how much space was freed.
 
 To delete merged branches on GitHub too, turn on "Automatically delete head branches" in the repo settings.
 

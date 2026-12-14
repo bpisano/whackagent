@@ -92,7 +92,7 @@ class Config:
                        + (" (plane: #191)" if self.backend == "plane" else ""))
         self.board = self.backend == "github"
         self.prefix = get("branch", "prefix", "wa/")
-        self.sprint_prefix = get("branch", "sprint_prefix", "sprint/")
+        self.sprint_prefix = get("branch", "sprint_prefix", "")  # v2: no sprint branch unless the config names one
         self.pr_flow = ROUND.pr_flow(self.root, self.backend)
         self.per_task = get("branch", "per_task", "false") == "true" or self.pr_flow
         self.tasks = self.path(get("paths", "tasks", ".whackagent/tasks"))
@@ -970,8 +970,23 @@ def deliver_blocked(cfg, state, rec, question):
 # ---------------------------------------------------------------- publish
 
 
+def draft_body(cfg, rec):
+    """A round's draft PR body, by script: the task's criteria. The writer writes the real text at close.
+    (title, body file)."""
+    text = task_text(cfg, rec["task_file"], rec.get("branch"))
+    crit = section(text, "Acceptance criteria").strip()
+    folder = os.path.join(cfg.reports, rec["key"])
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "draft-body.md")
+    open(path, "w").write(f"Draft. The description is written at /wa-close.\n\n## Acceptance criteria\n\n{crit}\n")
+    return rec["title"], path
+
+
 def do_publish(cfg, rec, title, body_file, ready=False):
-    """`round publish` for a task: (exit code, its lines, PR number, url)."""
+    """`round publish` for a task: (exit code, its lines, PR number, url). No title → the script's draft body."""
+    auto = not title or not body_file
+    if auto:
+        title, body_file = draft_body(cfg, rec)
     if cfg.board:
         closes(body_file, round_n(rec))
     argv = ["publish", rec["dir"], round_n(rec), "--base", (rec["base"] or cfg.base), "--title", title,
@@ -982,6 +997,8 @@ def do_publish(cfg, rec, title, body_file, ready=False):
         argv.append("--stacked")
     if ready:
         argv.append("--ready")
+    if auto:
+        argv.append("--draft-body")
     shots = os.path.join(cfg.reports, rec["key"], "shots")
     if os.path.isdir(shots):
         argv += ["--shots", shots]
@@ -1079,7 +1096,10 @@ def build_test_branch(cfg, state, delivered):
             return [f"branch: {rec['branch']}, you're on it"]
         return [f"⚠️ {rec['branch']} not checked out: {lines[0].split(': ', 1)[-1] if lines else 'busy'} · "
                 f"git checkout {rec['branch']}"]
-    if len(sprints) == 1 and None not in sprints:
+    one_sprint = len(sprints) == 1 and None not in sprints
+    if not one_sprint and cfg.get("autopilot", "test_branch", "off") != "on":  # v2: no test branch unless asked
+        return ["branches: " + " · ".join(f"{r['n']} {r['branch']}" for r in ordered)]
+    if one_sprint:
         name = f"{ordered[0]['sprint_branch']}-test"
         argv = ["test-branch", cfg.root, name, "--base", ordered[0]["sprint_branch"], "--sprint"]
         label = f"test branch: {name} = sprint + {names}"
@@ -1144,7 +1164,7 @@ def phase_finish(args):
                     cfg.say(f"→ réponds avec /wa-task {rec['n']}, puis relance /wa-autopilot {rec['n']}",
                             f"→ answer with /wa-task {rec['n']}, then run /wa-autopilot {rec['n']} again")]
     first = delivered[0]["n"] if delivered else None
-    out += ["", f"→ next: /wa-close {first}" if first else "→ next: /wa-board"]
+    out += ["", f"→ next: /wa-close {first}" if first else "→ next: /wa-autopilot"]
     text = "\n".join(out) + "\n"
     folder = args.report_dir or cfg.reports
     os.makedirs(folder, exist_ok=True)
@@ -1340,7 +1360,7 @@ def phase_close_prepare(args):
             why = "not coded" if task.status in LIVE else task.status
             lines.append(f"{task.index} {task.title} → {why}, left out")
     if not batch:
-        emit(*lines, "nothing to close: no to-test or to-close task", "→ next: /wa-board")
+        emit(*lines, "nothing to close: no to-test or to-close task", "→ next: /wa-autopilot")
         raise Stop("", 1)
     fill_blockers(cfg, tasks, batch)
     notes, kept = [], list(batch)
@@ -1482,8 +1502,6 @@ def finalize_argv(cfg, rec, args, paths):
         argv += ["--split", args.split]
     elif args.split_fallback:
         argv += ["--split-fallback", args.split_fallback]
-    elif cfg.get("commit", "steps", "on") == "on" and (cfg.pr_flow or "--commit" in argv):
-        argv.append("--prepare")
     return argv + ["--", *paths]
 
 
@@ -1652,7 +1670,7 @@ def phase_close_finish(args):
     elif stopped and not done:
         follow = f"/wa-feedback {stopped['n']}"
     else:
-        follow = "/wa-board"
+        follow = "/wa-autopilot"
     out += ["", f"→ next: {follow}"]
     text = "\n".join(out).strip("\n")
     emit(text)
@@ -1758,7 +1776,7 @@ def phase_feedback_prepare(args):
         pool = coding or [t for t in tasks if t.status == "to-test"]
         task = pool[-1] if pool else None
     if not task:
-        emit("nothing to apply notes on: no coding or to-test task", "→ next: /wa-board")
+        emit("nothing to apply notes on: no coding or to-test task", "→ next: /wa-autopilot")
         raise Stop("", 1)
     if task.status not in ("coding", "to-test", "to-close"):
         raise Stop(f"{task.index} {task.title} is {task.status.replace('-', ' ')}: nothing to apply notes on")
@@ -1981,8 +1999,8 @@ def parser():
     s = sub.add_parser("publish")
     s.add_argument("repo")
     s.add_argument("key")
-    s.add_argument("--title", required=True)
-    s.add_argument("--body-file", required=True)
+    s.add_argument("--title")
+    s.add_argument("--body-file")
     s.set_defaults(func=phase_publish)
     s = sub.add_parser("finish")
     s.add_argument("repo")
@@ -2037,8 +2055,8 @@ def parser():
     s.set_defaults(func=phase_feedback_deliver)
     s = sub.add_parser("publish")
     s.add_argument("key")
-    s.add_argument("--title", required=True)
-    s.add_argument("--body-file", required=True)
+    s.add_argument("--title")
+    s.add_argument("--body-file")
     s.set_defaults(func=phase_feedback_publish)
     return p
 

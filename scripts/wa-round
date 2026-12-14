@@ -737,7 +737,8 @@ def publish(args):
         raise Stop("pr", f"no body file {args.body_file}", failed=True)
     if not args.blocked and args.body_file:
         tidy_body(args.body_file)
-        pr_check(cwd, args.body_file, args.base)
+        if not args.draft_body:  # the round's draft body is the script's own: the writer's text comes at close
+            pr_check(cwd, args.body_file, args.base)
     attach, shot_tags = shots_in(args.body_file, args.shots) if args.body_file and not args.blocked else ([], [])
     git(cwd, "fetch", "-q", "origin", step="fetch")
     if not args.stacked:
@@ -1382,6 +1383,7 @@ def parser():
     s.add_argument("--ready", action="store_true")
     s.add_argument("--remove", action="store_true")
     s.add_argument("--shots")
+    s.add_argument("--draft-body", action="store_true")
     s.set_defaults(func=publish)
 
     s = sub.add_parser("close")

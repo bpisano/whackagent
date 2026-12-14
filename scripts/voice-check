@@ -4,6 +4,7 @@
   voice-check --human <file>|-
   voice-check --ai <file>|-
   voice-check --user [--no-next] <file>|-
+  voice-check --reply <file>|-
 
 --human (PR, commits, task file, pitch): banned words, `→` chains, `—` or ` - ` as separator,
 lone bullet, bullets nested past 2 levels.
@@ -11,6 +12,7 @@ lone bullet, bullets nested past 2 levels.
 --user (a command's final output, voice → User style): banned and filler words, `—` or ` - ` as separator,
 more than 5 bullets in a list (checklists apart), more than 12 words in a bullet, a promise, last line not
 `→ next:` (`--no-next`: output that ends on a question or a link).
+--reply (any answer of a session to the user, Stop hook): banned words, `—` or ` - ` as separator.
 Never checked: fenced blocks, inline code, headings, HTML comments.
 
 Words are read from reference/voice.md (`**Banned words**`, `**Filler words**`), never hardcoded.
@@ -158,6 +160,8 @@ def misses(text, mode, next_line=True):
     found = words(lines, "Banned words", "banned word", "voice → Tics")
     if mode == "ai":
         return found + words(lines, "Filler words", "filler word", "voice → Readers")
+    if mode == "reply":
+        return found + dashes(lines)
     if mode == "user":
         return found + words(lines, "Filler words", "filler word", "voice → Readers") + dashes(lines) \
             + user_rules(structure, lines, next_line)
@@ -167,7 +171,7 @@ def misses(text, mode, next_line=True):
 def main(argv):
     next_line = "--no-next" not in argv
     argv = [a for a in argv if a != "--no-next"]
-    if len(argv) != 2 or argv[0] not in ("--human", "--ai", "--user"):
+    if len(argv) != 2 or argv[0] not in ("--human", "--ai", "--user", "--reply"):
         usage()
     try:
         text = sys.stdin.read() if argv[1] == "-" else open(argv[1]).read()

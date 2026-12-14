@@ -33,7 +33,7 @@ paths:                         # WHERE whackagent keep each kind of file. Skills
                                # paths, so must sit at known spot.
                                # Move path after setup → move files too; nothing back-fill.
 
-tasks:                         # WHERE tasks live. See wa-board → Task store.
+tasks:                         # WHERE tasks live. See reference/store-*.md.
   backend: files               # files  — one .md per task in {tasks}, order in {backlog}. Default.
                                # github — one issue per task on a GitHub Project board. Task file
                                #   {tasks}/<n>-<slug>.md lives on the task branch (truth); the issue
@@ -41,7 +41,7 @@ tasks:                         # WHERE tasks live. See wa-board → Task store.
                                #   cards from pushes and merges, no GitHub Actions. Locks stop two
                                #   people grilling or coding one task. Every round commits + pushes;
                                #   one draft PR per task. {backlog} unused. Needs `gh` with `project`
-                               #   scope. See wa-board → Task store.
+                               #   scope. See reference/store-*.md.
                                # plane  — same flow, one work item per task on a Plane project (cloud
                                #   or self-hosted). Code, branches, PRs stay on GitHub. Needs env
                                #   WA_PLANE_TOKEN (Plane API key).
@@ -187,7 +187,7 @@ parallel:
 
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages to save re-read tokens
-                               # (at /wa-setup and after every /wa-wiki update; .original backups removed).
+                               # (at /wa-setup and after every /wa-close wiki update; .original backups removed).
                                # /wa-close: wiki pages written compressed, voice-check --ai green
 ---
 

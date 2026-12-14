@@ -100,7 +100,8 @@ def project(extra_config="", origin=None, tasks=()):
     shutil.rmtree(repo / ".whackagent" / "tasks")
     (repo / ".whackagent" / "tasks").mkdir()
     config = repo / ".whackagent" / "config.md"
-    config.write_text(config.read_text().replace("per_task: false", "per_task: true" if extra_config else "per_task: false"))
+    config.write_text(config.read_text().replace("per_task: false", "per_task: true" if extra_config else "per_task: false")
+                      .replace("  base: main\n", "  base: main\n  sprint_prefix: sprint/\n", 1))  # sprint branches on, as a team that asks
     sections = {}
     for slug, title, status, extra in tasks:
         (repo / ".whackagent" / "tasks" / f"{slug}.md").write_text(
@@ -225,7 +226,7 @@ check("id: 4\n" in task_text(repo, "add-d"), "ids: a new task takes the next fre
 
 repo = project("  per_task: true\n", tasks=[("add-a", "Add a", "todo", "sprint: Circuits\n")])
 config = repo / ".whackagent" / "config.md"
-config.write_text(config.read_text().replace("  base: main\n", "  base: main\n  sprint_prefix: \"\"\n"))
+config.write_text(config.read_text().replace("  sprint_prefix: sprint/\n", "  sprint_prefix: \"\"\n"))
 git(repo, "commit", "-qam", "no sprint branches")
 wa(repo, "prepare", str(repo))
 wa(repo, "take", str(repo), "add-a", "--wave", "1")
@@ -240,6 +241,11 @@ cfg = "  per_task: true\n"
 repo = project(cfg, tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", ""),
                            ("add-c", "Add c", "todo", "blocked_by: [add-x]\n"), ("add-x", "Add x", "coding", ""),
                            ("add-e", "Add e", "todo", "blocked_by: [add-t]\n"), ("add-t", "Add t", "to-test", "")])
+conf = repo / ".whackagent" / "config.md"  # v2: the multi-task test branch only when the config asks
+text0 = conf.read_text()
+conf.write_text(text0.replace("autopilot:\n", "autopilot:\n  test_branch: on\n", 1) if "\nautopilot:\n" in text0
+                else text0.replace("\n---", "\nautopilot:\n  test_branch: on\n---", 1))
+git(repo, "commit", "-qam", "test branch on")
 git(repo, "branch", "wa/add-t")
 code, text, data = wa(repo, "prepare", str(repo))
 tasks = {t["key"]: t for t in data["tasks"]}
@@ -390,17 +396,14 @@ git(repo, "checkout", "-q", "a.py")
 wf(repo, "close", "prepare", "add-a")
 wf(repo, "close", "reviewed", "add-a", "--autofixed", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
 code, text, data = wf(repo, "close", "finalize", "add-a", "--pages", ".whackagent/wiki/index.md")
-check(code == 0 and data["needs_split"] and data["head"], f"finalize prepares the split: {code} {text}")
-check(".whackagent/tasks/add-a.md" in commit_text(repo) and "status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-a.md"),
-      f"done is in the finalize commit: {commit_text(repo)}")
-code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "tree differs")
-check(code == 0 and "finalized main" in text and not data["needs_publish"], f"finalize after the split: {code} {text}")
+check(code == 0 and "finalized main" in text and not data["needs_publish"], f"finalize in one call, no split: {code} {text}")
+check("status: done" in git(repo, "show", "main:.whackagent/tasks/add-a.md"), "done is in the finalize commit")
 check(status(repo, "add-a") == "done" and git(repo, "status", "--porcelain", "--untracked-files=no") == "", f"nothing left dirty: {git(repo, 'status', '--porcelain')}")
 check("[Add a](tasks/add-a.md) · S" in (repo / ".whackagent" / "BACKLOG.md").read_text() or "[Add a](tasks/add-a.md)" in (repo / ".whackagent" / "BACKLOG.md").read_text().split("## Done")[1],
       "backlog line under Done")
 code, text, data = wf(repo, "close", "finish")
-check(code == 0 and "✅ 1 **Add a** · finalized on main" in text and "⚠️ retest 1 : list sorts" in text and "steps fallback: tree differs" in text
-      and "🏁 S" not in text and "→ next: /wa-board" in text, f"finish finalize: {text}")
+check(code == 0 and "✅ 1 **Add a** · finalized on main" in text and "⚠️ retest 1 : list sorts" in text 
+      and "🏁 S" not in text and "→ next: /wa-autopilot" in text, f"finish finalize: {text}")
 check(data["sprint_complete"] == "S", f"sprint complete said: {data}")
 
 # steps off → one call finalizes; findings open → stays to-test, finalize says why
@@ -423,7 +426,7 @@ check(code == 0 and "finalized main" in text and status(repo, "add-b") == "done"
 check("status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-b.md"), "done in the commit, steps off")
 code, text, data = wf(repo, "close", "finish")
 check("✅ 2 **Add b** · finalized on main" in text and "⛔ 1 **Add a** : 1 point to decide, back to test" in text and "  1.  a.py:1" in text, f"finalize with a stop: {text}")
-check("→ next: /wa-board" in text, "finalize next")
+check("→ next: /wa-autopilot" in text, "finalize next")
 
 # feedback in place: notes applied, state back to to-test, Feedback + Implementation + Verification, nothing committed
 repo = project(tasks=[("add-a", "Add a", "todo", "")])
@@ -505,7 +508,6 @@ code, text, data = wf(repo, "close", "take", "add-a")
 check(code == 0 and git(repo, "branch", "--show-current") == "wa/add-a", f"close take: {code} {text}")
 wf(repo, "close", "reviewed", "add-a")
 code, text, data = wf(repo, "close", "finalize", "add-a")
-code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "x")
 check(code == 0 and "finalized sprint/s" in text and "🏁 S 1/1" in text, f"branch finalize into the sprint: {code} {text}")
 check(git(repo, "branch", "--show-current") == "sprint/s" and "status: done" in git(repo, "show", "sprint/s:.whackagent/tasks/add-a.md"),
       "done reached the sprint branch with the merge")
@@ -599,8 +601,6 @@ check(code == 0 and "committed" in text and "a.py" in git(wt, "show", "--name-on
       f"PR flow blocking review commits the autofix: {text}")
 wf(repo, "close", "reviewed", "add-a")
 code, text, data = wf(repo, "close", "finalize", "add-a")
-check(code == 0 and data["needs_split"], f"PR flow finalize prepares the split: {code} {text}")
-code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "x")
 check(code == 0 and data["needs_publish"] and "pushed" in text, f"PR flow finalize pushes: {code} {text}")
 check(status(repo, "add-a") == "to-close", "PR flow never sets done")
 code, text, data = wf(repo, "close", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))

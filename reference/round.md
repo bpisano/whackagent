@@ -21,7 +21,7 @@ round sprint <folder> <sprint branch> --base <branch.base> [--ship] [--strategy 
   - Stacked (**git → Stacking**) → `--stack` per open blocker branch, chained → last only; already stacked → `--stacked-at` = the recorded sha. Blocker merged → `--unstack <recorded sha>`.
 - `commit` — given paths only. Message → **git → Commits**; `--message` overrides. `files` PR flow: task file + backlog dropped.
 - `publish` — PR flow round, or `--ready` (PR ready, base unchanged). pr-check, push, PR created (draft unless `--ready`) or edited, recorded (`files`: `pr: <n>`), reconciled (**pr-flow → Rounds**). `--stacked` → `--force-with-lease`. `--blocked` → push only; `board`, nothing to push → lock freed.
-- `close` — PR flow, or `--commit`: commits the paths. PR flow: rebased when behind, rebuilt, pushed, never merged. Local flow: merges into `--sprint-branch`, else per `--strategy` (`nothing` · `pr` · `merge` onto `--target`), branch per `--delete-branch`. `commit.steps: on` → `--prepare`, **steps → Split**, then `--split` or `--split-fallback`.
+- `close` — PR flow, or `--commit`: commits the paths. PR flow: rebased when behind, rebuilt, pushed, never merged. Local flow: merges into `--sprint-branch`, else per `--strategy` (`nothing` · `pr` · `merge` onto `--target`), branch per `--delete-branch`.
 - `test-branch` — **git → Sprint test branch**, main checkout. Sprint: `<sprint branch>-test`, `--base <sprint branch> --sprint`.
 - `sprint` — `--ship`: PR flow → PR onto `--base`; local flow → `--strategy`. Deletes the sprint test branch unless it holds fixes.
 - `--remove` → worktree removed once done. `worktree kept <path>` → dirty, say so.

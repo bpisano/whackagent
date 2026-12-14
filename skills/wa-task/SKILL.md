@@ -22,7 +22,7 @@ Read: voice, components, tasks, store, git
      - Original body → `>` quote at top of `## Context / Decisions`.
      - Rename → **Warning**: old → new.
    - `release <id>` → **Release**, nothing else.
-   - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt `/wa-board <sprint>`.
+   - Matches a live sprint, no task id → **Question**: new task inside it (recommended), alt a task of its own.
    - None, or user asks to reorder → **Prioritization** only, explicit run.
 2. **Read context** — config (**tasks → Config and paths**) + `{wiki}/index.md`.
 3. **Title first** — verb + thing (**voice → Titles**), clear to someone who never saw this chat. Slug from it.

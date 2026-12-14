@@ -106,7 +106,7 @@ A change to what's stored in a user project → a migration, same commit.
 
 ## Never blocking
 
-- Checks are deterministic, never a dead end: a red check hands the pilot facts and a way on (**reference/unblock.md**).
+- Checks are deterministic, never a dead end: a red check hands the pilot facts and a way on; the end-of-turn hook (`scripts/wa-stop`) sends what is missing back to Claude, twice at most.
 - No skill, agent or script message ends on "stop, run X yourself". Worst case: one **Question**, recommended way first, the pilot does it on yes.
 - Delete a migration once no project can still need it, never before.
 
