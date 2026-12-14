@@ -760,6 +760,10 @@ open(body, "w").write("| Before | After |\n| --- | --- |\n<!-- shot:sheet -->\n"
 m.shots_in(body, f"{d}/shots")
 row = open(body).read().splitlines()[2]
 assert row == "| ![sheet](shots/sheet-before.png) | ![sheet](shots/sheet-after.png) |", row
+open(body, "w").write("| Avant | Après |\n| --- | --- |\n| <!-- shot:sheet-before --> | <!-- shot:sheet-after --> |\n")
+m.shots_in(body, f"{d}/shots")
+row = open(body).read().splitlines()[2]
+assert row == "| ![sheet-before](shots/sheet-before.png) | ![sheet-after](shots/sheet-after.png) |", row
 EOF
 
 # shots: a body from an earlier round keeps local image paths → attached again; a missing image → publish refused

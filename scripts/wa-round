@@ -811,7 +811,8 @@ def shots_in(body_file, folder):
             row = " | ".join(images)
             return (m.group(1) + row + m.group(3)) if "|" in m.group(1) else f"| {row} |"
         return m.group(1) + " ".join(images) + m.group(3)
-    text = SHOT.sub(swap, text)
+    while SHOT.search(text):  # a line may hold two markers (Before | After): one pass each
+        text = SHOT.sub(swap, text)
     open(body_file, "w").write(re.sub(r"\n{3,}", "\n\n", text))
     here, lost = os.path.dirname(os.path.abspath(body_file)), []
     sent = {a.split("#")[0] for a in attach[1::2]}
