@@ -150,7 +150,7 @@ check(code == 0, f"in-place prepare exit {code}: {text}")
 check(data and data["sequential"] and data["waves"] == [["add-a"], ["add-b"]], f"in-place waves: {data and data['waves']}")
 check("wave 1: 1" in text and "wave 2: 2 ⇡ 1" in text, f"in-place wave lines: {text}")
 payload = data["tasks"][0]["payload"]
-check(f"Work in {repo}" in payload and "autopilot: true" in payload and "wa-plan set add-a" in payload, f"in-place payload: {payload}")
+check(f"Work in {repo}" in payload and "autopilot: true" in payload and "wa plan set add-a" in payload, f"in-place payload: {payload}")
 check("Work only under" not in payload, "in-place payload has no worktree line")
 code, text, data = wa(repo, "take", str(repo), "add-a", "--wave", "1")
 check(code == 0 and status(repo, "add-a") == "coding", f"take sets coding: {text}")
@@ -186,7 +186,7 @@ b = task_text(repo, "add-b")
 check(code == 0 and status(repo, "add-b") == "todo" and "note: blocked" in b and "BLOCKED: Which store?" in b, f"blocked path: {text}\n{b}")
 check(data and data["state"] == "blocked", "blocked json")
 code, text, data = wa(repo, "finish", str(repo))
-check(code == 0 and "branch: main — you're on it" in text and "— blocked" in text and "**: blocked\nWhich store?" in text, f"in-place finish: {text}")
+check(code == 0 and "branch: main — you're on it" in text and "? 2 · **Add b**" in text and "**: blocked\nWhich store?" in text, f"in-place finish: {text}")
 check((repo / ".whackagent" / "reports" / f"autopilot-{__import__('datetime').date.today()}.md").exists(), "batch report saved")
 check("→ next: /wa-close 1" in text, "finish next")
 
@@ -615,7 +615,7 @@ def github_project(tickets, holder=None):
 repo = github_project({42: ("add-a", "Add a", "todo"), 43: ("add-b", "Add b", "todo")}, holder=43)
 code, text, data = gf(repo, "autopilot", "prepare", str(repo))
 keys = [t["key"] for t in (data or {}).get("tasks", [])]
-check(code == 0 and keys == ["42-add-a", "43-add-b"] and "#42 · 🟢 **Add a**" in text, f"github prepare: keys from the branches, ids #n: {code} {text}")
+check(code == 0 and keys == ["42-add-a", "43-add-b"] and "○ #42 · **Add a**" in text, f"github prepare: keys from the branches, ids #n: {code} {text}")
 snap = data["tasks"][0]["task_file"]
 check("Add a works" in Path(snap).read_text() and data["pr_flow"], f"github prepare: planner reads a copy of the branch's task file: {snap}")
 code, text, data = gf(repo, "autopilot", "take", str(repo), "42-add-a", "43-add-b", "--wave", "1")

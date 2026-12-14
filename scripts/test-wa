@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Proves scripts/wa on the todo fixture, local flow, no claude, no gh: autopilot open → take (worktree +
+# brief with Design + conventions) → check (green, red) → done refuses red, delivers green → finish (state
+# glyphs) → plan → say (clean shown, bad refused) → close open/take/reviewed → land refuses without a wiki
+# answer, folds fixups, lands → clean removes the settled worktree. Hermetic: temp dirs only.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+WA="$ROOT/scripts/wa"
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 WA_LINKS_FILE="$TMP/links.json"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+mkdir -p "$HOME" && git config --global user.email t@t && git config --global user.name t
+fail=0
+ok() { echo "✅ $1"; }
+ko() { echo "❌ $1"; fail=1; }
+has() { case "$1" in *"$2"*) ok "$3";; *) ko "$3: no '$2' in: $(echo "$1" | head -c 400)";; esac; }
+
+P="$TMP/p"
+cp -R scripts/bench-fixtures/todo/project "$P"
+K=add-due-dates-to-todos
+sed -i '' 's/per_task: false/per_task: true/' "$P/.whackagent/config.md" 2>/dev/null || sed -i 's/per_task: false/per_task: true/' "$P/.whackagent/config.md"
+for kv in "auto_commit_after_validation: .*/auto_commit_after_validation: true"; do
+  sed -i '' "s/$kv/" "$P/.whackagent/config.md" 2>/dev/null || sed -i "s/$kv/" "$P/.whackagent/config.md"
+done
+printf '\n## Design\n\n- `Todo.due: date | None`, in todo.py\n' >> "$P/.whackagent/tasks/$K.md"
+(cd "$P" && git init -q -b main && git add -A && git commit -qm Fixture)
+
+out=$(cd "$P" && "$WA" autopilot open $K); has "$out" "1 task" "autopilot open: batch"
+out=$(cd "$P" && "$WA" take $K)
+WT="$TMP/.wa-worktrees/$K"
+[ -d "$WT" ] && ok "take: worktree made" || ko "take: no worktree: $out"
+brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["tasks"][0].get("brief",""))')
+has "$brief" "Todo.due" "take: brief carries the Design"
+has "$brief" "Conventions" "take: brief carries the conventions"
+has "$brief" "wa check --key $K" "take: brief names wa check"
+
+out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && ok "check: green" || ko "check green: $out"
+echo "def broken(:" >> "$WT/todo.py"
+out=$(printf 'RESULT: done\nFILES: todo.py\nBUILD: ✅\n' | (cd "$P" && "$WA" done $K)); code=$?
+[ $code = 1 ] && ok "done: red check refused" || ko "done red: $code $out"
+has "$out" "checks red, nothing delivered" "done: says why"
+(cd "$WT" && git checkout -q todo.py && echo "# due dates" >> todo.py && git commit -qam "feat: due dates on todos")
+report='● 1 · **Add due dates to todos**
+
+**Done**
+- Todos take a due date
+
+build ✅ · tests ✅
+→ next: /wa-close 1'
+out=$(printf 'RESULT: done\nFILES: todo.py\nBUILD: ✅ build\nNOTES: none\n=== REPORT ===\n%s\n' "$report" | (cd "$P" && "$WA" done $K)); code=$?
+[ $code = 0 ] && ok "done: delivered" || ko "done green: $code $out"
+out=$(cd "$P" && "$WA" finish); has "$out" "● 1 · **Add due dates to todos**" "finish: state glyph line"
+
+out=$(cd "$P" && "$WA" plan set $K "Model" "View"); [ -f "$P/.git/whackagent/plan-$K.json" ] && ok "plan: file written" || ko "plan: $out"
+
+printf '%s\n' "$report" > "$TMP/good.md"
+out=$("$WA" say "$TMP/good.md"); [ $? = 0 ] && has "$out" "→ next: /wa-close 1" "say: clean output shown" || ko "say clean: $out"
+printf 'Je vais le faire\n' > "$TMP/bad.md"
+out=$("$WA" say "$TMP/bad.md"); [ $? = 1 ] && has "$out" "output not shown" "say: bad output refused" || ko "say bad: $out"
+
+# close: local flow, merge into main
+out=$(cd "$P" && "$WA" close open $K); has "$out" "Add due dates to todos" "close open"
+out=$(cd "$P" && "$WA" close take $K); code=$?
+[ $code = 0 ] && ok "close take" || ko "close take: $out"
+(cd "$P" && echo "# fix" >> todo.py && git commit -qam "fixup! feat: due dates on todos")
+out=$(echo "" | (cd "$P" && "$WA" close reviewed $K)); has "$out" "to close" "close reviewed"
+out=$(cd "$P" && "$WA" close land $K); code=$?
+[ $code = 1 ] && has "$out" "no wiki answer" "land: refused without a wiki answer" || ko "land no wiki: $code $out"
+out=$(cd "$P" && "$WA" close land $K --wiki-none "internal change, no concept"); code=$?
+[ $code = 0 ] && ok "land: landed with a wiki answer" || ko "land: $code $out"
+has "$out" "fixups folded" "land: fixup folded into its step"
+[ -z "$(git -C "$P" log --format=%s main | grep '^fixup!')" ] && ok "land: no fixup commit on main" || ko "land: fixup left on main"
+(cd "$P" && "$WA" close finish >/dev/null)
+
+out=$(cd "$P" && "$WA" clean); [ ! -d "$WT" ] && ok "clean: settled worktree removed" || ko "clean: $out"
+
+exit "$fail"

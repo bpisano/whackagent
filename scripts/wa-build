@@ -178,7 +178,8 @@ def destination(folder):
             settings += f.read()
     for sdk, runtime, platform in SIMULATORS:
         if sdk in settings:
-            return f"platform={platform},id={simulator(runtime, platform)}"
+            own = os.environ.get("WA_SIMULATOR")  # the task's own simulator (`wa check` in a worktree)
+            return f"platform={platform},id={own or simulator(runtime, platform)}"
     return "platform=macOS"
 
 

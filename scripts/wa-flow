@@ -56,7 +56,9 @@ def load(name):
 ROUND = load("wa-round")
 BOARD = load("files-board")
 
-SIZES = {"quickwin": "🟢", "medium": "🟡", "large": "🔴"}
+# State glyphs, the TUI's (tui/src/theme/glyphs.rs): what a task line starts with.
+GLYPHS = {"draft": "✎", "grilling": "✎", "todo": "○", "coding": "⠋", "to-test": "●", "to-close": "\uf407",
+          "question": "?", "blocked": "✗", "done": "", "canceled": ""}
 SETTLED = ("done", "canceled")
 DELIVERED = ("to-test", "to-close")
 FIELDS = ("RESULT", "TASK", "FILES", "BUILD", "CHECKS", "SCREENSHOTS", "BEHAVIOR", "NOTES", "BLOCKED")
@@ -422,9 +424,9 @@ def keep_stacked(cfg, rec, folder):
 # ---------------------------------------------------------------- shapes
 
 
-def task_line(task, extra=()):
-    size = SIZES.get(task.size, "")
-    head = f"{task.index} · " + (size + " " if size else "") + f"**{task.title}**"
+def task_line(task, extra=(), state=None):
+    glyph = GLYPHS.get(state or getattr(task, "status", None) or "", "")
+    head = (glyph + " " if glyph else "") + f"{task.index} · **{task.title}**"
     return " · ".join([head, *([task.sprint] if task.sprint else []), *extra])
 
 
@@ -594,9 +596,9 @@ def payload(cfg, rec):
     lines.append("autopilot: true")
     if rec.get("stack"):
         lines.append(f"Stacked: the code of {', '.join(rec['stack'])} is here, reuse it.")
-    plan = os.path.join(HERE, "wa-plan")
-    lines.append(f"Plan: run `{plan} set {rec['key']} \"<brick>\" …` once bricks are split, "
-                 f"`{plan} step {rec['key']} <i>` per brick done. Never `clear`.")
+    plan = os.path.join(HERE, "wa") + " plan"
+    lines.append(f"Plan: run `{plan} set {rec['key']} \"<step>\" …` once the steps are split, "
+                 f"`{plan} step {rec['key']} <i>` per step done. Never `clear`.")
     return "\n".join(lines)
 
 
@@ -1080,13 +1082,10 @@ def phase_finish(args):
     for rec in recs:
         task = SimpleNamespace(index=rec["n"], size=rec["size"], title=rec["title"], sprint=rec["sprint"] if mixed else "")
         stack = [f"⇡ {state['tasks'][b]['n']}" for b in rec["blocked_by"] if b in state["tasks"]] if cfg.per_task else []
-        word = {"delivered": cfg.say("à tester", "to test"), "blocked": cfg.say("bloquée", "blocked")}.get(
-            rec["outcome"], cfg.say("sautée", "skipped"))
-        icon = SIZES.get(rec["size"], "")
-        line = task_line(task, stack)
-        recap.append(f"{line} — {word}")
+        glyph = {"delivered": "to-test", "blocked": "question"}.get(rec["outcome"], "blocked")
+        recap.append(task_line(task, stack, state=glyph))
     for key, info in state["skipped"].items():
-        recap.append(f"{info['n']} · **{info['title']}** · {info['reason']} — skipped")
+        recap.append(f"✗ {info['n']} · **{info['title']}** · {info['reason']}")
     out = [head, "", *recap, "", *branch_lines]
     for rec in delivered:
         text = open(rec["report"]).read().strip() if rec.get("report") else f"{ref(rec)} — to test"
