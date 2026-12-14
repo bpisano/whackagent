@@ -531,12 +531,14 @@ body_file = tmp / "pr.md"
 body_file.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
 wa(repo, "publish", str(repo), "add-a", "--title", "Add a", "--body-file", str(body_file))
 code, text, data = wf(repo, "feedback", "prepare", "add-a faster")
-check(code == 0 and data["switch"] and "you're on main" in text, f"feedback PR flow asks before switching: {text}")
+wt = repo.parent / ".wa-worktrees" / "add-a"
+check(code == 0 and data["mode"] == "worktree" and not data["switch"] and data["dir"] == str(wt), f"feedback PR flow: in the task worktree: {text} {data}")
 code, text, data = wf(repo, "feedback", "take", "add-a", "--dirty", "carry")
-check(code == 0 and git(repo, "branch", "--show-current") == "wa/add-a", f"feedback take: {text}")
-(repo / "a.py").write_text("x = 3\n")
+check(code == 0 and git(repo, "branch", "--show-current") == "main" and git(wt, "branch", "--show-current") == "wa/add-a",
+      f"feedback take: worktree on the task branch, user's checkout untouched: {text}")
+(wt / "a.py").write_text("x = 3\n")
 code, text, data = wf(repo, "feedback", "deliver", "add-a", input=f"=== ASKED ===\nfaster\n=== CHANGES ===\nx is 3\n=== FILES ===\na.py\n=== REPORT ===\n" + REPORT)
-check(code == 0 and data["needs_publish"] and "committed" in text and ".whackagent" not in git(repo, "show", "--name-only", "--format=", "HEAD"),
+check(code == 0 and data["needs_publish"] and "committed" in text and ".whackagent" not in git(wt, "show", "--name-only", "--format=", "HEAD") and "a.py" in git(wt, "show", "--name-only", "--format=", "HEAD"),
       f"feedback PR flow commits the code only: {code} {text}")
 code, text, data = wf(repo, "feedback", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
 check(code == 0 and "PR #140" in text, f"feedback publish: {text}")
@@ -710,7 +712,7 @@ repo = github_project({45: ("add-d", "Add d", "to-test")})
 code, text, data = gf(repo, "feedback", "prepare", "45 the button is red")
 check(code == 0 and data["key"] == "45-add-d" and data["take"] and data["notes"] == "the button is red", f"github feedback prepare: {code} {text}")
 code, text, data = gf(repo, "feedback", "take", "45-add-d")
-check(code == 0 and "claim 45 coding" in board_log() and "--keep-state" not in board_log() and git(repo, "branch", "--show-current") == "wa/45-add-d",
+check(code == 0 and "claim 45 coding" in board_log() and "--keep-state" not in board_log() and git(repo.parent / ".wa-worktrees" / "45-add-d", "branch", "--show-current") == "wa/45-add-d",
       f"github feedback take: claim coding: {text} {board_log()}")
 repo = github_project({46: ("add-e", "Add e", "to-test")}, holder=46)
 code, text, data = gf(repo, "feedback", "take", "46-add-e")

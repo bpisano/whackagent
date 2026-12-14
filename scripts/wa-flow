@@ -1176,6 +1176,8 @@ def take_branch(cfg, rec, dirty=None, claim=None):
     open_blockers = [b for b in rec["blocked_by"] if b in tasks and tasks[b].status not in SETTLED]
     stack = chain_prune([(b, cfg.prefix + b) for b in open_blockers], {b: tasks[b] for b in open_blockers})
     argv = ["take", cfg.root, round_n(rec), "--base", cfg.base, "--branch", rec["branch"]]
+    if rec.get("mode") == "worktree":
+        argv += ["--worktree", rec["dir"]]
     if claim:
         argv += ["--claim", claim]
     if rec["sprint_branch"]:
@@ -1613,10 +1615,14 @@ def round_number(text):
 
 
 def feedback_rec(cfg, task, tasks):
+    """Feedback codes in the task's worktree `../.wa-worktrees/<key>` (warm build, the user's checkout
+    untouched), unless the main checkout is already on the task branch."""
     spot = place(task, cfg, 1, flow="feedback")
     rec = record(cfg, task, spot, 1, set(), tasks)
-    rec.update(mode="in-place" if spot.mode == "in-place" else "branch",
-               stacked_at=stacked_at(task_text(cfg, task.path, getattr(task, "branch", None))))
+    mode = "in-place" if spot.mode == "in-place" else "branch"
+    if mode == "branch" and now_branch(cfg) != rec["branch"]:
+        mode, rec["dir"] = "worktree", os.path.normpath(os.path.join(cfg.root, "..", ".wa-worktrees", task.key))
+    rec.update(mode=mode, stacked_at=stacked_at(task_text(cfg, task.path, getattr(task, "branch", None))))
     return rec
 
 
@@ -1682,7 +1688,7 @@ def phase_feedback_prepare(args):
             emit(*lines)
             if code != 0:
                 raise Stop("", 1)
-        else:
+        elif rec["mode"] == "branch":
             switch = f"⚠️ code on {rec['branch']}, you're on {here}: switch?"
             emit(switch)
     if task.status == "to-close":
@@ -1697,7 +1703,7 @@ def phase_feedback_prepare(args):
     plan = os.path.join(HERE, "wa") + " plan"
     js({"key": task.key, "n": task.index, "title": task.title, "status": task.status, "task_file": task.path,
         "round": round_number(text), "notes": notes, "mode": rec["mode"], "branch": rec["branch"] or here,
-        "switch": bool(switch), "take": cfg.board, "pr_flow": cfg.pr_flow, "files": impl_files(text),
+        "switch": bool(switch), "take": cfg.board or rec["mode"] == "worktree", "dir": rec["dir"], "pr_flow": cfg.pr_flow, "files": impl_files(text),
         "verify": cfg.get("verify", "mode", "autopilot"), "build": build_cmd(cfg),
         "test": cfg.get("build", "test_command", ""), "lint": cfg.get("lint", "fix_command", ""),
         "inline_micro_fixes": cfg.get("review", "inline_micro_fixes", "true") != "false",
@@ -1766,14 +1772,14 @@ def phase_feedback_deliver(args):
     if not task:
         raise Stop(f"{args.key} is not a task")
     rec = feedback_rec(cfg, task, tasks)
-    rec["dir"] = cfg.root
     parts = parts_of(sys.stdin.read())
     report = parts.get("REPORT", "")
     bad = voice("--ai", report) if report else []
     if bad:
         emit(f"{rec['n']} stop at report: voice-check", *bad)
         return 1
-    path = task.path
+    where = home(cfg, rec)
+    path = os.path.join(where, task_rel(cfg, rec)) if where != cfg.root else task.path
     text = open(path).read()
     number = round_number(text)
     files = receipt_paths(parts.get("FILES", ""), cfg.root)
@@ -1808,10 +1814,10 @@ def phase_feedback_deliver(args):
                                                                     bare(parts["CONTEXT"])))
     open(path, "w").write(text)
     state = "to-close" if task.status == "to-close" else "to-test"  # ready to merge stays ready to merge
-    set_state(cfg, rec, cfg.root, state, note="")
+    set_state(cfg, rec, where, state, note="")
     lines = []
     if cfg.pr_flow:
-        argv = ["commit", cfg.root, round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
+        argv = ["commit", rec["dir"], round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
         code, lines = round_job(*argv, "--", *files, cfg.rel(path))
         if code != 0:
             emit(*lines)
@@ -1823,7 +1829,7 @@ def phase_feedback_deliver(args):
         emit(open(saved).read().rstrip("\n"))
     emit(*lines, *branch_lines, *[f"⚠️ notes: {w}" for w in warn])
     js({"key": rec["key"], "state": state, "round": number, "report": saved, "needs_publish": cfg.pr_flow,
-        "writer": writer_inputs(cfg, {**rec, "dir": cfg.root}) if cfg.pr_flow else None})
+        "writer": writer_inputs(cfg, rec) if cfg.pr_flow else None})
     return 0
 
 
@@ -1834,7 +1840,6 @@ def phase_feedback_publish(args):
     if not task or not cfg.pr_flow:
         raise Stop(f"{args.key}: nothing to publish (PR flow task)")
     rec = feedback_rec(cfg, task, tasks)
-    rec["dir"], rec["mode"] = cfg.root, "branch"
     code, lines, pr, url = do_publish(cfg, rec, args.title, args.body_file)
     emit(*lines)
     if code != 0:

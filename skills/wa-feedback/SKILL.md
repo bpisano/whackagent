@@ -14,7 +14,8 @@ Read: voice, components
 
 ## Steps
 
-1. **Open** — `wa feedback open "$ARGUMENTS"`: the task, its sections, JSON (`key`, `notes`, `round`, `files`, `take`, `mode`).
+1. **Open** — `wa feedback open "$ARGUMENTS"`: the task, its sections, JSON (`key`, `notes`, `round`, `files`, `take`, `mode`, `dir`).
+   - `mode: worktree` → the code lives in `dir`, the task's worktree: the user's checkout stays as is.
    - `mode: test-branch-round` → *Test branch round*, nothing below.
    - `take` or `switch` → `wa feedback take <key>`: dirty tree carried, never asked.
    - Ambiguous task → **Question**.
@@ -24,7 +25,7 @@ Read: voice, components
    - **new scope** — never covered → not coded: propose `/wa-task <desc>`.
    - **rule** — durable preference ("always X", "never Y") → *Rule*, then adjustment.
    - Unclear → **Question**. Never widen scope.
-3. **Fix** — one `wa-implementer` (model sonnet), fix mode: task file, conventions, notes + triage, JSON `files`, `wa check` line. Each fix = `git commit --fixup=<step sha>`. Resume a known `agentId` with `SendMessage`.
+3. **Fix** — one `wa-implementer` (model sonnet), fix mode, works in `dir`: task file, conventions, notes + triage, JSON `files`, `wa check --key <key> <dir>` line. Each fix = `git commit --fixup=<step sha>`. Resume a known `agentId` with `SendMessage`.
    - `RESULT: blocked` → its question as a **Question**, answer by `SendMessage`.
 4. **Deliver** — one call:
    ```

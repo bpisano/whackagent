@@ -386,6 +386,17 @@ def cmd_finish(root, args):
 # ---------------------------------------------------------------- feedback
 
 
+def holder(root, key):
+    """The checkout holding the task branch: its worktree, else the main checkout."""
+    branch, path = cfg(root, "branch", "prefix", "wa/") + key, None
+    for line in git(root, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and path:
+            return path
+    return root
+
+
 def cmd_feedback(root, args):
     if not args:
         return usage()
@@ -398,7 +409,7 @@ def cmd_feedback(root, args):
         if len(rest) != 1:
             return usage()
         raw = sys.stdin.read()
-        if not check(root, root, rest[0]):
+        if not check(root, holder(root, rest[0]), rest[0]):
             print(f"⛔ {rest[0]}: checks red, nothing delivered. Fix, then `wa feedback done {rest[0]}` again.")
             return 1
         code, data = flow(root, "feedback", "deliver", rest[0], stdin=raw)
