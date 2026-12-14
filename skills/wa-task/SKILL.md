@@ -29,13 +29,13 @@ Read: voice, components, tasks, store, git
 4. **Lock.**
    - `board`: free text → `create` first, `--note` = raw idea. Then `claim <n> grilling` before the first question (**store → Locks**).
      - Exit 3, own lock (`agent` = `whoami`) → resume grill.
-   - `files`: task file from template + backlog line now, `status: grilling`.
+   - `files`: task file from template + backlog line now, `status: grilling`, `${CLAUDE_PLUGIN_ROOT}/scripts/wa ids`.
 5. **Grill** — invoke **grill-me**, one **Question** at a time, down the design tree.
    - YAGNI on scope: push back on speculative.
    - Answer in the code → read it (targeted Grep/Glob).
    - Read the architecture module in `{conventions}/` first. Settle where it lives: feature/folder, new files/folders, fit, layer boundaries touched.
    - Builds on an unlanded task → ask or confirm from code, record (**tasks → Blockers**).
-   - Quick win too: 1–2 questions.
+   - Quick win: 1–2 questions.
    - Concept, screen, part or flow named → write rows, one **Glossary rows** at grill end (**voice → Learning**).
    - UI project → settle meaning-carrying copy (destructive confirms, errors, empty states) against `{conventions}/wording.md`. Never the full string list.
    - **Park** — user says "note it, grill later" or stop:
@@ -121,7 +121,7 @@ Quiet by default:
 - Never switch the user's checkout or touch a dirty tree: the grill works in a worktree.
 - Never `release` over an unpushed spec.
 - Never a sprint file, backlog section or state.
-- Never paper over contradicting answers: surface them.
+- Never paper over contradicting answers.
 
 ## Ask
 

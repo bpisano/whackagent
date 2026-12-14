@@ -39,13 +39,13 @@ Each state says what's left to do.
 
 | | `files` | `board` |
 |---|---|---|
-| input | display index `3`, slug | number `42`, store id (`#42`), slug |
+| input | id `3`, slug | number `42`, store id (`#42`), slug |
 | shown | `3 ·` | store id `#42 ·` |
 | key (branch, worktree, report) | `<slug>` | `<n>-<slug>` |
 
 - Lists and ranges work: `2,4,5`, `2-5`.
 - Slug = kebab-case title, set at creation, never moves.
-- Display index = position in current backlog order, never stored. Re-derive to resolve.
+- `files` id = `id:`, set by `wa ids`. Never by hand, never reused.
 - Echo before work: `3 → add-apple-login`, `#42 → Add Apple login`.
 - Unknown id, or state that makes no sense for the command → say so, stop. Never guess a neighbour.
 - Numeric slug → slug if a task matches, else id. Task id beats sprint of same name; clash → say which you took.

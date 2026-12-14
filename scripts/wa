@@ -17,6 +17,7 @@ wrong refuses, says why and what to run next. Each verb prints what the user mus
   wa close open "<refs>" | take <key> [--stash] | reviewed <key> … | land <key> --wiki <page>… |
            land <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
   wa plan set|step|clear <key> …                plan-<key>.json for the TUI
+  wa ids                                        files store: writes each task's missing `id:` (run after creating one)
   wa clean                                      settled worktrees, DerivedData, `wa-*` simulators
   wa say [--no-next] <file>                     a final output: check-voice --user, then printed
 
@@ -367,6 +368,11 @@ def cmd_publish(root, args, name="autopilot"):
     return code
 
 
+def cmd_ids(root, args):
+    code, _ = flow(root, "ids")
+    return code
+
+
 def cmd_finish(root, args):
     code, data = flow(root, "autopilot", "finish", root, *args)
     if data is not None:
@@ -617,7 +623,7 @@ def usage():
 
 
 VERBS = {"autopilot": cmd_autopilot, "take": cmd_take, "check": cmd_check, "done": cmd_done,
-         "publish": cmd_publish, "finish": cmd_finish, "feedback": cmd_feedback, "close": cmd_close,
+         "publish": cmd_publish, "finish": cmd_finish, "ids": cmd_ids, "feedback": cmd_feedback, "close": cmd_close,
          "plan": cmd_plan, "clean": cmd_clean, "say": cmd_say}
 
 

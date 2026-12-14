@@ -1,4 +1,5 @@
 ---
+id:                     # files backend: set by `wa ids`, never by hand, never reused. github: drop it.
 title:                  # verb + thing, ≤ 5 words ("Fix flaky CLI tests", not "Tests turn red at random")
 summary:                # ≤ 8 words, the goal plain — never the mechanism, never repeat the title
 size: medium            # quickwin | medium | large  → 🟢 | 🟡 | 🔴 in backlog list

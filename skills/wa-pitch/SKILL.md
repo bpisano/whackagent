@@ -31,7 +31,7 @@ Read: voice, components, tasks, store
 7. **Split** → **Split**. Show the plan as one **Task list**, sprint by sprint, no ids.
    - One yes for all. Edits → apply, show again.
 8. **Create tasks** — each `draft`, per **store → create**, plan order = priority.
-   - `files` → `created` today, `sprint`, `size`, `type: feature`, `blocked_by`, `wiki: [[pitch]]`.
+   - `files` → `created` today, `sprint`, `size`, `type: feature`, `blocked_by`, `wiki: [[pitch]]`. All written → `${CLAUDE_PLUGIN_ROOT}/scripts/wa ids`.
    - `board` → `create --title … --summary … --size … --type feature --sprint … --note …`, then `depend <n> --on …`. No branch, no task file.
    - `note` = what the pitch decided for it, 1–3 lines (screen, data, cut). Seeds its grill.
    - Re-pitch → only tasks no live task covers (title + summary).

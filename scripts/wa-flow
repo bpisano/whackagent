@@ -155,13 +155,42 @@ def read_task(path):
     blockers = re.search(r"^blocked_by:[ \t]*\[(.*?)\]", frontmatter(text), re.M)
     slug = os.path.basename(path)[:-3]
     return SimpleNamespace(
-        slug=slug, key=slug, path=path, title=field("title") or slug, status=field("status"),
+        slug=slug, key=slug, path=path, id=field("id"), title=field("title") or slug, status=field("status"),
         type=field("type"), sprint=field("sprint"), size=field("size"), pr=field("pr"),
         blocked_by=[b.strip().strip("\"'") for b in blockers.group(1).split(",") if b.strip()] if blockers else [])
 
 
-def load_tasks(cfg):
-    """Every task, backlog order first. Index = position among the unsettled, never stored."""
+def assign_ids(tasks, write=False):
+    """`files`: a task's number is its `id:`, set once, never reused (reference/tasks.md → Ids). A task
+    without one: next free number, live tasks first in backlog order (their old position), then the rest.
+    In memory only, unless `write` (`wa ids`: at creation and by the migration), so a read never dirties."""
+    used = [int(t.id) for t in tasks if (t.id or "").isdigit()]
+    missing = [t for t in tasks if not (t.id or "").isdigit()]
+    missing.sort(key=lambda t: t.status in SETTLED)  # stable: backlog order kept inside each group
+    for number, task in enumerate(missing, start=max(used, default=0) + 1):
+        task.id = str(number)
+        if not write:
+            continue
+        text = open(task.path).read()
+        match = BOARD.FRONTMATTER.match(text)
+        if match:
+            open(task.path, "w").write(f"---\nid: {number}\n{match.group(1)}---\n{text[match.end():]}")
+    return missing
+
+
+def phase_ids(args):
+    """`wa ids`: writes the missing `id:` lines. One line per task numbered."""
+    cfg = here_cfg()
+    if cfg.board:
+        return 0
+    tasks = load_tasks(cfg, numbered=False)
+    for task in assign_ids(tasks, write=True):
+        emit(f"{task.id} → {task.slug}")
+    return 0
+
+
+def load_tasks(cfg, numbered=True):
+    """Every task, backlog order first. Index = its stored `id:` (assign_ids)."""
     if cfg.board:
         return board_tasks(cfg)
     found = {}
@@ -176,9 +205,10 @@ def load_tasks(cfg):
                 order.append(slug)
     order += [slug for slug in found if slug not in order]
     tasks = [found[slug] for slug in order]
-    live = [t for t in tasks if t.status not in SETTLED]
+    if numbered:
+        assign_ids(tasks)
     for task in tasks:
-        task.index = str(live.index(task) + 1) if task in live else task.slug
+        task.index = task.id or task.slug
     return tasks
 
 
@@ -1873,6 +1903,8 @@ def phase_feedback_publish(args):
 def parser():
     p = argparse.ArgumentParser(prog="wa-flow", description="whackagent flow driver (internal)")
     top = p.add_subparsers(dest="command", required=True)
+    s = top.add_parser("ids")
+    s.set_defaults(func=phase_ids)
     s = top.add_parser("read")
     s.add_argument("specs", nargs="+")
     s.set_defaults(func=phase_read)

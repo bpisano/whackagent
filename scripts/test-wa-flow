@@ -206,6 +206,21 @@ tn = task_text(repo, "add-n")
 check("note: Base and target = feature/circuit-main, iOS only\n" in tn and "blocked" not in tn.split("\n---\n")[0] and tn.count("\n---\n") == 1
       and tn.startswith("---\ntitle: Add n"), f"delivery drops the marker, note and file intact: {tn[:400]}")
 
+# ids: a task keeps its number when others move; settled tasks numbered after; `ids` writes them; never reused
+repo = project(tasks=[("add-a", "Add a", "to-test", ""), ("add-b", "Add b", "done", ""), ("add-c", "Add c", "todo", "")])
+code, text, data = wf(repo, "ids")
+ida = re.search(r"^id: (\d+)", task_text(repo, "add-a"), re.M)
+idb = re.search(r"^id: (\d+)", task_text(repo, "add-b"), re.M)
+check(code == 0 and ida and idb and int(idb.group(1)) == 3 and "id: " in task_text(repo, "add-c"), f"ids written, settled last: {text}")
+backlog = repo / ".whackagent" / "BACKLOG.md"
+lines = backlog.read_text().splitlines()
+backlog.write_text("\n".join([l for l in lines if "add-a.md" not in l] + [l for l in lines if "add-a.md" in l]) + "\n")  # add-a moved last
+code, text, data = wf(repo, "close", "prepare", ida.group(1) if ida else "x")
+check(data and data["tasks"][0]["key"] == "add-a", f"ids: order moved, same number, same task: {text}")
+(repo / ".whackagent" / "tasks" / "add-d.md").write_text("---\ntitle: Add d\nstatus: todo\n---\n")
+wf(repo, "ids")
+check("id: 4\n" in task_text(repo, "add-d"), "ids: a new task takes the next free number, settled ones included")
+
 # ---------------------------------------------------------------- sprint without sprint branches (sprint_prefix empty)
 
 repo = project("  per_task: true\n", tasks=[("add-a", "Add a", "todo", "sprint: Circuits\n")])
