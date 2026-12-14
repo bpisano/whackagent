@@ -730,4 +730,12 @@ echo 2 > "$LREPO/w.txt"
 [ -z "$(git -C "$LREPO" log --format=%s | sort | uniq -d)" ] || err "local close: duplicate subjects"
 [ "$fail" = 0 ] && echo "✅ local close commit: subject distinct from the task commit"
 
+# .whackagent/ ignored by the project → its files are left out of the commit, never a failure.
+echo ".whackagent/" >> "$LREPO/.gitignore" && git -C "$LREPO" add .gitignore && git -C "$LREPO" commit -qm ignore
+mkdir -p "$LREPO/.whackagent/wiki" && echo page > "$LREPO/.whackagent/wiki/ios.md"
+echo 3 > "$LREPO/w.txt"
+out=$("$ROUND" commit "$LREPO" w --title "Add due dates to todos" --type feature -- w.txt .whackagent/wiki/ios.md); code=$?
+[ "$code" = 0 ] && [ "$(git -C "$LREPO" show --name-only --format= HEAD)" = w.txt ] || err "ignored path: '$out' ($code)"
+[ "$fail" = 0 ] && echo "✅ ignored paths left out of the commit"
+
 exit "$fail"

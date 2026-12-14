@@ -9,6 +9,9 @@ Reads the hook input (stdin JSON: session_id, transcript_path, cwd, stop_hook_ac
   (a newer prepare replaced it → the run is stale), with one of them live (autopilot: pending or taken;
   close: pending). feedback has no wa-flow state: the run file alone decides;
 - this session ran it: the run id is in the tail of its transcript.
+Agents pending: each one this session spawned (its call id in the transcript tail) and not answered yet
+(`drive/<run>/<call>.json` missing) runs in the background, its end wakes the session → allow, silent.
+Block only on a call never spawned, or every call answered and the `then` never run.
 Loop guard: `stop_hook_active` and the same run state as the last block of this session → allow.
 Else exit 0, silent. Stdlib, one git call, no model.
 """
@@ -68,15 +71,43 @@ def live_tasks(common, run):
     return [k for k in keys if (recs.get(k) or {}).get("outcome") in live]
 
 
-def in_transcript(path, ident):
+def tail(path):
+    """The end of the session transcript, None when unreadable (then nothing is ruled out)."""
     if not path:
-        return True
+        return None
     try:
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - TAIL))
-            return ident.encode() in f.read()
+            return f.read()
     except OSError:
-        return True
+        return None
+
+
+def spawned(text):
+    """Inputs of the Agent calls in the transcript tail, as JSON text: where a spawned call id shows."""
+    found = []
+    for line in (text or b"").splitlines():
+        if b'"tool_use"' not in line:
+            continue
+        try:
+            content = (json.loads(line).get("message") or {}).get("content") or []
+        except ValueError:
+            continue
+        found += [json.dumps(c.get("input")) for c in content if isinstance(c, dict)
+                  and c.get("type") == "tool_use" and c.get("name") in ("Agent", "Task")]
+    return found
+
+
+def working(common, run, pending, text):
+    """Some pending agent was spawned (an Agent call naming its call id) and has not answered yet: it runs,
+    its end wakes the session."""
+    folder = os.path.join(common, "whackagent", "drive", run["id"])
+    inputs = spawned(text)
+    for p in pending:
+        call = p.get("call") or ""
+        if call and not os.path.exists(os.path.join(folder, call + ".json")) and any(call in i for i in inputs):
+            return True
+    return False
 
 
 def main():
@@ -94,7 +125,10 @@ def main():
     live = live_tasks(common, run)
     if live is None or not (live or pending):
         return 0
-    if not in_transcript(hook.get("transcript_path"), run["id"]):
+    text = tail(hook.get("transcript_path"))
+    if text is not None and run["id"].encode() not in text:
+        return 0
+    if pending and working(common, run, pending, text):
         return 0
     memo_file = os.path.join(common, "whackagent", "gate.json")
     try:

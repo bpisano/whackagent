@@ -676,7 +676,7 @@ def commit_paths(cwd, n, message, body_lines, paths):
                            input=message + "\n\n" + body, capture_output=True, text=True)
     if check.returncode == 1:
         raise Stop("commit", "voice-check", lines=miss_lines(check.stdout))
-    paths = [p for p in paths if os.path.lexists(os.path.join(cwd, p)) or tracked(cwd, p)]
+    paths = [p for p in paths if (os.path.lexists(os.path.join(cwd, p)) and not ignored(cwd, p)) or tracked(cwd, p)]
     if not paths:
         return f"{label(n)} nothing to commit", False
     git(cwd, "add", "-A", "--", *paths, step="commit")
@@ -684,6 +684,11 @@ def commit_paths(cwd, n, message, body_lines, paths):
         return f"{label(n)} nothing to commit", False
     git(cwd, "commit", "-q", "-m", message, *(["-m", body] if body else []), "--", *paths, step="commit")
     return f"{label(n)} committed {short(cwd, 'HEAD')} {message}", True
+
+
+def ignored(cwd, path):
+    """Git ignores it (`.whackagent/` in the project's .gitignore): never added, the user keeps it local."""
+    return run(cwd, "git", "check-ignore", "-q", "--", path).returncode == 0
 
 
 def tracked(cwd, path):
