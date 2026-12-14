@@ -109,6 +109,7 @@ def seed(worktree):
     if os.path.realpath(root) == os.path.realpath(worktree):
         return
     submodules(root, worktree)
+    local_files(root, worktree)
     for path in share_paths(root):
         if not safe(path):
             print(f"wa-worktree-seed: skipped {path}: outside the repo", file=sys.stderr)
@@ -116,6 +117,25 @@ def seed(worktree):
         clone(os.path.join(root, path), os.path.join(worktree, path), path)
     git_dir = git(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip()
     clone(os.path.join(common_dir(worktree), DERIVED_DATA), os.path.join(git_dir, DERIVED_DATA), "DerivedData")
+
+
+LOCAL_MAX = 1024 * 1024
+
+
+def local_files(root, worktree):
+    """Every small git-ignored file of the main checkout, outside ignored folders: the local config a build
+    needs and git never carries (`local.properties`, `.env`, `versions.properties`, `GoogleService-Info.plist`).
+    Ignored folders are build outputs or caches: `share_paths` and DerivedData handle those. Never overwrites."""
+    out = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory")
+    for path in out.splitlines():
+        if path.endswith("/") or not safe(path) or path.startswith(".whackagent/"):
+            continue
+        source, target = os.path.join(root, path), os.path.join(worktree, path)
+        if not os.path.isfile(source) or os.path.islink(source) or os.path.getsize(source) > LOCAL_MAX \
+                or os.path.lexists(target):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def submodules(root, worktree):
