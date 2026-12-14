@@ -945,7 +945,7 @@ def do_publish(cfg, rec, title, body_file, ready=False):
     shots = os.path.join(cfg.reports, rec["key"], "shots")
     if os.path.isdir(shots):
         argv += ["--shots", shots]
-    if rec["mode"] == "worktree":
+    if rec["mode"] == "worktree" and not cfg.pr_flow:  # PR flow: kept for feedback and close, wa clean drops it once merged
         argv.append("--remove")
     code, lines = round_job(*argv)
     found = re.search(r"PR #(\d+).*?(https?://\S+)", lines[0]) if lines else None
@@ -1160,9 +1160,10 @@ def diff_id(cfg, rec):
                if not cfg.rel(p).startswith("..")]
     rev = next((r for r in ([rec["branch"], f"origin/{rec['branch']}"] if rec["branch"] else [])
                 if ROUND.has_ref(cfg.root, r)), "HEAD")
+    folder = work_dir(cfg, rec)
     parts = [session_links.git(cfg.root, "rev-parse", rev) or "",
-             run("git", "diff", "HEAD", "--", ".", *exclude, cwd=cfg.root).stdout,
-             run("git", "ls-files", "--others", "--exclude-standard", "--", ".", *exclude, cwd=cfg.root).stdout]
+             run("git", "diff", "HEAD", "--", ".", *exclude, cwd=folder).stdout,
+             run("git", "ls-files", "--others", "--exclude-standard", "--", ".", *exclude, cwd=folder).stdout]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:12]
 
 
@@ -1228,6 +1229,11 @@ def sprint_test_branch(cfg, task, tasks):
 CLOSABLE = ("to-test", "to-close")
 
 
+def work_dir(cfg, rec):
+    """Where a close job runs: the task's worktree when it holds the branch (PR flow), else the main checkout."""
+    return rec["dir"] if rec.get("mode") == "worktree" else cfg.root
+
+
 def closing_rec(cfg, task, tasks, kept_slugs):
     spot = place(task, cfg, len(kept_slugs), flow="close")
     rec = record(cfg, task, spot, len(kept_slugs), kept_slugs, tasks)
@@ -1236,6 +1242,8 @@ def closing_rec(cfg, task, tasks, kept_slugs):
     rec.update(status=task.status, mode="in-place" if spot.mode == "in-place" else "branch",
                stacked_at=stacked_at(text), outcome="pending", behavior=[], findings=[],
                worktree=worktree if os.path.isdir(worktree) else None, warnings=[])
+    if cfg.pr_flow and rec["worktree"] and rec["mode"] == "branch":  # the autopilot's worktree holds the branch:
+        rec.update(mode="worktree", dir=rec["worktree"], worktree=None)  # close there, the user's checkout untouched
     rec["diff_id"] = diff_id(cfg, rec)
     stamp = re.findall(r"^diff: (\w+)", section(text, "Review"), re.M)
     rec["review"] = "needed" if task.status == "to-test" else ("fresh" if stamp and stamp[-1] == rec["diff_id"] else "stale")
@@ -1370,7 +1378,7 @@ def phase_close_reviewed(args):
         raise Stop(f"{rec['n']}: review.autofix is on, findings open: run the autofix round, then pass --autofixed")
     moved = diff_id(cfg, rec) != rec["diff_id"]
     rec["diff_id"] = diff_id(cfg, rec)
-    path = rec["task_file"]
+    path = os.path.join(home(cfg, rec), task_rel(cfg, rec))
     text = open(path).read()
     old = section(text, "Review").strip()
     old = "" if old.startswith("<!--") else old
@@ -1380,17 +1388,17 @@ def phase_close_reviewed(args):
     if args.blocking:
         rec["findings"] = [l.split(" ", 1)[-1].strip() for l in flat if l.startswith(("🔴", "🟠"))]
         rec["outcome"] = "open"
-        set_state(cfg, rec, cfg.root, "to-test")
+        set_state(cfg, rec, home(cfg, rec), "to-test")
         emit(f"⛔ {ref(rec)} · {len(rec['findings'])} open · back to test")
         # pr-flow → Rounds: the autofix is committed and pushed, no body. github: the task file too, its push
         # moves the card back and frees the review lock (store-github → Reconcile).
         if cfg.pr_flow and (moved or cfg.board):
             keep = set() if cfg.board else {task_rel(cfg, rec), cfg.rel(cfg.backlog)}
-            paths = [p for p in ROUND.dirty(cfg.root) if p not in keep]
-            argv = ["commit", cfg.root, round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
+            paths = [p for p in ROUND.dirty(work_dir(cfg, rec)) if p not in keep]
+            argv = ["commit", work_dir(cfg, rec), round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
             code, lines = round_job(*argv, "--", *paths) if paths else (0, [])
             if code == 0:
-                code, more = round_job("publish", cfg.root, round_n(rec), "--base", rec["base"] or cfg.base, "--build", build_cmd(cfg),
+                code, more = round_job("publish", work_dir(cfg, rec), round_n(rec), "--base", rec["base"] or cfg.base, "--build", build_cmd(cfg),
                                        *(["--type", rec["type"]] if rec["type"] else []), *(["--stacked"] if rec["stack"] else []))
                 lines += more
             emit(*lines)
@@ -1399,7 +1407,7 @@ def phase_close_reviewed(args):
             emit(*sprint_test_branch(cfg, next(t for t in tasks if t.key == rec["key"]), tasks))
     else:
         rec["outcome"] = "pending"
-        set_state(cfg, rec, cfg.root, "to-close")
+        set_state(cfg, rec, home(cfg, rec), "to-close")
         emit(f"{ref(rec)} → to close")
     save_state(cfg, state, "close")
     js({"key": rec["key"], "state": "to-test" if args.blocking else "to-close", "diff_id": rec["diff_id"]})
@@ -1407,7 +1415,7 @@ def phase_close_reviewed(args):
 
 
 def land_argv(cfg, rec, args, paths):
-    argv = ["close", cfg.root, round_n(rec), "--base", rec["base"] or cfg.base, "--title", rec["title"]]
+    argv = ["close", work_dir(cfg, rec), round_n(rec), "--base", rec["base"] or cfg.base, "--title", rec["title"]]
     if rec["type"]:
         argv += ["--type", rec["type"]]
     if cfg.per_task:
@@ -1439,14 +1447,14 @@ def phase_close_land(args):
     cfg = here_cfg()
     state = load_state(cfg, "close")
     rec = need_rec(state, args.key)
-    task = read_task(rec["task_file"])
+    task = read_task(os.path.join(home(cfg, rec), task_rel(cfg, rec)))
     if rec["outcome"] == "open" or (task.status != "to-close" and not rec.get("landing")):
         raise Stop(f"{rec['n']} not reviewed: state {task.status}, review it first")
     early = not cfg.pr_flow and cfg.get("commit", "auto_commit_after_validation", "false") == "true"
-    head = session_links.git(cfg.root, "rev-parse", "HEAD")
+    head = session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD")
     if not cfg.pr_flow and early:
         rec["landing"] = True
-        set_state(cfg, rec, cfg.root, "done")
+        set_state(cfg, rec, home(cfg, rec), "done")
     paths = list(dict.fromkeys(rec["files"] + rec.get("carried", []) + args.include + args.pages
                                + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))] if args.glossary else [])))
     paths += [task_rel(cfg, rec)] + ([cfg.rel(cfg.backlog)] if not cfg.pr_flow else [])
@@ -1454,8 +1462,8 @@ def phase_close_land(args):
     emit(*lines)
     first = lines[0] if lines else ""
     if code != 0:
-        if early and "in progress" not in first and session_links.git(cfg.root, "rev-parse", "HEAD") == head:
-            set_state(cfg, rec, cfg.root, "to-close")
+        if early and "in progress" not in first and session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD") == head:
+            set_state(cfg, rec, home(cfg, rec), "to-close")
             rec["landing"] = False
         if cfg.board and "in progress" not in first:  # store-github → Locks, review aborted: lock freed alone
             board(cfg, "release", round_n(rec), "coding")
@@ -1475,7 +1483,7 @@ def phase_close_land(args):
     rec["warnings"] += [f"{rec['n']} {w}" for w in re.findall(r"(steps fallback: [^·]+)", first)]
     rec["warnings"] += [f"{rec['n']} {l}" for l in lines[1:] if l.startswith("⚠️")]
     if not cfg.pr_flow and not early:
-        set_state(cfg, rec, cfg.root, "done")
+        set_state(cfg, rec, home(cfg, rec), "done")
     publish = cfg.pr_flow or cfg.get("close", "strategy", "nothing") == "pr"
     rec["outcome"] = "landed"
     rec["landing"] = True
@@ -1515,7 +1523,7 @@ def phase_close_publish(args):
     rec = need_rec(state, args.key)
     if rec["outcome"] != "landed":
         raise Stop(f"{rec['n']}: land it first")
-    rec["dir"] = cfg.root
+    rec["dir"] = work_dir(cfg, rec)  # PR flow: the worktree stays until the merge (wa clean)
     rec["mode"] = "branch"
     if not cfg.pr_flow:
         rec["base"] = close_target(cfg, rec)

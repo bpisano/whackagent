@@ -305,7 +305,7 @@ body.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To tes
 code, text, data = wa(repo, "publish", str(repo), "add-a", "--title", "Add a", "--body-file", str(body))
 check(code == 0 and "PR #140" in text and data["pr"] == "140", f"publish: {code} {text}")
 check("pr: 140" in task_text(repo, "add-a"), "publish: pr recorded")
-check(not (repo.parent / ".wa-worktrees" / "add-a").exists(), "publish removes the worktree")
+check((repo.parent / ".wa-worktrees" / "add-a").exists(), "PR flow publish keeps the worktree for feedback and close")
 
 # ---------------------------------------------------------------- read
 
@@ -550,10 +550,11 @@ check(code == 0 and "PR #140" in text, f"feedback publish: {text}")
 code, text, data = wf(repo, "close", "prepare", "add-a")
 check(code == 0 and data["pr_flow"] and data["tasks"][0]["writer"]["out"].endswith("add-a/pr-body.md"), f"close PR flow prepare: {text}")
 code, text, data = wf(repo, "close", "take", "add-a", "--dirty", "carry")
-check(code == 0, f"close take: {text}")
-(repo / "a.py").write_text("x = 4\n")
+check(code == 0 and "busy" not in text and git(repo, "branch", "--show-current") == "main" and git(wt, "branch", "--show-current") == "wa/add-a",
+      f"close take: in the task's worktree, user's checkout untouched: {text}")
+(wt / "a.py").write_text("x = 4\n")
 code, text, data = wf(repo, "close", "reviewed", "add-a", "--blocking", "--autofixed", input="🟠 a.py:1 — wrong value\n")
-check(code == 0 and "committed" in text and "a.py" in git(repo, "show", "--name-only", "--format=", "HEAD") and status(repo, "add-a") == "to-test",
+check(code == 0 and "committed" in text and "a.py" in git(wt, "show", "--name-only", "--format=", "HEAD") and status(repo, "add-a") == "to-test",
       f"PR flow blocking review commits the autofix: {text}")
 wf(repo, "close", "reviewed", "add-a")
 code, text, data = wf(repo, "close", "land", "add-a")
@@ -694,16 +695,16 @@ check(body.read_text().rstrip().endswith("Closes #42"), f"github publish: Closes
 check(board_state()["tickets"]["42"]["state"] == "to-test" and "42" not in board_state()["claims"], f"github publish: card to-test, lock released: {board_state()}")
 check("status: to-test" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tasks/42-add-a.md") and "set-state" not in board_log(),
       "github publish: the file is pushed, never set-state")
-check(not wt.exists(), "github publish: worktree removed")
+check(wt.exists(), "github publish: worktree kept for feedback and close")
 
 # close: review lock keeps the card, review clean → to-close, land pushes, PR ready, never merged
 code, text, data = gf(repo, "close", "prepare", "42")
 check(code == 0 and data["tasks"][0]["key"] == "42-add-a" and data["tasks"][0]["review"] == "needed", f"github close prepare from the branch: {code} {text}")
 code, text, data = gf(repo, "close", "take", "42-add-a")
 check(code == 0 and "claim 42 coding --keep-state" in board_log() and board_state()["tickets"]["42"]["state"] == "to-test"
-      and git(repo, "branch", "--show-current") == "wa/42-add-a", f"github close take: keep-state claim: {text} {board_log()}")
+      and git(wt, "branch", "--show-current") == "wa/42-add-a", f"github close take: keep-state claim, in the task's worktree: {text} {board_log()}")
 code, text, data = gf(repo, "close", "reviewed", "42-add-a", input="")
-check(code == 0 and "status: to-close" in (repo / ".whackagent/tasks/42-add-a.md").read_text(), f"github reviewed: to-close in the file: {text}")
+check(code == 0 and "status: to-close" in (wt / ".whackagent/tasks/42-add-a.md").read_text(), f"github reviewed: to-close in the file: {text}")
 code, text, data = gf(repo, "close", "land", "42-add-a")
 check(code == 0 and data["needs_publish"] and "pushed" in text, f"github land: {code} {text}")
 check("status: to-close" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tasks/42-add-a.md")
