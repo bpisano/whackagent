@@ -3,7 +3,7 @@ name: wa-screenshot
 description: >
   Isolated screenshot taker for whackagent PRs. Shoots the screens, components
   and behavior sequences `wa-pr-writer` requested: new ones as is, changed ones
-  before/after (base built in a temporary worktree). Groups them by surface,
+  before/after (base built in a kept worktree, warm). Groups them by surface,
   runs each surface's driver. Read-only on code, never touches git history or
   `gh`. Returns the shot list by id.
 model: sonnet
@@ -30,16 +30,18 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
    - Behavior → one run, a shot after each step, `after` side only.
 2. **Group** by surface. Line without one → the surface owning its files (**shots → Surfaces**). No owner → skipped.
 3. **Driver** per surface → **shots → Surfaces**. Read it, follow **shots → Driver contract**. Missing → skip that surface, the others still run.
-4. **Base** — any `before/after` shot: `git worktree add --detach <tmp> <merge-base>`, one for every surface, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
+4. **Sides** — after = the folder holding the task branch, as is (already built: warm). Any `before/after` shot → base = `../.wa-worktrees/base`, kept between closes (warm build):
+   - Exists → `git -C <it> checkout -q --detach <merge-base>`, `git clean -fdq`.
+   - Missing → `git worktree add --detach ../.wa-worktrees/base <merge-base>`, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
 5. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
-6. **Clean** — remove the worktree and what each driver's **Rules** say, whatever happened.
+6. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept), and its simulator `wa-base`.
 
 ## Never
 
 - Never edit code, fixtures or settings to reach a state. Unreachable (real login, server data) → skipped, never fake data.
 - Never write outside the out dir, except what a driver allows during a run.
 - Never commit, push, or run `gh`.
-- Never leave the worktree or a driver's temp file behind.
+- Never leave a driver's temp file behind. `base` and simulator `wa-base` are kept on purpose.
 - Never mix devices, appearances or runners inside a pair.
 - Never drive a surface without its driver file: no improvised runner.
 
