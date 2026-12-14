@@ -37,7 +37,7 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
    - Missing → `git worktree add --detach ../.wa-worktrees/base <merge-base>`, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
    - `<common>/whackagent/shots-prep.json` `point` = merge-base (`/wa-close` started the base build): `running` → wait for its end first, never touch `base` meanwhile. Then build as below: incremental.
 6. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
-7. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept), and its simulator `wa-base`.
+7. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept). Simulators: `wa` deletes them, not you.
 8. **Note the way in** — found a reusable way the page lacks (login, account, menu, path to a screen) → add it to the shots page: one section per need, steps + code snippet, short. Wrong on the page → fix it.
 
 ## Never
@@ -45,7 +45,7 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
 - Never edit code, fixtures or settings to reach a state. Unreachable (real login, server data) → skipped, never fake data.
 - Never write outside the out dir, except the shots page and what a driver allows during a run.
 - Never commit, push, or run `gh`.
-- Never leave a driver's temp file behind. `base` and simulator `wa-base` are kept on purpose.
+- Never leave a driver's temp file behind. `base` is kept on purpose.
 - Never mix devices, appearances or runners inside a pair.
 - Never drive a surface without its driver file: no improvised runner.
 

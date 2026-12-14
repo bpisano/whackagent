@@ -671,7 +671,11 @@ def phase_prepare(args):
     lines = []
     ids = [t for t in args.ids if t.strip()]
     if ids:
-        picked, named = resolve(ids, tasks, cfg)
+        try:
+            picked, named = resolve(ids, tasks, cfg)
+        except Stop:
+            which_task(tasks, ("todo",), " ".join(ids), "autopilot")
+            raise
     else:
         picked, named = [t for t in tasks if t.status == "todo"], []
     for sprint in named:
@@ -1322,6 +1326,7 @@ def phase_close_prepare(args):
             picked, named = resolve(tokens, tasks, cfg)
         except Stop:
             which_task(tasks, CLOSABLE, args.ids, "close")
+            raise
     else:
         pool = [t for t in tasks if t.status == "to-close"] or [t for t in tasks if t.status == "to-test"]
         picked, named = pool[-1:], []
@@ -1693,9 +1698,15 @@ def task_by_pr(cfg, tasks, number):
 
 
 def which_task(tasks, states, text, verb):
-    """No sure match: the tasks it could mean, for the pilot to pick (exit 3). Never a guess here."""
+    """No sure match: the tasks it could mean, for the pilot to pick (exit 3). Never a guess here.
+    None could → returns: the caller's own stop stands."""
+    if not any(t.status in states for t in tasks):
+        return
     emit(f"? which task: \"{text[:80]}\" names none for sure. Pick the one meant, then "
          f"`wa {verb} open \"<slug>{' <notes>' if verb == 'feedback' else ''}\"`; two fit → ask.")
+    sprints = sorted({t.sprint for t in tasks if t.sprint and t.status in states})
+    if verb == "autopilot" and sprints:
+        emit("  sprints: " + " · ".join(sprints))
     for t in tasks:
         if t.status in states:
             emit(f"  {t.index} · {t.slug} · {t.title} · {t.status.replace('-', ' ')}"

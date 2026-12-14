@@ -15,6 +15,7 @@ Read: voice, components
 ## Steps
 
 1. **Open** — `wa autopilot open $ARGUMENTS` (no argument → every unblocked `todo`). Show its lines. Nothing to take → its message, stop.
+   - Exit 3 `? which task` → pick from its list what the user means (title, summary, sprint, this conversation), open again with the slugs or sprint. Best fit, no question: ask only when nothing fits.
 2. **Waves** — JSON `sequential` → its `waves`. Else cut them:
    - Same wave only when the tasks' `## Design` files (else their criteria's screens) don't overlap and neither builds on the other. Any doubt → next wave.
    - A task after every task in its `after`. At most config `parallel.max` (default 3) agents at once.

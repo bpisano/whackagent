@@ -17,6 +17,7 @@ wrong refuses, says why and what to run next. Each verb prints what the user mus
   wa close open "<refs>" | take <key> [--stash] | reviewed <key> … | land <key> --wiki <page>… |
            land <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
   wa plan set|step|clear <key> …                plan-<key>.json for the TUI
+  wa shots sims <key> | drop <key>              PR shot simulators: cloned (after, before udids) | deleted
   wa ids                                        files store: writes each task's missing `id:` (run after creating one)
   wa clean                                      settled worktrees, DerivedData, `wa-*` simulators
   wa say [--no-next] <file>                     a final output: check-voice --user, then printed
@@ -322,6 +323,32 @@ def drop_simulator(key):
     return False
 
 
+def drop_shot_simulators(key=None):
+    """PR shot simulators `wa-shot-<key>`, `wa-shot-base-<key>` deleted: one key, or every one."""
+    names = {f"{SIM}shot-{key}", f"{SIM}shot-base-{key}"} if key else None
+    for d in simulators():
+        name = d.get("name", "")
+        if (name in names) if names else name.startswith(SIM + "shot-"):
+            sh("xcrun", "simctl", "delete", d["udid"])
+
+
+def cmd_shots(root, args):
+    """`wa shots sims <key>`: the shot simulators, cloned now. `wa shots drop <key>`: deleted."""
+    if len(args) != 2 or args[0] not in ("sims", "drop"):
+        return usage()
+    verb, key = args
+    if verb == "drop":
+        drop_shot_simulators(key)
+        print(f"🧹 shot simulators of {key} deleted")
+        return 0
+    after, before = own_simulator(f"shot-{key}", ""), own_simulator(f"shot-base-{key}", "")
+    if not after or not before:
+        print("❌ shots · no iPhone simulator to clone")
+        return 2
+    print(f"after: {after}\nbefore: {before}")
+    return 0
+
+
 def task_dir(root, name, key):
     rec = run_state(root, name).get("tasks", {}).get(key)
     if not rec:
@@ -494,6 +521,10 @@ def cmd_close(root, args):
     elif verb in ("reviewed", "publish", "sprint", "finish"):
         stdin = sys.stdin.read() if verb == "reviewed" else None
         code, data = flow(root, "close", verb, *absolute_files(rest), stdin=stdin)
+        if verb == "publish" and rest:
+            drop_shot_simulators(rest[0])
+        elif verb == "finish":
+            drop_shot_simulators()
     else:
         return usage()
     if data is not None:
@@ -624,7 +655,7 @@ def usage():
 
 VERBS = {"autopilot": cmd_autopilot, "take": cmd_take, "check": cmd_check, "done": cmd_done,
          "publish": cmd_publish, "finish": cmd_finish, "ids": cmd_ids, "feedback": cmd_feedback, "close": cmd_close,
-         "plan": cmd_plan, "clean": cmd_clean, "say": cmd_say}
+         "plan": cmd_plan, "clean": cmd_clean, "say": cmd_say, "shots": cmd_shots}
 
 
 def main(argv):

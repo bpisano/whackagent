@@ -32,7 +32,7 @@ Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
 
 ## Launch
 
-- One simulator for every shot: session default, else latest standard iPhone (not Pro Max, not mini).
+- Model: session default, else latest standard iPhone (not Pro Max, not mini). Simulators per task, so closes shoot in parallel: `${CLAUDE_PLUGIN_ROOT}/scripts/wa shots sims <key>` prints `after:` and `before:` udids. Never clone or delete one yourself: `wa close publish` deletes them.
 - `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3`. Light, dark only if a criterion says so.
 - App scheme = `run`, else the app scheme of the project in `root`.
 - Replay + no scheme in the base → skip every `before`, **Warning** `base without screenshot target`.
@@ -50,8 +50,8 @@ Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
    - Behavior → one method, `snap("<id>-<n>", of: …)` after each step.
    - Re-shoot → file present: reuse, change nothing.
 2. **Copy** it into `<App>Screenshots/Generated/` of each side.
-3. **Build** both sides in parallel (`&`, `wait`), warm: each side in its own folder with **build → Xcode cache** and `-derivedDataPath <git-dir>/whackagent/DerivedData` (the folder's, seeded: incremental, never a fresh one). `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build lock <side folder> -- xcodebuild build-for-testing -scheme <App>Screenshots -destination 'platform=iOS Simulator,id=<udid>' -skipPackagePluginValidation`. Base build failed → retry once, else `before` failed. The lock waits out a land's rebuild there: never build around it.
-4. **Run** both sides in parallel, one simulator each: after on the session's, before on a clone (`xcrun simctl clone <udid> wa-base`, kept). Each: `xcrun simctl uninstall <sim> <bundle id>` (from the built app's `Info.plist`), status bar override, then `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build lock <side folder> -- ${CLAUDE_PLUGIN_ROOT}/scripts/wa-shake -- xcodebuild test-without-building` same flags, `-resultBundlePath <tmp>/<side>.xcresult -parallel-testing-enabled NO`. Re-shoot → `-only-testing:<App>Screenshots/ShotsTests/<method>` per **Only** id.
+3. **Build** both sides in parallel (`&`, `wait`), warm: each side in its own folder with **build → Xcode cache** and `-derivedDataPath <git-dir>/whackagent/DerivedData` (the folder's, seeded: incremental, never a fresh one). `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build lock <side folder> -- xcodebuild build-for-testing -scheme <App>Screenshots -destination 'platform=iOS Simulator,id=<udid>' -skipPackagePluginValidation`. Base build failed → retry once, else `before` failed. The lock waits out a land's rebuild there: never build around it. Base side = one locked block (checkout, build, run) in `wa-build lock <base> -- bash <script>`: another close shares `base` after it, never in the middle.
+4. **Run** both sides in parallel: after on `wa-shot-<key>`, before on `wa-shot-base-<key>`. Each: `xcrun simctl uninstall <sim> <bundle id>` (from the built app's `Info.plist`), status bar override, then `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build lock <side folder> -- ${CLAUDE_PLUGIN_ROOT}/scripts/wa-shake -- xcodebuild test-without-building` same flags, `-resultBundlePath <tmp>/<side>.xcresult -parallel-testing-enabled NO`. Re-shoot → `-only-testing:<App>Screenshots/ShotsTests/<method>` per **Only** id.
 5. **Fix** — after-side method failed: read its failure (`xcrun xcresulttool get test-results tests --path …`) and its `tree` attachment, fix that method, rebuild after (incremental: test target only), re-run it alone with `-only-testing`. ≤ 2 rounds, then skipped. File changed → rebuild before. Before-side failure = state absent before: no fix.
 6. **Extract** — `xcrun xcresulttool export attachments --path <xcresult> --output-path <tmp>/<side>/`. `manifest.json` maps each snap to its file → move to `{out}/<snap>-<side>.png`.
 
