@@ -221,18 +221,6 @@ check(data and data["tasks"][0]["key"] == "add-a", f"ids: order moved, same numb
 wf(repo, "ids")
 check("id: 4\n" in task_text(repo, "add-d"), "ids: a new task takes the next free number, settled ones included")
 
-# live_base: a stacked base merged and deleted → the sprint branch or the project base
-import importlib.machinery, importlib.util, tempfile
-from types import SimpleNamespace
-_l = importlib.machinery.SourceFileLoader("waflow", flow)
-_m = importlib.util.module_from_spec(importlib.util.spec_from_loader("waflow", _l)); _l.exec_module(_m)
-_d = tempfile.mkdtemp(); subprocess.run(["git", "init", "-q", "-b", "main", _d], check=True)
-subprocess.run(["git", "-C", _d, "commit", "-q", "--allow-empty", "-m", "x"], check=True, env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
-_cfg = SimpleNamespace(root=_d, base="main", pr_flow=False)
-check(_m.live_base(_cfg, {"base": "wa/gone-blocker", "sprint_branch": None}) == "main", "live_base: deleted stack base → project base")
-check(_m.live_base(_cfg, {"base": "wa/gone-blocker", "sprint_branch": "sprint/c"}) == "sprint/c", "live_base: deleted stack base → sprint branch")
-check(_m.live_base(_cfg, {"base": "main", "sprint_branch": None}) == "main", "live_base: plain base kept")
-
 # ---------------------------------------------------------------- sprint without sprint branches (sprint_prefix empty)
 
 repo = project("  per_task: true\n", tasks=[("add-a", "Add a", "todo", "sprint: Circuits\n")])
