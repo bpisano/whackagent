@@ -493,6 +493,10 @@ out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --bui
 [ "$(remote_sha wa/46-c)" = "$(git -C "$REPO" rev-parse HEAD)" ] || err "board close: not pushed"
 git -C "$TMP/remote.git" merge-base --is-ancestor main wa/46-c || err "board close: not rebased"
 [ "$(tail -1 "$TMP/board.log")" = "reconcile 46" ] || err "board close: no reconcile"
+# Split: one file changed → nothing to split, prepare lands at once.
+git -C "$REPO" branch -q one46 HEAD
+out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --prepare -- c46.txt)
+case "$out" in "#46 landed wa/46-c"*) ;; *) err "one file: prepare stopped: '$out'";; esac
 # Split: prepare stops before any push; the steps replace the history when the tree is equal.
 echo d > "$REPO/d46.txt"
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --prepare -- d46.txt)
@@ -743,6 +747,20 @@ out=$("$ROUND" commit "$LREPO" w --title "Add due dates to todos" --type feature
 [ "$code" = 0 ] && [ "$(git -C "$LREPO" show --name-only --format= HEAD)" = w.txt ] || err "ignored path: '$out' ($code)"
 [ "$fail" = 0 ] && echo "✅ ignored paths left out of the commit"
 
+
+# shots: a pair in a table row → before cell, then after cell
+python3 - "$ROUND" <<'EOF' && echo "✅ shots: pair in a table row, before then after" || { echo "❌ shots: pair in a table"; fail=1; }
+import importlib.machinery, importlib.util, os, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("r", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("r", loader)); loader.exec_module(m)
+d = tempfile.mkdtemp(); os.makedirs(f"{d}/shots")
+for side in ("after", "before"):
+    open(f"{d}/shots/sheet-{side}.png", "w").write("x")
+body = f"{d}/body.md"
+open(body, "w").write("| Before | After |\n| --- | --- |\n<!-- shot:sheet -->\n")
+m.shots_in(body, f"{d}/shots")
+row = open(body).read().splitlines()[2]
+assert row == "| ![sheet](shots/sheet-before.png) | ![sheet](shots/sheet-after.png) |", row
+EOF
 
 # shots: a body from an earlier round keeps local image paths → attached again; a missing image → publish refused
 python3 - "$ROUND" <<'EOF' && echo "✅ shots: local images attached, missing one refused" || { echo "❌ shots: local images"; fail=1; }

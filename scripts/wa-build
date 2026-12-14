@@ -18,8 +18,14 @@ First run in a linked worktree seeds it once (`wa-worktree-seed seed`, marker un
 Stdout green: `✅ build 42s`. Red: `❌ build 38s · 2 errors`, error lines verbatim (max 20, then
 `… <n> more in the log`), `log: <path>`. No error line (crash, linker) → the log's last lines.
 Exit 0 green · 1 red · 2 can't run (usage, no folder, nothing to run for the kind).
+
+One build at a time per git dir (it shares one DerivedData): a run waits for the lock
+`<git-dir>/whackagent/build.lock`. Another builder in that folder takes it too:
+  wa-build lock <folder> -- <command…>      runs the command under the lock, exits with its code
 WA_BUILD_TIMEOUT = seconds before the run is killed (default 570: under the Bash tool's 10 min).
 """
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -354,8 +360,28 @@ def usage():
     sys.exit(2)
 
 
+@contextlib.contextmanager
+def build_lock(git_dir):
+    """Waits for the folder's build lock: two xcodebuild on one DerivedData fail ("unable to attach DB")."""
+    os.makedirs(os.path.join(git_dir, "whackagent"), exist_ok=True)
+    with open(os.path.join(git_dir, "whackagent", "build.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def locked_command(args):
+    """`wa-build lock <folder> -- <command…>`: another builder (PR shots) under the same lock."""
+    if len(args) < 4 or args[2] != "--" or not os.path.isdir(args[1]):
+        usage()
+    git_dir = git(os.path.abspath(args[1]), "rev-parse", "--path-format=absolute", "--git-dir")
+    with build_lock(git_dir):
+        return subprocess.run(args[3:]).returncode
+
+
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["lock"]:
+        return locked_command(args)
     files = []
     if "--files" in args:
         at = args.index("--files")
@@ -387,7 +413,8 @@ def main():
     log_path = os.path.join(logs, f"{key}-{kind}.log")
     timeout = int(os.environ.get("WA_BUILD_TIMEOUT", "570"))
     started = time.monotonic()
-    code, timed_out = run(steps, folder, log_path, timeout)
+    with build_lock(git_dir):
+        code, timed_out = run(steps, folder, log_path, timeout)
     seconds = round(time.monotonic() - started)
     first = os.path.join(logs, f"{key}-{kind}-first.log")
     if not os.path.exists(first) and os.path.exists(log_path):  # a fresh worktree's cold build, kept to study

@@ -801,11 +801,16 @@ def shots_in(body_file, folder):
         if not found:
             missing.append(m.group(2))
             return ""
+        found.sort(key=lambda f: ({"before": 0, "after": 1}.get(f.rsplit(".", 1)[0].rsplit("-", 1)[-1], 2), f))
         # gh rewrites a reference only when it resolves, from the body file's folder, to the attached file
         paths = [os.path.abspath(os.path.join(folder, f)) for f in found]
         attach.extend(a for p in paths for a in ("--attach", f"{p}#{m.group(2)}"))
-        return m.group(1) + " ".join(f"![{m.group(2)}]({os.path.relpath(p, os.path.dirname(os.path.abspath(body_file)))})"
-                                     for p in paths) + m.group(3)
+        images = [f"![{m.group(2)}]({os.path.relpath(p, os.path.dirname(os.path.abspath(body_file)))})" for p in paths]
+        before = text[:m.start()].rstrip("\n").rsplit("\n", 1)[-1]
+        if "|" in m.group(1) or before.lstrip().startswith("|"):  # a table row: one image a cell (Before | After)
+            row = " | ".join(images)
+            return (m.group(1) + row + m.group(3)) if "|" in m.group(1) else f"| {row} |"
+        return m.group(1) + " ".join(images) + m.group(3)
     text = SHOT.sub(swap, text)
     open(body_file, "w").write(re.sub(r"\n{3,}", "\n\n", text))
     here, lost = os.path.dirname(os.path.abspath(body_file)), []
@@ -926,7 +931,7 @@ def close(args):
                 rebase(cwd, f"origin/{args.base}", "rebase", keep=True)
                 tags += [f"rebased on {args.base}", *rebuild(cwd, args.n, args.build)]
                 force = True
-    if args.prepare:
+    if args.prepare and splittable(cwd, args.base):
         return " · ".join([f"{label(args.n)} ready to split · HEAD {short(cwd, 'HEAD')}", *tags])
     if finishing:
         tags += split_done(cwd, args)
@@ -938,6 +943,12 @@ def close(args):
         tags += reconcile(kind, cwd, args.n, branch) + drop_worktree(root, args.worktree)
         return " · ".join([f"{label(args.n)} landed {branch}", "pushed", *tags])
     return finish_land(args, kind, root, branch, tags)
+
+
+def splittable(cwd, base):
+    """Steps need 2 files at least: one file is already one step, no wa-commit-split for it."""
+    ref = f"origin/{base}" if has_ref(cwd, f"origin/{base}") else base
+    return len(run(cwd, "git", "diff", "--name-only", f"{ref}...HEAD").stdout.split()) > 1
 
 
 def conflicting(cwd, branch):

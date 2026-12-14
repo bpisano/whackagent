@@ -210,5 +210,15 @@ echo y > "$S/Web/y.js"
 [ "$(sed -n 1p "$TMP/swift.args")" = "$(cd "$S" && pwd -P)" ] || err "two surfaces changed: not the repo root"
 [ "$fail" = 0 ] && echo "✅ surface: build where the change is"
 
+# lock: a second builder in the same folder waits for the first
+"$BUILD" lock "$S" -- sleep 2 &
+sleep 0.5
+start=$(date +%s)
+"$BUILD" lock "$S" -- true || err "lock: command failed"
+wait
+[ $(( $(date +%s) - start )) -ge 1 ] || err "lock: did not wait"
+"$BUILD" lock "$S" -- false && err "lock: exit code lost"
+[ "$fail" = 0 ] && echo "✅ lock: one build at a time per folder"
+
 [ "$fail" = 0 ] && echo "✅ wa-build"
 exit "$fail"
