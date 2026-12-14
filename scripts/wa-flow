@@ -1567,11 +1567,11 @@ def phase_close_publish(args):
     rec = need_rec(state, args.key)
     if rec["outcome"] != "landed":
         raise Stop(f"{rec['n']}: land it first")
-    rec["dir"] = work_dir(cfg, rec)  # PR flow: the worktree stays until the merge (wa clean)
-    rec["mode"] = "branch"
+    # a copy: the stored record keeps its mode, so a publish run again still works in the task's worktree
+    job = dict(rec, dir=work_dir(cfg, rec), mode="branch")  # PR flow: the worktree stays until the merge (wa clean)
     if not cfg.pr_flow:
-        rec["base"] = close_target(cfg, rec)
-    code, lines, rec["pr"], rec["url"] = do_publish(cfg, rec, args.title, args.body_file, ready=True)
+        job["base"] = close_target(cfg, rec)
+    code, lines, rec["pr"], rec["url"] = do_publish(cfg, job, args.title, args.body_file, ready=True)
     emit(*lines)
     save_state(cfg, state, "close")
     if code != 0:

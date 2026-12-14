@@ -603,6 +603,8 @@ check(code == 0 and data["needs_publish"] and "pushed" in text, f"PR flow land p
 check(status(repo, "add-a") == "to-close", "PR flow never sets done")
 code, text, data = wf(repo, "close", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
 check(code == 0 and data["pr"] == "140", f"close publish --ready: {code} {text}")
+close_state = json.loads((repo / ".git" / "whackagent" / "close.json").read_text())
+check(close_state["tasks"]["add-a"]["mode"] == "worktree", f"publish keeps the record's mode: a retry still runs in the worktree: {close_state['tasks']['add-a']['mode']}")
 code, text, data = wf(repo, "close", "finish")
 check("✅ 1 **Add a** · PR #140 ready" in text and "→ next: merge https://github.com/o/r/pull/140" in text, f"PR flow landing: {text}")
 draft = Path(os.environ["HOME"]).parent / "gh" / "draft"
