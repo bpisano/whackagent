@@ -452,6 +452,12 @@ def build_cmd(cfg):
     return cfg.get("build", "command", "")
 
 
+def close_target(cfg, rec=None):
+    """Where /wa-close lands: `close.target`, `base` = the task's own base (its fork point)."""
+    target = cfg.get("close", "target", cfg.base)
+    return (rec.get("base") or cfg.base) if target == "base" and rec else target
+
+
 # ---------------------------------------------------------------- prepare
 
 
@@ -927,6 +933,9 @@ def do_publish(cfg, rec, title, body_file, ready=False):
         argv.append("--stacked")
     if ready:
         argv.append("--ready")
+    shots = os.path.join(cfg.reports, rec["key"], "shots")
+    if os.path.isdir(shots):
+        argv += ["--shots", shots]
     if rec["mode"] == "worktree":
         argv.append("--remove")
     code, lines = round_job(*argv)
@@ -1402,7 +1411,7 @@ def land_argv(cfg, rec, args, paths):
             argv.append("--commit")
         if not cfg.per_task:
             argv.append("--no-branch")
-        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", cfg.get("close", "target", cfg.base),
+        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", close_target(cfg, rec),
                  "--delete-branch", cfg.get("close", "delete_branch", "auto")]
     argv += ["--build", build_cmd(cfg)]
     if rec.get("stacked_on") or rec.get("stack") or rec.get("stacked_at"):
@@ -1481,7 +1490,7 @@ def phase_close_sprint(args):
         raise Stop("no complete sprint in this run")
     argv = ["sprint", cfg.root, rec["sprint_branch"], "--base", cfg.base]
     if not cfg.pr_flow:
-        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", cfg.get("close", "target", cfg.base),
+        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", close_target(cfg, rec),
                  "--delete-branch", cfg.get("close", "delete_branch", "auto")]
     if args.ship:
         argv.append("--ship")
@@ -1501,7 +1510,7 @@ def phase_close_publish(args):
     rec["dir"] = cfg.root
     rec["mode"] = "branch"
     if not cfg.pr_flow:
-        rec["base"] = cfg.get("close", "target", cfg.base)
+        rec["base"] = close_target(cfg, rec)
     code, lines, rec["pr"], rec["url"] = do_publish(cfg, rec, args.title, args.body_file, ready=True)
     emit(*lines)
     save_state(cfg, state, "close")

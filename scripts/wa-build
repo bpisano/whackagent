@@ -35,7 +35,7 @@ MAX_LINES = 20
 SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa-worktree-seed")
 DERIVED_DATA = os.path.join("whackagent", "DerivedData")
 ERROR = re.compile(
-    r"\berror\b(\[\w+\]| TS\d+)?:|\bERR!|panicked at|\.\.\. FAILED$|^FAILED |--- FAIL:|^\s*FAIL\b"
+    r"(?<![:\w-])error\b(\[\w+\]| TS\d+)?:|\bERR!|panicked at|\.\.\. FAILED$|^FAILED |--- FAIL:|^\s*FAIL\b"
     r"|Test Case '.*' failed|recorded an issue",
     re.IGNORECASE,
 )
@@ -273,9 +273,13 @@ def last_lines(log_path):
         return [line for line in f.read().splitlines() if line.strip()][-MAX_LINES:]
 
 
+TEST_FAIL = re.compile(r"Test Case '.*' failed|recorded an issue|--- FAIL:|^\s*FAIL\b|\.\.\. FAILED$")
+
+
 def report(kind, seconds, code, timed_out, log_path, warning):
     errors = error_lines(log_path)
-    if code == 0 and not errors:
+    if code == 0 and not timed_out and not any(TEST_FAIL.search(line) for line in errors):  # exit 0 = green:
+        # an `error` word in a green log is a task name (Gradle `:error:kmp…`) or a warning, never a failure
         print(f"✅ {kind} {seconds}s")
         return 0
     if timed_out:

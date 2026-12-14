@@ -712,6 +712,7 @@ def publish(args):
         raise Stop("pr", "no PR yet: title + body file needed", failed=True)
     if not args.blocked and args.body_file:
         pr_check(cwd, args.body_file, args.base)
+    attach, shot_tags = shots_in(args.body_file, args.shots) if args.body_file and not args.blocked else ([], [])
     git(cwd, "fetch", "-q", "origin", step="fetch")
     if not args.stacked:
         sync(cwd, branch, "pull")
@@ -730,11 +731,15 @@ def publish(args):
         tags += reconcile(kind, cwd, args.n, branch)
         return " · ".join([f"{label(args.n)} pushed", "blocked", *tags])
     if pr is None:
-        pr, link = create_pr(kind, cwd, args, branch, link=pr_on)
+        pr, link = create_pr(kind, cwd, args, branch, extra=attach, link=pr_on)
         tags += link
     elif args.body_file:
         title = ["--title", args.title] if args.title else []
-        gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, step="pr")
+        gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, *attach, step="pr")
+    if attach:
+        tags += size_shots(cwd, pr["number"], shot_tags)
+    elif shot_tags:
+        tags += shot_tags
     if args.ready and pr.get("isDraft"):
         gh(cwd, "pr", "ready", str(pr["number"]), step="ready")
     if pr_on:
@@ -748,6 +753,45 @@ def publish(args):
         state = mergeable(cwd, pr["number"])
     word = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(state, "mergeable unknown")
     return " · ".join([f"{label(args.n)} pushed", f"PR #{pr['number']}", word, *tags, pr["url"]])
+
+
+SHOT = re.compile(r"^(.*?)<!-- shot:([\w.-]+) -->(.*)$", re.M)
+
+
+def shots_in(body_file, folder):
+    """Each `<!-- shot:<id> -->` → `![<id>](./<file>)` for every `<id>*.png|gif|mp4` in the shots folder, the
+    files to attach; a marker with no file → line dropped. Rewrites the body file. (attach args, tags)."""
+    text = open(body_file).read()
+    if not SHOT.search(text):
+        return [], []
+    files = sorted(os.listdir(folder)) if folder and os.path.isdir(folder) else []
+    attach, missing = [], []
+
+    def swap(m):
+        found = [f for f in files if f.startswith(m.group(2)) and f.rsplit(".", 1)[-1] in ("png", "gif", "mp4", "jpg")]
+        if not found:
+            missing.append(m.group(2))
+            return ""
+        for f in found:
+            attach.extend(["--attach", f"{os.path.join(folder, f)}#{m.group(2)}"])
+        return m.group(1) + " ".join(f"![{m.group(2)}](./{f})" for f in found) + m.group(3)
+    text = SHOT.sub(swap, text)
+    open(body_file, "w").write(re.sub(r"\n{3,}", "\n\n", text))
+    return attach, [f"⚠️ no image for shot {i}" for i in missing]
+
+
+def size_shots(cwd, number, tags):
+    """Uploaded `![alt](url)` → `<img width="250">` (how-it-works → UI bullet)."""
+    body = gh(cwd, "pr", "view", str(number), "--json", "body", "-q", ".body", step="shots")
+    left = re.findall(r"<!-- shot:|\]\(\./", body)
+    sized = re.sub(r"!\[([^\]]*)\]\((https://[^)\s]+)\)",
+                   lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" width="250" />', body)
+    if sized != body:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(sized)
+        gh(cwd, "pr", "edit", str(number), "--body-file", f.name, step="shots")
+        os.unlink(f.name)
+    return tags + (["⚠️ some shots not uploaded"] if left else ["shots attached"])
 
 
 def find_pr(cwd, branch, number):
@@ -1259,6 +1303,7 @@ def parser():
     s.add_argument("--blocked")
     s.add_argument("--ready", action="store_true")
     s.add_argument("--remove", action="store_true")
+    s.add_argument("--shots")
     s.set_defaults(func=publish)
 
     s = sub.add_parser("close")
