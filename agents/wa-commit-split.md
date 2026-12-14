@@ -6,6 +6,7 @@ description: >
   to the original. Works on a scratch branch in a worktree, never moves the task
   branch, never pushes. Returns the steps or a fallback reason.
 tools: [Read, Edit, Write, Grep, Glob, Bash]
+model: sonnet
 ---
 
 # wa-commit-split

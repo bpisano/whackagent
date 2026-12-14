@@ -52,6 +52,7 @@ Read: voice, components, tasks, store      ← reference/ files this skill needs
 
 - `Read:` names files in `${CLAUDE_PLUGIN_ROOT}/reference/`. `store` = `store-<tasks.backend>.md`.
 - No other sections. No "why" for humans: that goes in `README.md`.
+- Every agent: `model:` in its frontmatter, and every spawn names it (`one \`wa-x\` (model sonnet)`). Never inherited from the pilot.
 
 **Agent template**: frontmatter, `# <name>`, 1–2 lines, `## Inputs`, `## Steps`, named blocks (cited from a step), `## Never`, `## Return`.
 

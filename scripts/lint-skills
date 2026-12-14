@@ -49,6 +49,7 @@ done
 
 for f in agents/*.md; do
   budget "$f" 800
+  awk 'NR==1{next} /^---$/{exit} /^model: /{m=1} END{exit !m}' "$f" || err "$f: no 'model:' in its frontmatter"
   for s in Inputs Steps Never Return; do heads "$f" | grep -qx "$s" || err "$f: no '## $s'"; done
   order "$f" Inputs Steps Never Return
   # Named blocks sit between Steps and Never.

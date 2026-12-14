@@ -40,7 +40,7 @@ One change a line, glossary terms. `commit.steps: on` → one line a step, build
 
 `pr_screenshots.mode: auto` + a surface + a PR (PR flow, or `close.strategy: pr`). Else none, section dropped.
 
-- **Request** — `wa-pr-writer` marks each image's place `<!-- shot:<id> -->`, returns `SHOTS:` → one `wa-screenshot`, out dir `{reports}/<key>/shots/`.
+- **Request** — `wa-pr-writer` marks each image's place `<!-- shot:<id> -->`, returns `SHOTS:` → one `wa-screenshot` (model sonnet), out dir `{reports}/<key>/shots/`.
   - Cached with its sha and test file. Later delta touches a shot → re-shoot that one only.
 - **Screens** → `## Screenshots`, after `## Changes`, even if the template lacks it. Caption = glossary screen name.
   - New screen → images in a row.

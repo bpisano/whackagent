@@ -7,6 +7,7 @@ description: >
   the shots it wants. Runs pr-check until green. Never publishes, commits, or
   shoots.
 tools: [Read, Write, Grep, Glob, Bash]
+model: sonnet
 ---
 
 # wa-pr-writer
