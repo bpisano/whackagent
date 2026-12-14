@@ -83,4 +83,13 @@ has "$out" "fixups folded" "land: fixup folded into its step"
 
 out=$(cd "$P" && "$WA" clean); [ ! -d "$WT" ] && ok "clean: settled worktree removed" || ko "clean: $out"
 
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+print(m.absolute_files(["k", "--title", "T", "--body-file", "r/pr.md"])[-1])
+EOF
+)
+case "$out" in /*/r/pr.md) ok "publish: body file made absolute, the job runs in the worktree" ;; *) ko "publish body file: $out" ;; esac
+
 exit "$fail"

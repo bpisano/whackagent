@@ -732,6 +732,8 @@ def publish(args):
     pr = None if args.blocked else find_pr(cwd, branch, args.pr)
     if not args.blocked and not pr and not (args.title and args.body_file):
         raise Stop("pr", "no PR yet: title + body file needed", failed=True)
+    if args.body_file and not os.path.isfile(args.body_file):
+        raise Stop("pr", f"no body file {args.body_file}", failed=True)
     if not args.blocked and args.body_file:
         pr_check(cwd, args.body_file, args.base)
     attach, shot_tags = shots_in(args.body_file, args.shots) if args.body_file and not args.blocked else ([], [])

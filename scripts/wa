@@ -380,9 +380,19 @@ def cmd_done(root, args):
     return code
 
 
+def absolute_files(args):
+    """`--body-file <path>` as an absolute path: the job runs in the task's worktree, not here."""
+    args = list(args)
+    for i, a in enumerate(args[:-1]):
+        if a == "--body-file":
+            args[i + 1] = os.path.abspath(args[i + 1])
+    return args
+
+
 def cmd_publish(root, args, name="autopilot"):
     if not args:
         return usage()
+    args = absolute_files(args)
     lead = [root] if name == "autopilot" else []
     code, data = flow(root, name, "publish", *lead, *args)
     if data is not None:
@@ -510,7 +520,7 @@ def cmd_close(root, args):
         return close_land(root, rest)
     elif verb in ("reviewed", "publish", "sprint", "finish"):
         stdin = sys.stdin.read() if verb == "reviewed" else None
-        code, data = flow(root, "close", verb, *rest, stdin=stdin)
+        code, data = flow(root, "close", verb, *absolute_files(rest), stdin=stdin)
     else:
         return usage()
     if data is not None:
