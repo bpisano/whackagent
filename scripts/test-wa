@@ -37,6 +37,10 @@ has "$brief" "Conventions" "take: brief carries the conventions"
 has "$brief" "wa check --key $K" "take: brief names wa check"
 
 out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && ok "check: green" || ko "check green: $out"
+out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && has "$out" "build · unchanged since green" "check: same tree green again, not rebuilt"
+echo "# touched" >> "$WT/todo.py"
+out=$("$WA" check --key $K "$WT"); echo "$out" | grep -q "unchanged since green" && ko "check: changed tree skipped: $out" || ok "check: changed tree checked again"
+(cd "$WT" && git checkout -q todo.py)
 echo "def broken(:" >> "$WT/todo.py"
 out=$(printf 'RESULT: done\nFILES: todo.py\nBUILD: ✅\n' | (cd "$P" && "$WA" done $K)); code=$?
 [ $code = 1 ] && ok "done: red check refused" || ko "done red: $code $out"

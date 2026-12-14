@@ -27,7 +27,9 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FLOW = os.path.join(HERE, "wa-flow")
@@ -232,14 +234,48 @@ def changed(folder, base):
     return [f for f in dict.fromkeys(files) if os.path.exists(os.path.join(folder, f))]
 
 
+def fingerprint(folder):
+    """The working tree's exact content (tracked, changed, untracked) as one tree id: a copy of the
+    index keeps its stat cache, so only changed files are hashed."""
+    git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
+    if not git_dir:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        index = os.path.join(tmp, "index")
+        if os.path.exists(os.path.join(git_dir, "index")):
+            shutil.copy(os.path.join(git_dir, "index"), index)
+        env = {**os.environ, "GIT_INDEX_FILE": index}
+        if sh("git", "add", "-A", cwd=folder, env=env).returncode != 0:
+            return None
+        return sh("git", "write-tree", cwd=folder, env=env).stdout.strip() or None
+
+
+def green_file(folder):
+    git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
+    return os.path.join(git_dir, "whackagent", "green.json") if git_dir else None
+
+
 def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
-    """✅/❌ per kind that can run; error lines on red. Returns True when all ran green."""
+    """✅/❌ per kind that can run; error lines on red. Returns True when all ran green. A kind
+    already green on this exact tree (same command) is not run again: `wa check` then `wa done`
+    or `wa land` on unchanged code builds once."""
     linked = os.path.realpath(folder) != os.path.realpath(root)
     ok, shown = True, []
+    before = fingerprint(folder)
+    path = green_file(folder)
+    try:
+        green = json.load(open(path)) if path else {}
+    except (OSError, ValueError):
+        green = {}
+    ran = {}
     for kind in kinds:
         command = {"build": cfg(root, "build", "command"), "test": cfg(root, "build", "test_command"),
                    "lint": cfg(root, "lint", "fix_command") or cfg(root, "lint", "command"),
                    "archtest": cfg(root, "archtest", "command")}[kind]
+        stamp = f"{before}:{command}"
+        if before and green.get(kind) == stamp:
+            shown.append(f"✅ {kind} · unchanged since green")
+            continue
         extra = []
         if kind == "lint":
             files = changed(folder, cfg(root, "branch", "base", "main"))
@@ -257,6 +293,12 @@ def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
             continue
         shown.append(done.stdout.strip())
         ok = ok and done.returncode == 0
+        if done.returncode == 0:
+            ran[kind] = stamp
+    if path and ran and before and fingerprint(folder) == before:  # lint fixed nothing: the tree checked is the tree now
+        green.update(ran)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        json.dump(green, open(path, "w"))
     print("\n".join(shown) if shown else "nothing to check: no build, test, lint or archtest here")
     return ok
 
