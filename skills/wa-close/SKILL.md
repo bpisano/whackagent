@@ -26,18 +26,18 @@ Read: voice, components
    - `--blocking` → wiki changes undone (changed pages restored, new ones deleted), the task goes back to test.
 6. **Wiki answer** — its `PAGES` / `RESULT`, per *Wiki*.
 7. **Gate** — JSON `gate` and NOTES don't already say land → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
-8. **Land** — `wa land <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` on `PAGES: none`. It checks the build, folds the feedback fixups into their steps, keeps the coder's steps.
+8. **Land** — `wa land <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` on `PAGES: none`. It checks the build, folds the feedback fixups into their steps, keeps the coder's steps. JSON `pr_flow` → same message: the *PR text* writer (Open's task `writer`), in parallel.
    - `⛔ build red` → one `wa-implementer` (model sonnet) fix mode with the ❌ lines, then land again.
-   - `needs_split` (one commit too big to be a step) → one `wa-commit-split` (model sonnet), never in background: task file, `base`, `head`, `build`, `pr_language`, type, key. Several tasks → their splits in one message, in parallel. Its end → `wa land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`.
+   - `needs_split` (one commit too big to be a step) → one `wa-commit-split` (model sonnet), never in background: task file, `base`, `head`, `build`, `pr_language`, type, key. Same message: the writer's `wa-screenshot`, and every other task's split. Its end → `wa land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`. Steps rewritten → `SendMessage` the writer: history changed, rerun pr-check, `Changes` = the steps.
    - `stop … conflict … · in progress` → resolve it, always, same rule as *Take*, then same call again.
    - `stop … dirty: <files>` → they are the task's work: `wa land <key> --wiki … --include <files>`, no question. Name them in your reply.
    - `stop … unmerged` → **Question**, say what would be lost.
-   - `needs_publish` → *PR text*. `sprint_complete` → *Sprint landing*.
+   - `needs_publish` → *PR text* (writer already done). `sprint_complete` → *Sprint landing*.
 9. **Finish** — `wa finish`, once. Write your reply to `{reports}/close-reply.md`: its output minus `WA-` lines, the uncommitted files a task took along (one line), **Glossary rows** from *Wiki*, one line per NOTE (followed, or not and why), per **components → Landing**. `wa say <file>` → reply = its output. `⛔ output not shown` → rewrite per the ❌ lines, again.
 
 ## Review
 
-1. One `wa-verifier` (model sonnet): `modules` = config `review.modules`, task file, scope `<base>..HEAD` + tree, `review.public_doc`, `archtest.command` when set, NOTES.
+1. One `wa-verifier` (model sonnet): `modules` = config `review.modules`, task file, Take's `review_pack`, `review.public_doc`, `archtest.command` when set, NOTES.
 2. 🔴 / 🟠 and config `review.autofix` not `false` → one `wa-implementer` (model sonnet), fix mode: the findings, task file, conventions, build and test commands, NOTES. Then the verifier again, once (`SendMessage`). Still open → blocking.
 3. Record — `wa reviewed <key> [--autofixed] [--blocking]`, stdin = one line per finding `<emoji> <path>:<line> — [<lens>] <problem> → <fix>`, fixed ones `✅ fixed · <path>:<line> — [<lens>] <problem>`. Clean → empty stdin.
    - `--blocking` → the task is back to test: no wiki, no land.
@@ -50,8 +50,8 @@ One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `c
 
 ## PR text
 
-1. One `wa-pr-writer` (model sonnet), mode `close`, JSON `writer` handed in, NOTES. Returns title, body, `SHOTS:`.
-2. `SHOTS:` not empty and config `pr_screenshots.mode` not `off` → one `wa-screenshot` with that request.
+1. One `wa-pr-writer` (model sonnet), mode `close`, JSON `writer` handed in, NOTES. Started with *Land*. Returns title, body, `SHOTS:`.
+2. `SHOTS:` not empty and config `pr_screenshots.mode` not `off` → one `wa-screenshot` with that request, as soon as the writer returns (alongside a split). Its base side was started at Open: it waits for it.
 3. `wa publish <key> --title <t> --body-file <f>`: it attaches the shots. `stop at pr-check` → `SendMessage` the writer the ❌ lines, again.
 
 ## Sprint landing
