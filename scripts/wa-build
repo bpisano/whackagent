@@ -151,7 +151,7 @@ def xcodebuild(kind, folder, git_dir):
     return ["xcodebuild", kind, *target, "-scheme", chosen,
             "-destination", destination(folder),
             "-derivedDataPath", os.path.join(git_dir, DERIVED_DATA),
-            "-skipPackagePluginValidation",
+            "-skipPackagePluginValidation", "-showBuildTimingSummary",
             "COMPILATION_CACHE_ENABLE_CACHING=YES",
             f"COMPILATION_CACHE_CAS_PATH={home}/Library/Developer/Xcode/DerivedData/CompilationCache.noindex"]
 
@@ -344,6 +344,11 @@ def main():
     started = time.monotonic()
     code, timed_out = run(steps, folder, log_path, timeout)
     seconds = round(time.monotonic() - started)
+    first = os.path.join(logs, f"{key}-{kind}-first.log")
+    if not os.path.exists(first) and os.path.exists(log_path):  # a fresh worktree's cold build, kept to study
+        with open(first, "w") as out:
+            out.write(f"# {kind} {seconds}s exit {code} · {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            out.write(open(log_path, errors="replace").read())
     return report(kind, seconds, code, timed_out, log_path, warning)
 
 
