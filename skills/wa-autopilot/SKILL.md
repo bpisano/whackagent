@@ -39,7 +39,7 @@ One `wa-pr-writer` (model sonnet), mode `draft`, folder = JSON `dir`, inputs = J
 - Never decide a design point a task leaves open: it's a question for the user.
 - Never commit, push, merge or touch git state yourself: `wa`. Never the task file, backlog or a report.
 - Never more agents at once than `parallel.max`.
-- Never end the turn while a coder runs: its end wakes you.
+- Never end the turn while a coder runs, never schedule a wakeup or poll: its end wakes you.
 
 ## Next
 
