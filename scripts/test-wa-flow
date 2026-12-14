@@ -436,6 +436,8 @@ check(code == 0 and data["key"] == "add-a", f"feedback with no arg: the to-test 
 pr_repo = project(tasks=[("add-a", "Add a", "to-test", "pr: 1523\n"), ("add-b", "Add b", "to-test", "")])
 code, text, data = wf(pr_repo, "feedback", "prepare", "PR #1523 rename the label")
 check(code == 0 and data["key"] == "add-a" and data["notes"] == "rename the label", f"feedback on 'PR #1523': its task: {text} {data}")
+code, text, data = wf(pr_repo, "feedback", "prepare", "Add a\n- close button top left\n- use a navbar")
+check(code == 0 and data["key"] == "add-a" and data["notes"] == "- close button top left\n- use a navbar", f"feedback on a title, notes after: {text} {data}")
 code, text, data = wf(pr_repo, "feedback", "prepare", "https://github.com/o/r/pull/1523 rename")
 check(code == 0 and data["key"] == "add-a" and data["notes"] == "rename", f"feedback on a PR link: its task: {text}")
 code, text, data = wf(pr_repo, "feedback", "prepare", "1523 rename")

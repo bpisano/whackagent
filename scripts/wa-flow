@@ -1688,6 +1688,22 @@ def task_by_pr(cfg, tasks, number):
                                                  or branch.endswith("-" + t.slug))), None)
 
 
+def title_in_front(raw, tasks):
+    """`Bloquer le swipe de la sheet séries\n- notes…` → (that task, the notes). None found → (None, raw)."""
+    plain = lambda text: kebab(unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode())
+    names = {}
+    for task in tasks:
+        if task.status not in SETTLED:
+            names.setdefault(plain(task.title), task)
+            names.setdefault(task.slug, task)
+    words = list(re.finditer(r"\S+", raw))
+    for k in range(len(words), 0, -1):
+        found = names.get(plain(raw[:words[k - 1].end()]))
+        if found:
+            return found, raw[words[k - 1].end():].strip(" \t\n:—–-")
+    return None, raw
+
+
 def phase_feedback_prepare(args):
     cfg = here_cfg()
     tasks = load_tasks(cfg)
@@ -1703,6 +1719,8 @@ def phase_feedback_prepare(args):
             raise Stop(f"no task for PR #{pr.group(1)}")
     elif not task and re.fullmatch(r"#?\d+", head):  # bare number, no such task: maybe a PR
         task = task_by_pr(cfg, tasks, head.lstrip("#"))
+    if not task and not pr:  # a title (or slug) in front, the notes after: longest match wins
+        task, notes = title_in_front(raw, tasks)
     if not task:
         notes = raw
         coding = [t for t in tasks if t.status == "coding"]
