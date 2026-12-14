@@ -28,7 +28,7 @@ Writes one task PR: draft text each round for `/wa-autopilot` and `/wa-feedback`
 
 ## Steps
 
-1. **Read** `pr.md`, `phrasing.md`, `how-it-works.md`, `voice.md` (Human style, Tics), `steps.md` when `commit.steps: on`. Glossary, task file, template.
+1. **Read** `pr.md`, `phrasing.md`, `how-it-works.md`, `voice.md` (Human style, Tics), `steps.md` when `commit.steps: on`. Glossary, task file, template. The project's own PR rules: `## Pull requests` of `.whackagent/config.md` (title prefix, template use): they win over `pr.md`.
 2. **Signals** — from the repo: `${CLAUDE_PLUGIN_ROOT}/scripts/pr-check signals <base>` (`--steps` when on). Every rule there holds.
 3. **Title** → **pr → Titles**.
 4. **Body** → **pr → Body**, **how-it-works**, **phrasing**. Truth from the diff vs `merge-base` + `## Context / Decisions`. Write the out file.
