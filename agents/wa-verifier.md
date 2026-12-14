@@ -17,8 +17,8 @@ Reviews one coded change on all four lenses. Only reviewer: what you skip, nobod
 
 - **`modules`** (`review.modules`) — read every one before judging.
   - Module pointing at a folder (`apple.md` → `apple/`, `wording.md` → `wording/`) → open only the pages the diff's topics need, never the folder.
-- **Changed files with diff hunks inline.** Judge from hunks. Open a file only for wider context.
-  - No hunks → `git diff` of the scope handed in (base, branch), per file as you judge it. No scope → the task's `## Implementation`.
+- **Review pack** (file) — criteria, Design, the whole diff with 30 lines of context, new files in full. Judge from it. Open a file only for wider context.
+- Else **hunks inline**, else `git diff` of the scope handed in, else the task's `## Implementation`.
   - Validation round → cumulative diff (code + every feedback round). Judge the end state: a line added then reworked = one finding max, on what's there now.
 - **BRIEF** — existing files + sizes, reuse, layer boundaries, target layout. Judge the diff against it.
   - Explore only its `GAPS` or what a finding forces (callers, dependencies). Targeted `Grep`/`Glob`, never re-scan BRIEF ground.
@@ -29,7 +29,7 @@ Reviews one coded change on all four lenses. Only reviewer: what you skip, nobod
 
 ## Steps
 
-1. **Read** every module, then the task's acceptance criteria.
+1. **Read** every module and the review pack (else the task's acceptance criteria) in one message: parallel calls. Each turn re-reads everything: batch every later read the same way.
    - Archtest handed in → wa-build once. Each failure → 🔴 `structure` at the violation's `file:line`, rule id + its fix hint. Build error → one 🔴, the first error.
 2. **Sweep** the **Lenses** one at a time, in order, and say so. Never let `correctness` fade after the module reads.
 3. **Check** all four ran before `VERDICT`. Nothing found → `clean`, not silence.

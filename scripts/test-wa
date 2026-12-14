@@ -64,6 +64,9 @@ out=$("$WA" say "$TMP/bad.md"); [ $? = 1 ] && has "$out" "output not shown" "say
 out=$(cd "$P" && "$WA" close open $K); has "$out" "Add due dates to todos" "close open"
 out=$(cd "$P" && "$WA" close take $K); code=$?
 [ $code = 0 ] && ok "close take" || ko "close take: $out"
+pack=$(printf '%s' "$out" | sed -n 's/.*"review_pack": "\([^"]*\)".*/\1/p')
+[ -f "$pack" ] && grep -q '^## Acceptance criteria' "$pack" && grep -q '^```diff' "$pack" && grep -q '^[+-]' "$pack" \
+  && ok "close take: review pack with criteria and diff" || ko "review pack: $pack"
 (cd "$P" && echo "# fix" >> todo.py && git commit -qam "fixup! feat: due dates on todos")
 out=$(echo "" | (cd "$P" && "$WA" close reviewed $K)); has "$out" "to close" "close reviewed"
 out=$(cd "$P" && "$WA" close land $K); code=$?
