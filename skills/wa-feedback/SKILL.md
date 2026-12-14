@@ -15,6 +15,7 @@ Read: voice, components
 ## Steps
 
 1. **Open** — `wa feedback open "$ARGUMENTS"`: the task, its sections, JSON (`key`, `notes`, `round`, `files`, `take`, `mode`, `dir`).
+   - Exit 3 `? which task` → pick from its list the task the user means (title, summary, sprint, this conversation), open again with its slug. Two fit → **Question**, best first.
    - `mode: worktree` → the code lives in `dir`, the task's worktree: the user's checkout stays as is.
    - `mode: test-branch-round` → *Test branch round*, nothing below.
    - `take` or `switch` → `wa feedback take <key>`: dirty tree carried, never asked.

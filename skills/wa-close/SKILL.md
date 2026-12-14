@@ -17,6 +17,7 @@ Read: voice, components
 1. **Split the arguments** — leading task refs (id, slug, title, range, sprint) = REFS. The rest = NOTES: the user's instructions for this close.
    - Unsure where REFS end → the shortest prefix that names a task.
 2. **Open** — `wa open "<REFS>"`. Set in order + JSON. Exit 1 → show why, stop.
+   - Exit 3 `? which task` → pick from its list the task the user means (title, summary, sprint, this conversation), open again with its slug. Two fit → **Question**, best first.
    - `fix_lines` → `moved` lines go to #n's `## Feedback`, `⛔` / `⚠️` lines to your reply.
 3. **Each task in order**, steps 4–8. A task stops (findings, conflict, failure) → tasks stacked above it are not closed. Independent tasks go on. Several independent tasks → take each, then all their step 5 agents in one message, in parallel.
 4. **Take** — JSON `per_task` → `wa take <key>`: a dirty tree rides along, never asked. NOTES say stash → `--stash`.

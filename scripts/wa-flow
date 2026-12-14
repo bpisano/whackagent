@@ -156,6 +156,7 @@ def read_task(path):
     slug = os.path.basename(path)[:-3]
     return SimpleNamespace(
         slug=slug, key=slug, path=path, id=field("id"), title=field("title") or slug, status=field("status"),
+        summary=field("summary") or "",
         type=field("type"), sprint=field("sprint"), size=field("size"), pr=field("pr"),
         blocked_by=[b.strip().strip("\"'") for b in blockers.group(1).split(",") if b.strip()] if blockers else [])
 
@@ -1317,7 +1318,10 @@ def phase_close_prepare(args):
     tokens = args.ids.split()
     lines = []
     if tokens:
-        picked, named = resolve(tokens, tasks, cfg)
+        try:
+            picked, named = resolve(tokens, tasks, cfg)
+        except Stop:
+            which_task(tasks, CLOSABLE, args.ids, "close")
     else:
         pool = [t for t in tasks if t.status == "to-close"] or [t for t in tasks if t.status == "to-test"]
         picked, named = pool[-1:], []
@@ -1688,6 +1692,17 @@ def task_by_pr(cfg, tasks, number):
                                                  or branch.endswith("-" + t.slug))), None)
 
 
+def which_task(tasks, states, text, verb):
+    """No sure match: the tasks it could mean, for the pilot to pick (exit 3). Never a guess here."""
+    emit(f"? which task: \"{text[:80]}\" names none for sure. Pick the one meant, then "
+         f"`wa {verb} open \"<slug>{' <notes>' if verb == 'feedback' else ''}\"`; two fit → ask.")
+    for t in tasks:
+        if t.status in states:
+            emit(f"  {t.index} · {t.slug} · {t.title} · {t.status.replace('-', ' ')}"
+                 + (f" · {t.sprint}" if t.sprint else "") + (f" · {t.summary}" if t.summary else ""))
+    raise Stop("", 3)
+
+
 def title_in_front(raw, tasks):
     """`Bloquer le swipe de la sheet séries\n- notes…` → (that task, the notes). None found → (None, raw)."""
     plain = lambda text: kebab(unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode())
@@ -1721,6 +1736,9 @@ def phase_feedback_prepare(args):
         task = task_by_pr(cfg, tasks, head.lstrip("#"))
     if not task and not pr:  # a title (or slug) in front, the notes after: longest match wins
         task, notes = title_in_front(raw, tasks)
+    open_ones = [t for t in tasks if t.status in ("coding", "to-test", "to-close")]
+    if not task and raw and len(open_ones) > 1:
+        which_task(tasks, ("coding", "to-test", "to-close"), raw, "feedback")
     if not task:
         notes = raw
         coding = [t for t in tasks if t.status == "coding"]
