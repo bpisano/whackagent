@@ -23,6 +23,8 @@ Then run `/wa-setup` in your project.
 
 `/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
 
+When a branch ends up in a state git can't land (its stacked base merged and deleted, a local copy that drifted from the pushed one), whackagent fixes the simple cases itself. For the rest, a small agent repairs the branch in its worktree, after saving a backup branch, and the close goes on. It never pushes: whackagent checks the branch again first.
+
 ## Several tasks at once
 
 If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. A task being coded shows its plan: how many steps, and the one running. Press `↵` on a task to jump into its Claude session.

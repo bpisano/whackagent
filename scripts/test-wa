@@ -127,4 +127,29 @@ assert out and "merges" in out, out
 assert subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
 PYEOF2
 
+# doctor: a stack base merged and deleted → fixed in place (line dropped); a branch diverged from origin → exit 4 with facts
+python3 - "$WA" <<'PYEOF3' && ok "doctor: gone stack base fixed, diverged branch → repair stop" || ko "doctor"
+import importlib.machinery, importlib.util, io, contextlib, json, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+o, d = tempfile.mkdtemp(), tempfile.mkdtemp()
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", o], check=True)
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t"); g("remote", "add", "origin", o)
+os.makedirs(f"{d}/.whackagent/tasks"); open(f"{d}/a", "w").write("1")
+open(f"{d}/.whackagent/tasks/k.md", "w").write("---\ntitle: K\n---\n## Implementation\nstacked on: wa/gone @ abc123\nfiles\n")
+g("add", "-A"); g("commit", "-qm", "base"); g("push", "-q", "origin", "main")
+g("switch", "-qc", "wa/k"); open(f"{d}/t", "w").write("1"); g("add", "t"); g("commit", "-qm", "feat: k"); g("push", "-q", "origin", "wa/k")
+problems, fixed, facts = m.doctor(d, "k")
+assert not problems and any("wa/gone" in f for f in fixed), (problems, fixed)
+assert "stacked on" not in open(f"{d}/.whackagent/tasks/k.md").read()
+g("commit", "-q", "--amend", "-m", "feat: k again")  # local rewrite, origin keeps the old one: diverged
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    code = m.healthy(d, "k", "wa close land k")
+out = buf.getvalue()
+assert code == 4 and "🔧 repair" in out and "diverged" in out, out
+data = json.loads(out.split("WA-JSON: ")[1])
+assert data["again"] == "wa close land k" and data["ahead"] == 1 and data["behind"] == 1, data
+PYEOF3
+
 exit "$fail"
