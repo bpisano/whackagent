@@ -19,18 +19,19 @@ Read: voice, components
 2. **Open** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-solo close "$PWD" "<REFS>"`. Set in order + JSON. Exit 1 → show why, stop.
    - `fix_lines` → `moved` lines go to #n's `## Feedback`, `⛔` / `⚠️` lines to your reply.
 3. **Each task in order**, steps 4–8. A task stops (findings, conflict, failure) → tasks stacked above it are not closed. Independent tasks go on.
-4. **Take** — JSON `per_task` → `flow take <key>`.
-   - `stop at branch: dirty` / `stop at stack: dirty` → **Question** carry (recommended) / stash, unless NOTES settle it. Then `flow take <key> --dirty <pick>`. Stops again → say its line, the task stops.
-   - `stop … conflict` → **Question**, files named.
+4. **Take** — JSON `per_task` → `flow take <key> --dirty carry`, always: a dirty tree is normal, its changes are the task's work and ride along. Never ask about it.
+   - NOTES say stash → `--dirty stash` instead.
+   - `stop … conflict` (the changes can't ride along) → **Question**, files named.
 5. **Review** — task `review: needed` or `stale` → *Review*. `fresh` → skip.
 6. **Wiki** → *Wiki*.
 7. **Gate** — JSON `gate` and NOTES don't already say land → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
 8. **Land** — `flow land <key> [--pages <paths>] [--glossary]`.
    - `needs_split` → one `wa-commit-split` (model sonnet): task file, `base`, `head`, `build`, `pr_language`, type, key. Then `flow land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`.
    - `stop … conflict … · in progress` → mechanical (both sides kept, build green) → resolve, `git add`, same call again. Design call → **Question**, files named.
-   - `stop … dirty` / `unmerged` → **Question**, say what would be lost.
+   - `stop … dirty: <files>` → they are the task's work: `flow land <key> --include <files>`, no question. Name them in your reply.
+   - `stop … unmerged` → **Question**, say what would be lost.
    - `needs_publish` → *PR text*. `sprint_complete` → *Sprint landing*.
-9. **Finish** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-solo finish "$PWD"`, once. Reply = its output as is, minus `WA-` lines, then **Glossary rows** from *Wiki*. NOTES you could not apply → one line each.
+9. **Finish** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-solo finish "$PWD"`, once. Reply = its output as is, minus `WA-` lines, then the uncommitted files the task took along (one line), then **Glossary rows** from *Wiki*. NOTES you could not apply → one line each.
 
 ## Review
 
@@ -57,6 +58,7 @@ One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `c
 
 ## Never
 
+- Never end on a stop with nothing to pick: every stop → a **Question** with a recommended way on, or the next tool call. Never "do it yourself".
 - Never land a task the verifier never saw, or with open findings, whatever NOTES say.
 - Never commit, push, merge, set `done` or delete a branch yourself: `flow` does.
 - Never `run_in_background` an agent: every agent in this turn.

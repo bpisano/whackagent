@@ -1327,10 +1327,14 @@ def phase_close_take(args):
         emit(f"{rec['n']} on {now_branch(cfg)} (in place)")
         js({"key": rec["key"], "branch": now_branch(cfg), "base": rec["base"]})
         return 0
+    before = ROUND.dirty(cfg.root)
     code, lines = take_branch(cfg, rec, args.dirty, claim="keep-state" if cfg.board else None)
     emit(*lines)
     if code == 3:
         rec["outcome"] = "skipped"
+    if code == 0:  # still dirty on the task branch (carried, or already there) = the task's work: land commits it
+        after = set(ROUND.dirty(cfg.root))
+        rec["carried"] = list(dict.fromkeys(rec.get("carried", []) + [f for f in before if f in after]))
     save_state(cfg, state, "close")
     if code not in (0, 3):
         return 1
@@ -1426,8 +1430,8 @@ def phase_close_land(args):
     if not cfg.pr_flow and early:
         rec["landing"] = True
         set_state(cfg, rec, cfg.root, "done")
-    paths = list(dict.fromkeys(rec["files"] + args.pages + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))]
-                                                           if args.glossary else [])))
+    paths = list(dict.fromkeys(rec["files"] + rec.get("carried", []) + args.include + args.pages
+                               + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))] if args.glossary else [])))
     paths += [task_rel(cfg, rec)] + ([cfg.rel(cfg.backlog)] if not cfg.pr_flow else [])
     code, lines = round_job(*land_argv(cfg, rec, args, paths))
     emit(*lines)
@@ -1863,6 +1867,7 @@ def parser():
     s.add_argument("key")
     s.add_argument("--pages", nargs="*", default=[])
     s.add_argument("--glossary", action="store_true")
+    s.add_argument("--include", nargs="*", default=[])
     s.add_argument("--split")
     s.add_argument("--split-fallback")
     s.set_defaults(func=phase_close_land)
