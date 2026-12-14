@@ -1620,6 +1620,20 @@ def feedback_rec(cfg, task, tasks):
     return rec
 
 
+PR_REF = re.compile(r"\s*(?:PR\s*#?\s*|https?://\S+/pull/)(\d+)\b[\s,:;—–-]*", re.I)
+
+
+def task_by_pr(cfg, tasks, number):
+    """The task whose PR is `number`: its `pr:` field, else the PR's branch (`gh pr view`)."""
+    own = [t for t in tasks if str(t.pr or "").lstrip("#") == number]
+    if own:
+        return own[0]
+    done = run("gh", "pr", "view", number, "--json", "headRefName", "-q", ".headRefName", cwd=cfg.root)
+    branch = done.stdout.strip() if done.returncode == 0 else ""
+    return next((t for t in tasks if branch and (branch == cfg.prefix + t.slug or branch.endswith("/" + t.slug)
+                                                 or branch.endswith("-" + t.slug))), None)
+
+
 def phase_feedback_prepare(args):
     cfg = here_cfg()
     tasks = load_tasks(cfg)
@@ -1628,6 +1642,13 @@ def phase_feedback_prepare(args):
     by_slug = {t.slug: t for t in tasks}
     live = {t.index: t for t in tasks if t.status not in SETTLED}
     task, notes = by_slug.get(head) or live.get(head) or (live.get("#" + head.lstrip("#")) if cfg.board else None), rest.strip()
+    pr = PR_REF.match(raw)
+    if pr:  # "PR 1523", "PR #1523", a PR link: always a PR, never a task id
+        task, notes = task_by_pr(cfg, tasks, pr.group(1)), raw[pr.end():].strip()
+        if not task:
+            raise Stop(f"no task for PR #{pr.group(1)}")
+    elif not task and re.fullmatch(r"#?\d+", head):  # bare number, no such task: maybe a PR
+        task = task_by_pr(cfg, tasks, head.lstrip("#"))
     if not task:
         notes = raw
         coding = [t for t in tasks if t.status == "coding"]
