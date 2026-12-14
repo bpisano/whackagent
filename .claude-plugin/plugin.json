@@ -1,7 +1,7 @@
 {
   "name": "whackagent",
   "description": "Dev workflow with Claude Code: tasks, code, review and wiki.",
-  "version": "1.3.0-dev.2",
+  "version": "1.3.0-dev.10",
   "author": {
     "name": "Benjamin Pisano"
   },
@@ -13,7 +13,6 @@
     "./skills/wa-pitch",
     "./skills/wa-draft",
     "./skills/wa-task",
-    "./skills/wa-code",
     "./skills/wa-feedback",
     "./skills/wa-close",
     "./skills/wa-review",

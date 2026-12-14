@@ -101,5 +101,10 @@ for id in $(awk '/^custom_rules:/{f=1; next} f && /^  [a-z_]+:$/{gsub(/[ :]/,"")
   tags conventions/swift/*.md | grep -qx "$id" || err "custom rule '$id' tagged by no conventions/swift module"
 done
 
+# manifest: every listed skill exists (else /reload-plugins fails to load)
+for s in $(grep -o '"\./skills/[^"]*"' .claude-plugin/plugin.json | tr -d '"'); do
+  [ -f "$s/SKILL.md" ] || err "plugin.json lists $s: no SKILL.md"
+done
+
 [ "$fail" = 0 ] && echo "✅ lint clean"
 exit "$fail"
