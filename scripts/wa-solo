@@ -221,6 +221,28 @@ def cmd_done(repo, key):
     return 0
 
 
+def agents_working(path):
+    """An agent launched in the background (Agent call answered "Async agent launched") with no
+    task-notification for it yet: it works, its end wakes the session."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 8_000_000))
+            text = f.read().decode("utf-8", "ignore")
+    except (OSError, TypeError):
+        return False
+    launched = set()
+    for line in text.splitlines():
+        if "Async agent launched" not in line:
+            continue
+        try:
+            content = (json.loads(line).get("message") or {}).get("content") or []
+        except ValueError:
+            continue
+        launched |= {c.get("tool_use_id") for c in content if isinstance(c, dict) and c.get("type") == "tool_result"
+                     and "Async agent launched" in json.dumps(c.get("content"))}
+    return any(i and f"<tool-use-id>{i}</tool-use-id>" not in text for i in launched)
+
+
 def asking(path):
     """The session's last message waits on the user: an AskUserQuestion call, or text ending in a question."""
     try:
@@ -252,7 +274,8 @@ def cmd_gate():
         return 0
     repo = event.get("cwd") or os.getcwd()
     state = load(repo)
-    if not state or state["blocks"] >= MAX_BLOCKS or asking(event.get("transcript_path")):
+    path = event.get("transcript_path")
+    if not state or state["blocks"] >= MAX_BLOCKS or asking(path) or agents_working(path):
         return 0
     state["blocks"] += 1
     save(repo, state)
