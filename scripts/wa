@@ -525,11 +525,22 @@ def cmd_feedback(root, args):
 # ---------------------------------------------------------------- close
 
 
+def land_base(folder, base, fallback):
+    """The ref the task's own commits sit on: origin's copy first. A base gone from origin (a stacked
+    blocker merged and deleted) → the project base: an old local blocker branch would pull merged work in."""
+    for ref in (f"origin/{base}", f"origin/{fallback}", fallback):
+        if git(folder, "rev-parse", "-q", "--verify", ref):
+            return ref
+    return base
+
+
 def autosquash(folder, base):
     """`fixup!` commits of feedback rounds folded into the step they fix. Never fails the land."""
     point = git(folder, "merge-base", "HEAD", base)
     if not point or "fixup! " not in git(folder, "log", "--format=%s", f"{point}..HEAD"):
         return None
+    if git(folder, "rev-list", "--merges", f"{point}..HEAD"):  # a rebase would flatten others' merged work in
+        return "⚠️ fixups kept as commits: merges under them"
     env = {**os.environ, "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"}
     done = sh("git", "rebase", "-q", "-i", "--autosquash", "--autostash", point, cwd=folder, env=env)
     if done.returncode != 0:
@@ -636,6 +647,7 @@ def close_land(root, rest):
         return 1
     folder, rec = task_dir(root, "close", key)
     base = rec.get("base") or cfg(root, "branch", "base", "main")
+    base = land_base(folder, base, rec.get("sprint_branch") or cfg(root, "branch", "base", "main"))
     if not split:
         if not check(root, folder, key, kinds=("build",)):
             print(f"⛔ {key}: build red, nothing landed. Fix it (wa-implementer), then land again.")

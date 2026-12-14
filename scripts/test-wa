@@ -107,4 +107,24 @@ out=$(cd "$N" && "$WA" shots nav push k1)
   && grep -q other "$N/.whackagent/wiki/screenshots/ios/Common.swift" \
   && ok "shots nav push: new screen saved, a concurrent edit kept aside" || ko "shots nav push: $out"
 
+# autosquash: never over merges (a stacked blocker merged into the base would be flattened in)
+python3 - "$WA" <<'PYEOF2' && ok "autosquash: merges under the fixups → kept as commits" || ko "autosquash over merges"
+import importlib.machinery, importlib.util, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+d = tempfile.mkdtemp()
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+open(f"{d}/a", "w").write("1"); g("add", "-A"); g("commit", "-qm", "base")
+g("switch", "-qc", "blocker"); open(f"{d}/b", "w").write("1"); g("add", "-A"); g("commit", "-qm", "blocker")
+g("switch", "-q", "main"); g("switch", "-qc", "other"); open(f"{d}/o", "w").write("1"); g("add", "-A"); g("commit", "-qm", "other task")
+g("switch", "-q", "main"); g("merge", "-q", "--no-ff", "-m", "merge other", "other")
+g("switch", "-q", "blocker"); g("merge", "-q", "--no-ff", "-m", "merge main", "main")
+open(f"{d}/t", "w").write("1"); g("add", "-A"); g("commit", "-qm", "feat: task")
+open(f"{d}/t", "w").write("2"); g("add", "-A"); g("commit", "-qm", "fixup! feat: task")
+head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+out = m.autosquash(d, "blocker~3")
+assert out and "merges" in out, out
+assert subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
+PYEOF2
+
 exit "$fail"
