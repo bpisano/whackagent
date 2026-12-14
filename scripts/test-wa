@@ -92,4 +92,19 @@ EOF
 )
 case "$out" in /*/r/pr.md) ok "publish: body file made absolute, the job runs in the worktree" ;; *) ko "publish body file: $out" ;; esac
 
+# shots nav: pull seeds the wiki from the template, copies to each side; push saves changes, never over another's edit
+N="$TMP/nav"; mkdir -p "$N/after" "$N/before"; git -C "$N" init -q
+(cd "$N" && "$WA" shots nav pull k1 ios after before > /dev/null)
+[ -f "$N/.whackagent/wiki/screenshots/ios/Common.swift" ] && [ -f "$N/after/Nav/Common.swift" ] && [ -f "$N/before/Nav/Common.swift" ] \
+  && ok "shots nav pull: wiki seeded, both sides fed" || ko "shots nav pull"
+mkdir -p "$N/after/Nav/screens" && echo "// open sheet" > "$N/after/Nav/screens/Sheet.swift"
+(cd "$N" && "$WA" shots nav pull k2 ios after2 > /dev/null 2>&1; mkdir -p after2 && "$WA" shots nav pull k2 ios after2 > /dev/null)
+echo "// edit" >> "$N/after/Nav/Common.swift"
+echo "// other" >> "$N/after2/Nav/Common.swift"
+(cd "$N" && "$WA" shots nav push k2 > /dev/null)
+out=$(cd "$N" && "$WA" shots nav push k1)
+[ -f "$N/.whackagent/wiki/screenshots/ios/screens/Sheet.swift" ] && [ -f "$N/.whackagent/wiki/screenshots/ios/Common.k1.swift" ] \
+  && grep -q other "$N/.whackagent/wiki/screenshots/ios/Common.swift" \
+  && ok "shots nav push: new screen saved, a concurrent edit kept aside" || ko "shots nav push: $out"
+
 exit "$fail"

@@ -38,7 +38,7 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
    - `<common>/whackagent/shots-prep.json` `point` = merge-base (`/wa-close` started the base build): `running` → wait for its end first, never touch `base` meanwhile. Then build as below: incremental.
 6. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
 7. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept). Simulators: `wa` deletes them, not you.
-8. **Note the way in** — found a reusable way the page lacks (login, account, menu, path to a screen) → add it to the shots page: one section per need, steps + code snippet, short. Wrong on the page → fix it.
+8. **Note the way in** — iOS: `wa shots nav push <key>` (**shots-ios → Navigation**). Other kinds, or a trap no code shows (login, account, menu) → the shots page, one section per need, short. Wrong on the page → fix it.
 
 ## Never
 

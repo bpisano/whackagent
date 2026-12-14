@@ -18,6 +18,8 @@ wrong refuses, says why and what to run next. Each verb prints what the user mus
            land <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
   wa plan set|step|clear <key> …                plan-<key>.json for the TUI
   wa shots sims <key> | drop <key>              PR shot simulators: cloned (after, before udids) | deleted
+  wa shots nav pull <key> <kind> <Generated>… | push <key>
+                                                wiki navigation → each side's Generated/Nav | changes → wiki
   wa ids                                        files store: writes each task's missing `id:` (run after creating one)
   wa clean                                      settled worktrees, DerivedData, `wa-*` simulators
   wa say [--no-next] <file>                     a final output: check-voice --user, then printed
@@ -29,6 +31,7 @@ import json
 import os
 import re
 import subprocess
+import hashlib
 import shutil
 import sys
 import tempfile
@@ -332,8 +335,82 @@ def drop_shot_simulators(key=None):
             sh("xcrun", "simctl", "delete", d["udid"])
 
 
+NAV_KINDS = ("ios",)
+
+
+def nav_wiki(root, kind):
+    """The wiki's shared navigation for a surface kind: `{wiki}/screenshots/<kind>/`."""
+    wiki = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
+    return os.path.join(root, wiki, "screenshots", kind)
+
+
+def nav_files(folder):
+    """Relative path → sha1 of every .swift under folder."""
+    out = {}
+    for base, _, names in os.walk(folder):
+        for name in names:
+            if name.endswith(".swift"):
+                path = os.path.join(base, name)
+                out[os.path.relpath(path, folder)] = hashlib.sha1(open(path, "rb").read()).hexdigest()
+    return out
+
+
+def cmd_shots_nav(root, args):
+    """`wa shots nav pull <key> <kind> <Generated dir>…`: wiki navigation → `<dir>/Nav/` of each side.
+    `wa shots nav push <key>`: files changed in the after side (first dir) → wiki, never over another's edit."""
+    state_path = os.path.join(common_dir(root), "whackagent", "shots-nav.json")
+    try:
+        state = json.load(open(state_path))
+    except (OSError, ValueError):
+        state = {}
+    if args[:1] == ["pull"] and len(args) >= 4:
+        key, kind, dirs = args[1], args[2], [os.path.abspath(d) for d in args[3:]]
+        if kind not in NAV_KINDS:
+            print(f"❌ shots nav · {kind}: no shared navigation for this kind yet")
+            return 2
+        wiki = nav_wiki(root, kind)
+        if not os.path.isdir(wiki):
+            os.makedirs(os.path.join(wiki, "screens"))
+            os.makedirs(os.path.join(wiki, "flows"))
+            shutil.copy(os.path.join(HERE, "..", "templates", "shots", kind, "Common.swift"), wiki)
+        for d in dirs:
+            shutil.rmtree(os.path.join(d, "Nav"), ignore_errors=True)
+            shutil.copytree(wiki, os.path.join(d, "Nav"), ignore=shutil.ignore_patterns("*.md"))
+        state[key] = {"kind": kind, "dirs": dirs, "files": nav_files(wiki)}
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        json.dump(state, open(state_path, "w"), indent=1)
+        print(f"🧭 nav: {len(state[key]['files'])} files → {len(dirs)} sides ({os.path.relpath(wiki, root)})")
+        return 0
+    if args[:1] == ["push"] and len(args) == 2:
+        key = args[1]
+        run = state.get(key)
+        if not run:
+            print(f"❌ shots nav · {key}: no pull to push")
+            return 2
+        wiki, nav = nav_wiki(root, run["kind"]), os.path.join(run["dirs"][0], "Nav")
+        now, pulled, saved = nav_files(wiki), run["files"], []
+        for rel, sha in nav_files(nav).items():
+            if pulled.get(rel) == sha:
+                continue  # untouched
+            target = os.path.join(wiki, rel)
+            if now.get(rel) != pulled.get(rel):  # another close changed it since the pull: never over it
+                target = target[:-len(".swift")] + f".{key}.swift"
+                print(f"⚠️ nav: {rel} changed by another close since the pull, kept as {os.path.relpath(target, wiki)}")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy(os.path.join(nav, rel), target)
+            saved.append(os.path.relpath(target, wiki))
+        state.pop(key)
+        json.dump(state, open(state_path, "w"), indent=1)
+        print("🧭 nav saved: " + (" · ".join(saved) if saved else "nothing changed"))
+        return 0
+    return usage()
+
+
 def cmd_shots(root, args):
-    """`wa shots sims <key>`: the shot simulators, cloned now. `wa shots drop <key>`: deleted."""
+    """`wa shots sims <key>`: the shot simulators, cloned now. `wa shots drop <key>`: deleted.
+    `wa shots nav …`: the wiki's shared navigation (cmd_shots_nav)."""
+    if args[:1] == ["nav"]:
+        return cmd_shots_nav(root, args[1:])
     if len(args) != 2 or args[0] not in ("sims", "drop"):
         return usage()
     verb, key = args
