@@ -262,12 +262,26 @@ def surface_roots(root):
     return [r.strip("\"'").strip("/") for r in found if r.strip("\"'").strip("/") not in ("", ".")]
 
 
+def own_files(folder):
+    """Files this branch changes on its own: its commits found on no branch it doesn't hold (the base,
+    a sprint branch, a blocker; branches stacked above are skipped), plus the working tree. A task's branch → the task's files only."""
+    branch = git(folder, "branch", "--show-current")
+    mine = {f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"} if branch else set()
+    refs = [r for r in git(folder, "for-each-ref", "--no-contains=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").splitlines()
+            if r not in mine and not r.endswith("/HEAD")]
+    logged = sh("git", "log", "--format=", "--name-only", "--stdin", cwd=folder, stdin="HEAD\n--not\n" + "\n".join(refs) + "\n")
+    files = set(logged.stdout.split()) if logged.returncode == 0 else set()
+    for line in sh("git", "status", "--porcelain", "-uall", cwd=folder).stdout.splitlines():
+        files.add(line[3:].split(" -> ")[-1].strip('"'))
+    return sorted(f for f in files if f)
+
+
 def build_folder(root, folder):
     """Where a default build runs: the one surface holding every changed file (an iOS app in a repo
     whose root is Gradle builds with xcodebuild only), else the folder."""
-    files = changed(folder, cfg(root, "branch", "base", "main"))
+    files = own_files(folder)
     homes = {next((r for r in sorted(surface_roots(root), key=len, reverse=True) if f.startswith(r + "/")), None) for f in files
-             if not f.startswith(".whackagent/")}
+             if not any(part.startswith(".") for part in f.split("/"))}  # .whackagent, tool caches (.kotlin): never a surface
     if len(homes) == 1 and None not in homes and os.path.isdir(os.path.join(folder, next(iter(homes)))):
         return os.path.join(folder, next(iter(homes)))
     return folder
