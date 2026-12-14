@@ -73,6 +73,13 @@ def file_lock(path):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def location(xcresult, test_id):
+    """`File.swift:12 ← File.swift:8`: where the failure was raised, innermost first."""
+    done = sh(["xcrun", "xcresulttool", "get", "test-results", "test-details", "--test-id", test_id, "--path", xcresult])
+    places = re.findall(r'"filePath"\s*:\s*"([^"]+)",\s*"lineNumber"\s*:\s*(\d+)', done.stdout)
+    return " ← ".join(f"{os.path.basename(f)}:{n}" for f, n in dict.fromkeys(places))
+
+
 def failures(xcresult):
     """[(method, message)] of the failed tests in a result bundle."""
     done = sh(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", xcresult])
@@ -85,7 +92,8 @@ def failures(xcresult):
     def walk(node):
         if node.get("nodeType") == "Test Case" and node.get("result") == "Failed":
             notes = [c.get("name", "") for c in node.get("children", []) if c.get("nodeType") == "Failure Message"]
-            found.append((node.get("name", "").split("(")[0], " · ".join(notes)[:400] or "failed"))
+            where = location(xcresult, node.get("nodeIdentifier", ""))
+            found.append((node.get("name", "").split("(")[0], (" · ".join(notes)[:400] or "failed") + (f" · at {where}" if where else "")))
         for child in node.get("children", []):
             walk(child)
     for node in nodes:
