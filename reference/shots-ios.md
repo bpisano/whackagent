@@ -29,29 +29,19 @@ Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
 
 ## Launch
 
-- Simulators per task (parallel closes): `${CLAUDE_PLUGIN_ROOT}/scripts/wa shots sims <key>` → `after:`, `before:` udids. Never clone or delete one yourself.
-- `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3`. Light, dark only if a criterion says so.
-- App scheme = `run`, else the app scheme of the project in `root`.
-- No scheme in the base → skip every `before`, **Warning** `base without screenshot target`.
+None: `wa shots run` builds, boots its own simulators, runs. Never clone, boot, build or delete yourself.
 
 ## Shoot
 
-**Replay**:
+**Replay** — you write the test, `wa` runs it:
 
-0. **Nav** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa shots nav pull <key> ios <after Generated> <before Generated>`: the wiki's shared navigation → `Generated/Nav/` of each side (**Navigation**).
-1. **Write** `{out}/ShotsTests.swift` — `final class ShotsTests: ShotCase`, one `@MainActor func test<Id><State>()` per state or sequence:
-   - Reach it through `Nav/`: `launch`, `open<Screen>` / `run<Flow>`. Missing → write it in `Nav/screens/` (`Nav/flows/`), never in the test. Launch arguments only if the app reads them.
-   - Ids, else static labels. `waitForExistence` before each tap and the shot.
-   - System alert → `addUIInterruptionMonitor`, allow.
-   - Debug menu behind a shake → `shake()`.
-   - `snap("<id>-<state>")`. Crop → `snap("<id>-<state>", of: <element>)`: accessibility id, else label or hierarchy. Not found → skipped.
-   - Behavior → one method, `snap("<id>-<n>", of: …)` after each step.
-   - Re-shoot → file present: reuse it.
-2. **Copy** it into `<App>Screenshots/Generated/` of each side. A `Nav/` file changed → copy it to the before side too.
-3. **Build** both sides in parallel, warm: **build → Xcode cache**, `-derivedDataPath <git-dir>/whackagent/DerivedData` (the folder's, seeded, never fresh). `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build lock <side folder> -- xcodebuild build-for-testing -scheme <App>Screenshots -destination 'platform=iOS Simulator,id=<udid>' -skipPackagePluginValidation`. Base build failed → retry once, else `before` failed. The lock waits out a land's rebuild: never around it. Base side = one locked block (checkout, build, run): `wa-build lock <base> -- bash <script>`.
-4. **Run** both sides in parallel, after on `wa-shot-<key>`, before on `wa-shot-base-<key>`. Each: uninstall the app (bundle id from its `Info.plist`), status bar override, then `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build lock <side folder> -- ${CLAUDE_PLUGIN_ROOT}/scripts/wa-shake -- xcodebuild test-without-building` same flags, `-resultBundlePath <tmp>/<side>.xcresult -parallel-testing-enabled NO`. Re-shoot → `-only-testing:<App>Screenshots/ShotsTests/<method>` per **Only** id.
-5. **Fix** — after-side failure: its error (`xcrun xcresulttool get test-results tests`) and `tree` attachment → fix, rebuild after, re-run that method alone (`-only-testing`), until green. File changed → rebuild before. Before-side failure → that side skipped, never fixed.
-6. **Extract** — `xcrun xcresulttool export attachments --path <xcresult> --output-path <tmp>/<side>/`, `manifest.json` → `{out}/<snap>-<side>.png`.
+1. **Write** `{out}/ShotsTests.swift` — `final class ShotsTests: ShotCase`, one `@MainActor func test<Id>()` per state or sequence:
+   - Reach it through the wiki's navigation (`{wiki}/screenshots/ios/`, **Navigation**): `launch()`, `open<Screen>` / `run<Flow>`. Missing → add it under `screens/` (`flows/`) of the wiki, never inline.
+   - Ids, else static labels, every query ending in `.firstMatch`. `waitForExistence` before each tap and the shot. No `sleep` past 1 s.
+   - `snap("<id>")`. Crop → `snap("<id>", of: <element>)`. Behavior → `snap("<id>-<n>")` after each step.
+2. **Run** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa shots run <key> {out}/ShotsTests.swift`, `--before` when a shot is `before/after`. Exit 3 → `wa shots wait <key>`, again until 0 or 1. Each call ≤ 3 min: never background, never poll.
+3. **Read** — `📸` lines = the PNGs (`<snap>-after.png`, `<snap>-before.png`). `❌ <test>: <why> · tree: <file>` → read that tree, fix the test or the nav file, `wa shots run … --only <test>`. Two fixes max per test, then that shot skipped.
+4. `❌ before` → those before shots skipped, never fixed.
 
 **Drive**: XcodeBuildMCP, same launch, taps and data on each side. UI tree first, ids before coordinates. Crop → `sips -c <h> <w> --cropOffset <y> <x>` on the element's bounds.
 
@@ -63,7 +53,7 @@ Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
 - `screens/<Screen>.swift` — `extension ShotCase { func open<Screen>(_ app:) -> XCUIElement }`: launched app → that screen, its root returned. Glossary name.
 - `flows/<Flow>.swift` — `run<Flow>(_ app:, snap:)`: glossary flow, steps built on `open…`.
 - Path changed by the task → `tapFirst(app, [new, old])`: both sides pass. Path no side uses → drop it.
-- After green → `wa shots nav push <key>`. Another close's edit kept aside as `<file>.<key>.swift`: merge it next run. New screen or flow → index line: name, file, traps.
+- `wa shots run` copies it to each side and saves the after side's changes back when green. Another close's edit kept aside as `<file>.<key>.swift`: merge it next run. New screen or flow → index line: name, file, traps.
 
 ## Rules
 

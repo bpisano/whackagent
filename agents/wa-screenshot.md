@@ -32,17 +32,14 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
 2. **Group** by surface. Line without one → the surface owning its files (**shots → Surfaces**). No owner → skipped.
 3. **Read the shots page** first: its way in beats a new search. Missing → go on.
 4. **Driver** per surface → **shots → Surfaces**. Read it, follow **shots → Driver contract**. Missing → skip that surface, the others still run.
-5. **Sides** — after = the folder holding the task branch, as is (already built: warm). Any `before/after` shot → base = `../.wa-worktrees/base`, kept between closes (warm build):
-   - Exists → `git -C <it> checkout -q --detach <merge-base>`, `git clean -fdq`.
-   - Missing → `git worktree add --detach ../.wa-worktrees/base <merge-base>`, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
-   - `<common>/whackagent/shots-prep.json` `point` = merge-base (`/wa-close` started the base build): `running` → wait for its end first, never touch `base` meanwhile. Then build as below: incremental.
-6. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
-7. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept). Simulators: `wa` deletes them, not you.
-8. **Note the way in** — iOS: `wa shots nav push <key>` (**shots-ios → Navigation**). Other kinds, or a trap no code shows (login, account, menu) → the shots page, one section per need, short. Wrong on the page → fix it.
+5. **Sides** — iOS replay: `wa shots run … --before` handles both (kept base worktree, its own simulators, warm builds). Other kinds: after = the task's folder; before = `../.wa-worktrees/base`, `git -C <it> checkout -q --detach <merge-base>` + `git clean -fdq` (missing → `git worktree add --detach`, seeded per `${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
+6. **Shoot** — surface after surface, its driver (**shots → Driver contract**). State absent before → that side skipped.
+7. **Note the way in** — a trap no code shows (login, account, menu) → the shots page, one short section. Wrong there → fix it.
 
 ## Never
 
-- Never run a build or a test run in the background, never poll one: one Bash call, `timeout` 600000, both sides inside it (`&`, `wait`).
+- Never run a build or a test run yourself on iOS replay: `wa shots run` / `wa shots wait` only. Never background, never poll.
+- Two fix rounds per shot at most, then skipped. A shot that came out is kept: never re-run a green test.
 - Never edit code, fixtures or settings to reach a state. Unreachable (real login, server data) → skipped, never fake data.
 - Never write outside the out dir, except the shots page and what a driver allows during a run.
 - Never commit, push, or run `gh`.
