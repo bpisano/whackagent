@@ -760,7 +760,9 @@ def publish(args):
         pr, link = create_pr(kind, cwd, args, branch, extra=attach, link=pr_on)
         tags += link
     elif args.body_file:
-        title = ["--title", args.title] if args.title else []
+        prefix = re.match(r"\[[^\]]+\]\s+", pr.get("title") or "")  # a team tag ([iOS]) set on the PR stays
+        kept = prefix.group(0) + args.title if args.title and prefix and not args.title.startswith("[") else args.title
+        title = ["--title", kept] if kept else []
         gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, *attach, step="pr")
     if attach:
         for retry in (1, 2):  # an upload gh skipped comes back as a link: send the body and images again
@@ -869,7 +871,7 @@ def size_shots(cwd, number, tags):
 def find_pr(cwd, branch, number):
     """The round's PR: the given one, which must still be open, else the open PR of the branch."""
     if number:
-        result = run(cwd, "gh", "pr", "view", str(number), "--json", "number,state,isDraft,url")
+        result = run(cwd, "gh", "pr", "view", str(number), "--json", "number,state,isDraft,url,title")
         if result.returncode != 0:
             raise Stop("pr", f"PR #{number} missing")
         pr = json.loads(result.stdout)
@@ -877,7 +879,7 @@ def find_pr(cwd, branch, number):
             raise Stop("pr", f"PR #{number} {pr['state'].lower()}")
         return pr
     found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
-                          "--json", "number,isDraft,url", "--limit", "1", step="pr") or "[]")
+                          "--json", "number,isDraft,url,title", "--limit", "1", step="pr") or "[]")
     return found[0] if found else None
 
 
