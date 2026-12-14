@@ -146,6 +146,9 @@ COMPILATION_CACHE_ENABLE_CACHING=YES
 COMPILATION_CACHE_CAS_PATH=$HOME/Library/Developer/Xcode/DerivedData/CompilationCache.noindex"
 [ "$(cat "$TMP/xcodebuild.args")" = "$want" ] || err "apple: args $(tr '\n' ' ' < "$TMP/xcodebuild.args")"
 sed -i '' 's/"OLD", "name": "iPhone 15", "state": "Shutdown"/"OLD", "name": "iPhone 15", "state": "Booted"/' "$TMP/sims.json"
+: > "$TMP/xcodebuild.args"
+out=$("$BUILD" test "$APP" 7 ""); [ $? = 2 ] && [ ! -s "$TMP/xcodebuild.args" ] || err "apple test: scheme with no test not skipped: $out"
+echo '<Scheme><TestAction><Testables><TestableReference/></Testables></TestAction></Scheme>' > "$APP/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"
 "$BUILD" test "$APP" 7 "" > /dev/null
 [ "$(sed -n 1p "$TMP/xcodebuild.args")" = test ] || err "apple test: kind not passed"
 grep -qx 'platform=iOS Simulator,id=OLD' "$TMP/xcodebuild.args" || err "apple test: booted simulator not picked"

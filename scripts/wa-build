@@ -143,7 +143,12 @@ def xcodebuild(kind, folder, git_dir):
     container = containers[0]
     target = ["-workspace" if container.endswith(".xcworkspace") else "-project", container]
     home = os.path.expanduser("~")
-    return ["xcodebuild", kind, *target, "-scheme", scheme(folder, container, target),
+    chosen = scheme(folder, container, target)
+    if kind == "test":
+        files = glob.glob(os.path.join(folder, "*", "xcshareddata", "xcschemes", f"{chosen}.xcscheme"))
+        if files and "<TestableReference" not in open(files[0]).read():
+            raise CantRun(f"scheme {chosen} runs no test")  # nothing to run: skipped, never red
+    return ["xcodebuild", kind, *target, "-scheme", chosen,
             "-destination", destination(folder),
             "-derivedDataPath", os.path.join(git_dir, DERIVED_DATA),
             "-skipPackagePluginValidation",
