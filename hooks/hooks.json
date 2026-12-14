@@ -1,5 +1,5 @@
 {
-  "description": "whackagent hooks: board sync (task files, PRs, locks reconciled locally), tasks linked to the sessions that lock them or change their state, PR bodies checked before publish, a session never stops with a wa-drive run half-done",
+  "description": "whackagent hooks: board sync (task files, PRs, locks reconciled locally), tasks linked to the sessions that lock them or change their state, PR bodies checked before publish, a session never stops with a wa-drive run or a close half-done",
   "hooks": {
     "PreToolUse": [
       {
@@ -75,6 +75,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wa-gate\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/wa-solo\" gate",
             "timeout": 10
           }
         ]

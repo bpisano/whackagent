@@ -1,30 +1,68 @@
 ---
 name: wa-close
 description: Finishes tested tasks: reviews them if needed, updates the wiki, commits, lands each branch.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-drive:*), Agent
-model: haiku
+model: sonnet
 ---
 
 # /wa-close
 
-Lands tested tasks. `wa-drive` runs every step (review, autofix, wiki, commit, land, PR) and names the agents to spawn: verifier, implementer, wiki, PR writer. You spawn them and relay its questions.
+Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch. `flow` runs the plumbing (set, states, `done` inside the land commit, branch moves, Landing). You pilot: agents, the user's notes, conflicts, questions.
 
-Read: runner
+Read: voice, components
+
+`flow` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa-flow close`. Every `flow` call prints what to show, then `WA-JSON: {…}`. Exit 1 = stop, the message says why.
 
 ## Steps
 
-1. **Run** — Read `${CLAUDE_PLUGIN_ROOT}/reference/runner.md`, then **runner → Drive** with:
-   ```
-   ${CLAUDE_PLUGIN_ROOT}/scripts/wa-drive close "$PWD" $ARGUMENTS
-   ```
-2. **Ask** — **runner → Ask**.
-3. **End** — **runner → End**.
+1. **Split the arguments** — leading task refs (id, slug, title, range, sprint) = REFS. The rest = NOTES: the user's instructions for this close.
+   - Unsure where REFS end → the shortest prefix that names a task.
+2. **Open** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-solo close "$PWD" "<REFS>"`. Set in order + JSON. Exit 1 → show why, stop.
+   - `fix_lines` → `moved` lines go to #n's `## Feedback`, `⛔` / `⚠️` lines to your reply.
+3. **Each task in order**, steps 4–8. A task stops (findings, conflict, failure) → tasks stacked above it are not closed. Independent tasks go on.
+4. **Take** — JSON `per_task` → `flow take <key>`.
+   - `stop at branch: dirty` / `stop at stack: dirty` → **Question** carry (recommended) / stash, unless NOTES settle it. Then `flow take <key> --dirty <pick>`. Stops again → say its line, the task stops.
+   - `stop … conflict` → **Question**, files named.
+5. **Review** — task `review: needed` or `stale` → *Review*. `fresh` → skip.
+6. **Wiki** → *Wiki*.
+7. **Gate** — JSON `gate` and NOTES don't already say land → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
+8. **Land** — `flow land <key> [--pages <paths>] [--glossary]`.
+   - `needs_split` → one `wa-commit-split` (model sonnet): task file, `base`, `head`, `build`, `pr_language`, type, key. Then `flow land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`.
+   - `stop … conflict … · in progress` → mechanical (both sides kept, build green) → resolve, `git add`, same call again. Design call → **Question**, files named.
+   - `stop … dirty` / `unmerged` → **Question**, say what would be lost.
+   - `needs_publish` → *PR text*. `sprint_complete` → *Sprint landing*.
+9. **Finish** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa-solo finish "$PWD"`, once. Reply = its output as is, minus `WA-` lines, then **Glossary rows** from *Wiki*. NOTES you could not apply → one line each.
+
+## Review
+
+1. One `wa-verifier` (model sonnet): `modules` = config `review.modules`, task file, scope `<base>..HEAD` + tree, `review.public_doc`, `archtest.command` when set, NOTES.
+2. 🔴 / 🟠 and config `review.autofix` not `false` → one `wa-implementer` (model sonnet), fix mode: the findings, task file, conventions, build and test commands, NOTES. Then the verifier again, once (`SendMessage`). Still open → blocking.
+3. Record — `flow reviewed <key> [--autofixed] [--blocking]`, stdin = one line per finding `<emoji> <path>:<line> — [<lens>] <problem> → <fix>`, fixed ones `✅ fixed · <path>:<line> — [<lens>] <problem>`. Clean → empty stdin.
+   - `--blocking` → the task is back to test: no wiki, no land.
+
+## Wiki
+
+One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `compress_wiki`, task file, diff range (`<base>..HEAD` + tree), report path, NOTES.
+- `PAGES: none` → silent. Pages and glossary rows stay in the tree, `land` commits them.
+- `RESULT: question` → its **Question**. Answer → `SendMessage` the same agent.
+
+## PR text
+
+1. One `wa-pr-writer` (model sonnet), mode `close`, JSON `writer` handed in, NOTES. Returns title, body, `SHOTS:`.
+2. `SHOTS:` not empty and config `pr_screenshots.mode` not `off` → one `wa-screenshot` with that request.
+3. `flow publish <key> --title <t> --body-file <f>`. `stop at pr-check` → `SendMessage` the writer the ❌ lines, again.
+
+## Sprint landing
+
+**Question**: apply `close.strategy` onto `close.target`; alt = keep the branch. Yes → `flow sprint --ship` (PR needed → writer first, then `--title <t> --body-file <f>`). No → `flow sprint`.
 
 ## Never
 
-- Never follow a step of **runner** out of order: the script decides.
-- Never `run_in_background`, never Monitor, never end the turn before `WA-JSON`: every step in this turn, foreground (**runner → Drive**).
+- Never land a task the verifier never saw, or with open findings, whatever NOTES say.
+- Never commit, push, merge, set `done` or delete a branch yourself: `flow` does.
+- Never `run_in_background` an agent: every agent in this turn.
+- PR flow: never `gh pr merge`.
+- Never resolve a design-call conflict.
 
 ## Next
 
-- Printed by the output (`→ next: …`).
+- `finish` prints it.

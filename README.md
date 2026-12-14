@@ -41,11 +41,13 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 ## The runner
 
-`/wa-autopilot`, `/wa-feedback` and `/wa-close` run on `scripts/wa-drive`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. When a step needs judgment, like planning, coding or reviewing, it names an agent and your session starts it: you see it work in Claude Code. Each agent gets only what its step needs and sends back a JSON answer the script checks. The session itself runs on haiku and never reads the code, so a task costs far fewer tokens.
+`/wa-autopilot` and `/wa-feedback` run on `scripts/wa-drive`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. When a step needs judgment, like planning, coding or reviewing, it names an agent and your session starts it: you see it work in Claude Code. Each agent gets only what its step needs and sends back a JSON answer the script checks. The session itself runs on haiku and never reads the code, so a task costs far fewer tokens.
 
 It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
 
-A Stop hook keeps the session going while a run is half-done. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead. A batch of one task skips the planner: the coder explores the code itself.
+`/wa-close` works the other way: your session runs it on Sonnet and calls each step of `scripts/wa-flow` itself (take, review, wiki, land, PR). Agents still do the review, the fixes, the wiki and the PR text. Anything you type after the task goes to them as notes: `/wa-close 12 keep the old API name`. When a step stops on something unexpected, the session reads why and goes around it or asks you.
+
+A Stop hook keeps the session going while a run is half-done, and while a task of `/wa-close` is neither landed nor stopped with a reason. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead. A batch of one task skips the planner: the coder explores the code itself.
 
 `scripts/wa-run` still runs the same steps with hidden `claude -p` calls, for comparison in the bench.
 
