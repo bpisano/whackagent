@@ -778,14 +778,13 @@ def publish(args):
 
 
 SHOT = re.compile(r"^(.*?)<!-- shot:([\w.-]+) -->(.*)$", re.M)
+LOCAL_IMAGE = re.compile(r"!\[[^\]]*\]\((?!https?://)([^)\s]+)\)|<img[^>]*\bsrc=\"(?!https?://)([^\"]+)\"")
 
 
 def shots_in(body_file, folder):
     """Each `<!-- shot:<id> -->` → `![<id>](<file, relative to the body file>)` for every `<id>*.png|gif|mp4` in the shots folder, the
     files to attach; a marker with no file → line dropped. Rewrites the body file. (attach args, tags)."""
     text = open(body_file).read()
-    if not SHOT.search(text):
-        return [], []
     files = sorted(os.listdir(folder)) if folder and os.path.isdir(folder) else []
     attach, missing = [], []
 
@@ -801,13 +800,26 @@ def shots_in(body_file, folder):
                                      for p in paths) + m.group(3)
     text = SHOT.sub(swap, text)
     open(body_file, "w").write(re.sub(r"\n{3,}", "\n\n", text))
+    here, lost = os.path.dirname(os.path.abspath(body_file)), []
+    sent = {a.split("#")[0] for a in attach[1::2]}
+    for m in LOCAL_IMAGE.finditer(text):  # a body from an earlier round: its images, attached again
+        ref = m.group(1) or m.group(2)
+        path = os.path.normpath(os.path.join(here, ref))
+        if os.path.isfile(path):
+            if path not in sent:
+                sent.add(path)
+                attach += ["--attach", path]
+        else:
+            lost.append(ref)
+    if lost:  # a local path on GitHub is a dead link, never published
+        raise Stop("shots", "image not found, the body would show a link: " + ", ".join(lost), failed=True)
     return attach, [f"⚠️ no image for shot {i}" for i in missing]
 
 
 def size_shots(cwd, number, tags):
     """Uploaded `![alt](url)` → `<img width="250">` (how-it-works → UI bullet)."""
     body = gh(cwd, "pr", "view", str(number), "--json", "body", "-q", ".body", step="shots")
-    left = re.findall(r"<!-- shot:|!\[[^\]]*\]\((?!https://)", body)
+    left = re.findall(r"<!-- shot:|!\[[^\]]*\]\((?!https://)|<img[^>]*\bsrc=\"(?!https://)", body)
     sized = re.sub(r"!\[([^\]]*)\]\((https://[^)\s]+)\)",
                    lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" width="250" />', body)
     if sized != body:
@@ -815,7 +827,9 @@ def size_shots(cwd, number, tags):
             f.write(sized)
         gh(cwd, "pr", "edit", str(number), "--body-file", f.name, step="shots")
         os.unlink(f.name)
-    return tags + (["⚠️ some shots not uploaded"] if left else ["shots attached"])
+    if left:  # never leave a dead link on the PR
+        raise Stop("shots", f"PR #{number}: {len(left)} image(s) not uploaded, shown as links", failed=True)
+    return tags + ["shots attached"]
 
 
 def find_pr(cwd, branch, number):

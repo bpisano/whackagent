@@ -743,4 +743,23 @@ out=$("$ROUND" commit "$LREPO" w --title "Add due dates to todos" --type feature
 [ "$code" = 0 ] && [ "$(git -C "$LREPO" show --name-only --format= HEAD)" = w.txt ] || err "ignored path: '$out' ($code)"
 [ "$fail" = 0 ] && echo "✅ ignored paths left out of the commit"
 
+
+# shots: a body from an earlier round keeps local image paths → attached again; a missing image → publish refused
+python3 - "$ROUND" <<'EOF' && echo "✅ shots: local images attached, missing one refused" || { echo "❌ shots: local images"; fail=1; }
+import importlib.machinery, importlib.util, os, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("round", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("round", loader)); loader.exec_module(m)
+d = tempfile.mkdtemp(); os.makedirs(f"{d}/shots"); open(f"{d}/shots/a-after.png", "w").write("x")
+body = f"{d}/pr-body.md"
+open(body, "w").write("## UI\n![a](shots/a-after.png) <!-- shot:a -->\n")
+attach, _ = m.shots_in(body, f"{d}/shots")
+assert attach.count("--attach") == 1 and attach[1].startswith(f"{d}/shots/a-after.png"), attach
+open(body, "w").write("![b](shots/b.png)\n")
+try:
+    m.shots_in(body, f"{d}/shots"); sys.exit(1)
+except m.Stop:
+    pass
+EOF
+
+
 exit "$fail"
