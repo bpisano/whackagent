@@ -41,11 +41,13 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 ## The runner
 
-`/wa-autopilot`, `/wa-feedback` and `/wa-close` run on `scripts/wa-run`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. It calls a model only when a step needs judgment, like planning, coding or reviewing. Each model gets only what its step needs, so a task costs far fewer tokens.
+`/wa-autopilot`, `/wa-feedback` and `/wa-close` run on `scripts/wa-drive`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. When a step needs judgment, like planning, coding or reviewing, it names an agent and your session starts it: you see it work in Claude Code. Each agent gets only what its step needs and sends back a JSON answer the script checks. The session itself runs on haiku and never reads the code, so a task costs far fewer tokens.
 
 It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
 
-The run goes on in the background: open it in Claude Code's task list to follow each step live, one line when a model starts, one when it ends, with its time and cost. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead.
+A Stop hook keeps the session going while a run is half-done. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead. A batch of one task skips the planner: the coder explores the code itself.
+
+`scripts/wa-run` still runs the same steps with hidden `claude -p` calls, for comparison in the bench.
 
 Each role has its own model. Change one with `models.<role>` in the config, for example `models.coder: opus`.
 

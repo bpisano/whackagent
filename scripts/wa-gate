@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""whackagent Stop hook: a session never ends with a `wa-drive` run half-done.
+
+Reads the hook input (stdin JSON: session_id, transcript_path, cwd, stop_hook_active). Blocks the stop
+({"decision": "block", "reason": <the exact next command>}) only when all of these hold:
+- the newest session-driven run of the cwd's repo (`<git-common-dir>/whackagent/runs/*.json` with a `drive`
+  key, changed in the last 12 h) is `yielded` (agents pending) or `running` (cut off mid-step);
+- wa-flow's state of that command (`flow.json` autopilot, `close.json` close) still holds the run's tasks
+  (a newer prepare replaced it → the run is stale), with one of them live (autopilot: pending or taken;
+  close: pending). feedback has no wa-flow state: the run file alone decides;
+- this session ran it: the run id is in the tail of its transcript.
+Loop guard: `stop_hook_active` and the same run state as the last block of this session → allow.
+Else exit 0, silent. Stdlib, one git call, no model.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAX_AGE = 12 * 3600
+TAIL = 8 * 1024 * 1024
+LIVE = {"autopilot": ("flow", {"pending", "taken"}), "close": ("close", {"pending"})}
+
+
+def common_dir(cwd):
+    try:
+        out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+                             capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def newest_run(folder):
+    """(run data, path) of the newest session-driven run changed in the last MAX_AGE, else (None, None)."""
+    try:
+        names = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".json")]
+    except OSError:
+        return None, None
+    now = time.time()
+    for path in sorted(names, key=os.path.getmtime, reverse=True):
+        if now - os.path.getmtime(path) > MAX_AGE:
+            return None, None
+        try:
+            data = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        if "drive" in data:
+            return data, path
+    return None, None
+
+
+def live_tasks(common, run):
+    """The run's tasks wa-flow still holds live; None = wa-flow moved on (stale run); [] = none live."""
+    name, live = LIVE.get(run.get("command"), (None, None))
+    keys = list(run.get("tasks") or {})
+    if not name:
+        return keys
+    try:
+        state = json.load(open(os.path.join(common, "whackagent", f"{name}.json")))
+    except (OSError, ValueError):
+        return None
+    recs = state.get("tasks") or {}
+    if keys and not any(k in recs for k in keys):
+        return None
+    return [k for k in keys if (recs.get(k) or {}).get("outcome") in live]
+
+
+def in_transcript(path, ident):
+    if not path:
+        return True
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - TAIL))
+            return ident.encode() in f.read()
+    except OSError:
+        return True
+
+
+def main():
+    try:
+        hook = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    common = common_dir(hook.get("cwd") or os.getcwd())
+    if not common:
+        return 0
+    run, path = newest_run(os.path.join(common, "whackagent", "runs"))
+    if not run or run.get("status") not in ("yielded", "running"):
+        return 0
+    pending = (run.get("drive") or {}).get("pending") or []
+    live = live_tasks(common, run)
+    if live is None or not (live or pending):
+        return 0
+    if not in_transcript(hook.get("transcript_path"), run["id"]):
+        return 0
+    memo_file = os.path.join(common, "whackagent", "gate.json")
+    try:
+        memo = json.load(open(memo_file))
+    except (OSError, ValueError):
+        memo = {}
+    session = hook.get("session_id") or "?"
+    mark = f"{run['id']}:{run['status']}:{os.stat(path).st_mtime_ns}"
+    if hook.get("stop_hook_active") and memo.get(session) == mark:
+        return 0
+    memo[session] = mark
+    try:
+        json.dump(memo, open(memo_file, "w"))
+    except OSError:
+        pass
+    resume = f'{HERE}/wa-drive resume "{run["repo"]}" {run["id"]}'
+    what = f"{len(pending)} agent(s) pending" if pending else "cut off mid-step"
+    reason = (f"whackagent run {run['id']} is not over ({what}). Run `{resume}`, spawn every agent its WA-NEXT line "
+              "names in one message, then run its `then`. Go on until a WA-JSON or WA-ASK line.")
+    print(json.dumps({"decision": "block", "reason": reason}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
