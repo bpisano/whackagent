@@ -37,7 +37,7 @@ Writes one task PR: draft text each round for `/wa-autopilot` and `/wa-feedback`
 
 ## Pick
 
-- **Screen** — screen file added → `new`. Screen file changed, or a glossary **Part** it uses → `before/after`. Marker in `## Screenshots`.
+- **Screen** — screen file added → `new`. Screen file changed, or a glossary **Part** it uses → `before/after`. State that needs what the task adds (data, feature: a session with a circuit before circuits existed) → `new`: the base can't reach it. Marker in `## Screenshots`.
 - **Component** — glossary **Part** added or changed, or a changed view used by ≥ 2 screens or modes. ≤ 3. Crop = it. Marker inside its `Changes` fold.
   - Variants ≤ 3: the ones the diff touches (enum case, new parameter), else default.
 - **Behavior** — a `Changes` line about what the app user does or sees, no new screen or component. 2–3 steps: start, action, result. `after` only. Crop = the region it shows. Marker inside its fold.
