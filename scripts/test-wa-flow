@@ -191,6 +191,21 @@ check(code == 0 and "branch: main, you're on it" in text and "? 2 · **Add b**" 
 check((repo / ".whackagent" / "reports" / f"autopilot-{__import__('datetime').date.today()}.md").exists(), "batch report saved")
 check("→ next: /wa-close 1" in text, "finish next")
 
+# a blocked round keeps the user's note: marker in front, dropped at the next delivery, the file intact
+repo = project(tasks=[("add-n", "Add n", "todo", "note: Base and target = feature/circuit-main, iOS only\n")])
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-n")
+wa(repo, "deliver", str(repo), "add-n", "--blocked", "Which scheme?", input="=== REPORT ===\n")
+tn = task_text(repo, "add-n")
+check("note: blocked · Base and target = feature/circuit-main, iOS only\n" in tn and tn.count("\n---\n") == 1, f"blocked keeps the note: {tn[:400]}")
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-n")
+(repo / "n.py").write_text("x = 1\n")
+deliver(repo, "add-n", "n.py")
+tn = task_text(repo, "add-n")
+check("note: Base and target = feature/circuit-main, iOS only\n" in tn and "blocked" not in tn.split("\n---\n")[0] and tn.count("\n---\n") == 1
+      and tn.startswith("---\ntitle: Add n"), f"delivery drops the marker, note and file intact: {tn[:400]}")
+
 # ---------------------------------------------------------------- sprint without sprint branches (sprint_prefix empty)
 
 repo = project("  per_task: true\n", tasks=[("add-a", "Add a", "todo", "sprint: Circuits\n")])

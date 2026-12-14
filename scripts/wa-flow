@@ -376,20 +376,25 @@ def section(text, heading):
 def set_state(cfg, rec, folder, state, note=None):
     """files store: frontmatter `status:` + the backlog line moved to its section. github: `status:`
     only, the card follows at the next push (store-github → Reconcile).
-    `note`: set `note: <note>`; "" drops a `note: blocked` left by an earlier blocked round."""
+    `note`: set `note: <note>`; "blocked" goes in front of the user's note; "" drops it again."""
     path = path_obj(os.path.join(folder, task_rel(cfg, rec)))
     BOARD.set_status(path, state)
     if note is not None:
         text = path.read_text()
         head = frontmatter(text)
+        rest = text[len(head) + 8:]  # after the closing `---`, cut before the head changes length
         old = re.search(r"^note:[ \t]*(.*)\n", head, re.M)
-        if note and old:
+        mine = (old.group(1).strip() if old else "").removeprefix("blocked").lstrip(" ·")  # the user's own note
+        if note == "blocked":  # a marker in front of the user's note, never in place of it
+            head = head.replace(old.group(0), f"note: blocked · {mine}\n" if mine else "note: blocked\n") if old \
+                else head + "note: blocked\n"
+        elif note and old:
             head = head.replace(old.group(0), f"note: {note}\n")
         elif note:
             head += f"note: {note}\n"
-        elif old and old.group(1).strip() == "blocked":
-            head = head.replace(old.group(0), "")
-        path.write_text(f"---\n{head}---\n{text[len(head) + 8:]}")
+        elif old and old.group(1).strip().startswith("blocked"):
+            head = head.replace(old.group(0), f"note: {mine}\n" if mine else "")
+        path.write_text(f"---\n{head}---\n{rest}")
     if folder == cfg.root and not cfg.board:  # a worktree's backlog stays as is: sibling task branches would conflict on it
         BOARD.move_line(SimpleNamespace(backlog=path_obj(cfg.backlog)), path, state)
 
