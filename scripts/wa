@@ -32,6 +32,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 FLOW = os.path.join(HERE, "wa-flow")
 BUILD = os.path.join(HERE, "wa-build")
+SHOTS_PREP = os.path.join(HERE, "wa-shots-prep")
 PLAN = os.path.join(HERE, "wa-plan")
 CLEAN = os.path.join(HERE, "wa-clean")
 VOICE = os.path.join(HERE, "voice-check")
@@ -377,15 +378,48 @@ def stepped(folder, base):
     return len(commits) == 1 and len(git(folder, "diff", "--name-only", point, "HEAD").split()) <= STEPPED_FILES
 
 
+def review_pack(root, key):
+    """One file the verifier reads in a single call: the task's criteria and Design, then the whole
+    change (`git diff -U30` from the fork point, new files in full). Fewer turns, faster review."""
+    rec = run_state(root, "close").get("tasks", {}).get(key)
+    if not rec:
+        return None
+    folder = rec.get("dir") or root
+    base = rec.get("base") or cfg(root, "branch", "base", "main")
+    point = git(folder, "merge-base", "HEAD", base) or git(folder, "merge-base", "HEAD", f"origin/{base}")
+    if not point:
+        return None
+    task = open(rec["task_file"]).read() if rec.get("task_file") and os.path.exists(rec["task_file"]) else ""
+    keep = [m.group(0).strip() for m in re.finditer(r"^## (Acceptance criteria|Design)\n.*?(?=^## |\Z)", task, re.M | re.S)]
+    diff = sh("git", "diff", "-U30", "--no-color", point, cwd=folder).stdout
+    new = [f for f in git(folder, "ls-files", "--others", "--exclude-standard").splitlines() if not f.startswith(".whackagent/")]
+    for f in new:
+        try:
+            diff += f"\n--- new file {f} ---\n" + open(os.path.join(folder, f)).read()
+        except (OSError, UnicodeDecodeError):
+            pass
+    path = os.path.join(common_dir(root), "whackagent", f"review-{key}.md")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as out:
+        out.write("\n\n".join(keep) + f"\n\n## Diff {point[:9]}..HEAD + tree\n\n```diff\n{diff}\n```\n")
+    return path
+
+
 def cmd_close(root, args):
     if not args:
         return usage()
     verb, rest = args[0], args[1:]
     if verb == "open":
         code, data = flow(root, "close", "prepare", " ".join(rest))
+        if code == 0 and data and data.get("pr_flow"):  # screenshots' before side builds while review runs
+            for t in data.get("tasks", []):
+                if t.get("branch"):
+                    sh(SHOTS_PREP, root, t["branch"], t.get("base") or cfg(root, "branch", "base", "main"))
     elif verb == "take":
         dirty = ["--dirty", "stash"] if "--stash" in rest else ["--dirty", "carry"]
         code, data = flow(root, "close", "take", *[a for a in rest if a != "--stash"], *dirty)
+        if code == 0 and isinstance(data, dict) and rest:
+            data["review_pack"] = review_pack(root, rest[0])
     elif verb == "land":
         return close_land(root, rest)
     elif verb in ("reviewed", "publish", "sprint", "finish"):

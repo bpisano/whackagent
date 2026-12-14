@@ -33,6 +33,7 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
 4. **Sides** — after = the folder holding the task branch, as is (already built: warm). Any `before/after` shot → base = `../.wa-worktrees/base`, kept between closes (warm build):
    - Exists → `git -C <it> checkout -q --detach <merge-base>`, `git clean -fdq`.
    - Missing → `git worktree add --detach ../.wa-worktrees/base <merge-base>`, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
+   - `<common>/whackagent/shots-prep.json` `point` = merge-base (`/wa-close` started the base build): `running` → wait for its end first, never touch `base` meanwhile. Then build as below: incremental.
 5. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
 6. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept), and its simulator `wa-base`.
 
