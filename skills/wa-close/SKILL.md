@@ -18,11 +18,13 @@ Read: voice, components
    - Unsure where REFS end → the shortest prefix that names a task.
 2. **Open** — `wa open "<REFS>"`. Set in order + JSON. Exit 1 → show why, stop.
    - `fix_lines` → `moved` lines go to #n's `## Feedback`, `⛔` / `⚠️` lines to your reply.
-3. **Each task in order**, steps 4–8. A task stops (findings, conflict, failure) → tasks stacked above it are not closed. Independent tasks go on.
+3. **Each task in order**, steps 4–8. A task stops (findings, conflict, failure) → tasks stacked above it are not closed. Independent tasks go on. Several independent tasks → take each, then all their step 5 agents in one message, in parallel.
 4. **Take** — JSON `per_task` → `wa take <key>`: a dirty tree rides along, never asked. NOTES say stash → `--stash`.
    - `stop … conflict … · in progress` (restack onto a blocker, or base) → resolve it, always: keep both sides, follow the blocker's latest code, `git add`, same `wa take` again. A stack never stops a close. Only a true product choice (two behaviors can't both stay) → **Question**, files named, recommendation.
-5. **Review** — task `review: needed` or `stale` → *Review*. `fresh` → skip.
-6. **Wiki** → *Wiki*.
+5. **Review + Wiki** — in one message, in parallel: *Review* (task `review: needed` or `stale`; `fresh` → none) and *Wiki*.
+   - Review fixed code → `SendMessage` the wiki agent the ✅ fixed lines: it re-checks its pages.
+   - `--blocking` → wiki changes undone (changed pages restored, new ones deleted), the task goes back to test.
+6. **Wiki answer** — its `PAGES` / `RESULT`, per *Wiki*.
 7. **Gate** — JSON `gate` and NOTES don't already say land → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
 8. **Land** — `wa land <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` on `PAGES: none`. It checks the build, folds the feedback fixups into their steps, keeps the coder's steps.
    - `⛔ build red` → one `wa-implementer` (model sonnet) fix mode with the ❌ lines, then land again.
