@@ -38,7 +38,7 @@ Kind `other`: the surface's `shot` command, run from its `root` in the worktree,
 
 From `wa-pr-writer`'s body and `wa-screenshot`'s return, matched by shot id:
 
-1. **Swap** — each `<!-- shot:<id> -->` → its images as `![<what> <state>](./<file>.png)`, laid out per **pr → Screenshots** (screen) or **how-it-works → UI bullet** (component, behavior). Shot failed or skipped → marker line deleted. Pair or sequence missing an image → whole shot dropped.
+1. **Swap** — each `<!-- shot:<id> -->` → its images as `![<what> <state>](<file>.png)`, path relative to the body file's folder (else gh leaves a dead link), laid out per **pr → Screenshots** (screen) or **how-it-works → UI bullet** (component, behavior). Shot failed or skipped → marker line deleted. Pair or sequence missing an image → whole shot dropped.
 2. **Attach** — `gh pr edit <pr> --body-file … --attach <file>…` (`gh pr create` at `/wa-close`). Paths rewritten to `user-attachments` URLs.
 3. **Size** — each `![alt](url)` → `<img src="url" width="<w>" alt="alt">` → `gh pr edit --body-file`. `w` = surface `width`, else 250 for `ios` / `android`, 600 for other kinds.
 

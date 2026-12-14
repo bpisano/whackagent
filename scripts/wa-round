@@ -781,7 +781,7 @@ SHOT = re.compile(r"^(.*?)<!-- shot:([\w.-]+) -->(.*)$", re.M)
 
 
 def shots_in(body_file, folder):
-    """Each `<!-- shot:<id> -->` → `![<id>](./<file>)` for every `<id>*.png|gif|mp4` in the shots folder, the
+    """Each `<!-- shot:<id> -->` → `![<id>](<file, relative to the body file>)` for every `<id>*.png|gif|mp4` in the shots folder, the
     files to attach; a marker with no file → line dropped. Rewrites the body file. (attach args, tags)."""
     text = open(body_file).read()
     if not SHOT.search(text):
@@ -794,9 +794,11 @@ def shots_in(body_file, folder):
         if not found:
             missing.append(m.group(2))
             return ""
-        for f in found:
-            attach.extend(["--attach", f"{os.path.join(folder, f)}#{m.group(2)}"])
-        return m.group(1) + " ".join(f"![{m.group(2)}](./{f})" for f in found) + m.group(3)
+        # gh rewrites a reference only when it resolves, from the body file's folder, to the attached file
+        paths = [os.path.abspath(os.path.join(folder, f)) for f in found]
+        attach.extend(a for p in paths for a in ("--attach", f"{p}#{m.group(2)}"))
+        return m.group(1) + " ".join(f"![{m.group(2)}]({os.path.relpath(p, os.path.dirname(os.path.abspath(body_file)))})"
+                                     for p in paths) + m.group(3)
     text = SHOT.sub(swap, text)
     open(body_file, "w").write(re.sub(r"\n{3,}", "\n\n", text))
     return attach, [f"⚠️ no image for shot {i}" for i in missing]
@@ -805,7 +807,7 @@ def shots_in(body_file, folder):
 def size_shots(cwd, number, tags):
     """Uploaded `![alt](url)` → `<img width="250">` (how-it-works → UI bullet)."""
     body = gh(cwd, "pr", "view", str(number), "--json", "body", "-q", ".body", step="shots")
-    left = re.findall(r"<!-- shot:|\]\(\./", body)
+    left = re.findall(r"<!-- shot:|!\[[^\]]*\]\((?!https://)", body)
     sized = re.sub(r"!\[([^\]]*)\]\((https://[^)\s]+)\)",
                    lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" width="250" />', body)
     if sized != body:
