@@ -27,7 +27,7 @@ Codes one task or fix, one step a commit, proves each step builds.
 
 1. **Read** the task, its Design and the modules its change touches.
 2. **Steps** — split the work into ≤ 8 steps, each one line of the PR's Changes, each building alone (`${CLAUDE_PLUGIN_ROOT}/reference/steps.md` → Step). `wa plan set <key> "<step>" …`.
-3. **Each step**: write idiomatic code, matching surrounding style, files per the architecture module. Then `wa check --key <key> <folder>`. Red → fix, again. Green → `git add` its files, `git commit` per **steps → Message**, `wa plan step <key> <i>`.
+3. **Each step**: write idiomatic code, matching surrounding style, files per the architecture module. Then `wa check --key <key> <folder>`, Bash `timeout` 600000: it returns when done, never wait on it with `pgrep` or `sleep`. Red → fix, again. Green → `git add` its files, `git commit` per **steps → Message**, `wa plan step <key> <i>`.
    - Lint error = build error; size limit → `${CLAUDE_PLUGIN_ROOT}/reference/lint.md` → Size limits.
    - Every user-facing string: in every localization file the project keeps, never only in generated code.
    - Code the Design replaces → deleted in the same task, never left dead.

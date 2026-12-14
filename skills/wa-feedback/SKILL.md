@@ -10,7 +10,7 @@ Applies the user's notes on a coded task without losing rules. Ends at `to-test`
 
 Read: voice, components
 
-`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Every call prints what to show, then `WA-JSON: {…}`. Exit 1 = stop, the message says why and what to run.
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`. Exit 1 = stop, the message says why and what to run.
 
 ## Steps
 
