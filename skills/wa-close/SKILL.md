@@ -52,7 +52,7 @@ One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `c
 ## PR text
 
 1. One `wa-pr-writer` (model sonnet), mode `close`, JSON `writer` handed in, NOTES. Started with *Finalize*. Returns title, body, `SHOTS:`.
-2. `SHOTS:` not empty and config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet) with that request and `{wiki}/screenshots.md`, as soon as the writer returns (alongside a split). One per task, all in parallel: each its own simulators. Its base side was started at Open: it waits for it.
+2. `SHOTS:` not empty and config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet) with that request and `{wiki}/screenshots.md`, as soon as the writer returns (alongside a split). One per task, all in parallel: each its own simulators.
 3. `wa publish <key> --title <t> --body-file <f>`: it attaches the shots. `stop at pr-check` → `SendMessage` the writer the ❌ lines, again.
 
 ## Sprint merge
