@@ -1,12 +1,12 @@
 # Tasks
 
-The model every skill shares: config, paths, states, ids, sprints, types, blockers, plan. Where tasks live → `store-<tasks.backend>.md`.
+Shared task model. Where tasks live → `store-<tasks.backend>.md`.
 
 `board` = any backend with a remote board (`github`, `plane`); the store says how. `PR flow` → **pr-flow**.
 
 ## Config and paths
 
-- Read `.whackagent/config.md` first. Missing → `→ next: /wa-setup`, stop.
+- Read `.whackagent/config.md` first. Missing → **Question** `/wa-setup now?`, yes recommended.
 - `{backlog}` `{tasks}` `{wiki}` `{reports}` `{conventions}` resolve from its `paths:` block.
   - Key missing → `.whackagent/<BACKLOG.md|tasks|wiki|reports|conventions>`.
   - Relative → from repo root. Absolute allowed.
@@ -47,7 +47,7 @@ Each state says what's left to do.
 - Slug = kebab-case title, set at creation, never moves.
 - `files` id = `id:`, set by `wa ids`. Never by hand, never reused.
 - Echo before work: `3 → add-apple-login`, `#42 → Add Apple login`.
-- Unknown id, or state that makes no sense for the command → say so, stop. Never guess a neighbour.
+- Unknown id → closest title: one fits → take it, say so. Several → **Question**, best first. State wrong for the command → offer the one that fits.
 - Numeric slug → slug if a task matches, else id. Task id beats sprint of same name; clash → say which you took.
 
 ## Sprints
@@ -56,7 +56,7 @@ Optional `sprint:` on a task. Groups one body of work. Naming → **voice → Ti
 
 - No sprint file, no command. Exists once a task names it (`board`: per store).
 - Not a state. Sections stay per state; a sprint's tasks stay adjacent inside each.
-- Resolve an arg: exact, then case-insensitive / kebab match. None → list known sprints (no live task = complete, not a typo). Ambiguous → list, stop.
+- Resolve an arg: exact, then case-insensitive / kebab match. None → list known sprints (no live task = complete, not a typo). Ambiguous → **Question**, best first.
 - Assign to a task: reuse a live name verbatim (`sprint:` values / open board sprints). No match → new sprint.
 - **Complete** when no task left in `draft`…`to-close`. Never `done`. `/wa-close` then offers to land it.
 - Sprint args: `/wa-board`, `/wa-autopilot`, `/wa-task`. Other commands stay per task. `/wa-board` also takes a type.

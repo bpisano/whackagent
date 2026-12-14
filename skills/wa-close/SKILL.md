@@ -8,16 +8,15 @@ model: sonnet
 
 Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch. `wa` runs the plumbing and the gates (states, `done` inside the land commit, branch moves, fixups folded, Landing). You pilot: agents, the user's notes, conflicts, questions.
 
-Read: voice, components
+Read: voice, components, unblock
 
-`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa close`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`: read it, never filter it out (no `grep -v`). Exit 1 = stop, the message says why and what to run.
-Exit 4 `🔧 repair` → one `wa-repair` (model sonnet), prompt = its WA-JSON, other tasks go on. `REPAIRED` → run its `AGAIN`. `STUCK`, or exit 4 again on that task → **Question**.
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa close`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`: read it, never filter it out (no `grep -v`). Any red (exit 1, exit 4 `🔧 repair`, `⛔`, `stop …`) → **unblock → Ladder**, never a dead end.
 
 ## Steps
 
 1. **Split the arguments** — leading task refs (id, slug, title, range, sprint) = REFS. The rest = NOTES: the user's instructions for this close.
    - Unsure where REFS end → the shortest prefix that names a task.
-2. **Open** — `wa open "<REFS>"`. Set in order + JSON. Exit 1 → show why, stop.
+2. **Open** — `wa open "<REFS>"`. Set in order + JSON. Nothing to close → say why, stop.
    - Exit 3 `? which task` → pick from its list the task the user means (title, summary, sprint, this conversation), open again with its slug. Two fit → **Question**, best first.
    - `fix_lines` → `moved` lines go to #n's `## Feedback`, `⛔` / `⚠️` lines to your reply.
 3. **Each task in order**, steps 4–8. A task stops (findings, conflict, failure) → tasks stacked above it are not closed. Independent tasks go on. Several independent tasks → take each, then all their step 5 agents in one message, in parallel.
@@ -62,9 +61,8 @@ One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `c
 
 ## Never
 
-- Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. A `wa` failure that isn't the task's code (tooling, plugin bug) → one line in the report, the task stays where it is, go on with the others: not a question.
+- Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. `wa` wrong → **unblock → Plugin bug**.
 - Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
-- Never end on a stop with nothing to pick: every stop → a **Question** with a recommended way on, or the next tool call. Never "do it yourself".
 - Never land a task the verifier never saw, or with open findings, whatever NOTES say.
 - Never commit, push, merge, set `done` or delete a branch yourself: `wa` does.
 - Never end the turn while an agent runs: its end wakes you.

@@ -16,7 +16,7 @@ Read: voice, components, tasks, pr-flow, store, round
    - Type (`bug`, `feature`, `improvement`, `refactor`) → only that type. Beats a sprint of the same name.
    - Sprint name → only its tasks, 🏁 line on top (**tasks → Sprints** to resolve).
 2. **List** every task per **store**: title, summary, size, type, sprint, status, blockers, locks.
-   - Legacy task → `→ next: /wa-update`, stop.
+   - Legacy task → **Question** `/wa-update now?`, yes recommended, yes → run it.
    - PR flow + `reconcile.log` (**pr-flow → Reconcile**) → **Warning** `⚠️ board out of sync — <its line>` first.
    - `board` → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-clean shown`, from repo root (resets its totals): one **Warning** `⚠️ <item> <why>` per `kept`, `· <command>` when set, `⚠️ cleanup failed — <error>`, then a **Cleanup** line from `removed` (`freed`). Null → nothing.
 3. **Show** a **Task list**.

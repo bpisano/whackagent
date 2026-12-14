@@ -32,7 +32,7 @@ One **Plan** (config, wiring, autofix commit, baseline, draft). Linter config al
 3. **Autofix** the whole repo, commit alone (`chore: lint autofix`, **git → Commits**). Say how many files.
 4. **Baseline** the rest (**Tools**). Swift → add `baseline: .swiftlint.baseline` to the yml. No baseline tool → list the count, recommend fixing now in one task.
    - Anything frozen → draft `Clear lint baseline` (**store → create**), summary = count per rule.
-5. **Prove** — one build, green. Red → stop, report the first error.
+5. **Prove** — one build, green. Red → fix it, build again. Red twice → **Question**, first error shown.
 
 ## Rules
 

@@ -23,7 +23,7 @@ Every round pushed, one draft PR per task, `done` only on merge. Skills say `PR 
   - Record it: `board` → `link-pr <n> <pr>`. `files` → `pr: <n>` in the task file.
 - Every later round → same PR, body rewritten (**pr → Body**), `gh pr edit <pr> --body-file`. Never a second PR.
 - PR ready + new round → `gh pr ready --undo` first.
-- Then `gh pr view --json mergeable`. `CONFLICTING` → rebase on base, rebuild, `push --force-with-lease` (own task branch only). Design call needed → stop, name files.
+- Then `gh pr view --json mergeable`. `CONFLICTING` → rebase on base, rebuild, `push --force-with-lease` (own task branch only). Design call needed → **Question**, files named, recommended side first.
 - Always `git fetch` + pull first.
 - Subagents get the task file path only.
 

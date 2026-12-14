@@ -26,7 +26,7 @@ Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, buil
    - `files` → create the task there (**store**), state `coding`: the main checkout stays clean.
 7. **Plan** — echo the rows as one **Plan**, migrations first, then sync, stamp last. No `ok?`: the PR is the review.
 8. **Apply** in plan order: migration → its `## Apply` (own branch or commit there → as it says), sync row → its **Sync** step.
-   - Failure → stop, rows after it untouched. Task stays `coding`, lock held: say so.
+   - Failure → fix that row, run it again. Still red → **Question**, rows after it untouched, lock held.
 9. **Stamp** — `whackagent_version: <installed>` at the top of `.whackagent/config.md`, under the header comment. Key there → value replaced, the one value this skill changes.
 10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included. `files` PR flow: moved to the main checkout, never committed (**pr-flow → Files**).
     - PR flow → push, PR per **pr-flow → Rounds** then `round publish --ready` (**round → Jobs**). Body (**pr**): what changes for the team, each copied module and moved section named.

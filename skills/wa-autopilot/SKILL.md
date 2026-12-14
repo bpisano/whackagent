@@ -8,10 +8,9 @@ model: sonnet
 
 Codes 1..n tasks while the user keeps working in their checkout. `wa` runs the plumbing and the gates (states, worktrees, checks, task file, PRs, test branch, report). You pilot: waves, one coder agent per task, questions at the end.
 
-Read: voice, components
+Read: voice, components, unblock
 
-`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`: read it, never filter it out (no `grep -v`). Exit 1 = stop, the message says why and what to run.
-Exit 4 `🔧 repair` → one `wa-repair` (model sonnet), prompt = its WA-JSON, other tasks go on. `REPAIRED` → run its `AGAIN`. `STUCK`, or exit 4 again on that task → **Question**.
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Bash `timeout` 600000 on every call: it builds, it returns when done. Every call prints what to show, then `WA-JSON: {…}`: read it, never filter it out (no `grep -v`). Any red (exit 1, exit 4 `🔧 repair`, `⛔`, `stop …`) → **unblock → Ladder**, never a dead end.
 
 ## Steps
 
@@ -37,7 +36,7 @@ One `wa-pr-writer` (model sonnet), mode `draft`, folder = JSON `dir`, inputs = J
 
 ## Never
 
-- Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. A `wa` failure that isn't the task's code (tooling, plugin bug) → one line in the report, the task stays where it is, go on with the others: not a question.
+- Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. `wa` wrong → **unblock → Plugin bug**.
 - Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
 - Never write code, never read the diff: the coders do, `/wa-close` reviews.
 - Never decide a design point a task leaves open: it's a question for the user.

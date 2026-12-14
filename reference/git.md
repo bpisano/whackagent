@@ -55,14 +55,14 @@ Only when `branch.per_task: true` (PR flow: always).
 - Dirty tree → no build (**Dirty tree**).
 - **Leaving it**: task command started there + clean tree → check out the task branch, no ask.
 - Deleted when the sprint lands, never with unmoved fixes.
-- `/wa-autopilot`: own variant, same rules → `scripts/wa-flow` (`finish`).
+- `/wa-autopilot`: same rules, `scripts/wa-flow`.
 - **Fix commits** — `/wa-feedback`, several tasks: `fix(#<n>): <what changed>`, n = owning task.
 - **Moving fixes** — `/wa-close`, each `fix(#n)` with #n in the set, oldest first, clean trees. Others stay, **components → Landing** `⚠️`.
   1. On #n's branch: `git cherry-pick -n <sha>`, build + tests. Already there (`git cherry`) → skip.
   2. Green → `git commit -C <sha>`. Conflict or red → `git reset --hard`, next branch up #n's stack, in the set, never below the previous fix's. Not stacked → none.
-  3. Nowhere → stop, nothing pushed, **Landing** `⛔ applies nowhere`.
+  3. Nowhere → `⛔ applies nowhere` + **Question**, best guess first.
   4. #n's `## Feedback`: subject + landing branch. Body `criteria:` lines → `## Acceptance criteria`.
-  5. Scratch rebuild (**Built**, local task branches) + kept fixes: tree ≠ test tree (`git diff --quiet`) → `⛔`, stop. Equal → replaces the test branch.
+  5. Scratch rebuild (**Built**, local task branches) + kept fixes: tree ≠ test tree (`git diff --quiet`) → `⛔` + **Question**: keep which. Equal → replaces the test branch.
 
 ## Stacking
 

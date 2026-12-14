@@ -128,7 +128,7 @@ Team-visible. One **Plan** (token, project, states, estimate, labels, variables,
 2. **Provision** — ask the project URL (`https://<host>/<workspace>/projects/<id>/…`). `provision --url <url> --tasks-path {tasks} --branch-prefix <prefix>`. Creates the eight states (Draft default), estimate `quickwin` / `medium` / `large`, type labels; sets `WA_*` variables.
    - `--state todo="Ready"` maps a team state, `--type improvement=enhancement` a label.
    - `states_extra` → name, ask; recommend dropping Plane defaults (Backlog, In Progress…). Yes → `--prune-states`. Items on them → user moves them.
-   - Unreachable, API error → say it, stop.
+   - Unreachable, API error → retry, then **Question** with the fix.
 3. **Config**: `tasks.backend: plane`, `tasks.project: <url>`, `branch.per_task: true`.
 4. `.md` tasks exist → no import: say open tasks are recreated with `/wa-draft`.
 5. **Smoke test** — as **GitHub scaffold** 6.
@@ -148,12 +148,12 @@ Team-visible. One **Plan** (token, project, states, estimate, labels, variables,
 
 ## Import to GitHub
 
-`files` → `github`. Legacy tasks (**store-files → Legacy**) → `→ next: /wa-update`, stop. **Plan** rows: milestones, issues, branches, drafts, archive, removed.
+`files` → `github`. Legacy tasks (**store-files → Legacy**) → `/wa-update` first, then on. **Plan** rows: milestones, issues, branches, drafts, archive, removed.
 
 1. Open tasks only (`draft`…`to-close`); `done` / `canceled` stay as archive.
 2. Backlog order: `create --title --summary --size [--type] [--sprint]` (drafts `--note`), `move <n> --bottom`. Then `blocked_by:` → `depend`.
 3. Grilled (`todo` and later): `develop`. Old local `wa/<slug>` → rebase commits onto it, delete locally (pushed: remote stays, say so). File → `{tasks}/<n>-<slug>.md`, add `issue:`, drop `title`, `summary`, `size`, `sprint`, `blocked_by`. Commit, push.
-4. Remove imported files + `{backlog}` from base **after** all exist. Any failure → stop, remove nothing, report.
+4. Remove imported files + `{backlog}` from base **after** all exist. Failure → remove nothing, fix, retry, then **Question**.
 
 ## Never
 

@@ -101,7 +101,12 @@ A change to what's stored in a user project → a migration, same commit.
 ## Apply
 ```
 
-- A skill hitting an old format → `→ next: /wa-update`, stop. Never alias it.
+- A skill hitting an old format → **Question** `/wa-update now?`, yes runs it. Never alias it.
+
+## Never blocking
+
+- Checks are deterministic, never a dead end: a red check hands the pilot facts and a way on (**reference/unblock.md**).
+- No skill, agent or script message ends on "stop, run X yourself". Worst case: one **Question**, recommended way first, the pilot does it on yes.
 - Delete a migration once no project can still need it, never before.
 
 ## Release

@@ -52,7 +52,7 @@ Plugin hooks run `board reconcile`, no GitHub Actions:
 
 - `claim grilling` from `draft`. `claim coding` from `todo`, `to-test`, `to-close`. Atomic, one winner.
 - Review round → `--keep-state`: card stays put. Plain claim there = bug.
-- Exit 3 → `🔒 #42 grilling — alice@mbp 2h`, stop. Never retry, never steal.
+- Exit 3 → `🔒 #42 grilling — alice@mbp 2h` + **Question**: another task (recommended), or wait. Never steal.
 - Exit 4 → say state + right command.
 - Abort: grill → `--reset-to draft`; coding before any push → the state it came from, + `--unassign me` if `todo`; review → `release <n> coding` alone.
 - No expiry. `claims` flags `stale` (no push past `WA_STALE_AFTER_HOURS`); `/wa-task release` frees it.
@@ -74,4 +74,4 @@ Plugin hooks run `board reconcile`, no GitHub Actions:
 
 ## Legacy
 
-Content in the issue body or `size:*` labels → pre-0.13: `→ next: /wa-update`, stop.
+Content in the issue body or `size:*` labels → pre-0.13: **Question** `/wa-update now?`, yes recommended, yes → run it.

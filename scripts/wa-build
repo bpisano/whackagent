@@ -238,7 +238,8 @@ def own_files(folder):
     mine = {f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"} if branch else set()
     listed = run("for-each-ref", "--no-contains=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.split() \
         + run("for-each-ref", "--points-at=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.split()  # base at HEAD: no own commit
-    refs = [r for r in dict.fromkeys(listed) if r not in mine and not r.endswith("/HEAD")]
+    copies = ("refs/heads/wa-backup/", "refs/heads/wa-split/", "refs/heads/wa-shot")  # whackagent's own copies of a task branch
+    refs = [r for r in dict.fromkeys(listed) if r not in mine and not r.endswith("/HEAD") and not r.startswith(copies)]
     logged = run("log", "--format=", "--name-only", "--stdin", stdin="HEAD\n--not\n" + "\n".join(refs) + "\n")
     files = set(logged.stdout.split()) if logged.returncode == 0 else set()
     for line in run("status", "--porcelain", "-uall").stdout.splitlines():

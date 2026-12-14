@@ -560,8 +560,13 @@ def doctor(root, key, taking=False):
             if sh("git", "merge", "-q", "--ff-only", f"origin/{branch}", cwd=folder).returncode == 0:
                 fixed.append(f"{branch} fast-forwarded to origin ({behind} commits)")
                 behind = 0
-        elif behind and ahead:
-            problems.append(f"{branch} diverged from origin: {ahead} local only, {behind} origin only")
+        elif behind and ahead:  # rewritten here (restack, fixups folded) → a force push, fine; origin work missing here → repair
+            plain = lambda subject: re.sub(r"^(fixup!|squash!|amend!)\s*", "", subject)
+            here_subjects = {plain(x) for x in git(folder, "log", "-2000", "--format=%s", "HEAD").splitlines()}
+            lost = [x for x in git(folder, "log", "--no-merges", "--format=%h %s", f"HEAD..origin/{branch}").splitlines()
+                    if plain(x.split(" ", 1)[-1]) not in here_subjects]
+            if lost:
+                problems.append(f"{branch}: origin has {len(lost)} commit(s) missing here: {', '.join(lost[:3])}")
     facts = {"key": key, "worktree": folder, "branch": branch, "on": here, "base": base, "stacked_on": stacked,
              "origin_branch": has(f"origin/{branch}"), "ahead": ahead, "behind": behind, "task_file": task_file,
              "local_only": git(folder, "log", "--format=%h %s", f"origin/{branch}..HEAD").splitlines()[:12] if ahead else [],

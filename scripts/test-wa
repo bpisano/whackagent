@@ -142,12 +142,14 @@ g("switch", "-qc", "wa/k"); open(f"{d}/t", "w").write("1"); g("add", "t"); g("co
 problems, fixed, facts = m.doctor(d, "k")
 assert not problems and any("wa/gone" in f for f in fixed), (problems, fixed)
 assert "stacked on" not in open(f"{d}/.whackagent/tasks/k.md").read()
-g("commit", "-q", "--amend", "-m", "feat: k again")  # local rewrite, origin keeps the old one: diverged
+g("commit", "-q", "--amend", "--no-edit")  # a rewrite here (restack, fixups folded): force push, no repair
+assert not m.doctor(d, "k")[0], "rewrite flagged"
+g("commit", "-q", "--amend", "-m", "feat: k again")  # origin's commit missing here: repair
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     code = m.healthy(d, "k", "wa close land k")
 out = buf.getvalue()
-assert code == 4 and "🔧 repair" in out and "diverged" in out, out
+assert code == 4 and "🔧 repair" in out and "missing here" in out, out
 data = json.loads(out.split("WA-JSON: ")[1])
 assert data["again"] == "wa close land k" and data["ahead"] == 1 and data["behind"] == 1, data
 PYEOF3

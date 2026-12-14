@@ -35,7 +35,7 @@ One **Plan** (package, rules, baseline, draft). Existing `Architecture/` → kee
 1. **Copy** from `swift/`:
    - `.harmonize.yaml` → repo root. `Package.swift` → `Architecture/`, plus `build-phase.sh` for an Xcode app. `Architecture/.build/` → `.gitignore`.
    - `Support/` + `global/*` + `<kind>/*` → `Architecture/Tests/ArchitectureTests/` (`app` → `app/`, else `package/`). Subject folders merge.
-2. **Run** `archtest.command`. Build error → stop, report the first.
+2. **Run** `archtest.command`. Build error → fix it, run again. Red twice → **Question**, first error shown.
 3. **Baseline** each failing rule: the violation's type name (file name for `FileTree/` rules) → `ArchBaseline.entries["<id>"]`. Edit that dictionary only. Re-run: green.
    - Anything frozen → draft `Clear architecture baseline` (**store → create**), summary = count per rule.
 4. **Wire** into the build, as **lint → Setup** 2:
