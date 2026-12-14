@@ -23,24 +23,27 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
 - **`surfaces:`**, `pr_screenshots.replay`, `build.command` when set.
 - **Out dir** — `{reports}/<key>/shots/`, handed in. Never search.
 - **Only** (re-shoot) — ids to redo, else all.
+- **Shots page** — `{wiki}/screenshots.md`: how this project reaches its states (login, account, debug menu, paths).
 
 ## Steps
 
 1. **Take the request** as is: no shot added, none dropped. Empty → `RESULT: none`, stop.
    - Behavior → one run, a shot after each step, `after` side only.
 2. **Group** by surface. Line without one → the surface owning its files (**shots → Surfaces**). No owner → skipped.
-3. **Driver** per surface → **shots → Surfaces**. Read it, follow **shots → Driver contract**. Missing → skip that surface, the others still run.
-4. **Sides** — after = the folder holding the task branch, as is (already built: warm). Any `before/after` shot → base = `../.wa-worktrees/base`, kept between closes (warm build):
+3. **Read the shots page** first: its way in beats a new search. Missing → go on.
+4. **Driver** per surface → **shots → Surfaces**. Read it, follow **shots → Driver contract**. Missing → skip that surface, the others still run.
+5. **Sides** — after = the folder holding the task branch, as is (already built: warm). Any `before/after` shot → base = `../.wa-worktrees/base`, kept between closes (warm build):
    - Exists → `git -C <it> checkout -q --detach <merge-base>`, `git clean -fdq`.
    - Missing → `git worktree add --detach ../.wa-worktrees/base <merge-base>`, seeded (`${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
    - `<common>/whackagent/shots-prep.json` `point` = merge-base (`/wa-close` started the base build): `running` → wait for its end first, never touch `base` meanwhile. Then build as below: incremental.
-5. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
-6. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept), and its simulator `wa-base`.
+6. **Shoot** — surface after surface, driver once per surface, both worktrees (**shots → Driver contract**). State absent before → skip that side.
+7. **Clean** — what each driver's **Rules** say, whatever happened. `base` stays (detached, its build kept), and its simulator `wa-base`.
+8. **Note the way in** — found a reusable way the page lacks (login, account, menu, path to a screen) → add it to the shots page: one section per need, steps + code snippet, short. Wrong on the page → fix it.
 
 ## Never
 
 - Never edit code, fixtures or settings to reach a state. Unreachable (real login, server data) → skipped, never fake data.
-- Never write outside the out dir, except what a driver allows during a run.
+- Never write outside the out dir, except the shots page and what a driver allows during a run.
 - Never commit, push, or run `gh`.
 - Never leave a driver's temp file behind. `base` and simulator `wa-base` are kept on purpose.
 - Never mix devices, appearances or runners inside a pair.
