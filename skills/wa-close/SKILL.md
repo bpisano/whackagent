@@ -60,6 +60,7 @@ One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `c
 
 ## Never
 
+- Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
 - Never end on a stop with nothing to pick: every stop → a **Question** with a recommended way on, or the next tool call. Never "do it yourself".
 - Never land a task the verifier never saw, or with open findings, whatever NOTES say.
 - Never commit, push, merge, set `done` or delete a branch yourself: `wa` does.

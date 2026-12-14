@@ -66,6 +66,7 @@ No push, no task file edit, no PR edit, no review there.
 
 ## Never
 
+- Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
 - Never code yourself: the coder does, even a one-liner.
 - Never commit, push or touch git state yourself but in *Test branch round*: `wa`.
 - Never widen scope, never set `done`.

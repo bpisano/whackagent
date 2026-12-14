@@ -35,6 +35,7 @@ One `wa-pr-writer` (model sonnet), mode `draft`, folder = JSON `dir`, inputs = J
 
 ## Never
 
+- Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
 - Never write code, never read the diff: the coders do, `/wa-close` reviews.
 - Never decide a design point a task leaves open: it's a question for the user.
 - Never commit, push, merge or touch git state yourself: `wa`. Never the task file, backlog or a report.
