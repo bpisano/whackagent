@@ -1840,7 +1840,8 @@ def phase_feedback_publish(args):
     if not task or not cfg.pr_flow:
         raise Stop(f"{args.key}: nothing to publish (PR flow task)")
     rec = feedback_rec(cfg, task, tasks)
-    code, lines, pr, url = do_publish(cfg, rec, args.title, args.body_file)
+    # ready to merge stays ready: a feedback round never puts the PR back to draft
+    code, lines, pr, url = do_publish(cfg, rec, args.title, args.body_file, ready=task.status == "to-close")
     emit(*lines)
     if code != 0:
         return 1

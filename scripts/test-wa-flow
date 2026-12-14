@@ -33,7 +33,8 @@ case "\$1 \$2" in
     if [ "\$5" = mergeable ]; then echo MERGEABLE
     else echo "{\"number\":\$3,\"state\":\"OPEN\",\"isDraft\":\$(cat \$G/draft),\"url\":\"https://github.com/o/r/pull/\$3\"}"; fi ;;
   "pr create") echo 140 > "\$G/number"; echo true > "\$G/draft"; echo "https://github.com/o/r/pull/140" ;;
-  "pr edit"|"pr ready") ;;
+  "pr ready") [ "\$4" = --undo ] && echo true > "\$G/draft" || echo false > "\$G/draft" ;;
+  "pr edit") ;;
   *) echo "fake gh: \$*" >&2; exit 1 ;;
 esac
 EOF
@@ -560,6 +561,14 @@ code, text, data = wf(repo, "close", "publish", "add-a", "--title", "Add a", "--
 check(code == 0 and data["pr"] == "140", f"close publish --ready: {code} {text}")
 code, text, data = wf(repo, "close", "finish")
 check("✅ 1 **Add a** · PR #140 ready" in text and "→ next: merge https://github.com/o/r/pull/140" in text, f"PR flow landing: {text}")
+draft = Path(os.environ["HOME"]).parent / "gh" / "draft"
+check(draft.read_text().strip() == "false", f"close leaves the PR ready: {draft.read_text()}")
+code, text, data = wf(repo, "feedback", "prepare", "add-a rename it")
+(wt / "a.py").write_text("x = 5\n") if wt.exists() else (repo / "a.py").write_text("x = 5\n")
+code, text, data = wf(repo, "feedback", "deliver", "add-a", input=f"=== ASKED ===\nrename it\n=== CHANGES ===\nx is 5\n=== FILES ===\na.py\n=== REPORT ===\n" + REPORT)
+code, text, data = wf(repo, "feedback", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
+check(code == 0 and status(repo, "add-a") == "to-close" and draft.read_text().strip() == "false",
+      f"feedback on a PR ready to merge: stays ready, never back to draft: {code} {text} {draft.read_text()}")
 
 # ---------------------------------------------------------------- prepare as injected at load: cwd repo, args as one string
 
