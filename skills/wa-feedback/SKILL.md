@@ -66,6 +66,7 @@ No push, no task file edit, no PR edit, no review there.
 
 ## Never
 
+- Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. A `wa` failure that isn't the task's code (tooling, plugin bug) → one line in the report, the task stays where it is, go on with the others: not a question.
 - Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
 - Never code yourself: the coder does, even a one-liner.
 - Never commit, push or touch git state yourself but in *Test branch round*: `wa`.

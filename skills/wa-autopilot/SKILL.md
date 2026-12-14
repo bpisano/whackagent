@@ -35,6 +35,7 @@ One `wa-pr-writer` (model sonnet), mode `draft`, folder = JSON `dir`, inputs = J
 
 ## Never
 
+- Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. A `wa` failure that isn't the task's code (tooling, plugin bug) → one line in the report, the task stays where it is, go on with the others: not a question.
 - Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
 - Never write code, never read the diff: the coders do, `/wa-close` reviews.
 - Never decide a design point a task leaves open: it's a question for the user.
