@@ -326,12 +326,11 @@ def drop_simulator(key):
     return False
 
 
-def drop_shot_simulators(key=None):
-    """PR shot simulators `wa-shot-<key>`, `wa-shot-base-<key>` deleted: one key, or every one."""
-    names = {f"{SIM}shot-{key}", f"{SIM}shot-base-{key}"} if key else None
+def drop_shot_simulators(key):
+    """PR shot simulators of one task deleted: `wa-shot-<key>`, `wa-shot-base-<key>`."""
+    names = {f"{SIM}shot-{key}", f"{SIM}shot-base-{key}"}
     for d in simulators():
-        name = d.get("name", "")
-        if (name in names) if names else name.startswith(SIM + "shot-"):
+        if d.get("name", "") in names:
             sh("xcrun", "simctl", "delete", d["udid"])
 
 
@@ -597,11 +596,13 @@ def cmd_close(root, args):
         return close_land(root, rest)
     elif verb in ("reviewed", "publish", "sprint", "finish"):
         stdin = sys.stdin.read() if verb == "reviewed" else None
+        mine = list(run_state(root, "close").get("tasks", {}))  # read before finish clears the run
         code, data = flow(root, "close", verb, *absolute_files(rest), stdin=stdin)
         if verb == "publish" and rest:
             drop_shot_simulators(rest[0])
-        elif verb == "finish":
-            drop_shot_simulators()
+        elif verb == "finish":  # this close's tasks only: another close may still be shooting
+            for key in mine:
+                drop_shot_simulators(key)
     else:
         return usage()
     if data is not None:

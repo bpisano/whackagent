@@ -42,6 +42,7 @@ Captures what a PR asks for, nothing else (**pr → Screenshots**, **how-it-work
 
 ## Never
 
+- Never run a build or a test run in the background, never poll one: one Bash call, `timeout` 600000, both sides inside it (`&`, `wait`).
 - Never edit code, fixtures or settings to reach a state. Unreachable (real login, server data) → skipped, never fake data.
 - Never write outside the out dir, except the shots page and what a driver allows during a run.
 - Never commit, push, or run `gh`.
