@@ -152,6 +152,12 @@ out = buf.getvalue()
 assert code == 4 and "🔧 repair" in out and "missing here" in out, out
 data = json.loads(out.split("WA-JSON: ")[1])
 assert data["again"] == "wa close land k" and data["ahead"] == 1 and data["behind"] == 1, data
+g("reset", "-q", "--hard", "origin/wa/k")  # another task's commit copied in, the base got it too: dropped
+g("switch", "-q", "main"); open(f"{d}/o", "w").write("1"); g("add", "o"); g("commit", "-qm", "feat: other"); g("push", "-q", "origin", "main")
+g("switch", "-q", "wa/k"); g("cherry-pick", "main")
+problems, fixed, facts = m.doctor(d, "k")
+assert not problems and any("already in main" in f for f in fixed), (problems, fixed)
+assert subprocess.run(["git", "-C", d, "cherry", "origin/main", "HEAD"], capture_output=True, text=True).stdout.count("- ") == 0
 PYEOF3
 
 exit "$fail"

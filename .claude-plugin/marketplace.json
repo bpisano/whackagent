@@ -12,7 +12,7 @@
       "name": "whackagent",
       "source": "./",
       "description": "Dev workflow with Claude Code: tasks, code, review and wiki.",
-      "version": "1.3.0-dev.49",
+      "version": "1.3.0-dev.50",
       "author": {
         "name": "Benjamin Pisano"
       },

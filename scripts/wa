@@ -685,6 +685,16 @@ def doctor(root, key, taking=False):
                     if plain(x.split(" ", 1)[-1]) not in here_subjects]
             if lost:
                 problems.append(f"{branch}: origin has {len(lost)} commit(s) missing here: {', '.join(lost[:3])}")
+    if here == branch and not problems and has(f"origin/{base}"):  # another task's commits copied in, already in the base
+        copies = [l for l in git(folder, "cherry", f"origin/{base}", "HEAD").splitlines() if l.startswith("- ")]
+        merges = git(folder, "rev-list", "--merges", f"origin/{base}..HEAD")
+        if copies and not merges and not git(folder, "status", "--porcelain", "--untracked-files=no", "--", ".", ":!.whackagent"):
+            git(folder, "branch", "-f", f"wa-backup/{key}-{time.strftime('%H%M')}", "HEAD")
+            if sh("git", "rebase", "-q", "--autostash", f"origin/{base}", cwd=folder).returncode == 0:
+                fixed.append(f"{len(copies)} commit(s) already in {base} dropped (rebased on it)")
+            else:
+                sh("git", "rebase", "--abort", cwd=folder)
+                problems.append(f"{len(copies)} commit(s) already in {base} copied in, rebase conflicts")
     facts = {"key": key, "worktree": folder, "branch": branch, "on": here, "base": base, "stacked_on": stacked,
              "origin_branch": has(f"origin/{branch}"), "ahead": ahead, "behind": behind, "task_file": task_file,
              "local_only": git(folder, "log", "--format=%h %s", f"origin/{branch}..HEAD").splitlines()[:12] if ahead else [],
