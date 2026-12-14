@@ -441,7 +441,10 @@ def run(*argv, cwd=None, stdin=None):
 def round_job(*args):
     """One wa-round job: (exit code, its lines)."""
     result = run(sys.executable, os.path.join(HERE, "wa-round"), *args)
-    return result.returncode, result.stdout.strip().splitlines()
+    lines = result.stdout.strip().splitlines()
+    if result.returncode != 0 and result.stderr.strip():  # a crash or usage error: never a silent stop
+        lines += result.stderr.strip().splitlines()[-3:]
+    return result.returncode, lines
 
 
 def voice(kind, text):
@@ -872,9 +875,11 @@ def phase_deliver(args):
         argv += ["--type", rec["type"]]
     if rec["mode"] == "worktree" and not cfg.pr_flow:
         argv.append("--remove")
-    code, lines = round_job(*argv, "--", *paths)
+    # the coder commits its steps: no path left to commit is the normal case, never an error
+    code, lines = round_job(*argv, "--", *paths) if paths else (0, [])
     emit(f"{ref(rec)} → to test", *lines, *[f"⚠️ notes: {w}" for w in warn])
     if code != 0:
+        emit(f"{rec['n']} stop at commit: not delivered, fix then `wa done {rec['key']}` again")
         return 1
     rec["outcome"] = "delivered"
     saved = save_report(cfg, rec, report)

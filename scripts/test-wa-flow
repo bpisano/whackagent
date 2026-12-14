@@ -526,8 +526,12 @@ git(repo, "commit", "-qm", "untrack the board")
 git(repo, "push", "-q", "origin", "main")
 wa(repo, "prepare", str(repo))
 wa(repo, "take", str(repo), "add-a", "--wave", "1")
-(repo.parent / ".wa-worktrees" / "add-a" / "a.py").write_text("x = 1\n")
-deliver(repo, "add-a", "a.py")
+wta = repo.parent / ".wa-worktrees" / "add-a"
+(wta / "a.py").write_text("x = 1\n")
+git(wta, "add", "a.py")
+git(wta, "commit", "-qm", "feat: add a")  # the coder commits its steps
+code, text, data = deliver(repo, "add-a", "Step 1 committed (signed)")
+check(code == 0 and data["needs_publish"] and "stop at" not in text, f"PR flow deliver: steps already committed, nothing left to commit: {code} {text}")
 body_file = tmp / "pr.md"
 body_file.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
 wa(repo, "publish", str(repo), "add-a", "--title", "Add a", "--body-file", str(body_file))
