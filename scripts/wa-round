@@ -819,6 +819,11 @@ def shots_in(body_file, folder):
         if "|" in m.group(1) or before.lstrip().startswith("|"):  # a table row: one image a cell (Before | After)
             row = " | ".join(images)
             return (m.group(1) + row + m.group(3)) if "|" in m.group(1) else f"| {row} |"
+        sides = [f.rsplit(".", 1)[0].rsplit("-", 1)[-1] for f in found]
+        if sides == ["before", "after"] and not m.group(1).strip() and not m.group(3).strip():  # a lone pair: a table, labeled
+            french = len(re.findall(r"\b(?:le|la|les|une|des|est|pour)\b", text)) > len(re.findall(r"\b(?:the|and|is|for|with)\b", text))
+            head = "| Avant | Après |" if french else "| Before | After |"
+            return f"{head}\n|---|---|\n| {images[0]} | {images[1]} |"
         return m.group(1) + " ".join(images) + m.group(3)
     while SHOT.search(text):  # a line may hold two markers (Before | After): one pass each
         text = SHOT.sub(swap, text)
