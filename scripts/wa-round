@@ -494,11 +494,14 @@ def take(args):
         args.claim = "none"
     base = resolve_base(root, args.base)
     place = os.path.realpath(args.worktree) if args.worktree else os.path.realpath(root)
-    busy = checked_out(root).get(branch)
+    resolved = os.path.exists(os.path.join(place, ".git")) and resume(place, "stack")  # a restack conflict the
+    busy = checked_out(root).get(branch)                                               # caller resolved: finish it
     if busy and busy != place:
         raise Skipped(f"busy at {busy}")
     tags = []
     stash = False
+    if resolved:
+        tags.append("conflict resolved")
     files = [] if args.worktree or current_branch(root, "branch") == branch else dirty(root)
     if files:
         if not args.dirty:
@@ -540,8 +543,8 @@ def restack(cwd, pr, fork, args):
     blocker = tip(cwd, pr, args.stack[0])
     head = git(cwd, "rev-parse", blocker)
     if not is_ancestor(cwd, blocker, "HEAD"):
-        point = args.stacked_at or git(cwd, "merge-base", "HEAD", tip(cwd, pr, fork) or fork, step="stack")
-        rebase(cwd, blocker, "stack", upstream=point, autostash=args.dirty == "carry")
+        point = stack_point(cwd, pr, fork, args)
+        rebase(cwd, blocker, "stack", upstream=point, keep=True, autostash=args.dirty == "carry")
     tags = [f"stacked on {args.stack[0]} @ {short(cwd, head)}"]
     for other in args.stack[1:]:
         ref = tip(cwd, pr, other)
@@ -552,6 +555,25 @@ def restack(cwd, pr, fork, args):
             run(cwd, "git", "merge", "--abort")
             tags.append(f"not stacked on {other}: conflict ({', '.join(files)})")
     return tags
+
+
+def stack_point(cwd, pr, fork, args):
+    """Where the task's own commits start: the newest of the known old blocker tips still in HEAD's history.
+    A blocker rewritten since (commit split, rebase) leaves its old commits under the task: replaying them
+    onto its new tip makes false conflicts. Candidates: stored stack point, each blocker's fork point
+    (its reflog, local and origin), merge-base with the base."""
+    base = tip(cwd, pr, fork) or fork
+    found = [args.stacked_at] if args.stacked_at else []
+    for name in args.stack:
+        for ref in (name, f"origin/{name}"):
+            if has_ref(cwd, ref):
+                out = run(cwd, "git", "merge-base", "--fork-point", ref, "HEAD").stdout.strip()
+                found += [out] if out else []
+            out = run(cwd, "git", "merge-base", ref, "HEAD").stdout.strip() if has_ref(cwd, ref) else ""
+            found += [out] if out else []
+    found.append(git(cwd, "merge-base", "HEAD", base, step="stack"))
+    ok = [c for c in dict.fromkeys(found) if is_ancestor(cwd, c, "HEAD")]
+    return max(ok, key=lambda c: int(run(cwd, "git", "rev-list", "--count", c).stdout.strip() or 0))
 
 
 def unstack(cwd, pr, branch, fork, point, carry=False):

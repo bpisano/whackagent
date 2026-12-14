@@ -407,14 +407,19 @@ out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --stack wa/43-y --st
 [ "$(tail -1 "$WS/blocker.txt")" = wip ] && [ -n "$(git -C "$WS" status --porcelain blocker.txt)" ] || err "carry restack: change lost or committed"
 git -C "$WS" checkout -q blocker.txt
 new=$more
-# Blocker change clashes with own commit → rebase aborted, stop, lock freed.
+# Blocker change clashes with own commit → rebase left in progress for the caller, stop, lock freed;
+# resolved + `git add` → the same take finishes it.
 reset_logs
 echo theirs > "$OTHER/mine.txt" && git -C "$OTHER" add -A && git -C "$OTHER" commit -q -m clash && git -C "$OTHER" push -q origin wa/43-y
 head=$(git -C "$WS" rev-parse HEAD)
 out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --stack wa/43-y --stacked-at "$new"); code=$?
-[ "$code" = 1 ] && [ "$out" = "#45 stop at stack: conflict: mine.txt" ] || err "stack conflict: got '$out' ($code)"
-[ "$(git -C "$WS" rev-parse HEAD)" = "$head" ] || err "stack conflict: HEAD moved"
+[ "$code" = 1 ] && [ "$out" = "#45 stop at stack: conflict: mine.txt · in progress" ] || err "stack conflict: got '$out' ($code)"
 has "$(cat "$TMP/board.log")" "release 45 coding --reset-to todo --unassign me" "stack conflict"
+echo mine > "$WS/mine.txt" && git -C "$WS" add mine.txt
+out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --stack wa/43-y --stacked-at "$new"); code=$?
+[ "$code" = 0 ] && case "$out" in *"conflict resolved"*) ;; *) false;; esac || err "stack conflict resolved: got '$out' ($code)"
+[ "$(git -C "$WS" log -1 --format=%s HEAD^)" = clash ] || err "stack conflict resolved: not on the blocker's tip"
+git -C "$WS" reset -q --hard "$head"
 # Blocker merged → back on main.
 out=$("$ROUND" take "$REPO" 45 --base main --worktree "$WS" --unstack "$new")
 has "$out" "#45 on wa/45-s (base: main) · unstacked" "unstack"
