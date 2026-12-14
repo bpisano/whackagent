@@ -748,6 +748,16 @@ out=$("$ROUND" commit "$LREPO" w --title "Add due dates to todos" --type feature
 [ "$fail" = 0 ] && echo "✅ ignored paths left out of the commit"
 
 
+# tidy: markdown after a closing fold gets its blank line
+python3 - "$ROUND" <<'EOF' && echo "✅ body: blank line after a closing fold" || { echo "❌ body: closing fold"; fail=1; }
+import importlib.machinery, importlib.util, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("r", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("r", loader)); loader.exec_module(m)
+f = tempfile.mktemp(suffix=".md")
+open(f, "w").write("<dl><dd><details>\n<summary>x</summary>\n</details></dd></dl>\n- Next `line`\n</details>\n\nok\n")
+m.tidy_body(f)
+assert open(f).read() == "<dl><dd><details>\n<summary>x</summary>\n</details></dd></dl>\n\n- Next `line`\n</details>\n\nok\n", open(f).read()
+EOF
+
 # shots: a pair in a table row → before cell, then after cell
 python3 - "$ROUND" <<'EOF' && echo "✅ shots: pair in a table row, before then after" || { echo "❌ shots: pair in a table"; fail=1; }
 import importlib.machinery, importlib.util, os, sys, tempfile

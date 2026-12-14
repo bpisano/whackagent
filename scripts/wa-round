@@ -736,6 +736,7 @@ def publish(args):
     if args.body_file and not os.path.isfile(args.body_file):
         raise Stop("pr", f"no body file {args.body_file}", failed=True)
     if not args.blocked and args.body_file:
+        tidy_body(args.body_file)
         pr_check(cwd, args.body_file, args.base)
     attach, shot_tags = shots_in(args.body_file, args.shots) if args.body_file and not args.blocked else ([], [])
     git(cwd, "fetch", "-q", "origin", step="fetch")
@@ -787,6 +788,14 @@ def publish(args):
 
 SHOT = re.compile(r"^(.*?)<!-- shot:([\w.-]+) -->(.*)$", re.M)
 LOCAL_IMAGE = re.compile(r"!\[[^\]]*\]\((?!https?://)([^)\s]+)\)|<img[^>]*\bsrc=\"(?!https?://)([^\"]+)\"")
+
+
+def tidy_body(body_file):
+    """Markdown right after a closing HTML line (`</details></dd></dl>`) stays raw on GitHub: blank line added."""
+    text = open(body_file).read()
+    fixed = re.sub(r"^([ \t]*</(?:details|dl|dd|div|table)>[^\n]*)\n(?=[ \t]*[^\s<])", r"\1\n\n", text, flags=re.M)
+    if fixed != text:
+        open(body_file, "w").write(fixed)
 
 
 def shots_in(body_file, folder):
