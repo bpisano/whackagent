@@ -418,6 +418,13 @@ parts = ("=== ASKED ===\nmake it 2\n=== TRIAGE ===\nadjustment: value\n=== CHANG
 code, text, data = wf(repo, "feedback", "deliver", "add-a", input=parts)
 body = task_text(repo, "add-a")
 check(code == 0 and status(repo, "add-a") == "to-test", f"feedback deliver: {code} {text}")
+tc = project(tasks=[("add-a", "Add a", "todo", "")])
+coded(tc, "add-a", "a.py")
+(tc / ".whackagent" / "tasks" / "add-a.md").write_text(task_text(tc, "add-a").replace("status: to-test", "status: to-close"))
+wf(tc, "feedback", "prepare", "add-a make it 2")
+(tc / "a.py").write_text("x = 2\n")
+code, text, data = wf(tc, "feedback", "deliver", "add-a", input=parts)
+check(code == 0 and status(tc, "add-a") == "to-close" and data["state"] == "to-close", f"feedback on a to-close task: stays to close: {code} {text}")
 check("### Round 1" in body and "- Asked: make it 2" in body and "- Files (round 1): `a.py`" in body and "- Round 1: Value is 2" in body
       and "manual validation" in body and "- Value is 2" in body, f"feedback sections: {body}")
 check(git(repo, "rev-parse", "HEAD") == before and "a.py" in git(repo, "status", "--porcelain"), "feedback in place commits nothing")

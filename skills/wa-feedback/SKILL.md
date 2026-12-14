@@ -6,7 +6,7 @@ model: sonnet
 
 # /wa-feedback
 
-Applies the user's notes on a coded task without losing rules. Ends at `to-test`. `wa` runs the plumbing and the gates (task, branch, checks, task file, PR). You pilot: triage, rules, one coder agent.
+Applies the user's notes on a coded task without losing rules. Ends at `to-test`, or stays `to-close` (ready to merge). `wa` runs the plumbing and the gates (task, branch, checks, task file, PR). You pilot: triage, rules, one coder agent.
 
 Read: voice, components
 
