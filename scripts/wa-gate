@@ -22,6 +22,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import stop_wait  # noqa: E402
 MAX_AGE = 12 * 3600
 TAIL = 8 * 1024 * 1024
 LIVE = {"autopilot": ("flow", {"pending", "taken"}), "close": ("close", {"pending"})}
@@ -130,6 +132,8 @@ def main():
         return 0
     if pending and working(common, run, pending, text):
         return 0
+    if stop_wait.on_purpose(hook.get("transcript_path")):
+        return 0
     memo_file = os.path.join(common, "whackagent", "gate.json")
     try:
         memo = json.load(open(memo_file))
@@ -153,4 +157,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:  # a hook bug never blocks nor shows: the session stops as asked
+        sys.exit(0)

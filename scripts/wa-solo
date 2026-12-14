@@ -22,6 +22,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import stop_wait  # noqa: E402
 FLOW = os.path.join(HERE, "wa-flow")
 YOUNG = 5  # fewer tracked source files → every convention module in full
 MAX_BLOCKS = 3
@@ -221,53 +223,16 @@ def cmd_done(repo, key):
     return 0
 
 
-def agents_working(path):
-    """An agent launched in the background (Agent call answered "Async agent launched") with no
-    task-notification for it yet: it works, its end wakes the session."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - 8_000_000))
-            text = f.read().decode("utf-8", "ignore")
-    except (OSError, TypeError):
-        return False
-    launched = set()
-    for line in text.splitlines():
-        if "Async agent launched" not in line:
-            continue
-        try:
-            content = (json.loads(line).get("message") or {}).get("content") or []
-        except ValueError:
-            continue
-        launched |= {c.get("tool_use_id") for c in content if isinstance(c, dict) and c.get("type") == "tool_result"
-                     and "Async agent launched" in json.dumps(c.get("content"))}
-    return any(i and f"<tool-use-id>{i}</tool-use-id>" not in text for i in launched)
-
-
-def asking(path):
-    """The session's last message waits on the user: an AskUserQuestion call, or text ending in a question."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - 2_000_000))
-            lines = f.read().decode("utf-8", "ignore").splitlines()
-    except (OSError, TypeError):
-        return False
-    for line in reversed(lines):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if entry.get("type") != "assistant":
-            continue
-        content = (entry.get("message") or {}).get("content") or []
-        if any(isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "AskUserQuestion" for c in content):
-            return True
-        text = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text").strip()
-        if text:
-            return text.splitlines()[-1].rstrip(" *_`)").endswith("?")
-    return False
 
 
 def cmd_gate():
+    try:
+        return _gate()
+    except Exception:  # a hook bug never blocks nor shows: the session stops as asked
+        return 0
+
+
+def _gate():
     try:
         event = json.load(sys.stdin)
     except json.JSONDecodeError:
@@ -275,7 +240,7 @@ def cmd_gate():
     repo = event.get("cwd") or os.getcwd()
     state = load(repo)
     path = event.get("transcript_path")
-    if not state or state["blocks"] >= MAX_BLOCKS or asking(path) or agents_working(path):
+    if not state or state["blocks"] >= MAX_BLOCKS or stop_wait.on_purpose(path):
         return 0
     state["blocks"] += 1
     save(repo, state)
