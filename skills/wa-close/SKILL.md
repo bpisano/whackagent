@@ -26,7 +26,7 @@ Read: voice, components
 7. **Gate** — JSON `gate` and NOTES don't already say land → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
 8. **Land** — `wa land <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` on `PAGES: none`. It checks the build, folds the feedback fixups into their steps, keeps the coder's steps.
    - `⛔ build red` → one `wa-implementer` (model sonnet) fix mode with the ❌ lines, then land again.
-   - `needs_split` (one commit too big to be a step) → one `wa-commit-split` (model sonnet), `run_in_background: true`: task file, `base`, `head`, `build`, `pr_language`, type, key. Go on with the next independent task meanwhile. Its end → `wa land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`.
+   - `needs_split` (one commit too big to be a step) → one `wa-commit-split` (model sonnet), never in background: task file, `base`, `head`, `build`, `pr_language`, type, key. Several tasks → their splits in one message, in parallel. Its end → `wa land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`.
    - `stop … conflict … · in progress` → resolve it, always, same rule as *Take*, then same call again.
    - `stop … dirty: <files>` → they are the task's work: `wa land <key> --wiki … --include <files>`, no question. Name them in your reply.
    - `stop … unmerged` → **Question**, say what would be lost.

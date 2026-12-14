@@ -1025,8 +1025,8 @@ def build_test_branch(cfg, state, delivered):
         blocker = next((s for s in rec["blocked_by"] if s in done), "")
         specs.append(f"{rec['key']}={rec['branch']}" + (f":{blocker}" if blocker else ""))
     names = " · ".join(r["n"] for r in ordered)
-    sprints = {r["sprint"] for r in ordered}
-    if len(ordered) == 1 and not ordered[0]["sprint"]:
+    sprints = {r["sprint_branch"] for r in ordered}  # a sprint without its own branch (no sprint prefix) is no sprint here
+    if len(ordered) == 1 and not ordered[0]["sprint_branch"]:
         rec = ordered[0]
         code, lines = round_job("take", cfg.root, round_n(rec), "--base", rec["base"], "--branch", rec["branch"],
                                 "--claim", "none")
@@ -1034,7 +1034,7 @@ def build_test_branch(cfg, state, delivered):
             return [f"branch: {rec['branch']}, you're on it"]
         return [f"⚠️ {rec['branch']} not checked out: {lines[0].split(': ', 1)[-1] if lines else 'busy'} · "
                 f"git checkout {rec['branch']}"]
-    if len(sprints) == 1 and "" not in sprints:
+    if len(sprints) == 1 and None not in sprints:
         name = f"{ordered[0]['sprint_branch']}-test"
         argv = ["test-branch", cfg.root, name, "--base", ordered[0]["sprint_branch"], "--sprint"]
         label = f"test branch: {name} = sprint + {names}"

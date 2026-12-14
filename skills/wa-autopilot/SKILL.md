@@ -19,14 +19,12 @@ Read: voice, components
    - Same wave only when the tasks' `## Design` files (else their criteria's screens) don't overlap and neither builds on the other. Any doubt → next wave.
    - A task after every task in its `after`. At most config `parallel.max` (default 3) agents at once.
 3. **Take** — per wave, `wa take <keys> --wave <n>`. JSON `tasks`: `brief` per taken task, skipped ones dropped.
-4. **Code** — one `wa-implementer` (model = JSON `coder_model`) per taken task, all in one message, `run_in_background: true`. Prompt = its `brief`. Keep each `agentId`.
-   - Its end wakes you: go on with that task, the others keep running.
+4. **Code** — one `wa-implementer` (model = JSON `coder_model`) per taken task, all in one message: they run in parallel, the message returns when the wave is done. Never `run_in_background`: a turn ended early kills them. Prompt = its `brief`. Keep each `agentId`.
 5. **Each receipt**:
    - `RESULT: blocked` → keep its question for the end. `wa done <key>`, stdin = the receipt: the task waits with its question.
    - Done → `wa done <key>`, stdin = the receipt, `=== REPORT ===`, then its **components → Report**. `⛔ checks red` → `SendMessage` the coder the ❌ lines, again.
    - `stop at report` → fix the prose, again.
    - `needs_publish` → *Draft PR*.
-   - A slot frees → take and code the next wave's task.
 6. **Questions** — every wave done, each kept question → **Question** (`AskUserQuestion`), recommendation first. Answer → `wa take <key>`, `SendMessage` its coder the answer, back to 5.
    - No answer (user away) → the task keeps its question: `/wa-autopilot <id>` asks it again.
 7. **Finish** — `wa finish`, once. Write your reply to `{reports}/autopilot-reply.md`: its output minus `WA-` lines, per **components → Batch report**. `wa say <file>` → reply = its output. `⛔ output not shown` → rewrite per the ❌ lines, again.

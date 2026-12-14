@@ -190,6 +190,19 @@ check(code == 0 and "branch: main, you're on it" in text and "? 2 · **Add b**" 
 check((repo / ".whackagent" / "reports" / f"autopilot-{__import__('datetime').date.today()}.md").exists(), "batch report saved")
 check("→ next: /wa-close 1" in text, "finish next")
 
+# ---------------------------------------------------------------- sprint without sprint branches (sprint_prefix empty)
+
+repo = project("  per_task: true\n", tasks=[("add-a", "Add a", "todo", "sprint: Circuits\n")])
+config = repo / ".whackagent" / "config.md"
+config.write_text(config.read_text().replace("  base: main\n", "  base: main\n  sprint_prefix: \"\"\n"))
+git(repo, "commit", "-qam", "no sprint branches")
+wa(repo, "prepare", str(repo))
+wa(repo, "take", str(repo), "add-a", "--wave", "1")
+(repo.parent / ".wa-worktrees" / "add-a" / "a.py").write_text("x = 1\n")
+deliver(repo, "add-a", f"{repo.parent}/.wa-worktrees/add-a/a.py")
+code, text, data = wa(repo, "finish", str(repo))
+check(code == 0 and "branch: wa/add-a, you're on it" in text, f"sprint, no sprint branch: finish checks the task branch out: {code} {text}")
+
 # ---------------------------------------------------------------- worktrees: per_task true
 
 cfg = "  per_task: true\n"
