@@ -22,15 +22,15 @@ Each state says what's left to do.
 |---|---|---|
 | `draft` | idea, not grilled | `/wa-task` |
 | `grilling` | locked, being grilled | wait, or `/wa-task` resumes your lock |
-| `todo` | ready to code | `/wa-code` |
-| `coding` | code being written | `/wa-code` resumes |
+| `todo` | ready to code | `/wa-autopilot` |
+| `coding` | code being written | `/wa-autopilot` resumes |
 | `to-test` | coded, user tests | `/wa-feedback` or `/wa-close` |
 | `to-close` | reviewed, user retests | `/wa-close` |
 | `done` | closed | — |
 | `canceled` | dropped, reason noted | — |
 
 - `/wa-task` always grills: lock `grilling`, ends `todo`.
-- `coding` = code being written, nothing else. Set by `/wa-code`, `/wa-feedback`.
+- `coding` = code being written, nothing else. Set by `/wa-autopilot`, `/wa-feedback`.
 - Review rounds (`/wa-close`) lock without moving the state.
 - "Review" = the verifier's pass, never a state.
 - Locks: `board` → atomic claim (**store → Locks**). `files` → plain status.
@@ -86,7 +86,7 @@ Task blocked by another = needs its code landed first.
 - **Open** = blocker not `done`. `canceled` blocker → no longer blocks, say so once.
 - Effects:
   - board → `⛔ #12`, never suggested as next
-  - `/wa-code` → **Warning**, recommend blocker first, go on only on yes
+  - `/wa-autopilot` → **Warning**, recommend blocker first, go on only on yes
   - `/wa-autopilot` → stacks it (**git → Stacking**)
   - prioritization → blocker always above
 

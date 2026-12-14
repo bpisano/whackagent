@@ -1,6 +1,6 @@
 # Round
 
-Every git and board job of a task, any backend or flow, run by `scripts/wa-round`. `wa-run` calls it for `/wa-autopilot`, `/wa-feedback`, `/wa-close`; a skill cites a job here instead of restating it.
+Every git and board job of a task, any backend or flow, run by `scripts/wa-round`. `scripts/wa` calls it through `wa-flow`; a skill cites a job here instead of restating it.
 
 ## Jobs
 

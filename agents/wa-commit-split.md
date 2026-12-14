@@ -18,7 +18,6 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
 - **Base** sha (stack point if stacked) and **HEAD** sha of the task branch.
 - `build.command` when set, `pr_language`, task type.
 - **Key** — task key, for the worktree path.
-- `format: json` → **Json**.
 
 ## Steps
 
@@ -40,14 +39,6 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
 - Failures > planned steps → `FALLBACK: steps don't build alone`.
 - Last code step red → `FALLBACK: final build red` (original build was green: report, never fix).
 
-## Json
-
-`format: json` (wa-run): read-only. No worktree, commit, build or branch: the script builds the steps and checks them.
-- Plan the steps (steps 1–2), return the schema's JSON: `result: split`, `steps` `[{subject, files}]`, build order.
-- `subject` = the full commit subject, prefix included (**steps → Message**). `files` = paths from `changed files`, whole files.
-- Every changed file in exactly one step: a rename or delete = both paths. Docs, task, wiki, reports: last step, `docs:`.
-- Can't split in ≤ 8 steps, each building alone → `result: fallback`, `reason`.
-- Resumed with the script's refusal → the whole `steps` list again.
 
 ## Never
 

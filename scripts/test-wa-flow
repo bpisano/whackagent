@@ -171,7 +171,7 @@ check(git(repo, "show", "--name-only", "--format=", "HEAD").split() and "a.py" i
 check(".whackagent/tasks/add-a.md" in git(repo, "show", "--name-only", "--format=", "HEAD"), "deliver: in-place commits the task file")
 check(not (repo / ".git" / "whackagent" / "plan-add-a.json").exists(), "deliver: plan cleared")
 saved = (repo / ".whackagent" / "reports" / "add-a.md").read_text()
-check("branch: main — you're on it" in saved and saved.index("branch:") < saved.index("build ✅"), f"report: Branch line before Status line: {saved}")
+check("branch: main, you're on it" in saved and saved.index("branch:") < saved.index("build ✅"), f"report: Branch line before Status line: {saved}")
 code, text, data = deliver(repo, "add-a", "a.py")
 check(code == 0, "deliver again is safe")
 
@@ -186,7 +186,7 @@ b = task_text(repo, "add-b")
 check(code == 0 and status(repo, "add-b") == "todo" and "note: blocked" in b and "BLOCKED: Which store?" in b, f"blocked path: {text}\n{b}")
 check(data and data["state"] == "blocked", "blocked json")
 code, text, data = wa(repo, "finish", str(repo))
-check(code == 0 and "branch: main — you're on it" in text and "? 2 · **Add b**" in text and "**: blocked\nWhich store?" in text, f"in-place finish: {text}")
+check(code == 0 and "branch: main, you're on it" in text and "? 2 · **Add b**" in text and ": blocked\nWhich store?" in text, f"in-place finish: {text}")
 check((repo / ".whackagent" / "reports" / f"autopilot-{__import__('datetime').date.today()}.md").exists(), "batch report saved")
 check("→ next: /wa-close 1" in text, "finish next")
 
@@ -221,13 +221,13 @@ check("to-test" in git(repo, "show", "wa/add-a:.whackagent/tasks/add-a.md"), "ta
 check(git(repo, "branch", "--show-current") == "main", "main checkout stays on main")
 # one delivered task → its branch checked out
 code, text, data = wa(repo, "finish", str(repo))
-check("branch: wa/add-a — you're on it" in text and git(repo, "branch", "--show-current") == "wa/add-a", f"single task finish: {text}")
+check("branch: wa/add-a, you're on it" in text and git(repo, "branch", "--show-current") == "wa/add-a", f"single task finish: {text}")
 git(repo, "checkout", "-q", "main")
 # second task → run test branch with both
 code, text, data = deliver(repo, "add-b", f"{repo.parent}/.wa-worktrees/add-b/b.py")
 code, text, data = wa(repo, "finish", str(repo))
 name = f"wa/autopilot-{__import__('datetime').date.today()}-test"
-check(f"test branch: {name} = 1 · 2 — you're on it" in text, f"multi finish: {text}")
+check(f"test branch: {name} = 1 · 2, you're on it" in text, f"multi finish: {text}")
 check(git(repo, "branch", "--show-current") == name, "test branch checked out")
 check((repo / "a.py").exists() and (repo / "b.py").exists(), f"test branch holds both tasks: {os.listdir(repo)} {git(repo, 'log', '--oneline', '--all', '--graph')} {git(repo, 'status', '--short')}")
 # blocked in a worktree: kept
@@ -400,7 +400,7 @@ check("### Round 1" in body and "- Asked: make it 2" in body and "- Files (round
       and "manual validation" in body and "- Value is 2" in body, f"feedback sections: {body}")
 check(git(repo, "rev-parse", "HEAD") == before and "a.py" in git(repo, "status", "--porcelain"), "feedback in place commits nothing")
 check(not (repo / ".git" / "whackagent" / "plan-add-a.json").exists(), "feedback clears the plan")
-check("branch: main — you're on it" in text, f"feedback prints the saved report: {text}")
+check("branch: main, you're on it" in text, f"feedback prints the saved report: {text}")
 code, text, data = wf(repo, "feedback", "deliver", "add-a", input=parts.replace("make it 2", "a seamless thing", 1).replace("A thing exists", "A seamless thing"))
 check(code == 1 and "stop at report" in text, f"feedback voice-check: {text}")
 code, text, data = wf(repo, "feedback", "prepare", "add-a more")
@@ -436,7 +436,7 @@ check(code == 0 and git(repo, "branch", "--show-current") == "wa/add-a", f"close
 wf(repo, "close", "reviewed", "add-a")
 code, text, data = wf(repo, "close", "land", "add-a")
 code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
-check(code == 0 and "landed sprint/s" in text and "🏁 S — 1/1" in text, f"branch land into the sprint: {code} {text}")
+check(code == 0 and "landed sprint/s" in text and "🏁 S 1/1" in text, f"branch land into the sprint: {code} {text}")
 check(git(repo, "branch", "--show-current") == "sprint/s" and "status: done" in git(repo, "show", "sprint/s:.whackagent/tasks/add-a.md"),
       "done reached the sprint branch with the merge")
 check(git(repo, "status", "--porcelain", "--untracked-files=no") == "", "branch flow: nothing left dirty")

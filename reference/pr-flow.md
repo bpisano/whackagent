@@ -19,7 +19,7 @@ Every round pushed, one draft PR per task, `done` only on merge. Skills say `PR 
 ## Rounds
 
 - **Every round ends with commit + push** on the task branch. **No push mid-round.** `board`: that push releases the lock.
-- First round with no PR (first `/wa-code`, or a task older than PR flow) opens a draft PR: `gh pr create --draft --base <base> --head <branch> --assignee @me` (`github`: `--label <type>`). Base: blocker branch if stacked (**git → Stacking**), else sprint branch, else `branch.base`. Title + body → **pr**.
+- First round with no PR (first `/wa-autopilot`, or a task older than PR flow) opens a draft PR: `gh pr create --draft --base <base> --head <branch> --assignee @me` (`github`: `--label <type>`). Base: blocker branch if stacked (**git → Stacking**), else sprint branch, else `branch.base`. Title + body → **pr**.
   - Record it: `board` → `link-pr <n> <pr>`. `files` → `pr: <n>` in the task file.
 - Every later round → same PR, body rewritten (**pr → Body**), `gh pr edit <pr> --body-file`. Never a second PR.
 - PR ready + new round → `gh pr ready --undo` first.

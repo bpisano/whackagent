@@ -96,7 +96,7 @@ archtest:                      # architecture rules as unit tests: violation = b
 verify:                        # runtime check — implementer drive app it just built
   mode: autopilot              # WHO exercise app after green build:
                                #   autopilot — agent drive it in /wa-autopilot only (nobody there
-                               #     to test); attended /wa-code + /wa-feedback stop at build + tests and
+                               #     to test); /wa-feedback stops at build + tests and
                                #     YOU validate by testing app yourself. Default for app targets.
                                #   always — agent drive it every run, attended or not.
                                #   off — agent never drive it; build + tests whole proof.
@@ -129,7 +129,7 @@ commit:
                                # of the machine running it. Never "Claude", never Co-Authored-By.
 
 branch:
-  per_task: false              # /wa-code work on own branch per task instead of current one
+  per_task: false              # own branch per task instead of the current one (/wa-autopilot: always)
                                # PR flow: always true
   prefix: "wa/"                # branch name: <prefix><key> → wa/add-apple-login (github: wa/42-add-apple-login)
   base: current                # fork point: current | main | <branch name>
@@ -139,7 +139,7 @@ branch:
                                #   wa/add-apple-login     ← forked from it, merged back by /wa-close
                                #   (github backend: wa/42-add-apple-login)
                                # So task 3 of sprint see task 1 work — same screen, no blind conflict.
-                               # Created by whoever need it first: /wa-code step 0 or /wa-autopilot
+                               # Created by whoever need it first: /wa-autopilot
                                # wave setup. Empty string → sprint get no branch, tasks use base:.
                                #   sprint/login-refacto-test ← LOCAL test branch: sprint + every
                                #                            delivered task, rebuilt and checked out after
@@ -161,6 +161,7 @@ close:                         # WHERE work land when /wa-close finish a task. T
                                # PR flow: ignored — task already has its draft PR;
                                #   /wa-close rebase, push, mark it ready. YOU merge.
   target: main                 # where pr/merge land. Ignored by `nothing`.
+                               # `base` = each task's own base (its fork point).
   delete_branch: auto          # auto   — delete only once code live elsewhere (merged into sprint
                                #   branch, or merged into target). `pr` and `nothing` keep it:
                                #   PR need its branch, and so do you.
@@ -181,31 +182,8 @@ worktree:                      # worktrees the plugin builds in: /wa-autopilot, 
                                # Missing in main checkout → skipped; already in worktree → kept.
                                # /wa-setup and /wa-update propose ignored folders over 100 MB.
 
-models:                        # /wa-autopilot, /wa-feedback, /wa-close: model per role of scripts/wa-run.
-                               # Empty → default in comment. sonnet | opus | haiku | full model id.
-  planner: ""                  # opus   — splits a task into detailed bricks before coding
-  coder: ""                    # sonnet — codes the bricks. Empty → implementer: below
-  implementer: ""              # sonnet — autofix rounds at /wa-close
-  verifier: ""                 # opus   — the review
-  triage: ""                   # sonnet — sorts /wa-feedback notes
-  wiki: ""                     # sonnet — wiki pages at /wa-close
-  commit-split: ""             # sonnet — build steps at /wa-close (commit.steps: on)
-  pr-writer: ""                # sonnet — PR title + body
-  effort: ""                   # --effort of every role: low | medium | high | xhigh. Empty → medium
-  effort_planner: ""           # one per role, wins over effort:. Empty → effort:
-  effort_coder: ""
-  effort_implementer: ""
-  effort_verifier: ""
-  effort_triage: ""
-  effort_wiki: ""
-  effort_commit-split: ""
-  effort_pr-writer: ""
-                               # env WA_RUN_MODELS="planner=sonnet,…" / WA_RUN_EFFORT win over both.
-
-steps:                         # rules wa-run decides by, no model
-  split_min_files: 2           # /wa-close skips the commit split: code files ≤ this (tests,
-  split_min_lines: 150         #   .whackagent/ aside), or lines ≤ this, or one Changes line
-  feedback_plan_files: 2       # /wa-feedback: triaged files ≤ this → coder direct, else planner first
+parallel:
+  max: 3                       # /wa-autopilot: coder agents at once, one per task in its own worktree
 
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages to save re-read tokens

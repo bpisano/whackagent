@@ -43,4 +43,4 @@ Read: voice, components, tasks, store
 ## Next
 
 - Findings left → `→ next: /wa-review --fix`, else `/wa-board`.
-- Reviewing a task in flow → `/wa-code` (autofix on).
+- Reviewing a task in flow → `/wa-close` (autofix on).

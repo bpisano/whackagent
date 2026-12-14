@@ -17,7 +17,7 @@ Then run `/wa-setup` in your project.
 
 `/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means.
 
-`/wa-code` builds it on its own branch. You test the app.
+`/wa-autopilot` builds it on its own branch, in its own worktree, while you keep working. Give it several tasks and it codes them side by side. You test the app.
 
 `/wa-feedback` fixes what you didn't like. Repeat until it's right.
 
@@ -39,30 +39,17 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 <img src="docs/tui.png" alt="The terminal app with three projects">
 
-## The runner
+## How it runs
 
-`/wa-autopilot` and `/wa-feedback` run on `scripts/wa-drive`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. When a step needs judgment, like planning, coding or reviewing, it names an agent and your session starts it: you see it work in Claude Code. Each agent gets only what its step needs and sends back a JSON answer the script checks. The session itself runs on haiku and never reads the code, so a task costs far fewer tokens.
+Your session pilots each command on Sonnet. The mechanical steps go through one tool, `scripts/wa`: it takes the task, makes the worktree, builds, runs the tests, commits the task file, opens the PR, lands the branch. Agents do what needs a fresh head: one coder per task, the review, the wiki, the PR text, the commit split. You see each one work in Claude Code.
+
+`wa` holds the gates. It refuses to deliver a task whose build or tests are red, to land a task nobody reviewed or whose review still has open findings, to land without a wiki answer, and to publish a PR whose text fails `check-pr`. Each refusal says why and what to run next. The final message of a command goes through `check-voice` before you see it.
+
+`/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). A coder commits one step at a time, each step green. When a task leaves a design point open, its coder stops and asks: the questions come at the end of the batch. Feedback fixes land as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
+
+Anything you type after the task goes to the agents as notes: `/wa-close 12 keep the old API name`.
 
 It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
-
-`/wa-close` works the other way: your session runs it on Sonnet and calls each step of `scripts/wa-flow` itself (take, review, wiki, land, PR). Agents still do the review, the fixes, the wiki and the PR text. Anything you type after the task goes to them as notes: `/wa-close 12 keep the old API name`. When a step stops on something unexpected, the session reads why and goes around it or asks you.
-
-A Stop hook keeps the session going while a run is half-done, and while a task of `/wa-close` is neither landed nor stopped with a reason. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead. A batch of one task skips the planner: the coder explores the code itself.
-
-`scripts/wa-run` still runs the same steps with hidden `claude -p` calls, for comparison in the bench.
-
-Each role has its own model. Change one with `models.<role>` in the config, for example `models.coder: opus`.
-
-| Role | Does | Default |
-|---|---|---|
-| planner | splits a task into detailed bricks | opus |
-| coder | codes the bricks | sonnet |
-| implementer | fixes review findings | sonnet |
-| verifier | reviews the code | opus |
-| triage | sorts your feedback notes | sonnet |
-| wiki | writes the wiki pages | sonnet |
-| commit-split | splits the history into build steps | sonnet |
-| pr-writer | writes the PR | sonnet |
 
 <details><summary>Bench</summary>
 
@@ -76,7 +63,7 @@ Fixtures live in `scripts/bench-fixtures/`. `todo` is small, one file. `bookmark
 
 On `bookmarks`, 3 runs each:
 
-| | v1.1.0 | runner |
+| | v1.1.0 | 1.2 runner |
 |---|---|---|
 | tasks done | 0/3 | 3/3 |
 | tokens | 2.77M | 1.23M |
@@ -94,8 +81,7 @@ A real bench spends tokens on your subscription.
 - `/wa-pitch <idea>`: turns a project idea into sprints and tasks
 - `/wa-task <idea>`: turns an idea into a clear task
 - `/wa-draft <idea>`: notes an idea for later
-- `/wa-code <task>`: codes a task
-- `/wa-autopilot <tasks>`: codes several tasks while you're away
+- `/wa-autopilot <tasks>`: codes one task or several, each in its worktree
 - `/wa-feedback <notes>`: fixes what you saw while testing
 - `/wa-close <tasks>`: reviews and finishes the tasks
 - `/wa-board`: shows the backlog and what to do next

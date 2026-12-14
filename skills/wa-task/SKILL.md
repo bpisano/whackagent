@@ -65,7 +65,7 @@ Read: voice, components, tasks, store, git
 2. **Branch** — `develop` (**store → Helper**).
 3. **Worktree** — `git fetch origin <branch>`, `git worktree add ../.wa-worktrees/<n>-<slug> <branch>`.
 4. **Write** the task file there, `git add` it alone, commit `Grill #<n> <title>` (**git → Commits**), push.
-5. **Remove** the worktree. Branch stays on remote for `/wa-code`.
+5. **Remove** the worktree. Branch stays on remote for `/wa-autopilot`.
 6. Push failed → lock still held: say so, stop.
 
 ## Release
@@ -130,5 +130,5 @@ Quiet by default:
 
 ## Next
 
-- Top unblocked `todo` → `/wa-code <id>` (quick wins → `/wa-autopilot <id,id>`).
+- Top unblocked `todo` → `/wa-autopilot <id>` (several → `/wa-autopilot <id> <id>`).
 - `draft` worth grilling now → `/wa-task <id>`.

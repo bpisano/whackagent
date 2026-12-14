@@ -17,7 +17,7 @@ Truth lives in task file's `sprint:` field — this line = echo.
 
 ## Todo
 
-<!-- grilled, ready — /wa-code -->
+<!-- grilled, ready: /wa-autopilot -->
 <!-- - [Add Apple login](tasks/add-apple-login.md) · Login refacto -->
 
 ## Coding

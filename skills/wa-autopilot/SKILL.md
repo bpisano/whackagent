@@ -1,30 +1,48 @@
 ---
 name: wa-autopilot
-description: Codes several tasks unattended, in parallel when they don't overlap.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-drive:*), Agent
-model: haiku
+description: Codes one task or several, each in its own worktree by its own agent, in parallel when they don't overlap.
+model: sonnet
 ---
 
 # /wa-autopilot
 
-`/wa-code` unattended, over a batch. `wa-drive` runs every step (batch, waves, build and tests, report, test branch) and names the agents to spawn: planners, coders. You spawn them.
+Codes 1..n tasks while the user keeps working in their checkout. `wa` runs the plumbing and the gates (states, worktrees, checks, task file, PRs, test branch, report). You pilot: waves, one coder agent per task, questions at the end.
 
-Read: runner
+Read: voice, components
+
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Every call prints what to show, then `WA-JSON: {…}`. Exit 1 = stop, the message says why and what to run.
 
 ## Steps
 
-1. **Run** — Read `${CLAUDE_PLUGIN_ROOT}/reference/runner.md`, then **runner → Drive** with:
-   ```
-   ${CLAUDE_PLUGIN_ROOT}/scripts/wa-drive autopilot "$PWD" $ARGUMENTS
-   ```
-2. **End** — **runner → End**.
+1. **Open** — `wa autopilot open $ARGUMENTS` (no argument → every unblocked `todo`). Show its lines. Nothing to take → its message, stop.
+2. **Waves** — JSON `sequential` → its `waves`. Else cut them:
+   - Same wave only when the tasks' `## Design` files (else their criteria's screens) don't overlap and neither builds on the other. Any doubt → next wave.
+   - A task after every task in its `after`. At most config `parallel.max` (default 3) agents at once.
+3. **Take** — per wave, `wa take <keys> --wave <n>`. JSON `tasks`: `brief` per taken task, skipped ones dropped.
+4. **Code** — one `wa-implementer` (model sonnet) per taken task, all in one message, `run_in_background: true`. Prompt = its `brief`. Keep each `agentId`.
+   - Its end wakes you: go on with that task, the others keep running.
+5. **Each receipt**:
+   - `RESULT: blocked` → keep its question for the end. `wa done <key>`, stdin = the receipt: the task waits with its question.
+   - Done → `wa done <key>`, stdin = the receipt, `=== REPORT ===`, then its **components → Report**. `⛔ checks red` → `SendMessage` the coder the ❌ lines, again.
+   - `stop at report` → fix the prose, again.
+   - `needs_publish` → *Draft PR*.
+   - A slot frees → take and code the next wave's task.
+6. **Questions** — every wave done, each kept question → **Question** (`AskUserQuestion`), recommendation first. Answer → `wa take <key>`, `SendMessage` its coder the answer, back to 5.
+   - No answer (user away) → the task keeps its question: `/wa-autopilot <id>` asks it again.
+7. **Finish** — `wa finish`, once. Write your reply to `{reports}/autopilot-reply.md`: its output minus `WA-` lines, per **components → Batch report**. `wa say <file>` → reply = its output. `⛔ output not shown` → rewrite per the ❌ lines, again.
+
+## Draft PR
+
+One `wa-pr-writer` (model sonnet), mode `draft`, folder = JSON `dir`, inputs = JSON `writer`. Then `wa publish <key> --title <t> --body-file <f>`. `stop at pr-check` → `SendMessage` the writer the ❌ lines, again.
 
 ## Never
 
-- Never ask, never wait for a yes. It skips and logs.
-- Never follow a step of **runner** out of order: the script decides.
-- Never `run_in_background`, never Monitor, never end the turn before `WA-JSON`: every step in this turn, foreground (**runner → Drive**).
+- Never write code, never read the diff: the coders do, `/wa-close` reviews.
+- Never decide a design point a task leaves open: it's a question for the user.
+- Never commit, push, merge or touch git state yourself: `wa`. Never the task file, backlog or a report.
+- Never more agents at once than `parallel.max`.
+- Never end the turn while a coder runs: its end wakes you.
 
 ## Next
 
-- Printed by the output (`→ next: …`).
+- Test on the test branch, then `/wa-feedback <id> <notes>` or `/wa-close <ids>`.

@@ -1,33 +1,74 @@
 ---
 name: wa-feedback
-description: Applies your notes on a coded task, then re-checks it. Use after /wa-code or /wa-autopilot.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-drive:*), Agent
-model: haiku
+description: Applies your notes on a coded task, then re-checks it. Use after /wa-autopilot.
+model: sonnet
 ---
 
 # /wa-feedback
 
-Applies the user's notes on a coded task, without losing rules. Ends at `to-test`. `wa-drive` triages, fixes, proves build and tests, writes the task file and report through the agents it names; you spawn them and relay its questions.
+Applies the user's notes on a coded task without losing rules. Ends at `to-test`. `wa` runs the plumbing and the gates (task, branch, checks, task file, PR). You pilot: triage, rules, one coder agent.
 
-Read: runner
+Read: voice, components
+
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Every call prints what to show, then `WA-JSON: {…}`. Exit 1 = stop, the message says why and what to run.
 
 ## Steps
 
-1. **Run** — Read `${CLAUDE_PLUGIN_ROOT}/reference/runner.md`, then **runner → Drive** with:
+1. **Open** — `wa feedback open "$ARGUMENTS"`: the task, its sections, JSON (`key`, `notes`, `round`, `files`, `take`, `mode`).
+   - `mode: test-branch-round` → *Test branch round*, nothing below.
+   - `take` or `switch` → `wa feedback take <key>`: dirty tree carried, never asked.
+   - Ambiguous task → **Question**.
+2. **Triage** each note, one line each, bucket said out loud:
+   - **defect** — misses criteria → fix, criteria unchanged.
+   - **adjustment** — works, not what the user wants → fix + new criterion replacing any it contradicts.
+   - **new scope** — never covered → not coded: propose `/wa-task <desc>`.
+   - **rule** — durable preference ("always X", "never Y") → *Rule*, then adjustment.
+   - Unclear → **Question**. Never widen scope.
+3. **Fix** — one `wa-implementer` (model sonnet), fix mode: task file, conventions, notes + triage, JSON `files`, `wa check` line. Each fix = `git commit --fixup=<step sha>`. Resume a known `agentId` with `SendMessage`.
+   - `RESULT: blocked` → its question as a **Question**, answer by `SendMessage`.
+4. **Deliver** — one call:
    ```
-   ${CLAUDE_PLUGIN_ROOT}/scripts/wa-drive feedback "$PWD" --stdin <<'WA_NOTES'
-   $ARGUMENTS
-   WA_NOTES
+   wa feedback done <key> <<'EOF'
+   === ASKED ===     the user's words
+   === TRIAGE ===    one line a note
+   === CHANGES ===   one line a fix
+   === VERIFY ===    runtime verdict (absent → "manual validation")
+   === RULE ===      rule captured, optional
+   === CRITERIA ===  new criterion, optional
+   === REPLACES ===  criterion it contradicts, verbatim
+   === FILES ===     changed paths
+   === REPORT ===
+   <components → Report, feedback variant>
+   EOF
    ```
-   Notes reach the script through stdin, never through a shell string.
-2. **Ask** — **runner → Ask**.
-3. **End** — **runner → End**.
+   - `⛔ checks red` → `SendMessage` the coder the ❌ lines, again. `stop at report` → fix the prose, again.
+   - `needs_publish` → one `wa-pr-writer` (model sonnet), mode `draft`, JSON `writer`, then `wa feedback publish <key> --title <t> --body-file <f>`. `stop at pr-check` → `SendMessage` the writer the ❌ lines.
+5. **Reply** — its output minus `WA-` lines into `{reports}/feedback-reply.md`, `wa say <file>` → reply = its output.
+
+## Rule
+
+Into `{conventions}/project.md`, under its topic section (`## UI`, `## Style`…), added if missing. Base modules read-only. Word choice, rewritten string → **voice → Learning**. Draft the line, show it, write only on yes.
+
+## Test branch round
+
+Fixes stay on the test branch, `/wa-close` moves them. JSON `tasks` = the branches it holds.
+
+1. **Owner** per note: the task whose branch holds the code. Spans several → one fix per task when separable, else the lowest it needs. Unclear → **Question**.
+2. **Each owner** — triage, rule, fix (steps 2–3) on the test branch, then `wa check --key <key> .` green, then:
+   ```
+   ${CLAUDE_PLUGIN_ROOT}/scripts/wa-round commit <repo> <key> --title "<t>" --type <type> --message "fix(#<key>): <what changed>" [--body "criteria: <new criterion>"]… -- <paths>
+   ```
+   Adjustment → `--body`, one each. Rule → its own commit, `fix(#<key>): rule <module>`.
+3. **Report** → **components → Report**, test branch round.
+
+No push, no task file edit, no PR edit, no review there.
 
 ## Never
 
-- Never follow a step of **runner** out of order: the script decides.
-- Never `run_in_background`, never Monitor, never end the turn before `WA-JSON`: every step in this turn, foreground (**runner → Drive**).
+- Never code yourself: the coder does, even a one-liner.
+- Never commit, push or touch git state yourself but in *Test branch round*: `wa`.
+- Never widen scope, never set `done`.
 
 ## Next
 
-- Printed by the output (`→ next: …`).
+- `→ next: test it, then /wa-feedback <id> <notes> or /wa-close <id>`.

@@ -25,7 +25,6 @@ Writes one task PR: draft text each round for `/wa-autopilot` and `/wa-feedback`
 - **Reference dir** — `${CLAUDE_PLUGIN_ROOT}/reference/`.
 - **Out file** — `{reports}/<key>/pr-body.md`, handed in. Never search.
 - Resumed with `pr-check` ❌ lines → fix only those, step 6.
-- `format: json` → **Json**.
 
 ## Steps
 
@@ -49,11 +48,6 @@ Writes one task PR: draft text each round for `/wa-autopilot` and `/wa-feedback`
 - Nothing visible changed → `SHOTS: none`.
 - Id: kebab-case, unique in the body.
 
-## Json
-
-`format: json` (wa-run): read-only. No Write, no out file, no `pr-check check`: the script writes the body and checks it.
-- Steps 1–5 as usual; return the schema's JSON: `title`, `body` (the whole markdown), `shots` (the `SHOTS:` lines, none → `[]`).
-- Resumed with `pr-check` ❌ lines → the whole corrected `title`, `body`, `shots`.
 
 ## Never
 

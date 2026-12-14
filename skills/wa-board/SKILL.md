@@ -25,8 +25,8 @@ Read: voice, components, tasks, pr-flow, store, round
    1. PR flow sprint complete, branch not merged, no PR → offer the sprint PR (`round sprint --ship`, **round → Jobs**). Ask, never open it here.
    2. `to-close` → `/wa-close <id>` (retest found something → `/wa-feedback`)
    3. `to-test` → `/wa-feedback <id> <notes>`, or `/wa-close <id>`
-   4. `coding` → `/wa-code <id>` resumes
-   5. top unblocked `todo` → `/wa-code <id>`
+   4. `coding` → `/wa-autopilot <id>` resumes
+   5. top unblocked `todo` → `/wa-autopilot <id>`
    6. top unlocked `draft` → `/wa-task <id>`
    7. empty backlog, no `{wiki}/pitch.md` → `/wa-pitch <pitch>`
    8. else → `/wa-task <idea>` (or `/wa-draft <idea>`)

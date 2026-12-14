@@ -107,5 +107,5 @@ Naming → **voice → Titles**. Sprints, blockers → **tasks → Sprints**, **
 
 ## Next
 
-- `/wa-task <id>` on sprint 1's first task, then `/wa-code <id>`.
+- `/wa-task <id>` on sprint 1's first task, then `/wa-autopilot <id>`.
 - Whole sprint grilled → `/wa-autopilot <sprint>`.

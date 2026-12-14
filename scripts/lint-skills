@@ -36,9 +36,7 @@ for f in skills/*/SKILL.md; do
   grep -q "^name: $name$" "$f" || err "$f: frontmatter name ≠ $name"
   grep -q "^description: " "$f" || err "$f: no description"
   grep -q "^# /$name$" "$f" || err "$f: no '# /$name' title"
-  # A thin skill (`wa-run` drives it) allows wa-run alone and reads no reference.
-  thin=0; grep -q '^allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:\*)$' "$f" && thin=1
-  [ "$thin" = 1 ] || grep -q "^Read: " "$f" || err "$f: no 'Read:' line"
+  grep -q "^Read: " "$f" || err "$f: no 'Read:' line"
   for s in Steps Never; do heads "$f" | grep -qx "$s" || err "$f: no '## $s'"; done
   [ "$name" = wa-wording ] || heads "$f" | grep -qx Next || err "$f: no '## Next'"
   order "$f" Steps Never Ask Next
