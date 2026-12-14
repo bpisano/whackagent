@@ -31,8 +31,8 @@ Task file, wiki pages in the repo, reports → one last commit `docs: <Changes w
 
 Steps are made while coding: `wa-implementer` commits one step at a time, `wa check` green each; feedback fixes are `fixup!` commits.
 
-1. `wa close land` folds the fixups into their steps (`--autosquash`) and keeps the coder's steps.
-2. One commit too big to be a step (`needs_split`) → one `wa-commit-split` (model sonnet) in the background, then `wa close land --split`.
+1. `wa close finalize` folds the fixups into their steps (`--autosquash`) and keeps the coder's steps.
+2. One commit too big to be a step (`needs_split`) → one `wa-commit-split` (model sonnet) in the background, then `wa close finalize --split`.
 3. Its steps build and the tree equals `HEAD` → history replaced. Else old history kept, **Warning** with the reason. Never blocks the close.
 
 ## Changes

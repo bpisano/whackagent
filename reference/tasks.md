@@ -58,7 +58,7 @@ Optional `sprint:` on a task. Groups one body of work. Naming → **voice → Ti
 - Not a state. Sections stay per state; a sprint's tasks stay adjacent inside each.
 - Resolve an arg: exact, then case-insensitive / kebab match. None → list known sprints (no live task = complete, not a typo). Ambiguous → **Question**, best first.
 - Assign to a task: reuse a live name verbatim (`sprint:` values / open board sprints). No match → new sprint.
-- **Complete** when no task left in `draft`…`to-close`. Never `done`. `/wa-close` then offers to land it.
+- **Complete** when no task left in `draft`…`to-close`. Never `done`. `/wa-close` then offers to merge it.
 - Sprint args: `/wa-board`, `/wa-autopilot`, `/wa-task`. Other commands stay per task. `/wa-board` also takes a type.
 - Branches → **git → Sprint branch**.
 
@@ -79,7 +79,7 @@ One per task. Test: user sees a difference? No → `refactor`. Yes: worked befor
 
 ## Blockers
 
-Task blocked by another = needs its code landed first.
+Task blocked by another = needs its code merged first.
 
 - `files` → `blocked_by: [slug, …]`. `board` → `depend` (**store → Helper**).
 - Set by `/wa-task`, `/wa-draft`, the grill, a split (child blocked by the sibling it builds on).

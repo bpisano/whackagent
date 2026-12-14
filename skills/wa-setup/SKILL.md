@@ -63,7 +63,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
 8. **Paths** → `paths.*`, recommend `.whackagent/`. One question, per path only on "some of them". `board` → no backlog.
    - Shared wiki/backlog → committed folder (`docs/`). `paths.reports` stays local.
    - Absolute OK. `.whackagent/config.md` never moves.
-9. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text lands in your repo (public: your call); `/wa-update` refreshes.
+9. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text goes into your repo (public: your call); `/wa-update` refreshes.
 10. **Wording** — UI only → **Project voice** in `{conventions}/wording.md`. Up to 3, `AskUserQuestion`, user's language:
     - **Base tone** — 4 likeliest of `neutral`, `sober`, `complice`, `premium`, `energetic` (`${CLAUDE_PLUGIN_ROOT}/conventions/wording/tones.md`). Other → `base: custom`, text in **Voice**.
     - **Person** — languages with it only (tu/vous/impersonal, du/Sie, tú/usted).

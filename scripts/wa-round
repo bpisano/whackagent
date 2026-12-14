@@ -4,7 +4,7 @@
 Every git and board job of a task, run without an agent. Never decides: a dirty tree or a
 conflict comes back as a stop. One line back.
 
-  wa-round land <folder> <n> --slug <slug> --title <t> --summary <s> --file <task file>
+  wa-round push-task <folder> <n> --slug <slug> --title <t> --summary <s> --file <task file>
                 --tasks <{tasks}> --prefix <branch.prefix> --base <branch.base>
                 [--sprint <name> --sprint-branch <branch>] [--size <s>] [--type <t>] [--blocked-by <n,…>]
   wa-round take <folder> <n> --base <branch.base> [--branch <name>] [--sprint-branch <branch>]
@@ -25,7 +25,7 @@ conflict comes back as a stop. One line back.
   wa-round sprint <folder> <sprint branch> --base <branch.base> [--ship] [--strategy …] [--target …]
                   [--delete-branch …] [--title <t> --body-file <f> --milestone <Sprint>]
 
-land     board. Sprint branch pushed when missing, task branch (`board develop`), task file committed
+push-task board. Sprint branch pushed when missing, task branch (`board develop`), task file committed
          alone `Grill #<n> <title>` from a temp worktree, pushed, title + summary + fields + blockers
          set, `board reconcile <n>`.
 PR flow (reference/pr-flow.md → When) = a board, or `files` with a GitHub origin; else local flow.
@@ -46,7 +46,7 @@ publish  PR flow, or --ready. pr-check on the body before any push; fetch + reba
 close    commit (PR flow, or --commit); rebase on base when behind or CONFLICTING (PR flow), rebuilt;
          --prepare stops there for wa-commit-split, --split / --split-fallback resume after it;
          PR flow: push (force after rebase or split; --stacked → never pulled, forced) + reconcile,
-         never merged; local flow: land (sprint branch, else --strategy), branch per --delete-branch.
+         never merged; local flow: merge (sprint branch, else --strategy), branch per --delete-branch.
          Leftover worktree removed. A conflict here stays in progress: resolved + `git add` → same
          call continues it.
 test-branch  main checkout. Fixes moved first (reference/git.md → Moving fixes), else built
@@ -58,8 +58,8 @@ Lines:
   #42 committed <sha> <subject>        #42 nothing to commit
   #42 pushed · PR #140 · mergeable · <url>     #42 pushed · blocked     #42 released: nothing to push
   #42 pushed <branch> · fields ok      #42 on <branch> (base: <base>)
-  #42 ready to split · HEAD <sha>      #42 landed <where>
-  test branch: <name> = sprint + #42 · #43        <sprint branch> landed <where> | kept
+  #42 ready to split · HEAD <sha>      #42 finalized <where>
+  test branch: <name> = sprint + #42 · #43        <sprint branch> finalized <where> | kept
   #42 skipped: 🔒 <owner> <age> | state <state> | busy at <path> | nothing to stack on <branch>
   #42 stop at <step>: dirty: <files> | conflict: <files> | unmerged: <branch> | pr-check | <what>
   #42 failed at <step>: <error line>
@@ -419,12 +419,12 @@ def pr_check(cwd, body_file, base):
         raise Stop("pr-check", last_line(result), failed=True)
 
 
-# ---------------------------------------------------------------- land
+# ---------------------------------------------------------------- push-task
 
 
-def land(args):
+def push_task(args):
     root = toplevel(args.folder)
-    kind = board_backend(root, "land")
+    kind = board_backend(root, "push-task")
     need_gh(kind, True, root, "auth")
     if not os.path.isfile(args.file):
         raise Stop("Inputs", f"no task file {args.file}", failed=True, code=2)
@@ -920,7 +920,7 @@ def close(args):
     need_gh(kind, pr_on, cwd, "auth")
     resumed = resume(cwd, "resume")
     if resumed == "merge":
-        return finish_land(args, kind, root, args.branch or "", [])
+        return finish_close(args, kind, root, args.branch or "", [])
     branch = current_branch(cwd, "close") if pr_on or args.no_branch else (args.branch or "")
     if not branch:
         raise Stop("Inputs", "--branch", failed=True, code=2)
@@ -952,12 +952,12 @@ def close(args):
         tags += split_done(cwd, args)
         force = force or not (args.split_fallback or "").startswith("skip:")
     if args.no_branch:
-        return " · ".join([f"{label(args.n)} landed {branch}", *tags])
+        return " · ".join([f"{label(args.n)} finalized {branch}", *tags])
     if pr_on:
         push(cwd, branch, force)
         tags += reconcile(kind, cwd, args.n, branch) + drop_worktree(root, args.worktree)
-        return " · ".join([f"{label(args.n)} landed {branch}", "pushed", *tags])
-    return finish_land(args, kind, root, branch, tags)
+        return " · ".join([f"{label(args.n)} finalized {branch}", "pushed", *tags])
+    return finish_close(args, kind, root, branch, tags)
 
 
 def splittable(cwd, base):
@@ -988,8 +988,8 @@ def split_done(cwd, args):
     return [f"{count(cwd, f'{base}..HEAD')} steps"]
 
 
-def finish_land(args, kind, root, branch, tags):
-    """Local flow: the branch lands per sprint / close.strategy, then cleanup."""
+def finish_close(args, kind, root, branch, tags):
+    """Local flow: the branch merges per sprint / close.strategy, then cleanup."""
     cwd = args.folder
     if not branch:
         raise Stop("Inputs", "--branch", failed=True, code=2)
@@ -1006,7 +1006,7 @@ def finish_land(args, kind, root, branch, tags):
     else:
         tags.append("branch kept")
     tags += cleanup(cwd, root, args, branch, merged)
-    return " · ".join([f"{label(args.n)} landed {where}", *tags])
+    return " · ".join([f"{label(args.n)} finalized {where}", *tags])
 
 
 def merge_into(cwd, root, into, branch):
@@ -1268,12 +1268,12 @@ def sprint(args):
         args.base, args.ready = base, True
         milestone = ["--milestone", args.milestone] if args.milestone else []
         made, _ = create_pr(kind, root, args, branch, milestone, link=False)
-        line = f"{branch} landed: PR #{made['number']} · {made['url']}"
+        line = f"{branch} finalized: PR #{made['number']} · {made['url']}"
     else:
         merged = False
         if args.strategy == "merge":
             merge_into(root, root, args.target, branch)
-            line, merged = f"{branch} landed {args.target}", True
+            line, merged = f"{branch} finalized {args.target}", True
         elif args.strategy == "pr":
             if not (args.title and args.body_file):
                 raise Stop("Inputs", "--title + --body-file", failed=True, code=2)
@@ -1281,16 +1281,16 @@ def sprint(args):
             git(root, "push", "-q", "-u", "origin", f"{branch}:refs/heads/{branch}", step="push")
             args.base, args.ready = args.target, True
             made, _ = create_pr(kind, root, args, branch, link=False)
-            line = f"{branch} landed: PR #{made['number']} · {made['url']}"
+            line = f"{branch} finalized: PR #{made['number']} · {made['url']}"
         else:
-            line = f"{branch} landed nowhere · branch kept"
+            line = f"{branch} finalized nowhere · branch kept"
         args.worktree = None
         tags += cleanup(root, root, args, branch, merged)
     return " · ".join([line, *tags])
 
 
 def drop_test_branch(root, pr, branch, base):
-    """The sprint test branch goes once the sprint lands: left first, kept while it holds fixes."""
+    """The sprint test branch goes once the sprint is merged: left first, kept while it holds fixes."""
     test = f"{branch}-test"
     if not has_ref(root, f"refs/heads/{test}"):
         return []
@@ -1321,7 +1321,7 @@ def removed(folder):
     return "" if result.returncode == 0 else f" · worktree kept {folder}"
 
 
-def landing_args(s):
+def merge_args(s):
     s.add_argument("--strategy", choices=["nothing", "pr", "merge"], default="nothing")
     s.add_argument("--target", default="main")
     s.add_argument("--delete-branch", choices=["auto", "always", "never"], default="auto")
@@ -1331,7 +1331,7 @@ def parser():
     p = argparse.ArgumentParser(prog="wa-round", description="whackagent round helper (internal)")
     sub = p.add_subparsers(dest="job", required=True)
 
-    s = sub.add_parser("land")
+    s = sub.add_parser("push-task")
     s.add_argument("folder")
     s.add_argument("n")
     for flag in ("--slug", "--title", "--summary", "--file", "--tasks", "--prefix", "--base"):
@@ -1341,7 +1341,7 @@ def parser():
     s.add_argument("--size")
     s.add_argument("--type")
     s.add_argument("--blocked-by")
-    s.set_defaults(func=land)
+    s.set_defaults(func=push_task)
 
     s = sub.add_parser("take")
     s.add_argument("folder")
@@ -1399,7 +1399,7 @@ def parser():
     s.add_argument("--build", default="")
     s.add_argument("--stacked", action="store_true")
     s.add_argument("--sprint-branch")
-    landing_args(s)
+    merge_args(s)
     s.add_argument("--no-branch", action="store_true")
     s.add_argument("--worktree")
     s.add_argument("paths", nargs="*")
@@ -1423,7 +1423,7 @@ def parser():
     s.add_argument("n", metavar="sprint_branch")
     s.add_argument("--base", required=True)
     s.add_argument("--ship", action="store_true")
-    landing_args(s)
+    merge_args(s)
     s.add_argument("--title")
     s.add_argument("--body-file")
     s.add_argument("--milestone")

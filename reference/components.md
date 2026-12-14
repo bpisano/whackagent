@@ -143,7 +143,7 @@ build ✅ · tests ✅ · run ✅
 - `✅ agent:` what the runtime check proved. Then **Branch line**, **Status line**, **Next**.
 - Test branch round: one line a fix: `#11 Add Apple login : button lower`, then **Status line**, **Next**.
 
-## Landing
+## Close report
 
 `/wa-close`, last. No fence.
 

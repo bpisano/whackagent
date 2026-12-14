@@ -44,7 +44,7 @@ Read: voice, components, tasks, store, git
    - Left silently → lock stays. `/wa-task <id>` resumes, `/wa-task release <id>` frees.
 6. **Write the task** from `${CLAUDE_PLUGIN_ROOT}/templates/task.md`:
    - `files` → `{tasks}/<slug>.md`: `title`, `status: todo`, `created` today, `blocked_by:` slugs.
-   - `board` → `{tasks}/<n>-<slug>.md` on the task branch (**Board landing**). Frontmatter `issue`, `status: todo`, `wiki`, `note`, `created` only. Board item gets title, summary (`edit <n> --title … --body …`), `set-field` (size, type), `depend`.
+   - `board` → `{tasks}/<n>-<slug>.md` on the task branch (**Board push**). Frontmatter `issue`, `status: todo`, `wiki`, `note`, `created` only. Board item gets title, summary (`edit <n> --title … --body …`), `set-field` (size, type), `depend`.
    - `summary` → **voice → Titles**.
    - `size` from the grill: `quickwin` ≤ 1h · `medium` · `large` multi-session, likely split.
    - `type` → **tasks → Types**, required. In the recap; ambiguous → **Question**.
@@ -57,7 +57,7 @@ Read: voice, components, tasks, store, git
    - `board` → `move`.
 8. **Prioritize** — always, never ask. Several tasks → one pass at the end.
 
-## Board landing
+## Board push
 
 `board` only. Ends the grill.
 

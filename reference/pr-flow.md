@@ -6,7 +6,7 @@ Every round pushed, one draft PR per task, `done` only on merge. Skills say `PR 
 
 - `board` → always.
 - `files` → `git remote get-url origin` on `github.com`. No config key: never switched off.
-  - No origin, or not GitHub → local flow: `close.strategy` lands, `/wa-close` sets `done`.
+  - No origin, or not GitHub → local flow: `close.strategy` merges, `/wa-close` sets `done`.
 - `gh auth status` fails → `! gh auth login`, stop before any commit or push. Never fall back to the local flow. `board` scopes → **store → Other**.
 
 ## Forced

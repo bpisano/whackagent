@@ -2,7 +2,7 @@
 name: wa-repair
 description: >
   Git repairer for whackagent. Called on a `wa` exit 4 `🔧 repair`: puts one task's branch
-  back in a state `wa` can land and push (stale stack base, diverged branch, rebase left
+  back in a state `wa` can finalize and push (stale stack base, diverged branch, rebase left
   open, worktree on the wrong branch). Works in that task's worktree only, backs up first,
   never pushes, never edits code. Returns REPAIRED or STUCK.
 tools: [Read, Edit, Bash]

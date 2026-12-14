@@ -44,4 +44,4 @@ From `wa-pr-writer`'s body and `wa-screenshot`'s return, matched by shot id:
 
 - No marker left in a published body.
 - Body rewrite → keep uploaded URLs, attach new shots only.
-- Failed or skipped shot, skipped surface → **components → Landing** `⚠️`, PR still published.
+- Failed or skipped shot, skipped surface → **components → Close report** `⚠️`, PR still published.

@@ -35,7 +35,7 @@ Read: voice, components, tasks, store
    - `board` → `create --title … --summary … --size … --type feature --sprint … --note …`, then `depend <n> --on …`. No branch, no task file.
    - `note` = what the pitch decided for it, 1–3 lines (screen, data, cut). Seeds its grill.
    - Re-pitch → only tasks no live task covers (title + summary).
-   - Backlog not empty → land below existing drafts, say `/wa-task` reorders.
+   - Backlog not empty → go below existing drafts, say `/wa-task` reorders.
 9. **Show the board** — **Task list**, 🏁 line per sprint.
 
 ## Wording module

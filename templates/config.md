@@ -145,11 +145,11 @@ branch:
                                #                            delivered task, rebuilt and checked out after
                                #                            each delivery and at end of /wa-autopilot.
                                #                            Launch project there, test whole sprint.
-                               #                            Never pushed, never landed.
+                               #                            Never pushed, never merged.
   checkout_next: true          # after /wa-close commit, hop onto next task branch
                                # (only when per_task AND commit.auto_commit_after_validation)
 
-close:                         # WHERE work land when /wa-close finish a task. Task in a sprint
+close:                         # WHERE work goes when /wa-close finish a task. Task in a sprint
                                # always merge into its sprint branch first — this block say what
                                # happen to branch that has nowhere left to go (standalone task,
                                # or sprint branch itself once its last task close).
@@ -160,7 +160,7 @@ close:                         # WHERE work land when /wa-close finish a task. T
                                # merge  — merge branch into target: locally, no push.
                                # PR flow: ignored — task already has its draft PR;
                                #   /wa-close rebase, push, mark it ready. YOU merge.
-  target: main                 # where pr/merge land. Ignored by `nothing`.
+  target: main                 # where pr/merge go. Ignored by `nothing`.
                                # `base` = each task's own base (its fork point).
   delete_branch: auto          # auto   — delete only once code live elsewhere (merged into sprint
                                #   branch, or merged into target). `pr` and `nothing` keep it:

@@ -494,7 +494,7 @@ def build_cmd(cfg):
 
 
 def close_target(cfg, rec=None):
-    """Where /wa-close lands: `close.target`, `base` = the task's own base (its fork point)."""
+    """Where /wa-close merges: `close.target`, `base` = the task's own base (its fork point)."""
     target = cfg.get("close", "target", cfg.base)
     return (rec.get("base") or cfg.base) if target == "base" and rec else target
 
@@ -938,7 +938,7 @@ def save_report(cfg, rec, report):
     where = rec["branch"] or session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD") or cfg.base
     branch = f"branch: {where}, you're on it" if rec["mode"] == "in-place" else f"branch: {where}"
     if rec.get("stacked_on"):
-        branch += f" · ⇡ stacked on {rec['stacked_on']}: land it first"
+        branch += f" · ⇡ stacked on {rec['stacked_on']}: finalize it first"
     lines = report.strip("\n").splitlines()
     at = next((i for i, l in enumerate(lines) if re.match(r"^build [✅❌]", l)), len(lines))
     lines[at:at] = [branch, ""] if at < len(lines) else ["", branch]
@@ -1401,7 +1401,7 @@ def phase_close_take(args):
     emit(*lines)
     if code == 3:
         rec["outcome"] = "skipped"
-    if code == 0:  # still dirty on the task branch (carried, or already there) = the task's work: land commits it
+    if code == 0:  # still dirty on the task branch (carried, or already there) = the task's work: finalize commits it
         after = set(ROUND.dirty(cfg.root))
         rec["carried"] = list(dict.fromkeys(rec.get("carried", []) + [f for f in before if f in after]))
     save_state(cfg, state, "close")
@@ -1458,7 +1458,7 @@ def phase_close_reviewed(args):
     return 0
 
 
-def land_argv(cfg, rec, args, paths):
+def finalize_argv(cfg, rec, args, paths):
     argv = ["close", work_dir(cfg, rec), round_n(rec), "--base", (rec["base"] or cfg.base), "--title", rec["title"]]
     if rec["type"]:
         argv += ["--type", rec["type"]]
@@ -1487,28 +1487,28 @@ def land_argv(cfg, rec, args, paths):
     return argv + ["--", *paths]
 
 
-def phase_close_land(args):
+def phase_close_finalize(args):
     cfg = here_cfg()
     state = load_state(cfg, "close")
     rec = need_rec(state, args.key)
     task = read_task(os.path.join(home(cfg, rec), task_rel(cfg, rec)))
-    if rec["outcome"] == "open" or (task.status != "to-close" and not rec.get("landing")):
+    if rec["outcome"] == "open" or (task.status != "to-close" and not rec.get("finalizing")):
         raise Stop(f"{rec['n']} not reviewed: state {task.status}, review it first")
     early = not cfg.pr_flow and cfg.get("commit", "auto_commit_after_validation", "false") == "true"
     head = session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD")
     if not cfg.pr_flow and early:
-        rec["landing"] = True
+        rec["finalizing"] = True
         set_state(cfg, rec, home(cfg, rec), "done")
     paths = list(dict.fromkeys(rec["files"] + rec.get("carried", []) + args.include + args.pages
                                + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))] if args.glossary else [])))
     paths += [task_rel(cfg, rec)] + ([cfg.rel(cfg.backlog)] if not cfg.pr_flow else [])
-    code, lines = round_job(*land_argv(cfg, rec, args, paths))
+    code, lines = round_job(*finalize_argv(cfg, rec, args, paths))
     emit(*lines)
     first = lines[0] if lines else ""
     if code != 0:
         if early and "in progress" not in first and session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD") == head:
             set_state(cfg, rec, home(cfg, rec), "to-close")
-            rec["landing"] = False
+            rec["finalizing"] = False
         if cfg.board and "in progress" not in first:  # store-github → Locks, review aborted: lock freed alone
             board(cfg, "release", round_n(rec), "coding")
         rec["outcome"] = "stopped"
@@ -1522,22 +1522,22 @@ def phase_close_land(args):
         js({"key": rec["key"], "needs_split": True, "head": found.group(1) if found else None,
             "task_file": rec["task_file"], "base": (rec["base"] or cfg.base), "build": build_cmd(cfg)})
         return 0
-    where = re.search(r"landed (\S+)", first)
+    where = re.search(r"finalized (\S+)", first)
     rec["where"] = where.group(1) if where else None
     rec["warnings"] += [f"{rec['n']} {w}" for w in re.findall(r"(steps fallback: [^·]+)", first)]
     rec["warnings"] += [f"{rec['n']} {l}" for l in lines[1:] if l.startswith("⚠️")]
     if not cfg.pr_flow and not early:
         set_state(cfg, rec, home(cfg, rec), "done")
     publish = cfg.pr_flow or cfg.get("close", "strategy", "nothing") == "pr"
-    rec["outcome"] = "landed"
-    rec["landing"] = True
+    rec["outcome"] = "finalized"
+    rec["finalizing"] = True
     sprint_left = [t for t in load_tasks(cfg) if rec["sprint"] and t.sprint == rec["sprint"] and t.status in LIVE]
     rec["sprint_complete"] = bool(rec["sprint"] and not sprint_left and not cfg.pr_flow)
     if rec["sprint_complete"]:
         members = [t for t in load_tasks(cfg) if t.sprint == rec["sprint"] and t.status != "canceled"]
         emit(f"🏁 {rec['sprint']} {len(members)}/{len(members)}")
     save_state(cfg, state, "close")
-    js({"key": rec["key"], "landed": rec["where"], "needs_publish": publish, "writer": rec.get("writer"),
+    js({"key": rec["key"], "finalized": rec["where"], "needs_publish": publish, "writer": rec.get("writer"),
         "sprint_complete": rec["sprint"] if rec["sprint_complete"] else None, "warnings": rec["warnings"]})
     return 0
 
@@ -1565,8 +1565,8 @@ def phase_close_publish(args):
     cfg = here_cfg()
     state = load_state(cfg, "close")
     rec = need_rec(state, args.key)
-    if rec["outcome"] != "landed":
-        raise Stop(f"{rec['n']}: land it first")
+    if rec["outcome"] != "finalized":
+        raise Stop(f"{rec['n']}: finalize it first")
     # a copy: the stored record keeps its mode, so a publish run again still works in the task's worktree
     job = dict(rec, dir=work_dir(cfg, rec), mode="branch")  # PR flow: the worktree stays until the merge (wa clean)
     if not cfg.pr_flow:
@@ -1581,7 +1581,7 @@ def phase_close_publish(args):
 
 
 def next_branch(cfg, state):
-    """close step 12: after a local landing, the top unblocked `todo` task's branch."""
+    """close step 12: after a local finalize, the top unblocked `todo` task's branch."""
     if cfg.pr_flow or not cfg.per_task or cfg.get("branch", "checkout_next", "true") != "true" \
             or cfg.get("commit", "auto_commit_after_validation", "false") != "true":
         return None, []
@@ -1603,10 +1603,10 @@ def phase_close_finish(args):
     state = load_state(cfg, "close")
     recs = list(state["tasks"].values())
     by = state["tasks"]
-    landed = [r for r in recs if r["outcome"] == "landed"]
+    done = [r for r in recs if r["outcome"] == "finalized"]
     out = []
-    if len(landed) == 1:
-        r = landed[0]
+    if len(done) == 1:
+        r = done[0]
         if r.get("pr"):
             where = f"PR #{r['pr']} ready"
         elif r["branch"] and r["where"] == r["branch"]:
@@ -1614,13 +1614,13 @@ def phase_close_finish(args):
         elif r["branch"]:
             where = f"{r['branch']} → {r['where']}"
         else:
-            where = f"landed on {r['where']}"
+            where = f"finalized on {r['where']}"
         out.append(f"✅ {r['n']} **{r['title']}** · {where}")
-    elif landed:
-        sprints = {r["sprint"] for r in landed if r["sprint"]}
-        out.append(f"✅ {len(landed)} tasks ready" + (f" · **{sprints.copy().pop()}**" if len(sprints) == 1 else "")
-                   + (" · merge in order" if any(r["stack"] for r in landed) else ""))
-        for i, r in enumerate(landed, 1):
+    elif done:
+        sprints = {r["sprint"] for r in done if r["sprint"]}
+        out.append(f"✅ {len(done)} tasks ready" + (f" · **{sprints.copy().pop()}**" if len(sprints) == 1 else "")
+                   + (" · merge in order" if any(r["stack"] for r in done) else ""))
+        for i, r in enumerate(done, 1):
             out.append(f"  {i}.  {r['n']}  {r['title']}  " + (f"PR #{r['pr']}" if r.get("pr") else f"→ {r['where']}"))
     for r in recs:
         if r["outcome"] == "open":
@@ -1634,22 +1634,22 @@ def phase_close_finish(args):
                 by[b]["n"] for b in r["blocked_by"] if by.get(b, {}).get("outcome") in ("open", "stopped")) + ".")
     for note in state.get("notes", []):
         out.append(note)
-    warns = [f"⚠️ retest {r['n']} : {line}" for r in landed for line in r["behavior"]]
-    warns += [f"⚠️ {w}" for r in landed for w in r["warnings"]]
+    warns = [f"⚠️ retest {r['n']} : {line}" for r in done for line in r["behavior"]]
+    warns += [f"⚠️ {w}" for r in done for w in r["warnings"]]
     if cfg.get("close", "strategy", "nothing") == "nothing" and not cfg.pr_flow and cfg.per_task:
-        warns += [f"⚠️ {r['n']} branch kept: PR is yours" for r in landed if r["where"] == r["branch"]]
+        warns += [f"⚠️ {r['n']} branch kept: PR is yours" for r in done if r["where"] == r["branch"]]
     if warns:
         out += ["", *warns]
-    nxt, branch_lines = next_branch(cfg, state) if landed else (None, [])
+    nxt, branch_lines = next_branch(cfg, state) if done else (None, [])
     if branch_lines:
         out += ["", *branch_lines]
-    pr = next((r for r in landed if r.get("url")), None)
+    pr = next((r for r in done if r.get("url")), None)
     stopped = next((r for r in recs if r["outcome"] == "open"), None)
     if nxt:
         follow = f"/wa-autopilot {nxt.index}"
     elif pr:
         follow = f"merge {pr['url']}"
-    elif stopped and not landed:
+    elif stopped and not done:
         follow = f"/wa-feedback {stopped['n']}"
     else:
         follow = "/wa-board"
@@ -1657,9 +1657,9 @@ def phase_close_finish(args):
     text = "\n".join(out).strip("\n")
     emit(text)
     for line in voice("--ai", text):
-        emit(f"⚠️ landing {line}")
-    sprint = next((r["sprint"] for r in landed if r.get("sprint_complete")), None)
-    js({"landed": [r["key"] for r in landed], "sprint_complete": sprint, "next": follow,
+        emit(f"⚠️ finalize {line}")
+    sprint = next((r["sprint"] for r in done if r.get("sprint_complete")), None)
+    js({"finalized": [r["key"] for r in done], "sprint_complete": sprint, "next": follow,
         "target": cfg.get("close", "target", cfg.base)})
     return 0
 
@@ -2003,14 +2003,14 @@ def parser():
     s.add_argument("--autofixed", action="store_true")
     s.add_argument("--behavior", action="append", default=[])
     s.set_defaults(func=phase_close_reviewed)
-    s = sub.add_parser("land")
+    s = sub.add_parser("finalize")
     s.add_argument("key")
     s.add_argument("--pages", nargs="*", default=[])
     s.add_argument("--glossary", action="store_true")
     s.add_argument("--include", nargs="*", default=[])
     s.add_argument("--split")
     s.add_argument("--split-fallback")
-    s.set_defaults(func=phase_close_land)
+    s.set_defaults(func=phase_close_finalize)
     s = sub.add_parser("publish")
     s.add_argument("key")
     s.add_argument("--title", required=True)

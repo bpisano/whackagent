@@ -8,7 +8,7 @@
 # after the commit, then publish opens the draft PR through a fake gh. github backend (fake
 # github-board from scripts/wa-flow-fixtures): keys from the task branches, take claims + worktree,
 # a held lock stops the task, deliver commits the task file, publish → draft PR + link-pr + Closes,
-# close takes a keep-state lock, lands, PR ready never merged; blocked frees the lock; feedback
+# close takes a keep-state lock, finalizes, PR ready never merged; blocked frees the lock; feedback
 # claims coding; plane stops.
 # `read` pastes the named reference sections (partial, store by backend, whole file, missing → exit 2).
 # Hermetic: temp HOME, throwaway repos copied from scripts/bench-fixtures/todo/project.
@@ -364,7 +364,7 @@ def coded(repo, key, name, where=None):
     return deliver(repo, key, name)
 
 
-def land_text(repo):
+def commit_text(repo):
     return git(repo, "show", "--name-only", "--format=%s", "HEAD")
 
 
@@ -374,8 +374,8 @@ code, text, data = wf(repo, "close", "prepare", "")
 check(code == 0 and [t["key"] for t in data["tasks"]] == ["add-a"] and data["tasks"][0]["review"] == "needed", f"close prepare: {code} {text}")
 check(data["gate"] and data["steps"] and not data["pr_flow"] and data["tasks"][0]["files"] == ["a.py", "b.py"], f"close prepare json: {data}")
 code, text, data = wf(repo, "close", "prepare", "add-a")
-code, text, data = wf(repo, "close", "land", "add-a")
-check(code == 1 and "not reviewed" in text, f"land refuses an unreviewed task: {text}")
+code, text, data = wf(repo, "close", "finalize", "add-a")
+check(code == 1 and "not reviewed" in text, f"finalize refuses an unreviewed task: {text}")
 code, text, data = wf(repo, "close", "reviewed", "add-a", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
 check(code == 1 and "--autofixed" in text and status(repo, "add-a") != "to-close", f"autofix on, 🟡 open, no flag: refused: {text}")
 code, text, data = wf(repo, "close", "reviewed", "add-a", "--autofixed", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
@@ -389,21 +389,21 @@ git(repo, "checkout", "-q", "a.py")
 (repo / "a.py").write_text("x = 1\n")
 wf(repo, "close", "prepare", "add-a")
 wf(repo, "close", "reviewed", "add-a", "--autofixed", "--behavior", "list sorts", input="🟡 a.py:1 — nit\n")
-code, text, data = wf(repo, "close", "land", "add-a", "--pages", ".whackagent/wiki/index.md")
-check(code == 0 and data["needs_split"] and data["head"], f"land prepares the split: {code} {text}")
-check(".whackagent/tasks/add-a.md" in land_text(repo) and "status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-a.md"),
-      f"done is in the land commit: {land_text(repo)}")
-code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "tree differs")
-check(code == 0 and "landed main" in text and not data["needs_publish"], f"land after the split: {code} {text}")
+code, text, data = wf(repo, "close", "finalize", "add-a", "--pages", ".whackagent/wiki/index.md")
+check(code == 0 and data["needs_split"] and data["head"], f"finalize prepares the split: {code} {text}")
+check(".whackagent/tasks/add-a.md" in commit_text(repo) and "status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-a.md"),
+      f"done is in the finalize commit: {commit_text(repo)}")
+code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "tree differs")
+check(code == 0 and "finalized main" in text and not data["needs_publish"], f"finalize after the split: {code} {text}")
 check(status(repo, "add-a") == "done" and git(repo, "status", "--porcelain", "--untracked-files=no") == "", f"nothing left dirty: {git(repo, 'status', '--porcelain')}")
 check("[Add a](tasks/add-a.md) · S" in (repo / ".whackagent" / "BACKLOG.md").read_text() or "[Add a](tasks/add-a.md)" in (repo / ".whackagent" / "BACKLOG.md").read_text().split("## Done")[1],
       "backlog line under Done")
 code, text, data = wf(repo, "close", "finish")
-check(code == 0 and "✅ 1 **Add a** · landed on main" in text and "⚠️ retest 1 : list sorts" in text and "steps fallback: tree differs" in text
-      and "🏁 S" not in text and "→ next: /wa-board" in text, f"finish landing: {text}")
+check(code == 0 and "✅ 1 **Add a** · finalized on main" in text and "⚠️ retest 1 : list sorts" in text and "steps fallback: tree differs" in text
+      and "🏁 S" not in text and "→ next: /wa-board" in text, f"finish finalize: {text}")
 check(data["sprint_complete"] == "S", f"sprint complete said: {data}")
 
-# steps off → one call lands; findings open → stays to-test, Landing says why
+# steps off → one call finalizes; findings open → stays to-test, finalize says why
 repo = project(tasks=[("add-a", "Add a", "todo", ""), ("add-b", "Add b", "todo", "")])
 cfgfile = repo / ".whackagent" / "config.md"
 cfgfile.write_text(cfgfile.read_text().replace("steps: on", "steps: off"))
@@ -413,17 +413,17 @@ coded(repo, "add-b", "b.py")
 wf(repo, "close", "prepare", "1 2")
 code, text, data = wf(repo, "close", "reviewed", "add-a", "--blocking", "--autofixed", input="🟠 a.py:1 — wrong default → fix\n🟡 a.py:2 — nit\n")
 check(status(repo, "add-a") == "to-test" and "back to test" in text, f"reviewed blocking: {text}")
-code, text, data = wf(repo, "close", "land", "add-a")
-check(code == 1 and "not reviewed" in text, "open findings never land")
+code, text, data = wf(repo, "close", "finalize", "add-a")
+check(code == 1 and "not reviewed" in text, "open findings never finalize")
 cfgfile.write_text(cfgfile.read_text().replace("review:\n", "review:\n  autofix: false\n"))
 code, text, data = wf(repo, "close", "reviewed", "add-b", input="🟡 b.py:1 — nit\n")
 check(code == 0, f"autofix off: findings pass without the flag: {text}")
-code, text, data = wf(repo, "close", "land", "add-b")
-check(code == 0 and "landed main" in text and status(repo, "add-b") == "done", f"steps off lands in one call: {text}")
+code, text, data = wf(repo, "close", "finalize", "add-b")
+check(code == 0 and "finalized main" in text and status(repo, "add-b") == "done", f"steps off finalizes in one call: {text}")
 check("status: done" in git(repo, "show", "HEAD:.whackagent/tasks/add-b.md"), "done in the commit, steps off")
 code, text, data = wf(repo, "close", "finish")
-check("✅ 2 **Add b** · landed on main" in text and "⛔ 1 **Add a** : 1 point to decide, back to test" in text and "  1.  a.py:1" in text, f"landing with a stop: {text}")
-check("→ next: /wa-board" in text, "landing next")
+check("✅ 2 **Add b** · finalized on main" in text and "⛔ 1 **Add a** : 1 point to decide, back to test" in text and "  1.  a.py:1" in text, f"finalize with a stop: {text}")
+check("→ next: /wa-board" in text, "finalize next")
 
 # feedback in place: notes applied, state back to to-test, Feedback + Implementation + Verification, nothing committed
 repo = project(tasks=[("add-a", "Add a", "todo", "")])
@@ -482,9 +482,9 @@ crit = task_text(repo, "add-a").split("## Acceptance criteria")[1].split("\n## "
 check(code == 0 and "- Value is 3" in crit and "- Value is 2" not in crit, f"adjustment replaces the criterion it contradicts: {crit}")
 wf(repo, "close", "prepare", "add-a")
 wf(repo, "close", "reviewed", "add-a")
-wf(repo, "close", "land", "add-a")
-code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
-check("a.py" in land_text(repo) and git(repo, "show", "HEAD:a.py") == "x = 2", f"close commits the feedback round: {land_text(repo)}")
+wf(repo, "close", "finalize", "add-a")
+code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "x")
+check("a.py" in commit_text(repo) and git(repo, "show", "HEAD:a.py") == "x = 2", f"close commits the feedback round: {commit_text(repo)}")
 repo2 = project(tasks=[("add-a", "Add a", "done", "")])
 code, text, data = wf(repo2, "feedback", "prepare", "add-a hi")
 check(code == 1 and "nothing to apply notes on" in text, f"feedback on a done task: {text}")
@@ -504,17 +504,17 @@ check(code == 0 and data["tasks"][0]["branch"] == "wa/add-a" and data["tasks"][0
 code, text, data = wf(repo, "close", "take", "add-a")
 check(code == 0 and git(repo, "branch", "--show-current") == "wa/add-a", f"close take: {code} {text}")
 wf(repo, "close", "reviewed", "add-a")
-code, text, data = wf(repo, "close", "land", "add-a")
-code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
-check(code == 0 and "landed sprint/s" in text and "🏁 S 1/1" in text, f"branch land into the sprint: {code} {text}")
+code, text, data = wf(repo, "close", "finalize", "add-a")
+code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "x")
+check(code == 0 and "finalized sprint/s" in text and "🏁 S 1/1" in text, f"branch finalize into the sprint: {code} {text}")
 check(git(repo, "branch", "--show-current") == "sprint/s" and "status: done" in git(repo, "show", "sprint/s:.whackagent/tasks/add-a.md"),
       "done reached the sprint branch with the merge")
 check(git(repo, "status", "--porcelain", "--untracked-files=no") == "", "branch flow: nothing left dirty")
 code, text, data = wf(repo, "close", "finish")
 check(data["sprint_complete"] == "S" and "✅ 1 **Add a** · wa/add-a → sprint/s" in text, f"branch finish: {text}")
 code, text, data = wf(repo, "close", "sprint", "--ship")
-check(code == 0 and "sprint/s landed main" in text and git(repo, "branch", "--show-current") == "main", f"sprint landing: {code} {text}")
-check("status: done" in git(repo, "show", "main:.whackagent/tasks/add-a.md"), "done on main after the sprint landing")
+check(code == 0 and "sprint/s finalized main" in text and git(repo, "branch", "--show-current") == "main", f"sprint finalize: {code} {text}")
+check("status: done" in git(repo, "show", "main:.whackagent/tasks/add-a.md"), "done on main after the sprint finalize")
 
 # ---------------------------------------------------------------- close run from the task branch
 
@@ -598,17 +598,17 @@ code, text, data = wf(repo, "close", "reviewed", "add-a", "--blocking", "--autof
 check(code == 0 and "committed" in text and "a.py" in git(wt, "show", "--name-only", "--format=", "HEAD") and status(repo, "add-a") == "to-test",
       f"PR flow blocking review commits the autofix: {text}")
 wf(repo, "close", "reviewed", "add-a")
-code, text, data = wf(repo, "close", "land", "add-a")
-check(code == 0 and data["needs_split"], f"PR flow land prepares the split: {code} {text}")
-code, text, data = wf(repo, "close", "land", "add-a", "--split-fallback", "x")
-check(code == 0 and data["needs_publish"] and "pushed" in text, f"PR flow land pushes: {code} {text}")
+code, text, data = wf(repo, "close", "finalize", "add-a")
+check(code == 0 and data["needs_split"], f"PR flow finalize prepares the split: {code} {text}")
+code, text, data = wf(repo, "close", "finalize", "add-a", "--split-fallback", "x")
+check(code == 0 and data["needs_publish"] and "pushed" in text, f"PR flow finalize pushes: {code} {text}")
 check(status(repo, "add-a") == "to-close", "PR flow never sets done")
 code, text, data = wf(repo, "close", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
 check(code == 0 and data["pr"] == "140", f"close publish --ready: {code} {text}")
 close_state = json.loads((repo / ".git" / "whackagent" / "close.json").read_text())
 check(close_state["tasks"]["add-a"]["mode"] == "worktree", f"publish keeps the record's mode: a retry still runs in the worktree: {close_state['tasks']['add-a']['mode']}")
 code, text, data = wf(repo, "close", "finish")
-check("✅ 1 **Add a** · PR #140 ready" in text and "→ next: merge https://github.com/o/r/pull/140" in text, f"PR flow landing: {text}")
+check("✅ 1 **Add a** · PR #140 ready" in text and "→ next: merge https://github.com/o/r/pull/140" in text, f"PR flow finalize: {text}")
 draft = Path(os.environ["HOME"]).parent / "gh" / "draft"
 check(draft.read_text().strip() == "false", f"close leaves the PR ready: {draft.read_text()}")
 code, text, data = wf(repo, "feedback", "prepare", "add-a rename it")
@@ -740,7 +740,7 @@ check("status: to-test" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tas
       "github publish: the file is pushed, never set-state")
 check(wt.exists(), "github publish: worktree kept for feedback and close")
 
-# close: review lock keeps the card, review clean → to-close, land pushes, PR ready, never merged
+# close: review lock keeps the card, review clean → to-close, finalize pushes, PR ready, never merged
 code, text, data = gf(repo, "close", "prepare", "42")
 check(code == 0 and data["tasks"][0]["key"] == "42-add-a" and data["tasks"][0]["review"] == "needed", f"github close prepare from the branch: {code} {text}")
 code, text, data = gf(repo, "close", "take", "42-add-a")
@@ -748,10 +748,10 @@ check(code == 0 and "claim 42 coding --keep-state" in board_log() and board_stat
       and git(wt, "branch", "--show-current") == "wa/42-add-a", f"github close take: keep-state claim, in the task's worktree: {text} {board_log()}")
 code, text, data = gf(repo, "close", "reviewed", "42-add-a", input="")
 check(code == 0 and "status: to-close" in (wt / ".whackagent/tasks/42-add-a.md").read_text(), f"github reviewed: to-close in the file: {text}")
-code, text, data = gf(repo, "close", "land", "42-add-a")
-check(code == 0 and data["needs_publish"] and "pushed" in text, f"github land: {code} {text}")
+code, text, data = gf(repo, "close", "finalize", "42-add-a")
+check(code == 0 and data["needs_publish"] and "pushed" in text, f"github finalize: {code} {text}")
 check("status: to-close" in git(repo, "show", "origin/wa/42-add-a:.whackagent/tasks/42-add-a.md")
-      and board_state()["tickets"]["42"]["state"] == "to-close" and "42" not in board_state()["claims"], f"github land: pushed, card to-close, lock released: {board_state()}")
+      and board_state()["tickets"]["42"]["state"] == "to-close" and "42" not in board_state()["claims"], f"github finalize: pushed, card to-close, lock released: {board_state()}")
 code, text, data = gf(repo, "close", "publish", "42-add-a", "--title", "Add a", "--body-file", str(body))
 check(code == 0 and "pr ready 140" in gh_log() and "pr merge" not in gh_log() and git(repo, "rev-parse", "origin/main") == git(repo, "rev-parse", "main"),
       f"github close publish: PR ready, never merged: {code} {text} {gh_log()}")

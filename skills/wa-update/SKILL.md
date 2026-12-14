@@ -76,6 +76,6 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 ## Next
 
 - PR open → `→ next: review the PR, merge`.
-- `files`, landed or left → `→ next: /wa-close <id>`.
+- `files`, merged or left → `→ next: /wa-close <id>`.
 - Up to date → `→ next: /wa-board`.
 - Failure → fix, re-run `/wa-update`.

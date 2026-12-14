@@ -23,7 +23,7 @@ Then run `/wa-setup` in your project.
 
 `/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
 
-When a branch ends up in a state git can't land (its stacked base merged and deleted, a local copy that drifted from the pushed one), whackagent fixes the simple cases itself. For the rest, a small agent repairs the branch in its worktree, after saving a backup branch, and the close goes on. It never pushes: whackagent checks the branch again first.
+When a branch ends up in a state git can't finalize (its stacked base merged and deleted, a local copy that drifted from the pushed one), whackagent fixes the simple cases itself. For the rest, a small agent repairs the branch in its worktree, after saving a backup branch, and the close goes on. It never pushes: whackagent checks the branch again first.
 
 ## Several tasks at once
 
@@ -43,11 +43,11 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 ## How it runs
 
-Your session pilots each command on Sonnet. The mechanical steps go through one tool, `scripts/wa`: it takes the task, makes the worktree, builds, runs the tests, commits the task file, opens the PR, lands the branch. Agents do what needs a fresh head: one coder per task, the review, the wiki, the PR text, the commit split. You see each one work in Claude Code.
+Your session pilots each command on Sonnet. The mechanical steps go through one tool, `scripts/wa`: it takes the task, makes the worktree, builds, runs the tests, commits the task file, opens the PR, finalizes the branch. Agents do what needs a fresh head: one coder per task, the review, the wiki, the PR text, the commit split. You see each one work in Claude Code.
 
-`wa` holds the gates. It refuses to deliver a task whose build or tests are red, to land a task nobody reviewed or whose review still has open findings, to land without a wiki answer, and to publish a PR whose text fails `check-pr`. Each refusal says why and what to run next. The final message of a command goes through `check-voice` before you see it.
+`wa` holds the gates. It refuses to deliver a task whose build or tests are red, to finalize a task nobody reviewed or whose review still has open findings, to finalize without a wiki answer, and to publish a PR whose text fails `check-pr`. Each refusal says why and what to run next. The final message of a command goes through `check-voice` before you see it.
 
-`/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). A coder commits one step at a time, each step green. When a task leaves a design point open, its coder stops and asks: the questions come at the end of the batch. Feedback fixes land as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
+`/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). A coder commits one step at a time, each step green. When a task leaves a design point open, its coder stops and asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
 
 Anything you type after the task goes to the agents as notes: `/wa-close 12 keep the old API name`.
 
@@ -98,7 +98,7 @@ A real bench spends tokens on your subscription.
 
 By default, each task is a Markdown file in your repo. You can switch to a GitHub project board or a Plane project during setup, and then a task is its card on the board. That's the way to go if you're several on the same project.
 
-If your repo is on GitHub, tasks always go through a pull request, even when they're Markdown files. Each coding round pushes the branch and keeps one draft PR up to date. `/wa-close` marks it ready and the task waits in "to close". It moves to done when you merge the PR, or back to todo if you close it without merging. If you merge on github.com, it moves when your next session starts. Outside GitHub, `close.strategy` in the config says how `/wa-close` lands a task.
+If your repo is on GitHub, tasks always go through a pull request, even when they're Markdown files. Each coding round pushes the branch and keeps one draft PR up to date. `/wa-close` marks it ready and the task waits in "to close". It moves to done when you merge the PR, or back to todo if you close it without merging. If you merge on github.com, it moves when your next session starts. Outside GitHub, `close.strategy` in the config says how `/wa-close` merges a task.
 
 </details>
 
@@ -120,7 +120,7 @@ To delete merged branches on GitHub too, turn on "Automatically delete head bran
 
 <details><summary>Your rules</summary>
 
-Setup copies coding and architecture conventions into `.whackagent/conventions/`. Claude follows them when it codes, and the review checks them before the code lands.
+Setup copies coding and architecture conventions into `.whackagent/conventions/`. Claude follows them when it codes, and the review checks them before the code is merged.
 
 Put your own rules in `.whackagent/conventions/project.md`, one `##` section per topic. They win over the base modules, and `/wa-update` never rewrites this file. A section you added to a base module moves there on the next `/wa-update`, then the module is refreshed. `/wa-feedback` writes the rules it learns there too.
 

@@ -15,7 +15,7 @@
 | create | `create --title … --summary … [--size] [--type] [--sprint] [--note …]` → `draft`, bottom |
 | title, summary | `edit <n> [--title …] [--body …]` |
 | task branch | `develop <n> --name <prefix><n>-<slug> --base <base>`. Never `git checkout -b` + push |
-| write sections / status | edit the task file on the task branch; lands at next push |
+| write sections / status | edit the task file on the task branch; goes out at next push |
 | lock | `claim <n> grilling\|coding` · review: `claim <n> coding --keep-state`. Coding claim assigns you (`@me`) |
 | release | `release <n> <phase> --reset-to <state> [--unassign me\|all]` |
 | cancel | `cancel <n> --reason …` → Canceled, issue closed not planned |
@@ -68,7 +68,7 @@ Plugin hooks run `board reconcile`, no GitHub Actions:
 - `gh` needs `project` scope. Missing → `! gh auth refresh -h github.com -s project`, stop. Never fall back to `files`.
 - Comments = trail only. Task content lives in the file.
 - `{backlog}` unused, other paths stay in the repo.
-- New issues land as `draft`; label `wa-ignore` opts out. Project draft items → board lists them, suggests converting.
+- New issues come in as `draft`; label `wa-ignore` opts out. Project draft items → board lists them, suggests converting.
 - `list` lags 1–3 min.
 - PR closes issues: `Closes #<n>` + `link-pr` (base ≠ default branch → `Closes` alone links nothing). Sprint PR: one `Closes` per task, `--milestone "<Sprint>"`.
 

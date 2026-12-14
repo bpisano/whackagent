@@ -49,7 +49,7 @@ One change a line, glossary terms. `commit.steps: on` → one line a step, build
 - **Component, behavior** → inside its `Changes` fold, **how-it-works → UI bullet**. Several surfaces → caption prefixed by surface name.
 - **Upload** → **shots → Upload**.
 - **Sprint PR** → reuse task PR URLs: per screen, first task's before, last task's after. No capture, no upload.
-- **Failure** never blocks (build, device, `gh` < 2.102, `--attach`). Keep what uploaded, never half a pair or sequence. **components → Landing** `⚠️`.
+- **Failure** never blocks (build, device, `gh` < 2.102, `--attach`). Keep what uploaded, never half a pair or sequence. **Close report** `⚠️`.
 - Still images only, no confirm before upload. Never shoot the sprint test branch.
 
 ## To test

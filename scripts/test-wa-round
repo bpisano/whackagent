@@ -342,7 +342,7 @@ has "$(cat "$TMP/board.log")" "claim 44 coding --keep-state" "take keep-state"
 [ "$fail" = 0 ] && echo "✅ main checkout → dirty stops, stash carries on"
 
 
-# ---------------------------------------------------------------- land
+# ---------------------------------------------------------------- push-task
 
 git -C "$REPO" stash drop -q
 git -C "$REPO" checkout -q main && git -C "$REPO" pull -q
@@ -350,32 +350,32 @@ reset_logs
 TF="$TMP/grilled.md"
 printf -- '---\nissue: 50\nstatus: todo\n---\n\n## Acceptance criteria\n- w works\n' > "$TF"
 trees=$(git -C "$REPO" worktree list | wc -l)
-out=$("$ROUND" land "$REPO" 50 --slug w --title "Add w" --summary "W does it" --file "$TF" \
+out=$("$ROUND" push-task "$REPO" 50 --slug w --title "Add w" --summary "W does it" --file "$TF" \
   --tasks .whackagent/tasks --prefix wa/ --base main --sprint Login --sprint-branch sprint/login \
   --size S --type feature --blocked-by 42); code=$?
-[ "$code" = 0 ] && [ "$out" = "#50 pushed wa/50-w · fields ok · sprint created" ] || err "land: got '$out' ($code)"
-[ "$(remote_sha sprint/login)" = "$(remote_sha main)" ] || err "land: sprint branch not from main"
-[ "$(git -C "$TMP/remote.git" log -1 --format=%s wa/50-w)" = "Grill #50 Add w" ] || err "land: commit subject"
-[ "$(git -C "$TMP/remote.git" show --name-only --format= wa/50-w)" = ".whackagent/tasks/50-w.md" ] || err "land: task file not alone"
-git -C "$TMP/remote.git" show wa/50-w:.whackagent/tasks/50-w.md | cmp -s - "$TF" || err "land: task file content"
+[ "$code" = 0 ] && [ "$out" = "#50 pushed wa/50-w · fields ok · sprint created" ] || err "push-task: got '$out' ($code)"
+[ "$(remote_sha sprint/login)" = "$(remote_sha main)" ] || err "push-task: sprint branch not from main"
+[ "$(git -C "$TMP/remote.git" log -1 --format=%s wa/50-w)" = "Grill #50 Add w" ] || err "push-task: commit subject"
+[ "$(git -C "$TMP/remote.git" show --name-only --format= wa/50-w)" = ".whackagent/tasks/50-w.md" ] || err "push-task: task file not alone"
+git -C "$TMP/remote.git" show wa/50-w:.whackagent/tasks/50-w.md | cmp -s - "$TF" || err "push-task: task file content"
 blog=$(cat "$TMP/board.log")
-has "$blog" "develop 50 --name wa/50-w --base sprint/login" "land"
-has "$blog" "edit 50 --title Add w --body W does it" "land"
-has "$blog" "set-field 50 size S" "land"
-has "$blog" "set-field 50 type feature" "land"
-has "$blog" "set-field 50 sprint Login" "land"
-has "$blog" "depend 50 --on 42" "land"
-[ "$(tail -1 "$TMP/board.log")" = "reconcile 50" ] || err "land: no reconcile after the push"
-[ "$(git -C "$REPO" worktree list | wc -l)" = "$trees" ] || err "land: temp worktree left"
-[ "$(git -C "$REPO" branch --show-current)" = main ] || err "land: main checkout moved"
+has "$blog" "develop 50 --name wa/50-w --base sprint/login" "push-task"
+has "$blog" "edit 50 --title Add w --body W does it" "push-task"
+has "$blog" "set-field 50 size S" "push-task"
+has "$blog" "set-field 50 type feature" "push-task"
+has "$blog" "set-field 50 sprint Login" "push-task"
+has "$blog" "depend 50 --on 42" "push-task"
+[ "$(tail -1 "$TMP/board.log")" = "reconcile 50" ] || err "push-task: no reconcile after the push"
+[ "$(git -C "$REPO" worktree list | wc -l)" = "$trees" ] || err "push-task: temp worktree left"
+[ "$(git -C "$REPO" branch --show-current)" = main ] || err "push-task: main checkout moved"
 reset_logs
 touch "$TMP/board/field.fail"
-out=$("$ROUND" land "$REPO" 50 --slug w --title "Add w" --summary "W does it" --file "$TF" \
+out=$("$ROUND" push-task "$REPO" 50 --slug w --title "Add w" --summary "W does it" --file "$TF" \
   --tasks .whackagent/tasks --prefix wa/ --base main --sprint-branch sprint/login --size XL)
-[ "$out" = "#50 pushed wa/50-w · fields failed: size: github-board: no size XL" ] || err "land again: got '$out'"
-lacks "$(cat "$TMP/board.log")" "develop" "land again"
+[ "$out" = "#50 pushed wa/50-w · fields failed: size: github-board: no size XL" ] || err "push-task again: got '$out'"
+lacks "$(cat "$TMP/board.log")" "develop" "push-task again"
 rm "$TMP/board/field.fail"
-[ "$fail" = 0 ] && echo "✅ land → sprint branch, task branch, task file alone, fields, reconciled; re-land reuses the branch"
+[ "$fail" = 0 ] && echo "✅ push-task → sprint branch, task branch, task file alone, fields, reconciled; re-push reuses the branch"
 
 # ---------------------------------------------------------------- take with stack
 
@@ -446,7 +446,7 @@ out=$("$ROUND" close "$REPO" add-x --base main --title "Add x" --type feature --
 [ "$code" = 1 ] && [ "$out" = "add-x stop at commit: dirty: x.txt" ] || err "files close no commit: got '$out' ($code)"
 out=$("$ROUND" close "$REPO" add-x --base main --title "Add x" --type feature --branch wa/add-x --commit \
   --sprint-branch sprint/files -- x.txt); code=$?
-[ "$code" = 0 ] && [ "$out" = "add-x landed sprint/files · deleted wa/add-x" ] || err "files close sprint: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "add-x finalized sprint/files · deleted wa/add-x" ] || err "files close sprint: got '$out' ($code)"
 git -C "$REPO" show sprint/files:x.txt > /dev/null 2>&1 || err "files close sprint: not merged"
 [ "$(git -C "$REPO" log -1 --format=%s 'sprint/files^2')" = "feat: x" ] || err "files close sprint: commit"
 # Merge conflict stays in progress; resolved + added → the same call finishes.
@@ -458,10 +458,10 @@ out=$("$ROUND" close "$REPO" add-z --base main --title "Add z" --branch wa/add-z
 git -C "$REPO" rev-parse -q --verify MERGE_HEAD > /dev/null || err "files merge conflict: merge not left in progress"
 echo zs > "$REPO/c.txt" && git -C "$REPO" add c.txt
 out=$("$ROUND" close "$REPO" add-z --base main --title "Add z" --branch wa/add-z --sprint-branch sprint/files); code=$?
-[ "$code" = 0 ] && [ "$out" = "add-z landed sprint/files · deleted wa/add-z" ] || err "files merge resumed: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "add-z finalized sprint/files · deleted wa/add-z" ] || err "files merge resumed: got '$out' ($code)"
 git -C "$REPO" checkout -q wa/add-y
 out=$("$ROUND" close "$REPO" add-y --base main --title "Add y" --branch wa/add-y --strategy nothing --delete-branch always)
-[ "$out" = "add-y landed wa/add-y · branch kept" ] || err "files nothing: got '$out'"
+[ "$out" = "add-y finalized wa/add-y · branch kept" ] || err "files nothing: got '$out'"
 [ "$fail" = 0 ] && echo "✅ files → take creates sprint + task branch; close commits, merges into the sprint, conflict resumable, nothing keeps the branch"
 
 # Files PR ready: pushed, PR not draft, no board.
@@ -488,15 +488,15 @@ echo moved > "$OTHER/main.txt" && git -C "$OTHER" add -A && git -C "$OTHER" comm
 reset_logs
 echo c > "$REPO/c46.txt"
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --build "touch $TMP/built46" -- c46.txt); code=$?
-[ "$code" = 0 ] && [ "$out" = "#46 landed wa/46-c · pushed · rebased on main" ] || err "board close: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "#46 finalized wa/46-c · pushed · rebased on main" ] || err "board close: got '$out' ($code)"
 [ -e "$TMP/built46" ] || err "board close: not rebuilt"
 [ "$(remote_sha wa/46-c)" = "$(git -C "$REPO" rev-parse HEAD)" ] || err "board close: not pushed"
 git -C "$TMP/remote.git" merge-base --is-ancestor main wa/46-c || err "board close: not rebased"
 [ "$(tail -1 "$TMP/board.log")" = "reconcile 46" ] || err "board close: no reconcile"
-# Split: one file changed → nothing to split, prepare lands at once.
+# Split: one file changed → nothing to split, prepare finalizes at once.
 git -C "$REPO" branch -q one46 HEAD
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --prepare -- c46.txt)
-case "$out" in "#46 landed wa/46-c"*) ;; *) err "one file: prepare stopped: '$out'";; esac
+case "$out" in "#46 finalized wa/46-c"*) ;; *) err "one file: prepare stopped: '$out'";; esac
 # Split: prepare stops before any push; the steps replace the history when the tree is equal.
 echo d > "$REPO/d46.txt"
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --prepare -- d46.txt)
@@ -505,7 +505,7 @@ out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --type feature --pre
 step=$(git -C "$REPO" commit-tree "HEAD^{tree}" -p origin/main -m "feat: one step")
 git -C "$REPO" branch wa-split/46-c "$step"
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --split wa-split/46-c)
-[ "$out" = "#46 landed wa/46-c · pushed · 1 steps" ] || err "split: got '$out'"
+[ "$out" = "#46 finalized wa/46-c · pushed · 1 steps" ] || err "split: got '$out'"
 [ "$(git -C "$REPO" rev-parse HEAD)" = "$step" ] || err "split: history not replaced"
 [ "$(remote_sha wa/46-c)" = "$step" ] || err "split: not force-pushed"
 has_ref() { git -C "$REPO" rev-parse -q --verify "$1" > /dev/null; }
@@ -516,9 +516,9 @@ out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --split wa-split/46-
 has "$out" "steps fallback: tree differs (" "split differs"
 [ "$(git -C "$REPO" rev-parse HEAD)" = "$step" ] || err "split differs: history replaced"
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --split-fallback "steps don't build alone")
-[ "$out" = "#46 landed wa/46-c · pushed · steps fallback: steps don't build alone" ] || err "fallback: got '$out'"
+[ "$out" = "#46 finalized wa/46-c · pushed · steps fallback: steps don't build alone" ] || err "fallback: got '$out'"
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --split-fallback "skip: 2 code files")
-[ "$out" = "#46 landed wa/46-c · pushed" ] || err "skip fallback: no tag, got '$out'"
+[ "$out" = "#46 finalized wa/46-c · pushed" ] || err "skip fallback: no tag, got '$out'"
 # Rebase conflict at close stays in progress; resolved + added → the same call goes on.
 echo mine > "$REPO/main.txt" && git -C "$REPO" add main.txt && git -C "$REPO" commit -q -m mine
 echo theirs > "$OTHER/main.txt" && git -C "$OTHER" commit -q -am theirs && git -C "$OTHER" push -q
@@ -526,7 +526,7 @@ out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --build true -- c46.
 [ "$code" = 1 ] && [ "$out" = "#46 stop at rebase: conflict: main.txt · in progress" ] || err "close conflict: got '$out' ($code)"
 echo both > "$REPO/main.txt" && git -C "$REPO" add main.txt
 out=$("$ROUND" close "$REPO" 46 --base main --title "Add c" --build true -- c46.txt); code=$?
-[ "$code" = 0 ] && [ "$out" = "#46 landed wa/46-c · pushed · rebased on main" ] || err "close resumed: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "#46 finalized wa/46-c · pushed · rebased on main" ] || err "close resumed: got '$out' ($code)"
 [ "$(remote_sha wa/46-c)" = "$(git -C "$REPO" rev-parse HEAD)" ] || err "close resumed: not pushed"
 # Close cascade: blocker rewritten at its close → restacked by take, closed --stacked, force-pushed.
 blk=$(git -C "$OTHER" rev-parse wa/43-y)
@@ -538,7 +538,7 @@ echo '{"number": 47, "state": "to-close", "branch": "wa/47-d"}' > "$TMP/board/ge
 out=$("$ROUND" take "$REPO" 47 --base main --claim keep-state --stack wa/43-y --stacked-at "$blk")
 has "$out" "#47 on wa/47-d (base: wa/43-y) · stacked on wa/43-y @ $(git -C "$OTHER" rev-parse --short HEAD)" "cascade take"
 out=$("$ROUND" close "$REPO" 47 --base wa/43-y --title "Add d" --stacked -- d47.txt); code=$?
-[ "$code" = 0 ] && [ "$out" = "#47 landed wa/47-d · pushed" ] || err "cascade close: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "#47 finalized wa/47-d · pushed" ] || err "cascade close: got '$out' ($code)"
 [ "$(git -C "$TMP/remote.git" log --format=%s -2 wa/47-d | tr '\n' '|')" = "d47|feat: blocker closed|" ] \
   || err "cascade close: remote $(git -C "$TMP/remote.git" log --format=%s -3 wa/47-d | tr '\n' '|')"
 [ "$fail" = 0 ] && echo "✅ board close → commit, rebase + rebuild, push, reconcile; split prepare/finish, fallback; conflict resumable"
@@ -620,7 +620,7 @@ reset_logs
 git -C "$REPO" checkout -q -B sprint/login-test origin/sprint/login
 out=$("$ROUND" sprint "$REPO" sprint/login --base main --ship --title "Login" --body-file "$BODY" --milestone Login); code=$?
 [ "$code" = 0 ] || err "sprint: exit $code ($out)"
-has "$out" "sprint/login landed: PR #140" "sprint"
+has "$out" "sprint/login finalized: PR #140" "sprint"
 has "$out" "deleted sprint/login-test" "sprint"
 glog=$(cat "$TMP/gh.log")
 has "$glog" "pr create --base main --head sprint/login --title Login --body-file $BODY --milestone Login" "sprint"
@@ -692,7 +692,7 @@ main_before=$(git -C "$FREPO" rev-parse main)
 echo f3 > "$FREPO/f3.txt"
 out=$("$ROUND" close "$FREPO" add-f --base sprint/f --title "Add f" --type feature --branch wa/add-f \
   --strategy merge --target main --delete-branch always -- f3.txt .whackagent/tasks/add-f.md); code=$?
-[ "$code" = 0 ] && [ "$out" = "add-f landed wa/add-f · pushed" ] || err "files PR close: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "add-f finalized wa/add-f · pushed" ] || err "files PR close: got '$out' ($code)"
 [ "$(fremote wa/add-f)" = "$(git -C "$FREPO" rev-parse HEAD)" ] || err "files PR close: not pushed"
 [ "$(git -C "$FREPO" rev-parse main)" = "$main_before" ] || err "files PR close: merged into main"
 [ "$(git -C "$FREPO" branch --show-current)" = wa/add-f ] || err "files PR close: branch left"
@@ -709,7 +709,7 @@ reset_logs
 git -C "$FREPO" checkout -q main
 out=$("$ROUND" sprint "$FREPO" sprint/f --base main --ship --strategy merge --target main --delete-branch always \
   --title "Sprint f" --body-file "$FBODY"); code=$?
-[ "$code" = 0 ] && [ "$out" = "sprint/f landed: PR #140 · https://github.com/o/r/pull/140" ] || err "files PR sprint: got '$out' ($code)"
+[ "$code" = 0 ] && [ "$out" = "sprint/f finalized: PR #140 · https://github.com/o/r/pull/140" ] || err "files PR sprint: got '$out' ($code)"
 glog=$(cat "$TMP/gh.log")
 has "$glog" "pr create --base main --head sprint/f --title Sprint f --body-file $FBODY --assignee @me" "files PR sprint"
 lacks "$(cat "$TMP/board.log")" "link-pr" "files PR sprint"

@@ -34,7 +34,7 @@ Read: voice, components, tasks, store
 - Never take a lock or create a branch.
 - Never write `## Context / Decisions` or `## Acceptance criteria`.
 - Never set `todo`.
-- Never reorder: draft lands bottom. `/wa-task` with no arg reorders.
+- Never reorder: draft goes to the bottom. `/wa-task` with no arg reorders.
 
 ## Next
 

@@ -1,12 +1,12 @@
 ---
 name: wa-close
-description: Finishes tested tasks: reviews them if needed, updates the wiki, commits, lands each branch.
+description: Finishes tested tasks: reviews them if needed, updates the wiki, commits, finalizes each branch.
 model: sonnet
 ---
 
 # /wa-close
 
-Lands tested tasks, blocker first: review if missing, wiki, commit, PR, branch. `wa` runs the plumbing and the gates (states, `done` inside the land commit, branch moves, fixups folded, Landing). You pilot: agents, the user's notes, conflicts, questions.
+Finalizes tested tasks, blocker first: review if missing, wiki, commit, PR, branch. `wa` runs the plumbing and the gates (states, `done` inside the finalize commit, branch moves, fixups folded, close report). You pilot: agents, the user's notes, conflicts, questions.
 
 Read: voice, components, unblock
 
@@ -26,36 +26,36 @@ Read: voice, components, unblock
    - Review fixed code → `SendMessage` the wiki agent the ✅ fixed lines: it re-checks its pages.
    - `--blocking` → wiki changes undone (changed pages restored, new ones deleted), the task goes back to test.
 6. **Wiki answer** — its `PAGES` / `RESULT`, per *Wiki*.
-7. **Gate** — JSON `gate` and NOTES don't already say land → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
-8. **Land** — `wa land <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` on `PAGES: none`. It checks the build, folds the feedback fixups into their steps, keeps the coder's steps. JSON `pr_flow` → same message: the *PR text* writer (Open's task `writer`), in parallel.
-   - `⛔ build red` → one `wa-implementer` (model sonnet) fix mode with the ❌ lines, then land again.
-   - `needs_split` (one commit too big to be a step) → one `wa-commit-split` (model sonnet), never in background: task file, `base`, `head`, `build`, `pr_language`, type, key. Same message: the writer's `wa-screenshot`, and every other task's split. Its end → `wa land <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`. Steps rewritten → `SendMessage` the writer: history changed, rerun pr-check, `Changes` = the steps.
+7. **Gate** — JSON `gate` and NOTES don't already say finalize → **Warning** + `ok?`, wait. No → the task stops at `to-close`, wiki pages left in tree.
+8. **Finalize** — `wa finalize <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` on `PAGES: none`. It checks the build, folds the feedback fixups into their steps, keeps the coder's steps. JSON `pr_flow` → same message: the *PR text* writer (Open's task `writer`), in parallel.
+   - `⛔ build red` → one `wa-implementer` (model sonnet) fix mode with the ❌ lines, then finalize again.
+   - `needs_split` (one commit too big to be a step) → one `wa-commit-split` (model sonnet), never in background: task file, `base`, `head`, `build`, `pr_language`, type, key. Same message: the writer's `wa-screenshot`, and every other task's split. Its end → `wa finalize <key> --split wa-split/<key>`, or `--split-fallback "<reason>"` on its `FALLBACK`. Steps rewritten → `SendMessage` the writer: history changed, rerun pr-check, `Changes` = the steps.
    - `stop … conflict … · in progress` → resolve it, always, same rule as *Take*, then same call again.
-   - `stop … dirty: <files>` → they are the task's work: `wa land <key> --wiki … --include <files>`, no question. Name them in your reply.
+   - `stop … dirty: <files>` → they are the task's work: `wa finalize <key> --wiki … --include <files>`, no question. Name them in your reply.
    - `stop … unmerged` → **Question**, say what would be lost.
-   - `needs_publish` → *PR text* (writer already done). `sprint_complete` → *Sprint landing*.
-9. **Finish** — `wa finish`, once. Write your reply to `{reports}/close-reply.md`: its output minus `WA-` lines, the uncommitted files a task took along (one line), **Glossary rows** from *Wiki*, one line per NOTE (followed, or not and why), per **components → Landing**. `wa say <file>` → reply = its output. `⛔ output not shown` → rewrite per the ❌ lines, again.
+   - `needs_publish` → *PR text* (writer already done). `sprint_complete` → *Sprint merge*.
+9. **Finish** — `wa finish`, once. Write your reply to `{reports}/close-reply.md`: its output minus `WA-` lines, the uncommitted files a task took along (one line), **Glossary rows** from *Wiki*, one line per NOTE (followed, or not and why), per **components → Close report**. `wa say <file>` → reply = its output. `⛔ output not shown` → rewrite per the ❌ lines, again.
 
 ## Review
 
 1. One `wa-verifier` (model sonnet): `modules` = config `review.modules`, task file, Take's `review_pack`, `review.public_doc`, `archtest.command` when set, NOTES.
 2. 🔴 / 🟠 and config `review.autofix` not `false` → one `wa-implementer` (model sonnet), fix mode: the findings, task file, conventions, build and test commands, NOTES. Then the verifier again, once (`SendMessage`). Still open → blocking.
 3. Record — `wa reviewed <key> [--autofixed] [--blocking]`, stdin = one line per finding `<emoji> <path>:<line> — [<lens>] <problem> → <fix>`, fixed ones `✅ fixed · <path>:<line> — [<lens>] <problem>`. Clean → empty stdin.
-   - `--blocking` → the task is back to test: no wiki, no land.
+   - `--blocking` → the task is back to test: no wiki, no finalize.
 
 ## Wiki
 
 One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `compress_wiki`, task file, diff range (`<base>..HEAD` + tree), report path, NOTES.
-- `PAGES: none` + its reason → `--wiki-none`. Pages and glossary rows stay in the tree, `land` commits them.
+- `PAGES: none` + its reason → `--wiki-none`. Pages and glossary rows stay in the tree, `finalize` commits them.
 - `RESULT: question` → its **Question**. Answer → `SendMessage` the same agent.
 
 ## PR text
 
-1. One `wa-pr-writer` (model sonnet), mode `close`, JSON `writer` handed in, NOTES. Started with *Land*. Returns title, body, `SHOTS:`.
+1. One `wa-pr-writer` (model sonnet), mode `close`, JSON `writer` handed in, NOTES. Started with *Finalize*. Returns title, body, `SHOTS:`.
 2. `SHOTS:` not empty and config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet) with that request and `{wiki}/screenshots.md`, as soon as the writer returns (alongside a split). One per task, all in parallel: each its own simulators. Its base side was started at Open: it waits for it.
 3. `wa publish <key> --title <t> --body-file <f>`: it attaches the shots. `stop at pr-check` → `SendMessage` the writer the ❌ lines, again.
 
-## Sprint landing
+## Sprint merge
 
 **Question**: apply `close.strategy` onto `close.target`; alt = keep the branch. Yes → `wa sprint --ship` (PR needed → writer first, then `--title <t> --body-file <f>`). No → `wa sprint`.
 
@@ -63,7 +63,7 @@ One `wa-wiki` (model sonnet), mode `close`: repo root, `wiki`, `conventions`, `c
 
 - Never read or edit the plugin's own files (`${CLAUDE_PLUGIN_ROOT}`), never offer to. `wa` wrong → **unblock → Plugin bug**.
 - Never ask before a push or a PR (draft, edit, ready): the project's PR flow is the user's standing yes. `wa` publishes, you go on.
-- Never land a task the verifier never saw, or with open findings, whatever NOTES say.
+- Never finalize a task the verifier never saw, or with open findings, whatever NOTES say.
 - Never commit, push, merge, set `done` or delete a branch yourself: `wa` does.
 - Never end the turn while an agent runs: its end wakes you.
 - PR flow: never `gh pr merge`.

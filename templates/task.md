@@ -7,7 +7,7 @@ type:                   # feature | improvement | bug | refactor — one, set by
 sprint:                 # OPTIONAL human title grouping big work ("Login refacto").
                         # Empty = standalone task. Sprint exist because task name it —
                         # no sprint file, no create command.
-blocked_by: []          # slugs of tasks that must land first.
+blocked_by: []          # slugs of tasks that must be merged first.
                         # github backend: title, summary, size, sprint, blocked_by live on the
                         #   issue — drop these six lines (type too), write `issue: <n>` instead.
 status: draft           # draft | grilling | todo | coding | to-test | to-close | done | canceled

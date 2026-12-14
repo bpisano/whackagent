@@ -33,7 +33,7 @@ Rewrites one task's history as build steps (**steps**). Read `${CLAUDE_PLUGIN_RO
    - Files changed again later → write the intermediate version by hand: final code minus what later steps bring. Never code absent from `<HEAD>`.
    - Commit per **steps → Message**. Author → **git → Commits**.
    - Build in the worktree → `scripts/wa-build build`, key `wa-split` (own worktree: `split-<key>`), Bash `timeout` 600000, foreground: it returns when done, never poll it (**build → Runs**). Red → **Merge**.
-   - Last code step: tree = `<HEAD>`, already green at land → no build, **Verify** proves it.
+   - Last code step: tree = `<HEAD>`, already green at finalize → no build, **Verify** proves it.
 5. **Docs commit** per **steps → Docs commit**.
 6. **Verify** — `git diff <HEAD> wa-split/<key>` empty. Not empty → `FALLBACK: tree differs (<files>)`.
 7. **Clean** — `wa-split`: `git switch --detach`, `rm .wa-busy`, worktree kept. `split-<key>`: removed. Keep branch `wa-split/<key>`. `FALLBACK` → delete the branch too.

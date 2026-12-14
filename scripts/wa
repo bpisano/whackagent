@@ -14,8 +14,8 @@ wrong refuses, says why and what to run next. Each verb prints what the user mus
   wa publish <key> --title T --body-file F      draft PR, body checked by check-pr first
   wa finish                                     test branch + batch report
   wa feedback open "<id> <notes>" | take <key> | done <key> | publish <key> --title T --body-file F
-  wa close open "<refs>" | take <key> [--stash] | reviewed <key> … | land <key> --wiki <page>… |
-           land <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
+  wa close open "<refs>" | take <key> [--stash] | reviewed <key> … | finalize <key> --wiki <page>… |
+           finalize <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
   wa plan set|step|clear <key> …                plan-<key>.json for the TUI
   wa shots drop <key>                           PR shot simulators deleted
   wa shots nav pull <key> <kind> <Generated>… | push <key>   (wa shots run's own steps)
@@ -27,7 +27,7 @@ wrong refuses, says why and what to run next. Each verb prints what the user mus
   wa clean                                      settled worktrees, DerivedData, `wa-*` simulators
   wa say [--no-next] <file>                     a final output: check-voice --user, then printed
 
-Gates: `done` and `close land` need a green check; `close land` needs a fresh review with no open
+Gates: `done` and `close finalize` need a green check; `close finalize` needs a fresh review with no open
 finding (wa-flow) and a wiki answer; `publish` needs a green check-pr (wa-round). Exit 0 ok · 1 stop · 2 usage.
 """
 import json
@@ -269,7 +269,7 @@ def green_file(folder):
 def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
     """✅/❌ per kind that can run; error lines on red. Returns True when all ran green. A kind
     already green on this exact tree (same command) is not run again: `wa check` then `wa done`
-    or `wa land` on unchanged code builds once."""
+    or `wa close finalize` on unchanged code builds once."""
     linked = os.path.realpath(folder) != os.path.realpath(root)
     ok, shown = True, []
     before = fingerprint(folder)
@@ -760,7 +760,7 @@ def cmd_feedback(root, args):
 
 
 def autosquash(folder, base):
-    """`fixup!` commits of feedback rounds folded into the step they fix. Never fails the land."""
+    """`fixup!` commits of feedback rounds folded into the step they fix. Never fails finalize."""
     point = git(folder, "merge-base", "HEAD", base)
     if not point or "fixup! " not in git(folder, "log", "--format=%s", f"{point}..HEAD"):
         return None
@@ -827,8 +827,8 @@ def cmd_close(root, args):
         code, data = flow(root, "close", "take", *[a for a in rest if a != "--stash"], *dirty)
         if code == 0 and isinstance(data, dict) and rest:
             data["review_pack"] = review_pack(root, rest[0])
-    elif verb == "land":
-        return close_land(root, rest)
+    elif verb == "finalize":
+        return close_finalize(root, rest)
     elif verb in ("reviewed", "publish", "sprint", "finish"):
         stdin = sys.stdin.read() if verb == "reviewed" else None
         if verb == "publish" and rest:
@@ -851,7 +851,7 @@ def cmd_close(root, args):
     return code
 
 
-def close_land(root, rest):
+def close_finalize(root, rest):
     if not rest:
         return usage()
     key, opts = rest[0], rest[1:]
@@ -872,10 +872,10 @@ def close_land(root, rest):
         i += 1
     split = any(o.startswith("--split") for o in keep)
     if not split and not pages and not (reason or "").strip():
-        print(f"⛔ {key}: no wiki answer. Run the wiki agent, then `wa close land {key} --wiki <pages>` "
+        print(f"⛔ {key}: no wiki answer. Run the wiki agent, then `wa close finalize {key} --wiki <pages>` "
               f"or `--wiki-none \"<why nothing to note>\"`.")
         return 1
-    stop = healthy(root, key, "wa close land " + " ".join(rest))
+    stop = healthy(root, key, "wa close finalize " + " ".join(rest))
     if stop:
         return stop
     folder, rec = task_dir(root, "close", key)
@@ -883,17 +883,17 @@ def close_land(root, rest):
     base = f"origin/{base}" if git(folder, "rev-parse", "-q", "--verify", f"origin/{base}") else base
     if not split:
         if not check(root, folder, key, kinds=("build",)):
-            print(f"⛔ {key}: build red, nothing landed. Fix it (wa-implementer), then land again.")
+            print(f"⛔ {key}: build red, nothing finalized. Fix it (wa-implementer), then finalize again.")
             return 1
         squashed = autosquash(folder, base)
         if squashed:
             print(squashed)
     steps_made = not split and stepped(folder, base)
-    code, data = flow(root, "close", "land", key, *(["--pages", *pages] if pages else []), *keep)
+    code, data = flow(root, "close", "finalize", key, *(["--pages", *pages] if pages else []), *keep)
     if code == 0 and data and data.get("needs_split") and steps_made:  # made while coding: no history rewrite
         print("steps made while coding: history kept")
-        code, data = flow(root, "close", "land", key, "--split-fallback", "skip: steps made while coding")
-    code = git_failed(root, key, code, data, "wa close land " + " ".join(rest))
+        code, data = flow(root, "close", "finalize", key, "--split-fallback", "skip: steps made while coding")
+    code = git_failed(root, key, code, data, "wa close finalize " + " ".join(rest))
     if code == 4:
         return code
     if data is not None:
