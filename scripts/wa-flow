@@ -970,11 +970,23 @@ def deliver_blocked(cfg, state, rec, question):
 # ---------------------------------------------------------------- publish
 
 
+def live_base(cfg, rec):
+    """The task's base, still there: a stacked blocker merged and deleted since → the sprint branch or the
+    project base (its PR base was edited to it already)."""
+    base = rec.get("base") or cfg.base
+    if base in (rec.get("sprint_branch"), cfg.base):
+        return base
+    for ref in (f"origin/{base}", base) if cfg.pr_flow else (base,):
+        if ROUND.has_ref(cfg.root, ref):
+            return base
+    return rec.get("sprint_branch") or cfg.base
+
+
 def do_publish(cfg, rec, title, body_file, ready=False):
     """`round publish` for a task: (exit code, its lines, PR number, url)."""
     if cfg.board:
         closes(body_file, round_n(rec))
-    argv = ["publish", rec["dir"], round_n(rec), "--base", rec["base"], "--title", title,
+    argv = ["publish", rec["dir"], round_n(rec), "--base", live_base(cfg, rec), "--title", title,
             "--body-file", body_file, "--build", build_cmd(cfg)]
     if rec["type"]:
         argv += ["--type", rec["type"]]
@@ -1442,7 +1454,7 @@ def phase_close_reviewed(args):
             argv = ["commit", work_dir(cfg, rec), round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
             code, lines = round_job(*argv, "--", *paths) if paths else (0, [])
             if code == 0:
-                code, more = round_job("publish", work_dir(cfg, rec), round_n(rec), "--base", rec["base"] or cfg.base, "--build", build_cmd(cfg),
+                code, more = round_job("publish", work_dir(cfg, rec), round_n(rec), "--base", live_base(cfg, rec), "--build", build_cmd(cfg),
                                        *(["--type", rec["type"]] if rec["type"] else []), *(["--stacked"] if rec["stack"] else []))
                 lines += more
             emit(*lines)
@@ -1459,7 +1471,7 @@ def phase_close_reviewed(args):
 
 
 def land_argv(cfg, rec, args, paths):
-    argv = ["close", work_dir(cfg, rec), round_n(rec), "--base", rec["base"] or cfg.base, "--title", rec["title"]]
+    argv = ["close", work_dir(cfg, rec), round_n(rec), "--base", live_base(cfg, rec), "--title", rec["title"]]
     if rec["type"]:
         argv += ["--type", rec["type"]]
     if cfg.per_task:
@@ -1496,6 +1508,11 @@ def phase_close_land(args):
         raise Stop(f"{rec['n']} not reviewed: state {task.status}, review it first")
     early = not cfg.pr_flow and cfg.get("commit", "auto_commit_after_validation", "false") == "true"
     head = session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD")
+    if live_base(cfg, rec) != (rec.get("base") or cfg.base):  # its stack blocker merged and deleted: unstacked
+        rec["base"], rec["stacked_on"], rec["stacked_at"] = live_base(cfg, rec), None, None
+        rec.pop("stack", None)
+        drop_stacked(cfg, rec, home(cfg, rec))
+        save_state(cfg, state, "close")
     if not cfg.pr_flow and early:
         rec["landing"] = True
         set_state(cfg, rec, home(cfg, rec), "done")
@@ -1520,7 +1537,7 @@ def phase_close_land(args):
         found = re.search(r"HEAD (\w+)", first)
         save_state(cfg, state, "close")
         js({"key": rec["key"], "needs_split": True, "head": found.group(1) if found else None,
-            "task_file": rec["task_file"], "base": rec["base"] or cfg.base, "build": build_cmd(cfg)})
+            "task_file": rec["task_file"], "base": live_base(cfg, rec), "build": build_cmd(cfg)})
         return 0
     where = re.search(r"landed (\S+)", first)
     rec["where"] = where.group(1) if where else None
@@ -1724,9 +1741,11 @@ def title_in_front(raw, tasks):
             names.setdefault(task.slug, task)
     words = list(re.finditer(r"\S+", raw))
     for k in range(len(words), 0, -1):
+        if not re.search(r"\w", words[k - 1].group()):  # "-" of a notes list: not part of the title
+            continue
         found = names.get(plain(raw[:words[k - 1].end()]))
         if found:
-            return found, raw[words[k - 1].end():].strip(" \t\n:—–-")
+            return found, re.sub(r"^\s*[:—–]?\s*", "", raw[words[k - 1].end():]).strip()  # a list dash stays
     return None, raw
 
 

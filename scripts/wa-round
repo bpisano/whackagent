@@ -958,7 +958,7 @@ def close(args):
 def splittable(cwd, base):
     """Steps need 2 files at least: one file is already one step, no wa-commit-split for it."""
     ref = f"origin/{base}" if has_ref(cwd, f"origin/{base}") else base
-    return len(run(cwd, "git", "diff", "--name-only", f"{ref}...HEAD").stdout.split()) > 1
+    return len(run(cwd, "git", "diff", "--name-only", f"{ref}...HEAD").stdout.split()) != 1  # 0: can't tell, split
 
 
 def conflicting(cwd, branch):
