@@ -31,7 +31,7 @@ Shows the change, then checks with its own eyes that the screen does what the ta
 2. **Group** by surface. Line without one → the surface owning its files (**shots → Surfaces**). No owner → skipped.
 3. **Read the shots page** first: its way in beats a new search. Missing → go on.
 4. **Driver** per surface → **shots → Surfaces**. Read it, follow **shots → Driver contract**. Missing → skip that surface, the others still run.
-5. **Sides** — iOS replay: `wa shots run … --before` handles both (kept base worktree, its own simulators, warm builds). Other kinds: after = the task's folder; before = `../.wa-worktrees/base`, `git -C <it> checkout -q --detach <merge-base>` + `git clean -fdq` (missing → `git worktree add --detach`, seeded per `${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
+5. **Sides** — iOS replay: `wa shots run … --before` handles both (kept base worktree, its own simulators, warm builds). Other kinds: after = the task's folder; before = the kept `base` worktree (`~/.whackagent/worktrees/<repo>/base`), `git -C <it> checkout -q --detach <merge-base>` + `git clean -fdq` (missing → `git worktree add --detach`, seeded per `${CLAUDE_PLUGIN_ROOT}/reference/build.md` → Seed).
 6. **Shoot** — surface after surface, its driver (**shots → Driver contract**). State absent before → that side skipped.
 7. **Look** — open every `after` image (Read) beside the criteria and notes it covers. Each one it shows met → `✅`. Shown not met (element missing, wrong place, wrong text) → `❌` with what you see vs what is asked: the pilot sends it to the coder. Judge what is on screen, never the code.
 8. **Note the way in** — a trap no code shows (login, account, menu) → the shots page, one short section. Wrong there → fix it.

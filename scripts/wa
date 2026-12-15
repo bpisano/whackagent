@@ -481,7 +481,7 @@ def cmd_shots_run(root, args):
         _, rec = task_record(root, key)
         base = rec.get("base") or cfg(root, "branch", "base", "main")
         point = git(after, "merge-base", "HEAD", f"origin/{base}") or git(after, "merge-base", "HEAD", base)
-        sides.append({"side": "before", "folder": os.path.join(os.path.dirname(root), ".wa-worktrees", "base"),
+        sides.append({"side": "before", "folder": wa_config.task_worktree(root, "base"),
                       "udid": own_simulator(f"shot-base-{key}", ""), "point": point})
     if not all(s["udid"] for s in sides):
         print("❌ shots · no iPhone simulator to clone")
@@ -1179,7 +1179,7 @@ def cmd_plan(root, args):
 
 
 def settled_worktrees(root):
-    """`../.wa-worktrees/<name>` of a task now done or canceled, branch with nothing unpushed or unmerged."""
+    """whackagent worktree of a task now done or canceled, branch with nothing unpushed or unmerged."""
     tasks = os.path.join(root, cfg(root, "paths", "tasks", ".whackagent/tasks"))
     found, path, branch = [], None, None
     for line in git(root, "worktree", "list", "--porcelain").splitlines() + [""]:
@@ -1189,7 +1189,7 @@ def settled_worktrees(root):
             branch = line[len("branch refs/heads/"):]
         elif not line and path:
             name = os.path.basename(path)
-            if os.sep + ".wa-worktrees" + os.sep in path + os.sep and branch:
+            if wa_config.is_wa_worktree(root, path) and branch:
                 found.append((path, branch, name))
             path = branch = None
     out = []

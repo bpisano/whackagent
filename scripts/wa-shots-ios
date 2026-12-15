@@ -9,7 +9,7 @@ Generated/ filled (tests + wiki navigation), `build-for-testing` of `<App>Screen
 build lock, `test-without-building` on the side's own simulator (booted, status bar 9:41, app kept
 installed: its login stays), attachments → `<out>/<snap>-<side>.png`, a failed test's UI tree →
 `<out>/<method>-<side>-tree.txt`. Generated/ removed after; the after side's navigation pushed to the
-wiki when it ran green. The `before` side runs in the kept `../.wa-worktrees/base`, one close at a
+wiki when it ran green. The `before` side runs in the kept `base` worktree (~/.whackagent/worktrees/<repo>/base), one close at a
 time (`<common>/whackagent/base.lock`). State + result: `state` path, JSON.
 """
 import contextlib

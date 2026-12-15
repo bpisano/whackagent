@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 WA="$ROOT/scripts/wa"
 TMP=$(cd "$(mktemp -d)" && pwd -P)
+export WA_HOME="$TMP/wa-home"
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 WA_LINKS_FILE="$TMP/links.json"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -28,7 +29,7 @@ printf '\n## Design\n\n- `Todo.due: date | None`, in todo.py\n' >> "$P/.whackage
 (cd "$P" && git init -q -b main && git add -A && git commit -qm Fixture)
 
 out=$(cd "$P" && "$WA" autopilot open $K); has "$out" "1 task" "autopilot open: batch"
-WT="$TMP/.wa-worktrees/$K"
+WT=$(PYTHONPATH="$ROOT/scripts" python3 -c "import wa_config,sys; print(wa_config.worktrees_dir(sys.argv[1]))" "$P")/$K
 [ -d "$WT" ] && ok "open: one task taken in the same call, worktree made" || ko "open one task: no worktree: $out"
 brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["taken"][0].get("brief",""))')
 has "$brief" "Task file (" "take: brief carries the task file"

@@ -17,7 +17,7 @@ Each phase prints what the user must see (reference/components.md shapes), then 
 line and the task's Report prose, from `-` (stdin) too.
 
 place() is the one rule for where a task is coded: `branch.per_task: false` (and no PR flow) →
-in-place, current branch, sequential; else autopilot → worktree `../.wa-worktrees/<key>`,
+in-place, current branch, sequential; else autopilot → worktree `~/.whackagent/worktrees/<repo>/<key>`,
 wa-feedback / wa-close → the task branch in the main checkout.
 
 Backends `files` and `github` (reference/store-github.md): a github task is a board ticket, its key
@@ -373,8 +373,7 @@ def place(task, cfg, batch_size, flow="autopilot"):
         return SimpleNamespace(mode="in-place", dir=cfg.root, branch=None, base=None, sprint_branch=None,
                                sequential=batch_size > 1)
     sprint = sprint_branch(cfg, task)
-    where = os.path.normpath(os.path.join(cfg.root, "..", ".wa-worktrees", task.key)) \
-        if flow == "autopilot" else cfg.root
+    where = wa_config.task_worktree(cfg.root, task.key) if flow == "autopilot" else cfg.root
     return SimpleNamespace(mode="worktree" if flow == "autopilot" else "branch", dir=where,
                            branch=cfg.prefix + task.key, base=sprint or cfg.base, sprint_branch=sprint,
                            sequential=False)
@@ -1322,7 +1321,7 @@ def work_dir(cfg, rec):
 def closing_rec(cfg, task, tasks, kept_slugs):
     spot = place(task, cfg, len(kept_slugs), flow="close")
     rec = record(cfg, task, spot, len(kept_slugs), kept_slugs, tasks)
-    worktree = os.path.normpath(os.path.join(cfg.root, "..", ".wa-worktrees", task.key))
+    worktree = wa_config.task_worktree(cfg.root, task.key)
     text = task_text(cfg, task.path, getattr(task, "branch", None))
     rec.update(status=task.status, mode="in-place" if spot.mode == "in-place" else "branch",
                stacked_at=stacked_at(text), outcome="pending", behavior=[], findings=[],
@@ -1715,13 +1714,13 @@ def round_number(text):
 
 
 def feedback_rec(cfg, task, tasks):
-    """Feedback codes in the task's worktree `../.wa-worktrees/<key>` (warm build, the user's checkout
+    """Feedback codes in the task's worktree (`wa_config.task_worktree`) (warm build, the user's checkout
     untouched), unless the main checkout is already on the task branch."""
     spot = place(task, cfg, 1, flow="feedback")
     rec = record(cfg, task, spot, 1, set(), tasks)
     mode = "in-place" if spot.mode == "in-place" else "branch"
     if mode == "branch" and now_branch(cfg) != rec["branch"]:
-        mode, rec["dir"] = "worktree", os.path.normpath(os.path.join(cfg.root, "..", ".wa-worktrees", task.key))
+        mode, rec["dir"] = "worktree", wa_config.task_worktree(cfg.root, task.key)
     rec.update(mode=mode, stacked_at=stacked_at(task_text(cfg, task.path, getattr(task, "branch", None))))
     return rec
 

@@ -47,7 +47,7 @@ Your session does the work, on Opus, the way plain Claude Code would: it codes t
 
 `wa` never refuses. A red build, open review findings or a PR text that fails `pr-check` come back as a line that says what to fix; after two tries the step goes on with a ⚠️ in the report. The final message of a command goes through `check-voice` before you see it.
 
-`/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). The simulator stays until `/wa-close` finishes, so each feedback round builds warm. A task is committed one step at a time, then built and tested once. When a task leaves a design point open, Claude asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
+`/wa-autopilot` gives each task its own worktree, all kept in `~/.whackagent/worktrees/<repo>/` out of your folders, and its own simulator, three at a time by default (`parallel.max`). The simulator stays until `/wa-close` finishes, so each feedback round builds warm. A task is committed one step at a time, then built and tested once. When a task leaves a design point open, Claude asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
 
 ### Care by size
 
@@ -111,7 +111,7 @@ Put related tasks in a sprint and `/wa-autopilot` codes them while you do someth
 
 <details><summary>Cleanup</summary>
 
-On a GitHub board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and `.wa-worktrees` of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
+On a GitHub board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and worktrees of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
 
 It never deletes a remote branch, a branch you named yourself, the branch you're on, a worktree with uncommitted changes or commits you haven't pushed. Those stay, and the TUI lists each one with the command to run. It also shows once how much space was freed.
 
