@@ -676,8 +676,6 @@ def cmd_done(root, args):
     if not blocked:
         receipt = filled(root, folder, key, receipt)
     code, data = flow(root, "autopilot", "deliver", root, key, stdin=receipt)
-    if code == 0 and not blocked and drop_simulator(key):
-        print(f"🧹 simulator {SIM}{key} deleted")
     if code == 0 and isinstance(data, dict) and data.get("needs_publish"):  # the draft PR, one call less
         data["needs_publish"] = cmd_publish(root, [key], quiet=True) != 0
     if data is not None:
@@ -1084,8 +1082,10 @@ def cmd_close(root, args):
                 return 4
             drop_shot_simulators(rest[0])
         elif verb == "finish":  # this close's tasks only: another close may still be shooting
-            for key in mine:
+            for key in mine:  # the task's own simulator too: kept from coding to close, a warm build each round
                 drop_shot_simulators(key)
+                if drop_simulator(key):
+                    print(f"🧹 simulator {SIM}{key} deleted")
     else:
         return usage()
     if data is not None:
