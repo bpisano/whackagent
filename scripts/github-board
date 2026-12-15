@@ -77,7 +77,7 @@ REVIEW_FROM = {"to-test", "to-close"}
 CLAIM_NAMESPACE = "wa-claims"
 # Ops that write the board: each success touches the board's stamp, watched by the TUI.
 WRITES = {"create", "claim", "release", "set-state", "cancel", "move", "set-field", "comment",
-          "depend", "link-pr", "develop", "edit", "reconcile", "provision"}
+          "depend", "link-pr", "develop", "land", "edit", "reconcile", "provision"}
 IGNORE_LABEL = "wa-ignore"
 
 EXIT_ERROR, EXIT_USAGE, EXIT_TAKEN, EXIT_WRONG_STATE = 1, 2, 3, 4
@@ -745,6 +745,34 @@ def op_develop(args):
     emit({"number": args.number, "branch": args.name})
 
 
+def op_land(args):
+    """End of a grill: the task file pushed on its branch, the card moved by it. One call, the same every
+    time: branch (created and linked when missing), a throwaway worktree, one commit, push, reconcile."""
+    import argparse, os, shutil, tempfile
+    config = load()
+    root = git("rev-parse", "--show-toplevel")
+    name = os.path.basename(args.file)
+    tasks_dir = config.get("tasks_path") or ".whackagent/tasks"  # where reconcile reads it
+    if subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", args.branch], cwd=root,
+                      capture_output=True).returncode != 0:
+        gh(["issue", "develop", str(args.number), "--repo", config["repo"], "--name", args.branch, "--base", args.base])
+    git("-C", root, "fetch", "-q", "origin", args.branch)
+    tmp = tempfile.mkdtemp(prefix=f"wa-land-{args.number}-")
+    wt = os.path.join(tmp, "wt")
+    try:
+        git("-C", root, "worktree", "add", "-q", "--detach", wt, f"origin/{args.branch}")
+        os.makedirs(os.path.join(wt, tasks_dir), exist_ok=True)
+        shutil.copy(args.file, os.path.join(wt, tasks_dir, name))
+        git("-C", wt, "add", os.path.join(tasks_dir, name))
+        if subprocess.run(["git", "-C", wt, "diff", "--cached", "--quiet"]).returncode != 0:
+            git("-C", wt, "commit", "-q", "-m", f"Grill #{args.number} {args.title}")
+        git("-C", wt, "push", "-q", "origin", f"HEAD:refs/heads/{args.branch}")
+    finally:
+        subprocess.run(["git", "-C", root, "worktree", "remove", "--force", wt], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+    op_reconcile(argparse.Namespace(number=[args.number], branch=None, pr=None, dry_run=False))
+
+
 def op_edit(args):
     config = load()
     fields = {k: v for k, v in (("title", args.title), ("body", args.body)) if v is not None}
@@ -1223,6 +1251,14 @@ def parser():
     s.add_argument("--name", required=True)
     s.add_argument("--base", required=True)
     s.set_defaults(func=op_develop)
+
+    s = sub.add_parser("land", help="end of a grill: task file pushed on its branch, card reconciled")
+    s.add_argument("number", type=int)
+    s.add_argument("file", help="the task file written by the grill")
+    s.add_argument("--branch", required=True)
+    s.add_argument("--base", required=True)
+    s.add_argument("--title", required=True)
+    s.set_defaults(func=op_land)
 
     s = sub.add_parser("edit", help="issue title and/or body")
     s.add_argument("number", type=int)

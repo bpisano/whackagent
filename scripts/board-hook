@@ -39,7 +39,7 @@ import session_links
 import wa_config
 
 # `rtk git push`: RTK's hook rewrites the command before it runs.
-PUSH = re.compile(r"(^|[;&|(]\s*)(?:rtk\s+(?:proxy\s+)?)?git\s+push\b")
+PUSH = re.compile(r"(^|[;&|(]\s*)(?:rtk\s+(?:proxy\s+)?)?git\s+(?:-C\s+\S+\s+)*push\b")  # `git -C <dir> push` too
 # A bare redirection operator: the word after it is its file, no refspec.
 REDIRECT = re.compile(r"[0-9&]*[<>]+")
 PR = re.compile(r"\bgh\s+pr\s+(merge|close)\b(.*)")

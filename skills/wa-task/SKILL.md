@@ -62,11 +62,8 @@ Read: voice, components, tasks, store, git
 `board` only. Ends the grill.
 
 1. **Base** — sprint → sprint branch (**git → Sprint branch**); absent on remote → create from `branch.base`, push. Else `branch.base`.
-2. **Branch** — `develop` (**store → Helper**).
-3. **Worktree** — `git fetch origin <branch>`, `git worktree add ../.wa-worktrees/<n>-<slug> <branch>`.
-4. **Write** the task file there, `git add` it alone, commit `Grill #<n> <title>` (**git → Commits**), push.
-5. **Remove** the worktree. Branch stays on remote for `/wa-autopilot`.
-6. Push failed → rebase, push again, then **Question**.
+2. **Land** — write the task file anywhere, then one call: `github-board land <n> <file> --branch <prefix><n>-<slug> --base <base> --title "<title>"` (**store → Helper**). It creates the branch, commits, pushes and moves the card. Never by hand, never a script of your own.
+3. Failed → its error says why: fix, same call again, then **Question**.
 
 ## Release
 

@@ -15,6 +15,7 @@
 | create | `create --title … --summary … [--size] [--type] [--sprint] [--note …]` → `draft`, bottom |
 | title, summary | `edit <n> [--title …] [--body …]` |
 | task branch | `develop <n> --name <prefix><n>-<slug> --base <base>`. Never `git checkout -b` + push |
+| grill end | `land <n> <file> --branch <prefix><n>-<slug> --base <base> --title "<title>"`: branch, commit, push, card moved |
 | write sections / status | edit the task file on the task branch; goes out at next push |
 | lock | `claim <n> grilling\|coding` · review: `claim <n> coding --keep-state`. Coding claim assigns you (`@me`) |
 | release | `release <n> <phase> --reset-to <state> [--unassign me\|all]` |
