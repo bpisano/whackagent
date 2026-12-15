@@ -987,6 +987,7 @@ def do_publish(cfg, rec, title, body_file, ready=False):
     auto = not title or not body_file
     if auto:
         title, body_file = draft_body(cfg, rec)
+    title = tagged(cfg, rec, title)
     if cfg.board:
         closes(body_file, round_n(rec))
     argv = ["publish", rec["dir"], round_n(rec), "--base", (rec["base"] or cfg.base), "--title", title,
@@ -1007,6 +1008,24 @@ def do_publish(cfg, rec, title, body_file, ready=False):
     code, lines = round_job(*argv)
     found = re.search(r"PR #(\d+).*?(https?://\S+)", lines[0]) if lines else None
     return code, lines, found.group(1) if found else None, found.group(2) if found else None
+
+
+def tagged(cfg, rec, title):
+    """`pr_title_tags: "<path>=<tag>, …"`: each tag whose path the branch touches leads the title, in config order.
+    Added by script, never asked of the writer."""
+    found = re.search(r'^pr_title_tags:[ \t]*"([^"]*)"', cfg.text, re.M)
+    pairs = [p.split("=", 1) for p in (found.group(1) if found else "").split(",") if "=" in p]
+    if not pairs:
+        return title
+    folder, base = rec.get("dir") or cfg.root, rec.get("base") or cfg.base
+    point = session_links.git(folder, "merge-base", "HEAD", base) or session_links.git(folder, "merge-base", "HEAD", f"origin/{base}")
+    files = session_links.git(folder, "diff", "--name-only", point, "HEAD").split() if point else []
+    tags = []
+    for path, tag in pairs:
+        if any(f.startswith(path.strip()) for f in files) and tag.strip() not in tags:
+            tags.append(tag.strip())
+    missing = [t for t in tags if t not in title]
+    return " ".join(missing + [title]) if missing else title
 
 
 def closes(body_file, n):

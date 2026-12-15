@@ -603,8 +603,12 @@ wf(repo, "close", "reviewed", "add-a")
 code, text, data = wf(repo, "close", "finalize", "add-a")
 check(code == 0 and data["needs_publish"] and "pushed" in text, f"PR flow finalize pushes: {code} {text}")
 check(status(repo, "add-a") == "to-close", "PR flow never sets done")
+conf = repo / ".whackagent" / "config.md"
+conf.write_text(conf.read_text().replace("---\n", '---\npr_title_tags: "a.py=[Py], z/=[Z]"\n', 1))
 code, text, data = wf(repo, "close", "publish", "add-a", "--title", "Add a", "--body-file", str(body_file))
 check(code == 0 and data["pr"] == "140", f"close publish --ready: {code} {text}")
+log = (tmp / "gh.log").read_text() if (tmp / "gh.log").exists() else ""
+check("[Py] Add a" in log and "[Z]" not in log, f"pr_title_tags: the touched path's tag leads the title: {log[-400:]}")
 close_state = json.loads((repo / ".git" / "whackagent" / "close.json").read_text())
 check(close_state["tasks"]["add-a"]["mode"] == "worktree", f"publish keeps the record's mode: a retry still runs in the worktree: {close_state['tasks']['add-a']['mode']}")
 code, text, data = wf(repo, "close", "finish")

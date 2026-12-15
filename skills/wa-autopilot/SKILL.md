@@ -24,10 +24,10 @@ Read: voice, components
 5. **Each receipt** — `wa done <key>`, stdin = the receipt, `=== REPORT ===`, then its **components → Report**.
    - `🔁 checks red` → fix (you, or `SendMessage` its coder the ❌ lines), `wa done` again. Still red after 2 → `wa done <key> --anyway`.
    - `RESULT: blocked` → keep its question for the end, `wa done <key>` anyway: the task waits with it.
-   - `needs_publish` → `wa publish <key>`: the draft PR, body by script.
+   - Draft PR: `wa done` publishes it. `needs_publish` still true → `wa publish <key>`.
    - `⚠️ git: …` → sort it out with git in the task's worktree (facts given), then the same call again.
 6. **Questions** — every wave done, each kept question → **Question**, recommendation first. Answer → `wa take <key>`, code it (you, or `SendMessage` its coder), back to 5.
-7. **Finish** — `wa finish`, once. Reply = its output minus `WA-` lines, per **components → Batch report**, through `{reports}/autopilot-reply.md` and `wa say <file>`.
+7. **Finish** — `wa finish`, once. Reply in your words per **components → Batch report**, from its output: no file, no `wa say`. The end-of-turn hook checks the voice.
 
 ## Never
 

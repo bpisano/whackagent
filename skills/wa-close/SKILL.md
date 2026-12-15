@@ -32,7 +32,7 @@ Read: voice, components
    - `stop … dirty: <files>` → they are the task's work: same call with `--include <files>`.
    - `stop … unmerged` → **Question**, say what would be lost.
 10. **Publish** — shot markers into the body (**PR text → Place**), `pr-check` again, then `wa publish <key> --title <t> --body-file <f>`: shots attached, PR ready. `stop at pr-check` → fix the ❌ lines, again.
-11. **Finish** — `wa finish`, once. Reply to `{reports}/close-reply.md`: its output minus `WA-` lines, each `⚠️` left (finding, shot verdict, red check), **Glossary rows** from *Wiki*, one line per NOTE, per **components → Close report**. `wa say <file>` → reply = its output.
+11. **Finish** — `wa finish`, once. Reply in your words per **components → Close report**: its output, each `⚠️` left (finding, shot verdict, red check), **Glossary rows** from *Wiki*, one line per NOTE. No file, no `wa say`: the end-of-turn hook checks the voice.
 
 ## Shots
 

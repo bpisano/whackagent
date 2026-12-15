@@ -8,6 +8,8 @@ ui_strings_language: en        # user-facing strings
 pr_language: ""                # PR titles + bodies. Empty → discussion_language
 pr_title_prefix: false         # true → PR title starts with the commit prefix (`fix: …`): squash
                                # merges then keep conventional commits on main. Not asked at setup.
+pr_title_tags: ""              # "<path>=<tag>, …": tag added in front of the PR title when the branch
+                               # touches that path, e.g. "app/ios/=[iOS], app/android/=[Android]".
 pr_screenshots:                # screenshots of changed screens, components, behaviors in PR, at /wa-close.
                                # Ignore verify.mode: taken even under autopilot / off.
                                # Width set per surface (surfaces:).

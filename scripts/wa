@@ -571,6 +571,8 @@ def cmd_done(root, args):
     code, data = flow(root, "autopilot", "deliver", root, key, stdin=receipt)
     if code == 0 and not blocked and drop_simulator(key):
         print(f"🧹 simulator {SIM}{key} deleted")
+    if code == 0 and isinstance(data, dict) and data.get("needs_publish"):  # the draft PR, one call less
+        data["needs_publish"] = cmd_publish(root, [key], quiet=True) != 0
     if data is not None:
         js(data)
     return code
@@ -585,7 +587,7 @@ def absolute_files(args):
     return args
 
 
-def cmd_publish(root, args, name="autopilot"):
+def cmd_publish(root, args, name="autopilot", quiet=False):
     if not args:
         return usage()
     args = absolute_files(args)
@@ -598,7 +600,7 @@ def cmd_publish(root, args, name="autopilot"):
     code = git_failed(root, args[0], code, data, again)
     if code == 4:
         return code
-    if data is not None:
+    if data is not None and not quiet:
         js(data)
     return code
 
@@ -795,6 +797,8 @@ def cmd_feedback(root, args):
                 return 1
             print(f"⚠️ {rest[0]}: delivered with red checks")
         code, data = flow(root, "feedback", "deliver", rest[0], stdin=raw)
+        if code == 0 and isinstance(data, dict) and data.get("needs_publish"):  # the PR updated, one call less
+            data["needs_publish"] = cmd_publish(root, [rest[0]], "feedback", quiet=True) != 0
     elif verb == "publish":
         return cmd_publish(root, rest, "feedback")
     else:

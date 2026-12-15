@@ -138,7 +138,7 @@ build ✅ · tests ✅ · run ✅
 ```
 
 - Header = **Task line** + summary. Feedback → `· round <n>`, **Asked** above Done.
-- Shown through `wa say`.
+- The reply itself, hook-checked.
 - **Done**: app changes, ≤ 5. **To test**: unproven criteria + regression zones; all proven → one smoke test.
 - `✅ agent:` what the runtime check proved. Then **Branch line**, **Status line**, **Next**.
 - Test branch round: one line a fix: `#11 Add Apple login : button lower`, then **Status line**, **Next**.

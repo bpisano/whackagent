@@ -43,9 +43,9 @@ Read: voice, components
    EOF
    ```
    - `🔁 checks red` → fix the ❌ lines, again. Still red after 2 → add `--anyway`.
-   - `needs_publish` → `wa feedback publish <key>`: the branch pushed, the draft body by script.
+   - PR: `wa feedback done` pushes and updates it. `needs_publish` still true → `wa feedback publish <key>`.
    - `⚠️ git: …` → sort it out with git in `dir` (facts given), then the same call again.
-5. **Reply** — its output minus `WA-` lines into `{reports}/feedback-reply.md`, `wa say <file>` → reply = its output.
+5. **Reply** — in your words, from its output: no file, no `wa say`. The end-of-turn hook checks the voice.
 
 ## Rule
 
