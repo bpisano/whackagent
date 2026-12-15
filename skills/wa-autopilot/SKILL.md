@@ -16,12 +16,13 @@ Read: voice, components
 
 1. **Open** — `wa autopilot open $ARGUMENTS` (no argument → every unblocked `todo`). Show its lines. Nothing to take → its message, stop.
    - Exit 3 `? which task` → pick what the user means from its list, open again with the slugs. Ask only when nothing fits.
+   - One task → already taken: JSON `taken`, go to 4.
 2. **Waves** — JSON `sequential` → its `waves`. Else: same wave only when the tasks don't touch the same screens or files and neither builds on the other. At most `parallel.max` (default 3).
 3. **Take** — per wave, `wa take <keys> --wave <n>`. JSON `tasks`: a `brief` per taken task.
 4. **Code**
-   - One task taken → code it yourself, per its `brief`: files under its `dir`, `git -C <dir>`. Receipt = **agents/wa-implementer.md → Return** shape, written by you.
+   - One task taken → code it yourself, per its `brief`: files under its `dir`, `git -C <dir>`. Receipt: `RESULT`, `CRITERIA`, `NOTES` (`BLOCKED`): `wa done` adds the rest from git.
    - Several → one `wa-implementer` (model = JSON `coder_model`) per task, all in one message. Prompt = its `brief`.
-5. **Each receipt** — `wa done <key>`, stdin = the receipt, `=== REPORT ===`, then its **components → Report**.
+5. **Each receipt** — `wa done <key>`, stdin = the receipt.
    - `🔁 checks red` → fix (you, or `SendMessage` its coder the ❌ lines), `wa done` again. Still red after 2 → `wa done <key> --anyway`.
    - `RESULT: blocked` → keep its question for the end, `wa done <key>` anyway: the task waits with it.
    - Draft PR: `wa done` publishes it. `needs_publish` still true → `wa publish <key>`.

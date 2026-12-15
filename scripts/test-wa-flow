@@ -720,7 +720,7 @@ check(git(wt, "branch", "--show-current") == "wa/42-add-a" and "status: coding" 
 check(outcomes["43-add-b"] == "skipped" and "#43 skipped: 🔒 alice@mbp" in text and board_log().count("claim 43") == 1
       and not (repo.parent / ".wa-worktrees" / "43-add-b").exists(), f"github take: lock held → 🔒, no retry, no worktree: {text}")
 payload = data["tasks"][0]["payload"]
-check(f"read {wt}/.whackagent/tasks/42-add-a.md" in payload, f"github take: the coder reads the worktree's task file: {payload}")
+check(f"{wt}/.whackagent/tasks/42-add-a.md, its text below" in payload, f"github take: the coder reads the worktree's task file: {payload}")
 
 # deliver: status in the file, committed with the code on the task branch
 (wt / "a.py").write_text("print('a')\n")

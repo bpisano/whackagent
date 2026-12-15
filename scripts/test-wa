@@ -28,10 +28,10 @@ printf '\n## Design\n\n- `Todo.due: date | None`, in todo.py\n' >> "$P/.whackage
 (cd "$P" && git init -q -b main && git add -A && git commit -qm Fixture)
 
 out=$(cd "$P" && "$WA" autopilot open $K); has "$out" "1 task" "autopilot open: batch"
-out=$(cd "$P" && "$WA" take $K)
 WT="$TMP/.wa-worktrees/$K"
-[ -d "$WT" ] && ok "take: worktree made" || ko "take: no worktree: $out"
-brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["tasks"][0].get("brief",""))')
+[ -d "$WT" ] && ok "open: one task taken in the same call, worktree made" || ko "open one task: no worktree: $out"
+brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["taken"][0].get("brief",""))')
+has "$brief" "Task file (" "take: brief carries the task file"
 has "$brief" "Conventions" "take: brief points at the conventions"
 has "$brief" "Conventions" "take: brief carries the conventions"
 has "$brief" "wa check --key $K" "take: brief names wa check"
@@ -53,8 +53,11 @@ report='● 1 · **Add due dates to todos**
 
 build ✅ · tests ✅
 → next: /wa-close 1'
-out=$(printf 'RESULT: done\nFILES: todo.py\nBUILD: ✅ build\nNOTES: none\n=== REPORT ===\n%s\n' "$report" | (cd "$P" && "$WA" done $K)); code=$?
+out=$(printf 'RESULT: done\nCRITERIA: due date shown\nNOTES: none\n=== REPORT ===\n%s\n' "$report" | (cd "$P" && "$WA" done $K)); code=$?
 [ $code = 0 ] && ok "done: delivered" || ko "done green: $code $out"
+impl=$(git -C "$P" show "wa/$K:.whackagent/tasks/$K.md" 2>&1)
+has "$impl" '`todo.py`' "done: FILES filled from git when the receipt leaves it out"
+has "$impl" "wa check green" "done: BUILD filled when the receipt leaves it out"
 out=$(cd "$P" && "$WA" finish); has "$out" "● 1 · **Add due dates to todos**" "finish: state glyph line"
 
 out=$(cd "$P" && "$WA" plan set $K "Model" "View"); [ -f "$P/.git/whackagent/plan-$K.json" ] && ok "plan: file written" || ko "plan: $out"
@@ -65,13 +68,14 @@ printf 'Je vais le faire\n' > "$TMP/bad.md"
 out=$("$WA" say "$TMP/bad.md"); [ $? = 1 ] && has "$out" "output not shown" "say: bad output refused" || ko "say bad: $out"
 
 # close: local flow, merge into main
-out=$(cd "$P" && "$WA" close open $K); has "$out" "Add due dates to todos" "close open"
-out=$(cd "$P" && "$WA" close take $K); code=$?
-[ $code = 0 ] && ok "close take" || ko "close take: $out"
+out=$(cd "$P" && "$WA" close open $K); code=$?; has "$out" "Add due dates to todos" "close open"
+[ $code = 0 ] && has "$out" '"taken"' "close open: one task taken in the same call" || ko "close open take: $out"
+has "$out" '"review_modules"' "close open: review modules listed"
 pack=$(printf '%s' "$out" | sed -n 's/.*"review_pack": "\([^"]*\)".*/\1/p')
 [ -f "$pack" ] && grep -q '^## Acceptance criteria' "$pack" && grep -q '^```diff' "$pack" && grep -q '^[+-]' "$pack" \
   && ok "close take: review pack with criteria and diff" || ko "review pack: $pack"
-(cd "$P" && echo "# fix" >> todo.py && git commit -qam "fixup! feat: due dates on todos")
+out=$(cd "$P" && echo "# fix" >> todo.py && "$WA" fixup $K)
+has "$out" "✅ fixup! feat: due dates on todos · todo.py" "fixup: the change goes to the step that touched the file"
 out=$(echo "" | (cd "$P" && "$WA" close reviewed $K)); has "$out" "to close" "close reviewed"
 out=$(cd "$P" && "$WA" close finalize $K); code=$?
 [ $code = 0 ] && has "$out" "no wiki answer" "finalize: no wiki answer is a warning, never a stop" || ko "finalize no wiki: $code $out"
@@ -99,6 +103,9 @@ m.task_dir = lambda root, name, key: ("/x", None)
 m.holder = lambda root, key: "/x"
 m.check = lambda *a, **k: True
 m.drop_simulator = lambda key: False
+m.filled = lambda root, folder, key, receipt: receipt
+m.changed_files = lambda folder, since: ["a.py"]
+m.git = lambda *a: ""
 m.flow = lambda root, name, verb, *a, **k: (0, {"key": "k", "needs_publish": True})
 m.cmd_publish = lambda root, args, name="autopilot", quiet=False: calls.append((args, name, quiet)) or 0
 sys.stdin = io.StringIO("RESULT: done\n")
@@ -110,6 +117,23 @@ EOF
 )
 has "$out" "CALLS [(['k'], 'autopilot', True), (['k'], 'feedback', True)]" "done publishes the draft PR itself: one call less, one WA-JSON line"
 has "$out" '"needs_publish": false' "done: needs_publish cleared once published"
+
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+m.cfg = lambda root, section, key, default="": "[style.md, swiftui.md, testing.md, wording.md, apple.md, architecture-app.md]"
+m.run_state = lambda root, name: {"conventions": "/c"}
+m.holder = lambda root, key: "/w"
+m.fork_point = lambda root, folder, key: ("abc", "main")
+m.changed_files = lambda folder, since: ["app/Model.py"]
+print("PY", [p.rsplit("/", 1)[1] for p in m.review_modules("/r", "k")])
+m.changed_files = lambda folder, since: ["App/Tests/ATests.swift", "App/fr.lproj/Localizable.strings"]
+print("SW", [p.rsplit("/", 1)[1] for p in m.review_modules("/r", "k")])
+EOF
+)
+has "$out" "PY ['style.md', 'architecture-app.md']" "review modules: no Swift, test or strings file → those modules skipped"
+has "$out" "SW ['style.md', 'testing.md', 'wording.md', 'apple.md', 'architecture-app.md']" "review modules: test and strings files keep theirs, SwiftUI only with a view"
 
 # shots nav: pull seeds the wiki from the template, copies to each side; push saves changes, never over another's edit
 N="$TMP/nav"; mkdir -p "$N/after" "$N/before"; git -C "$N" init -q

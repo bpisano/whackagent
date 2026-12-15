@@ -61,7 +61,7 @@ GLYPHS = {"draft": "✎", "grilling": "✎", "todo": "○", "coding": "⠋", "to
           "question": "?", "blocked": "✗", "done": "", "canceled": ""}
 SETTLED = ("done", "canceled")
 DELIVERED = ("to-test", "to-close")
-FIELDS = ("RESULT", "TASK", "FILES", "BUILD", "CHECKS", "SCREENSHOTS", "BEHAVIOR", "NOTES", "BLOCKED")
+FIELDS = ("RESULT", "TASK", "FILES", "BUILD", "CHECKS", "SCREENSHOTS", "BEHAVIOR", "CRITERIA", "NOTES", "BLOCKED")
 SEPARATOR = "=== REPORT ==="
 BACKENDS = ("files", "github")
 
@@ -618,7 +618,7 @@ def payload(cfg, rec):
     has_surfaces = bool(surfaces and ((surfaces.group(1) or "").strip() not in ("", "[]")
                                       or surfaces.group(2).strip()))
     owed = mode in ("autopilot", "always") and has_surfaces
-    lines = [f"Task {rec['n']} {rec['title']}: read {rec['task_file']} (read only, never write it).",
+    lines = [f"Task {rec['n']} {rec['title']}: {rec['task_file']}, its text below (read only, never write it).",
              f"Conventions: {cfg.conventions}"]
     if rec["mode"] == "worktree":
         lines.append(f"Work only under {rec['dir']}, absolute paths, never the main checkout or another worktree.")
@@ -898,7 +898,8 @@ def phase_deliver(args):
     implementation = [l for l in (keep_stacked(cfg, rec, folder),) if l] + [
         "- Files: " + ", ".join(f"`{p}`" for p in files), f"- Build: {receipt['BUILD']}"]
     implementation += bullets(receipt.get("NOTES", ""))
-    verification = bullets(receipt.get("CHECKS", "")) or ["- Build and tests are the proof, no runtime check."]
+    verification = bullets(receipt.get("CHECKS", "")) + bullets(receipt.get("CRITERIA", "")) \
+        or ["- Build and tests are the proof, no runtime check."]
     if receipt.get("SCREENSHOTS"):
         verification.append(f"- Screenshots: {receipt['SCREENSHOTS']}")
     warn = voice("--ai", "\n".join(implementation + verification))
@@ -1962,8 +1963,6 @@ def phase_feedback_deliver(args):
     if saved:
         emit(open(saved).read().rstrip("\n"))
     emit(*lines, *branch_lines, *[f"⚠️ notes: {w}" for w in warn])
-    if cfg.pr_flow:
-        emit(f"⇡ not pushed yet: `wa feedback publish {rec['key']}`")
     js({"key": rec["key"], "state": state, "round": number, "report": saved, "needs_publish": cfg.pr_flow,
         "writer": writer_inputs(cfg, rec) if cfg.pr_flow else None})
     return 0

@@ -29,7 +29,7 @@ Codes one task, or one round of fixes on it, one step a commit.
 Resumed with notes, findings or a screenshot mismatch, or started fresh on a dossier.
 - Each note is a criterion to meet, in the user's words: read what it asks on screen, not only in code. "Already in place" is never an answer: show where it is visible, or change it.
 - Re-read each file before touching it. Minimal diff, only what is named.
-- Each fix = `git commit --fixup=<sha>` of the step it changes (`git log --format='%h %s'`): `/wa-close` folds it.
+- Fixes in → `wa fixup <key>`: each changed file becomes a `fixup!` of its step, `/wa-close` folds them.
 - Visible change → one `BEHAVIOR:` line, in the app user's words.
 
 ## Never
@@ -44,9 +44,6 @@ Resumed with notes, findings or a screenshot mismatch, or started fresh on a dos
 
 ```
 RESULT: done | blocked
-TASK: <task id> · <n> steps committed
-FILES: <paths touched>
-BUILD: <the success line>
 CRITERIA: <one line a criterion: how it is met>
 BEHAVIOR: <visible change, fixes only>
 NOTES: <decisions, anything the reviewer should know>

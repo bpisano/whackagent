@@ -17,6 +17,7 @@ wrong refuses, says why and what to run next. Each verb prints what the user mus
   wa close open "<refs>" | take <key> [--stash] | reviewed <key> … | finalize <key> --wiki <page>… |
            finalize <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
   wa plan set|step|clear <key> …                plan-<key>.json for the TUI
+  wa fixup <key> [files…]                       changed files → `fixup!` of the step that last touched each
   wa shots drop <key>                           PR shot simulators deleted
   wa shots nav pull <key> <kind> <Generated>… | push <key>   (wa shots run's own steps)
   wa shots run <key> <ShotsTests.swift> [--before] [--only <method,…>]   iOS shots end to end (built, run, PNGs)
@@ -146,25 +147,35 @@ def conventions(root, folder):
     return out
 
 
+WIKI_INDEX_MAX = 6000  # chars, ~1.5k tokens: every later turn reads it again
+
+
 def brief(root, task, folder):
     """What the coder agent gets: the flow payload, where the conventions and the wiki are, the tool's verbs.
     It reads them itself, like a person new to the repo."""
     wiki = os.path.join(root, cfg(root, "paths", "wiki", ".whackagent/wiki"))
     out = [task.get("payload", "")]
     out += [""] + conventions(root, folder)
-    if os.path.isdir(wiki):
-        out += ["", f"Wiki: {wiki}. Read index.md, then the pages the task's `wiki:` field links and the ones "
-                "its subject touches, before you change code."]
+    path = task.get("task_file")
+    if path and os.path.exists(path):  # one read less: the task file is here
+        out += ["", f"Task file ({path}):", "", open(path).read().strip()]
+    index = os.path.join(wiki, "index.md")
+    if os.path.exists(index):
+        text = open(index).read().strip()
+        cut = len(text) > WIKI_INDEX_MAX
+        out += ["", f"Wiki index ({index}{', cut: read the rest' if cut else ''}):", "", text[:WIKI_INDEX_MAX].rstrip(),
+                "", "Read the pages the task's `wiki:` field links and the ones its subject touches before you change code."]
+    elif os.path.isdir(wiki):
+        out += ["", f"Wiki: {wiki}. Read the pages the task's subject touches before you change code."]
     wa, key, folder = os.path.join(HERE, "wa"), task["key"], task.get("dir") or root
     out += ["", "How to code it:",
-            "- Read the task's Context / Decisions, Acceptance criteria and Feedback, the modules and wiki pages "
-            "your change touches, then the code around it.",
+            "- Read the modules and wiki pages your change touches, then the code around it.",
             f"- Plan ≤ 8 steps, one line each as a reviewer reads them: `{wa} plan set {key} \"<step>\" …`.",
             "- Each step: code matching the surrounding style, files where the architecture module puts them; "
             f"`git -C {folder} commit` (`<prefix>: <what>`, per git → Commits), then `{wa} plan step {key} <i>`. "
             "No build between steps.",
-            f"- All steps in → checks once: `{wa} check --key {key} {folder}`, Bash timeout 600000. Red → fix it as "
-            "`git commit --fixup=<step sha>`, checks again. Never build, test or lint any other way.",
+            f"- All steps in → checks once: `{wa} check --key {key} {folder}`, Bash timeout 600000. Red → fix it, "
+            f"`{wa} fixup {key}`, checks again. Never build, test or lint any other way.",
             "- Lint error = build error, never silenced. Every user-facing string in every localization file. "
             "Code the task replaces → deleted.",
             "- Before the receipt: each acceptance criterion, how the code meets it. A product choice the task "
@@ -178,20 +189,34 @@ def cmd_autopilot(root, args):
     code, data = flow(root, "autopilot", "prepare", root, *args[1:])
     if data is not None:  # coder model: env (bench) > config `autopilot.coder_model` > sonnet
         data["coder_model"] = os.environ.get("WA_CODER_MODEL") or cfg(root, "autopilot", "coder_model", "") or "opus"
+        keys = [t["key"] for t in data.get("tasks", []) if t.get("key")]
+        if code == 0 and len(keys) == 1:  # nothing to plan in waves: taken now, one call less
+            took, taken = take(root, keys)
+            data["taken"] = (taken or {}).get("tasks", [])
+            code = code or took
         js(data)
     return code
 
 
 def cmd_take(root, args):
+    if not [a for a in args if a != "--wave"]:
+        return usage()
+    code, data = take(root, args)
+    if data is None:
+        return code or 1
+    js(data)
+    return code
+
+
+def take(root, args):
+    """`wa-flow autopilot take`, each taken task with its brief: (exit code, its data)."""
     wave = []
     if "--wave" in args:
         i = args.index("--wave")
         wave, args = ["--wave", args[i + 1]], args[:i] + args[i + 2:]
-    if not args:
-        return usage()
     code, data = flow(root, "autopilot", "take", root, *args, *wave)
     if data is None:
-        return code or 1
+        return code or 1, None
     folder = run_state(root, "flow").get("conventions") or os.path.join(root, ".whackagent", "conventions")
     files = {k: r.get("task_file") for k, r in run_state(root, "flow").get("tasks", {}).items()}
     for task in data.get("tasks", []):
@@ -199,8 +224,7 @@ def cmd_take(root, args):
         if task.get("outcome") == "taken":
             task["brief"] = brief(root, task, folder)
         task.pop("payload", None)
-    js(data)
-    return code
+    return code, data
 
 
 # ---------------------------------------------------------------- check
@@ -553,6 +577,76 @@ def task_dir(root, name, key):
     return rec.get("dir") or root, rec
 
 
+def fork_point(root, folder, key):
+    """Where the task branch left its base: the base a run stored for it, else config `branch.base`, else main."""
+    stored = [run_state(root, n).get("tasks", {}).get(key, {}).get("base") for n in ("flow", "close", "feedback")]
+    for base in [*stored, cfg(root, "branch", "base", ""), "main", "master", "develop"]:
+        if base and base != "current":
+            point = git(folder, "merge-base", "HEAD", base) or git(folder, "merge-base", "HEAD", f"origin/{base}")
+            if point:
+                return point, base
+    return None, None
+
+
+def changed_files(folder, since):
+    """Paths changed since `since` (committed or not), the task's own files only."""
+    out = git(folder, "diff", "--name-only", since) if since else ""
+    out += "\n" + git(folder, "ls-files", "--others", "--exclude-standard")
+    return [f for f in dict.fromkeys(out.split()) if f and not f.startswith(".whackagent/")]
+
+
+def filled(root, folder, key, receipt):
+    """The receipt's facts git knows (TASK, FILES, BUILD), added when the coder left them out: it writes
+    CRITERIA and NOTES only."""
+    head, sep, rest = receipt.partition("=== REPORT ===")
+    has = lambda field: re.search(rf"^{field}:", head, re.M)
+    point, _ = fork_point(root, folder, key)
+    add = []
+    if not has("TASK"):
+        n = len(git(folder, "rev-list", f"{point}..HEAD").split()) if point else 0
+        add.append(f"TASK: {key} · {n} steps committed")
+    if not has("FILES"):
+        add.append("FILES: " + ", ".join(changed_files(folder, point)))
+    if not has("BUILD"):
+        add.append("BUILD: ✅ wa check green")
+    return "\n".join(add + [head.rstrip("\n")]) + "\n" + sep + rest if add else receipt
+
+
+def cmd_fixup(root, args):
+    """`wa fixup <key> [files…]`: each changed file (default: all) committed as `fixup!` of the step that last
+    touched it, else the newest step. `/wa-close` folds them."""
+    if not args:
+        return usage()
+    key, only = args[0], args[1:]
+    folder = holder(root, key)
+    point, _ = fork_point(root, folder, key)
+    if not point:
+        print(f"⚠️ fixup · {key}: no fork point found: commit by hand, `git commit --fixup=<sha>`")
+        return 1
+    dirty = changed_files(folder, "HEAD")
+    files = [f for f in dirty if not only or f in only or any(f.endswith("/" + o) for o in only)]
+    if not files:
+        print(f"fixup · {key}: nothing changed")
+        return 0
+    steps = [l for l in git(folder, "log", "--format=%H %s", f"{point}..HEAD").splitlines() if " fixup! " not in f" {l}"]
+    if not steps:
+        print(f"⚠️ fixup · {key}: no step commit yet: commit a step first")
+        return 1
+    shas = [l.split()[0] for l in steps]
+    groups = {}
+    for f in files:  # the newest step that touched it, else the newest step
+        touched = git(folder, "log", "--format=%H", f"{point}..HEAD", "--", f).split()
+        sha = next((t for t in touched if t in shas), shas[0])
+        groups.setdefault(sha, []).append(f)
+    for sha, group in groups.items():
+        sh("git", "add", "-A", "--", *group, cwd=folder)
+        done = sh("git", "commit", "-q", f"--fixup={sha}", "--", *group, cwd=folder)
+        subject = next(l.split(" ", 1)[1] for l in steps if l.startswith(sha))
+        print(("✅" if done.returncode == 0 else "❌") + f" fixup! {subject} · {', '.join(group)}"
+              + ("" if done.returncode == 0 else f" · {done.stderr.strip()[-200:]}"))
+    return 0
+
+
 def cmd_done(root, args):
     anyway = "--anyway" in args
     args = [a for a in args if a != "--anyway"]
@@ -568,6 +662,8 @@ def cmd_done(root, args):
                   f"again; after 2 tries, `wa done {key} --anyway`: delivered with the ⚠️.")
             return 1
         print(f"⚠️ {key}: delivered with red checks")
+    if not blocked:
+        receipt = filled(root, folder, key, receipt)
     code, data = flow(root, "autopilot", "deliver", root, key, stdin=receipt)
     if code == 0 and not blocked and drop_simulator(key):
         print(f"🧹 simulator {SIM}{key} deleted")
@@ -790,6 +886,11 @@ def cmd_feedback(root, args):
         raw = sys.stdin.read()
         anyway = "--anyway" in rest
         rest = [a for a in rest if a != "--anyway"]
+        if "=== FILES ===" not in raw:  # git knows them: uncommitted, plus commits not pushed yet
+            where = holder(root, rest[0])
+            files = changed_files(where, "@{upstream}" if git(where, "rev-parse", "--abbrev-ref", "@{upstream}") else "HEAD")
+            raw = raw.replace("=== REPORT ===", "=== FILES ===\n" + "\n".join(files) + "\n=== REPORT ===", 1) \
+                if "=== REPORT ===" in raw else raw.rstrip("\n") + "\n=== FILES ===\n" + "\n".join(files) + "\n"
         if not check(root, holder(root, rest[0]), rest[0]):
             if not anyway:
                 print(f"🔁 {rest[0]}: checks red, not delivered yet. Resume the coder with the ❌ lines, then "
@@ -838,6 +939,32 @@ def stepped(folder, base):
     return len(commits) == 1 and len(git(folder, "diff", "--name-only", point, "HEAD").split()) <= STEPPED_FILES
 
 
+LOCALIZED = re.compile(r"(\.strings|\.stringsdict|\.xcstrings|\.po|\.arb)$|(^|/)(locales?|l10n|i18n|values(-[a-z]+)?)/", re.I)
+
+
+def review_modules(root, key):
+    """Config `review.modules`, minus the ones this diff can't break: SwiftUI rules without a SwiftUI file,
+    testing rules without a test file, wording rules without a localization file. Absolute paths."""
+    listed = re.findall(r"[\w./-]+\.md", cfg(root, "review", "modules", ""))
+    folder = run_state(root, "close").get("conventions") or os.path.join(root, ".whackagent", "conventions")
+    rec = run_state(root, "close").get("tasks", {}).get(key) or {}
+    where = rec.get("dir") or holder(root, key)
+    point, _ = fork_point(root, where, key)
+    files = changed_files(where, point) if point else []
+    swift = [f for f in files if f.endswith(".swift")]
+
+    def ui(f):
+        try:
+            text = open(os.path.join(where, f)).read()
+        except (OSError, UnicodeDecodeError):
+            return False
+        return "import SwiftUI" in text or "some View" in text
+    keep = {"swiftui.md": any(ui(f) for f in swift), "apple.md": bool(swift),
+            "testing.md": any(re.search(r"(?i)tests?[/._]|spec[/._]", f) for f in files),
+            "wording.md": any(LOCALIZED.search(f) for f in files)}
+    return [os.path.join(folder, m) for m in listed if keep.get(os.path.basename(m), True)]
+
+
 def review_pack(root, key):
     """One file the verifier reads in a single call: the task's criteria and Design, then the whole
     change (`git diff -U30` from the fork point, new files in full). Fewer turns, faster review."""
@@ -870,15 +997,19 @@ def cmd_close(root, args):
         return usage()
     verb, rest = args[0], args[1:]
     if verb == "open":
-        code, data = flow(root, "close", "prepare", " ".join(rest))
+        stash = ["--stash"] if "--stash" in rest else []
+        code, data = flow(root, "close", "prepare", " ".join(a for a in rest if a != "--stash"))
+        keys = [t["key"] for t in (data or {}).get("tasks", []) if t.get("key")] if isinstance(data, dict) else []
+        if code == 0 and len(keys) == 1:  # one task: taken now, one call less
+            took, taken = close_take(root, keys + stash)
+            if took == 4 or taken is None:
+                return took or 1
+            data["taken"] = taken
+            code = took
     elif verb == "take":
-        dirty = ["--dirty", "stash"] if "--stash" in rest else ["--dirty", "carry"]
-        stop = rest and healthy(root, rest[0], "wa close take " + " ".join(rest), taking=True)
-        if stop:
-            return stop
-        code, data = flow(root, "close", "take", *[a for a in rest if a != "--stash"], *dirty)
-        if code == 0 and isinstance(data, dict) and rest:
-            data["review_pack"] = review_pack(root, rest[0])
+        code, data = close_take(root, rest)
+        if data is None:
+            return code
     elif verb == "finalize":
         return close_finalize(root, rest)
     elif verb in ("reviewed", "publish", "sprint", "finish"):
@@ -901,6 +1032,19 @@ def cmd_close(root, args):
     if data is not None:
         js(data)
     return code
+
+
+def close_take(root, rest):
+    """`wa close take <key> [--stash]`: the task taken, its review pack and the convention modules to read."""
+    dirty = ["--dirty", "stash"] if "--stash" in rest else ["--dirty", "carry"]
+    stop = rest and healthy(root, rest[0], "wa close take " + " ".join(rest), taking=True)
+    if stop:
+        return stop, None
+    code, data = flow(root, "close", "take", *[a for a in rest if a != "--stash"], *dirty)
+    if code == 0 and isinstance(data, dict) and rest:
+        data["review_pack"] = review_pack(root, rest[0])
+        data["review_modules"] = review_modules(root, rest[0])
+    return code, data
 
 
 def close_finalize(root, rest):
@@ -1036,7 +1180,7 @@ def usage():
 
 VERBS = {"autopilot": cmd_autopilot, "take": cmd_take, "check": cmd_check, "done": cmd_done,
          "publish": cmd_publish, "finish": cmd_finish, "ids": cmd_ids, "feedback": cmd_feedback, "close": cmd_close,
-         "plan": cmd_plan, "clean": cmd_clean, "say": cmd_say, "shots": cmd_shots, "doctor": cmd_doctor}
+         "plan": cmd_plan, "fixup": cmd_fixup, "clean": cmd_clean, "say": cmd_say, "shots": cmd_shots, "doctor": cmd_doctor}
 
 
 def main(argv):

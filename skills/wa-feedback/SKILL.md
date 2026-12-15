@@ -25,7 +25,7 @@ Read: voice, components
    - Never "already in place": the user saw the app. What they ask is not on screen yet.
 3. **Fix** — yourself, in `dir`. Coded in this session → you know the code. Else the `dossier` file first: task, commits, diff.
    - Minimal diff, only what the notes name.
-   - Each fix = `git -C <dir> commit --fixup=<sha>` of the step it changes: `/wa-close` folds it.
+   - Then `wa fixup <key>`: each changed file → `fixup!` of its step, `/wa-close` folds them.
    - Each criterion the round adds: say where it shows on screen.
 4. **Deliver** — one call, it runs the checks:
    ```
@@ -37,7 +37,6 @@ Read: voice, components
    === RULE ===      rule captured, optional
    === CRITERIA ===  one line a defect or adjustment sentence, as a checkable criterion
    === REPLACES ===  criterion it contradicts, verbatim, optional
-   === FILES ===     changed paths
    === REPORT ===
    <components → Report, feedback variant>
    EOF
