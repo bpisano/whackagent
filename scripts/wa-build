@@ -230,7 +230,7 @@ def surface_roots(root):
     return [r.strip("\"'").strip("/") for r in found if r.strip("\"'").strip("/") not in ("", ".")]
 
 
-def own_files(folder):
+def own_files(folder, dotted=False):
     """Files this branch changes on its own: its commits found on no branch it doesn't hold (the base,
     a sprint branch, a blocker; branches stacked above skipped), plus the working tree."""
     run = lambda *a, stdin=None: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, input=stdin)
@@ -244,7 +244,12 @@ def own_files(folder):
     files = set(logged.stdout.split()) if logged.returncode == 0 else set()
     for line in run("status", "--porcelain", "-uall").stdout.splitlines():
         files.add(line[3:].split(" -> ")[-1].strip('"'))
+    if dotted:
+        return [f for f in files if f]
     return [f for f in files if f and not any(part.startswith(".") for part in f.split("/"))]  # .whackagent, tool caches
+
+
+DOCS = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".html")
 
 
 def project_home(folder, path):
@@ -267,8 +272,11 @@ def build_homes(root, folder):
     if os.path.realpath(folder) != os.path.realpath(root):
         return [folder]
     roots = sorted(surface_roots(root), key=len, reverse=True)
-    homes = []
-    for f in own_files(folder):
+    every = own_files(folder, dotted=True)
+    if every and all(f.lower().endswith(DOCS) or f.startswith(".whackagent/") for f in every):  # docs, wiki only
+        return []
+    homes, mine = [], own_files(folder)
+    for f in mine:
         if not os.path.isdir(os.path.join(folder, os.path.dirname(f))):
             continue
         home = next((r for r in roots if f.startswith(r + "/")), None)
@@ -419,6 +427,9 @@ def main():
         common = git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
         files = [f for f in (os.path.join(folder, f) for f in files) if os.path.isfile(f)]
         homes = build_homes(root, folder) if kind in ("build", "test") and not command else [folder]
+        if not homes:
+            print(f"✅ {kind} 0s · no code changed")
+            return 0
         steps, reasons = [], []
         for home in homes:
             try:

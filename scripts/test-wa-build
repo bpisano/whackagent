@@ -213,6 +213,11 @@ rm -f "$TMP/swift.dirs"
 got=$(sort "$TMP/swift.dirs" | tr '\n' ' ')
 want=$(printf '%s\n' "$(cd "$S/App" && pwd -P)" "$(cd "$S/Lib" && pwd -P)" | sort | tr '\n' ' ')
 [ "$got" = "$want" ] || err "app + package changed: built in '$got', want '$want'"
+# only docs changed in a repo whose root builds nothing: nothing to build, green
+D="$TMP/docs"; git init -q -b main "$D"; mkdir -p "$D/App" "$D/docs"; touch "$D/App/Package.swift"
+git -C "$D" add -A && git -C "$D" commit -q -m init && git -C "$D" checkout -q -b wa/d
+echo x > "$D/docs/a.md" && git -C "$D" add -A && git -C "$D" commit -q -m doc
+out=$("$BUILD" build "$D" 12 ""); [ $? = 0 ] && [ "$out" = "✅ build 0s · no code changed" ] || err "docs only: '$out'"
 [ "$fail" = 0 ] && echo "✅ surface: build where the change is"
 
 # lock: a second builder in the same folder waits for the first
