@@ -13,7 +13,7 @@ wa-build <kind> <folder> <key> "<command>" [--files <file>…]
 - kind `build` | `test` | `lint` | `archtest`. key = task key (`42`, from the task ref the caller holds; `split-<key>` in its own worktree).
 - command = the kind's config value handed in (`build.command`, `build.test_command`, `lint.fix_command`, `archtest.command`), `""` when empty. `lint` → `--files` + touched files.
 - Output = the reply, as is: `✅ build 42s`, or error lines verbatim + `log: <path>`. Never open the log for a line the output holds.
-- Exit 2 (`❌ test · no test command`, no folder, no simulator) → nothing ran: report it, never build another way.
+- Exit 2 (`⚠️ test · not run: no test command`, no folder, no simulator) → nothing ran: report it, never build another way.
 - `· timed out` → run once more: the build resumes where it stopped.
 - Apple app built → `<git-dir>/whackagent/DerivedData/Build/Products/Debug-<platform>/<App>.app`, `<git-dir>` = `git rev-parse --path-format=absolute --git-dir` in the folder.
 

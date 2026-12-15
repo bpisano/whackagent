@@ -29,6 +29,7 @@ EOF
 cat > "$TMP/bin/swift" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$PWD" "\$@" > "$TMP/swift.args"
+echo "\$PWD" >> "$TMP/swift.dirs"
 EOF
 chmod +x "$TMP/bin/"*
 export PATH="$TMP/bin:$PATH"
@@ -83,11 +84,11 @@ kill -0 "$(cat "$TMP/child")" 2>/dev/null && err "timeout: child left running"
 [ "$fail" = 0 ] && echo "✅ timeout → killed, red"
 
 # Can't run: missing folder, nothing to run, bad usage → exit 2.
-out=$("$BUILD" build "$TMP/missing" 42); [ $? = 2 ] && [ "$out" = "❌ build · no folder $TMP/missing" ] \
+out=$("$BUILD" build "$TMP/missing" 42); [ $? = 2 ] && [ "$out" = "⚠️ build · not run: no folder $TMP/missing" ] \
   || err "missing folder: got '$out'"
-out=$("$BUILD" test "$REPO" 42 ""); [ $? = 2 ] && [ "$out" = "❌ test · no test command" ] \
+out=$("$BUILD" test "$REPO" 42 ""); [ $? = 2 ] && [ "$out" = "⚠️ test · not run: no test command" ] \
   || err "no command: got '$out'"
-out=$("$BUILD" archtest "$REPO" 42); [ $? = 2 ] && [ "$out" = "❌ archtest · no archtest command" ] \
+out=$("$BUILD" archtest "$REPO" 42); [ $? = 2 ] && [ "$out" = "⚠️ archtest · not run: no archtest command" ] \
   || err "no archtest: got '$out'"
 "$BUILD" deploy "$REPO" 42 > /dev/null 2>&1; [ $? = 2 ] || err "usage: bad kind not exit 2"
 "$BUILD" build "$REPO" "../x" true > /dev/null 2>&1; [ $? = 2 ] || err "usage: bad key not exit 2"
@@ -169,7 +170,7 @@ printf 'SDKROOT = macosx;\n' > "$APP/App.xcodeproj/project.pbxproj"
 grep -qx 'platform=macOS' "$TMP/xcodebuild.args" || err "apple macOS: wrong destination"
 printf 'SDKROOT = iphoneos;\n' > "$APP/App.xcodeproj/project.pbxproj"
 echo '{"devices": {}}' > "$TMP/sims.json"
-out=$("$BUILD" build "$APP" 7 ""); [ $? = 2 ] && [ "$out" = "❌ build · no iOS Simulator available" ] \
+out=$("$BUILD" build "$APP" 7 ""); [ $? = 2 ] && [ "$out" = "⚠️ build · not run: no iOS Simulator available" ] \
   || err "apple no simulator: '$out'"
 [ "$fail" = 0 ] && echo "✅ apple → workspace, listed scheme, macOS, no simulator"
 
@@ -205,9 +206,13 @@ git -C "$S" worktree add -q "$TMP/surf-wt" -b wa/u main
 echo x > "$TMP/surf-wt/App/b.swift"
 "$BUILD" build "$TMP/surf-wt" 10 "" > /dev/null
 [ "$(sed -n 1p "$TMP/swift.args")" = "$(cd "$TMP/surf-wt/App" && pwd -P)" ] || err "surface in a worktree: built in $(sed -n 1p "$TMP/swift.args")"
-echo y > "$S/Web/y.js"
+# an app surface and a local package outside the surfaces: both built, the root not
+mkdir -p "$S/Lib" && touch "$S/Lib/Package.swift" && echo z > "$S/Lib/z.swift"
+rm -f "$TMP/swift.dirs"
 "$BUILD" build "$S" 11 "" > /dev/null
-[ "$(sed -n 1p "$TMP/swift.args")" = "$(cd "$S" && pwd -P)" ] || err "two surfaces changed: not the repo root"
+got=$(sort "$TMP/swift.dirs" | tr '\n' ' ')
+want=$(printf '%s\n' "$(cd "$S/App" && pwd -P)" "$(cd "$S/Lib" && pwd -P)" | sort | tr '\n' ' ')
+[ "$got" = "$want" ] || err "app + package changed: built in '$got', want '$want'"
 [ "$fail" = 0 ] && echo "✅ surface: build where the change is"
 
 # lock: a second builder in the same folder waits for the first

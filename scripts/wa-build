@@ -247,16 +247,35 @@ def own_files(folder):
     return [f for f in files if f and not any(part.startswith(".") for part in f.split("/"))]  # .whackagent, tool caches
 
 
-def surface_folder(root, folder):
-    """A default build at the repo root runs in the one surface holding every changed file (an iOS app
-    in a repo whose root is Gradle builds with xcodebuild only), else where it was asked."""
+def project_home(folder, path):
+    """Deepest folder holding `path` that builds on its own (Xcode project, Package.swift, …), relative
+    to `folder`; "" = the root itself; None = nothing builds it (docs, config)."""
+    d = os.path.dirname(path)
+    while True:
+        here = os.path.join(folder, d)
+        if any(os.path.exists(os.path.join(here, m)) for m, _, _ in RUNNERS) or \
+                any(n.endswith((".xcodeproj", ".xcworkspace")) for n in os.listdir(here) if os.path.isdir(here)):
+            return d
+        if not d:
+            return None
+        d = os.path.dirname(d)
+
+
+def build_homes(root, folder):
+    """Where a default build or test runs: every surface or package holding a changed file (an app
+    and the local package it changed: both), else where it was asked."""
+    if os.path.realpath(folder) != os.path.realpath(root):
+        return [folder]
     roots = sorted(surface_roots(root), key=len, reverse=True)
-    if not roots or os.path.realpath(folder) != os.path.realpath(root):
-        return folder
-    homes = {next((r for r in roots if f.startswith(r + "/")), None) for f in own_files(folder)}
-    if len(homes) == 1 and None not in homes and os.path.isdir(os.path.join(folder, next(iter(homes)))):
-        return os.path.join(folder, next(iter(homes)))
-    return folder
+    homes = []
+    for f in own_files(folder):
+        if not os.path.isdir(os.path.join(folder, os.path.dirname(f))):
+            continue
+        home = next((r for r in roots if f.startswith(r + "/")), None)
+        home = home if home is not None else project_home(folder, f)
+        if home is not None and home not in homes:
+            homes.append(home)
+    return [os.path.join(folder, h) if h else folder for h in homes] or [folder]
 
 
 def build_steps(kind, folder, git_dir, command):
@@ -399,11 +418,18 @@ def main():
         git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
         common = git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
         files = [f for f in (os.path.join(folder, f) for f in files) if os.path.isfile(f)]
-        if kind in ("build", "test") and not command:
-            folder = surface_folder(root, folder)
-        steps = steps_for(kind, folder, root, git_dir, command, files)
+        homes = build_homes(root, folder) if kind in ("build", "test") and not command else [folder]
+        steps, reasons = [], []
+        for home in homes:
+            try:
+                steps += steps_for(kind, home, root, git_dir, command, files)
+            except CantRun as reason:
+                reasons.append(f"{os.path.relpath(home, folder)}: {reason}" if len(homes) > 1 else str(reason))
+        if not steps and reasons:
+            raise CantRun("; ".join(reasons))
+        folder = homes[0]
     except CantRun as reason:
-        print(f"❌ {kind} · {reason}")
+        print(f"⚠️ {kind} · not run: {reason}")
         return 2
     if not steps:
         print("✅ lint 0s · no touched files")
