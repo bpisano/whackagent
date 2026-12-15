@@ -1974,7 +1974,7 @@ def phase_feedback_deliver(args):
     lines = []
     if cfg.pr_flow:
         argv = ["commit", rec["dir"], round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
-        code, lines = round_job(*argv, "--", *files, cfg.rel(path))
+        code, lines = round_job(*argv, "--", *files, task_rel(cfg, rec))  # repo-relative: right in the task worktree too
         if code != 0:
             emit(*lines)
             return 1
