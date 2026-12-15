@@ -49,6 +49,10 @@ Your session does the work, on Opus, the way plain Claude Code would: it codes t
 
 `/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). A task is committed one step at a time, then built and tested once. When a task leaves a design point open, Claude asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
 
+### Care by size
+
+`/wa-close` measures the real diff and picks how careful to be. A quick win of up to 3 files and 80 lines, with no new file, gets no review pass: the coder already checked each criterion, and the build, lint, architecture tests and PR checks still run. A large task, one past 15 files, or one touching a path you list under `review.sensitive` (auth, payments, migrations) gets a second Opus reviewer with fresh eyes, architecture first, and its plan is checked against your architecture rules before coding. Everything else is reviewed by the session. The thresholds live under `review:` in the config.
+
 Anything you type after the task is a note for that run: `/wa-close 12 keep the old API name`.
 
 It works with tasks in Markdown files or on a GitHub project board.

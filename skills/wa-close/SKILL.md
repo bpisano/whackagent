@@ -20,14 +20,14 @@ Read: voice, components
 3. **Take** — each task, `wa take <key>`: a dirty tree rides along. NOTES say stash → `--stash`.
    - `conflict … in progress` → resolve it: keep both sides, follow the blocker's latest code, `git add`, same call again. Only a true product choice → **Question**, files named, recommendation first.
    - `⚠️ git: …` → sort it out with git (facts given), same call again.
-4. **Background** — in one message, per task: *Shots*, *Wiki*. Then go on, never wait for them.
-5. **Review** — yourself: every `review_modules` file of Take's JSON, then its `review_pack` (criteria + whole diff). `archtest.command` set → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build archtest`. Lenses: style, elegance, structure, correctness against each criterion. `review.public_doc: false` → no doc finding.
+4. **Background** — Take's `tier` (care by the real diff) decides. In one message, per task: *Shots*; *Wiki* unless `quick`; `careful` → *Reviewer* too. Then go on, never wait for them.
+5. **Review** — `quick` → none: the coder walked the criteria, scripts check the rest. `careful` → the *Reviewer*'s findings, at step 7. `normal` → yourself: every `review_modules` file of Take's JSON, then its `review_pack` (criteria + whole diff). `archtest.command` set → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-build archtest`. Lenses: style, elegance, structure, correctness against each criterion. `review.public_doc: false` → no doc finding.
    - 🔴 / 🟠 → fix it, then `wa fixup <key>`. 🟡 → recorded, not fixed.
 6. **PR text** — PR flow → **PR text**.
-7. **Wait** — shots or wiki still running → end the turn with one line; their result wakes you. Never poll files or processes, never sleep.
+7. **Wait** — an agent still running → end the turn with one line; their result wakes you. Never poll files or processes, never sleep.
    - Shot `❌` verdicts → fix them (`wa fixup <key>`), `SendMessage` the screenshot agent `Only` = those ids, once. Still `❌` → `⚠️` for the reply.
 8. **Record the review** — `wa reviewed <key> --autofixed`, stdin = one line per finding `<emoji> <path>:<line> — [<lens>] <problem> → <fix>`, fixed ones `✅ fixed · <path>:<line> — [<lens>] <problem>`. Clean → empty stdin.
-9. **Finalize** — `wa finalize <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"`. It checks the build, folds the fixups into their steps, pushes.
+9. **Finalize** — `wa finalize <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` (`quick`: `--wiki-none "quick: no new file"`). It checks the build, folds the fixups into their steps, pushes.
    - `🔁 build red` → fix the ❌ lines, again. Still red after 2 → add `--anyway`.
    - `stop … dirty: <files>` → they are the task's work: same call with `--include <files>`.
    - `stop … unmerged` → **Question**, say what would be lost.
@@ -37,6 +37,10 @@ Read: voice, components
 ## Shots
 
 Config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet), background: task file (criteria and feedback pick the shots), diff range, glossary, `surfaces:`, `{wiki}/screenshots.md`, out dir `{reports}/<key>/shots/`.
+
+## Reviewer
+
+`careful` only. One `wa-reviewer` (model opus), background: `review_modules`, `review_pack`, `tier_why`, `archtest.command` when set, NOTES. Its 🔴 / 🟠 → fix them, `wa fixup <key>`.
 
 ## Wiki
 

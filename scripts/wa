@@ -54,8 +54,16 @@ YOUNG = 5  # fewer tracked source files → every convention module in full in t
 SIM = "wa-"
 
 
-def sh(*args, cwd=None, stdin=None, env=None):
-    return subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True, env=env)
+def sh(*args, cwd=None, stdin=None, env=None, timeout=None):
+    if args[:2] == ("xcrun", "simctl") and timeout is None:  # a stuck CoreSimulator never hangs a command
+        timeout = SIMCTL_TIMEOUT
+    try:
+        return subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"timed out after {timeout}s")
+
+
+SIMCTL_TIMEOUT = 60  # s: simctl list / delete / clone answer in seconds when the service is healthy
 
 
 def git(cwd, *args):
@@ -180,6 +188,9 @@ def brief(root, task, folder):
             "Code the task replaces → deleted.",
             "- Before the receipt: each acceptance criterion, how the code meets it. A product choice the task "
             "leaves open → blocked, with the question and your recommendation."]
+    if task_size(task.get("task_file")) == "large":  # README → Care by size
+        out.append("- Large task: before coding, check the plan against the architecture module: layer and folder of "
+                   "every new file, each layer boundary a step crosses named in it.")
     return "\n".join(out)
 
 
@@ -260,9 +271,9 @@ def own_simulator(key, command):
     if not base:
         return None
     if base.get("state") == "Booted" and base.get("deviceTypeIdentifier"):  # in use: a fresh one, never shut it down
-        made = sh("xcrun", "simctl", "create", SIM + key, base["deviceTypeIdentifier"], base["runtime"])
+        made = sh("xcrun", "simctl", "create", SIM + key, base["deviceTypeIdentifier"], base["runtime"], timeout=300)
         return made.stdout.strip() or None
-    clone = sh("xcrun", "simctl", "clone", base["udid"], SIM + key)
+    clone = sh("xcrun", "simctl", "clone", base["udid"], SIM + key, timeout=300)
     return clone.stdout.strip() or None
 
 
@@ -942,6 +953,54 @@ def stepped(folder, base):
 LOCALIZED = re.compile(r"(\.strings|\.stringsdict|\.xcstrings|\.po|\.arb)$|(^|/)(locales?|l10n|i18n|values(-[a-z]+)?)/", re.I)
 
 
+def diff_stats(folder, point):
+    """(files changed, lines added + removed, files added) from the fork point to the work tree."""
+    files = changed_files(folder, point)
+    lines = 0
+    for row in git(folder, "diff", "--numstat", point).splitlines():
+        a, d, _ = (row.split("\t") + ["", "", ""])[:3]
+        lines += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)
+    added = git(folder, "diff", "--name-only", "--diff-filter=A", point).split()
+    added += git(folder, "ls-files", "--others", "--exclude-standard").split()
+    added = [f for f in dict.fromkeys(added) if not f.startswith(".whackagent/")]
+    for f in added:  # untracked files count in full
+        if f not in git(folder, "diff", "--name-only", point).split():
+            try:
+                lines += sum(1 for _ in open(os.path.join(folder, f)))
+            except (OSError, UnicodeDecodeError):
+                pass
+    return files, lines, added
+
+
+def tier(root, key, size, files, lines, added):
+    """How much care the close takes (README → Care by size): `quick` (no review pass, wiki only for new
+    files), `normal`, `careful` (a fresh reviewer, architecture first). Size from the grill, the real
+    diff decides. (tier, why)."""
+    def num(k, d):
+        v = str(cfg(root, "review", k, "") or "").strip()
+        return int(v) if v.isdigit() else d
+    sensitive = [p.strip() for p in re.split(r"[,\s]+", cfg(root, "review", "sensitive", "").strip("[]\"'")) if p.strip()]
+    hit = next((f for f in files if any(f.startswith(p) or f"/{p}" in f"/{f}" for p in sensitive)), None)
+    if hit:
+        return "careful", f"sensitive path: {hit}"
+    if size == "large":
+        return "careful", "size large"
+    if len(files) > num("careful_files", 15):
+        return "careful", f"{len(files)} files"
+    if size in ("quickwin", "medium", "") and len(files) <= num("quick_files", 3) and lines <= num("quick_lines", 80) \
+            and not added:
+        return "quick", f"{len(files)} files, {lines} lines, no new file"
+    return "normal", f"{len(files)} files, {lines} lines" + (f", {len(added)} new" if added else "")
+
+
+def task_size(path):
+    try:
+        found = re.search(r"^size:[ \t]*(\w+)", open(path).read(), re.M)
+    except (OSError, TypeError):
+        return ""
+    return found.group(1) if found else ""
+
+
 def review_modules(root, key):
     """Config `review.modules`, minus the ones this diff can't break: SwiftUI rules without a SwiftUI file,
     testing rules without a test file, wording rules without a localization file. Absolute paths."""
@@ -1044,6 +1103,12 @@ def close_take(root, rest):
     if code == 0 and isinstance(data, dict) and rest:
         data["review_pack"] = review_pack(root, rest[0])
         data["review_modules"] = review_modules(root, rest[0])
+        rec = run_state(root, "close").get("tasks", {}).get(rest[0]) or {}
+        where = rec.get("dir") or holder(root, rest[0])
+        point, _ = fork_point(root, where, rest[0])
+        if point:
+            data["tier"], data["tier_why"] = tier(root, rest[0], task_size(rec.get("task_file")), *diff_stats(where, point))
+            print(f"care: {data['tier']} · {data['tier_why']}")
     return code, data
 
 

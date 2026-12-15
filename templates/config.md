@@ -54,6 +54,10 @@ review:                        # one review pass, at /wa-close, over whole diff,
   inline_micro_fixes: true     # kept for old projects, unused: /wa-feedback always fixes in the session.
   autofix: true                # /wa-close fixes 🔴 / 🟠 findings before it records the review
   public_doc: true             # require doc on public API — flip false per company
+  sensitive: ""                # "auth/, payment/, Migrations/": a task touching these paths gets the careful close
+  quick_files: 3               # quick close (no review pass) up to this many files changed …
+  quick_lines: 80              # … and lines, no new file, size quickwin or medium
+  careful_files: 15            # careful close (fresh Opus reviewer) past this many files, or size large
   modules: [style.md, elegance.md, swiftui.md, testing.md, architecture-global.md, architecture-app.md]
                                # what the /wa-close review load before judging. Setup drop
                                # swiftui.md if no SwiftUI, and swap architecture-app.md for

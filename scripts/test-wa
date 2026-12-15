@@ -71,6 +71,7 @@ out=$("$WA" say "$TMP/bad.md"); [ $? = 1 ] && has "$out" "output not shown" "say
 out=$(cd "$P" && "$WA" close open $K); code=$?; has "$out" "Add due dates to todos" "close open"
 [ $code = 0 ] && has "$out" '"taken"' "close open: one task taken in the same call" || ko "close open take: $out"
 has "$out" '"review_modules"' "close open: review modules listed"
+has "$out" "care: quick" "close open: care tier from the real diff, a one-line change is quick"
 pack=$(printf '%s' "$out" | sed -n 's/.*"review_pack": "\([^"]*\)".*/\1/p')
 [ -f "$pack" ] && grep -q '^## Acceptance criteria' "$pack" && grep -q '^```diff' "$pack" && grep -q '^[+-]' "$pack" \
   && ok "close take: review pack with criteria and diff" || ko "review pack: $pack"
@@ -134,6 +135,20 @@ EOF
 )
 has "$out" "PY ['style.md', 'architecture-app.md']" "review modules: no Swift, test or strings file → those modules skipped"
 has "$out" "SW ['style.md', 'testing.md', 'wording.md', 'apple.md', 'architecture-app.md']" "review modules: test and strings files keep theirs, SwiftUI only with a view"
+
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+conf = {"sensitive": "auth/, Migrations/"}
+m.cfg = lambda root, section, key, default="": conf.get(key, default)
+t = lambda size, files, lines, added=(): m.tier("/r", "k", size, files, lines, list(added))[0]
+print("T", t("quickwin", ["a.swift"], 23), t("quickwin", ["a.swift"], 23, ["b.swift"]), t("quickwin", ["a", "b", "c", "d"], 20),
+      t("medium", ["a"], 200), t("large", ["a"], 5), t("medium", [f"f{i}" for i in range(16)], 300),
+      t("quickwin", ["App/auth/Token.swift"], 2), t("quickwin", ["db/Migrations/1.sql"], 2))
+EOF
+)
+has "$out" "T quick normal normal normal careful careful careful careful" "care tier: small diff quick, new file or big normal, large / many files / sensitive path careful"
 
 # shots nav: pull seeds the wiki from the template, copies to each side; push saves changes, never over another's edit
 N="$TMP/nav"; mkdir -p "$N/after" "$N/before"; git -C "$N" init -q
