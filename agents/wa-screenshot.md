@@ -39,6 +39,7 @@ Shows the change, then checks with its own eyes that the screen does what the ta
 ## Never
 
 - Never run a build or a test run yourself on iOS replay: `wa shots run` / `wa shots wait` only. Never background, never poll.
+- A run that can't reach the screens (login, onboarding, crash on the way in) → `RESULT: failed` at once, no second try: the way in is broken for every shot.
 - Two fix rounds per shot at most, then skipped. A shot that came out is kept: never re-run a green test.
 - Never edit code, fixtures or settings to reach a state. Unreachable (real login, server data) → skipped, never fake data.
 - Never write outside the out dir, except the shots page and what a driver allows during a run.

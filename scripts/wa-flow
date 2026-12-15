@@ -1944,8 +1944,7 @@ def phase_feedback_deliver(args):
         emit(open(saved).read().rstrip("\n"))
     emit(*lines, *branch_lines, *[f"⚠️ notes: {w}" for w in warn])
     if cfg.pr_flow:
-        emit(f"⇡ not pushed yet: PR text (wa-pr-writer, JSON `writer`), then "
-             f"`wa feedback publish {rec['key']} --title <t> --body-file <f>`")
+        emit(f"⇡ not pushed yet: `wa feedback publish {rec['key']}`")
     js({"key": rec["key"], "state": state, "round": number, "report": saved, "needs_publish": cfg.pr_flow,
         "writer": writer_inputs(cfg, rec) if cfg.pr_flow else None})
     return 0

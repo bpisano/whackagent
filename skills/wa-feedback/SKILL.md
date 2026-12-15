@@ -6,7 +6,7 @@ model: opus
 
 # /wa-feedback
 
-Applies the user's notes on a coded task. Each note becomes a criterion the task must meet. Ends at `to-test`, or stays `to-close`. `wa` does the plumbing (task, branch, checks, task file, draft PR) and never refuses. You pilot: triage, rules, the coder.
+Applies the user's notes on a coded task. Each note becomes a criterion the task must meet. Ends at `to-test`, or stays `to-close`. `wa` does the plumbing (task, branch, checks, task file, draft PR) and never refuses. You triage and fix.
 
 Read: voice, components
 
@@ -23,17 +23,17 @@ Read: voice, components
    - **new scope** — never covered → not coded: propose `/wa-task <desc>`.
    - **rule** — durable preference ("always X", "never Y") → *Rule*, then adjustment.
    - Never "already in place": the user saw the app. What they ask is not on screen yet.
-3. **Fix** — the `wa-implementer` (model opus) that coded the task:
-   - its `agentId` is known in this session → `SendMessage` it the notes, the triage, the new criteria.
-   - else → a new one, prompt = the `dossier` file, the notes, the triage, the new criteria, the `wa check --key <key> <dir>` line.
-   - `RESULT: blocked` → its question as a **Question**, answer by `SendMessage`.
-4. **Deliver** — one call:
+3. **Fix** — yourself, in `dir`. Coded in this session → you know the code. Else the `dossier` file first: task, commits, diff.
+   - Minimal diff, only what the notes name.
+   - Each fix = `git -C <dir> commit --fixup=<sha>` of the step it changes: `/wa-close` folds it.
+   - Each criterion the round adds: say where it shows on screen.
+4. **Deliver** — one call, it runs the checks:
    ```
    wa feedback done <key> <<'EOF'
    === ASKED ===     the user's words
    === TRIAGE ===    one line a note
    === CHANGES ===   one line a fix
-   === VERIFY ===    the coder's CRITERIA lines for the new criteria
+   === VERIFY ===    one line a new criterion: how it is met
    === RULE ===      rule captured, optional
    === CRITERIA ===  one line a defect or adjustment sentence, as a checkable criterion
    === REPLACES ===  criterion it contradicts, verbatim, optional
@@ -42,7 +42,7 @@ Read: voice, components
    <components → Report, feedback variant>
    EOF
    ```
-   - `🔁 checks red` → `SendMessage` the coder the ❌ lines, again. Still red after 2 → add `--anyway`.
+   - `🔁 checks red` → fix the ❌ lines, again. Still red after 2 → add `--anyway`.
    - `needs_publish` → `wa feedback publish <key>`: the branch pushed, the draft body by script.
    - `⚠️ git: …` → sort it out with git in `dir` (facts given), then the same call again.
 5. **Reply** — its output minus `WA-` lines into `{reports}/feedback-reply.md`, `wa say <file>` → reply = its output.
@@ -53,7 +53,6 @@ Into `{conventions}/project.md`, under its topic section (`## UI`, `## Style`…
 
 ## Never
 
-- Never code yourself, even a one-liner: the coder does.
 - Never ask before a push or a PR edit: the PR flow is the user's standing yes.
 - Never widen scope, never set `done`.
 - Never leave the user stuck: worst case one **Question**, your recommendation first, and you do it on yes.

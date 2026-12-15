@@ -38,7 +38,7 @@ One **Plan** (config, wiring, autofix commit, baseline, draft). Linter config al
 
 - Linter config + baseline = the project's. `/wa-update` offers new template rules, never rewrites.
 - Template rule new to a project → its violations join the baseline, as setup.
-- Each lint-backed module section carries `lint: <rule ids>`. The build proves it; the verifier skips it.
+- Each lint-backed module section carries `lint: <rule ids>`. The build proves it; review skips it.
 
 ## Size limits
 

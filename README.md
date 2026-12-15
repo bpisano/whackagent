@@ -21,9 +21,9 @@ Then run `/wa-setup` in your project.
 
 `/wa-feedback` fixes what you didn't like. Repeat until it's right.
 
-`/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
+`/wa-close` reviews the code against the task and your conventions, fixes what it finds, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
 
-When a branch ends up in a state git can't finalize (its stacked base merged and deleted, a local copy that drifted from the pushed one), whackagent fixes the simple cases itself. For the rest, a small agent repairs the branch in its worktree, after saving a backup branch, and the close goes on. It never pushes: whackagent checks the branch again first.
+When a branch ends up in a state git can't finalize (its stacked base merged and deleted, a local copy that drifted from the pushed one), whackagent fixes the simple cases itself. For the rest, it prints what it found and Claude sorts it out with git in the task's worktree.
 
 ## Several tasks at once
 
@@ -43,13 +43,13 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 ## How it runs
 
-Your session pilots each command on Sonnet. The mechanical steps go through one tool, `scripts/wa`: it takes the task, makes the worktree, builds, runs the tests, commits the task file, opens the PR, finalizes the branch. Agents do what needs a fresh head: one coder per task, the review, the wiki, the PR text, the commit split. You see each one work in Claude Code.
+Your session does the work, on Opus, the way plain Claude Code would: it codes the task, applies your feedback, reviews the code and writes the PR. The mechanical steps go through one tool, `scripts/wa`: it takes the task, makes the worktree, builds, runs the tests, commits the task file, opens the PR, finalizes the branch. Agents only run what can go on in the background: the screenshots and the wiki, on Sonnet, plus one coder per task when you give autopilot several tasks.
 
-`wa` holds the gates. It refuses to deliver a task whose build or tests are red, to finalize a task nobody reviewed or whose review still has open findings, to finalize without a wiki answer, and to publish a PR whose text fails `check-pr`. Each refusal says why and what to run next. The final message of a command goes through `check-voice` before you see it.
+`wa` never refuses. A red build, open review findings or a PR text that fails `pr-check` come back as a line that says what to fix; after two tries the step goes on with a ⚠️ in the report. The final message of a command goes through `check-voice` before you see it.
 
-`/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). A coder commits one step at a time, each step green. When a task leaves a design point open, its coder stops and asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
+`/wa-autopilot` gives each task its own worktree and its own simulator, three at a time by default (`parallel.max`). A task is committed one step at a time, then built and tested once. When a task leaves a design point open, Claude asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up.
 
-Anything you type after the task goes to the agents as notes: `/wa-close 12 keep the old API name`.
+Anything you type after the task is a note for that run: `/wa-close 12 keep the old API name`.
 
 It works with tasks in Markdown files or on a GitHub project board.
 

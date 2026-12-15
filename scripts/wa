@@ -155,8 +155,20 @@ def brief(root, task, folder):
     if os.path.isdir(wiki):
         out += ["", f"Wiki: {wiki}. Read index.md, then the pages the task's `wiki:` field links and the ones "
                 "its subject touches, before you change code."]
-    out += ["", f"Checks: `{os.path.join(HERE, 'wa')} check --key {task['key']} {task.get('dir') or root}` "
-            "before each commit. One commit a step, message per git → Commits."]
+    wa, key, folder = os.path.join(HERE, "wa"), task["key"], task.get("dir") or root
+    out += ["", "How to code it:",
+            "- Read the task's Context / Decisions, Acceptance criteria and Feedback, the modules and wiki pages "
+            "your change touches, then the code around it.",
+            f"- Plan ≤ 8 steps, one line each as a reviewer reads them: `{wa} plan set {key} \"<step>\" …`.",
+            "- Each step: code matching the surrounding style, files where the architecture module puts them; "
+            f"`git -C {folder} commit` (`<prefix>: <what>`, per git → Commits), then `{wa} plan step {key} <i>`. "
+            "No build between steps.",
+            f"- All steps in → checks once: `{wa} check --key {key} {folder}`, Bash timeout 600000. Red → fix it as "
+            "`git commit --fixup=<step sha>`, checks again. Never build, test or lint any other way.",
+            "- Lint error = build error, never silenced. Every user-facing string in every localization file. "
+            "Code the task replaces → deleted.",
+            "- Before the receipt: each acceptance criterion, how the code meets it. A product choice the task "
+            "leaves open → blocked, with the question and your recommendation."]
     return "\n".join(out)
 
 

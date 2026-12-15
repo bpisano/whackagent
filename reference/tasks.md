@@ -32,7 +32,7 @@ Each state says what's left to do.
 - `/wa-task` always grills: lock `grilling`, ends `todo`.
 - `coding` = code being written, nothing else. Set by `/wa-autopilot`, `/wa-feedback`.
 - Review rounds (`/wa-close`) lock without moving the state.
-- "Review" = the verifier's pass, never a state.
+- "Review" = the `/wa-close` pass, never a state.
 - Locks: `board` → atomic claim (**store → Locks**). `files` → plain status.
 
 ## Ids

@@ -48,17 +48,12 @@ tasks:                         # WHERE tasks live. See reference/store-*.md.
   project: ""                  # github: <owner>/<number> of the board · plane: project URL. Set by /wa-setup.
                                #   One board per repo, owned by whackagent.
 
-review:                        # one wa-verifier pass, at /wa-close, over whole diff. /wa-close
-                               # refuse task the verifier never saw.
-  inline_micro_fixes: true     # /wa-feedback may apply MICRO-fix itself instead of spawn
-                               # implementer (~50k tokens context for one-liner). Bounded: ≤2 files,
-                               # ≤~20 lines, no new file/type/folder, no layer or public-API change.
-                               # Bigger, or any doubt → wa-implementer.
-                               # false → every change go through implementer, whatever size.
-  autofix: true                # /wa-close review re-dispatch implementer until clean
+review:                        # one review pass, at /wa-close, over whole diff, by the session itself.
+  inline_micro_fixes: true     # kept for old projects, unused: /wa-feedback always fixes in the session.
+  autofix: true                # /wa-close fixes 🔴 / 🟠 findings before it records the review
   public_doc: true             # require doc on public API — flip false per company
   modules: [style.md, elegance.md, swiftui.md, testing.md, architecture-global.md, architecture-app.md]
-                               # what single wa-verifier load before judging. Setup drop
+                               # what the /wa-close review load before judging. Setup drop
                                # swiftui.md if no SwiftUI, and swap architecture-app.md for
                                # architecture-package.md. Paths relative to {conventions}.
                                # Setup add apple.md when it exported Xcode's own SwiftUI
@@ -70,11 +65,6 @@ review:                        # one wa-verifier pass, at /wa-close, over whole 
                                # rules, project voice set at setup).
                                # Setup add project.md too (every project: your own rules, win
                                # over base modules; /wa-update never rewrite it).
-                               # ONE verifier, not one per lens: isolated agent cost ~50k tokens
-                               # context before reading a line, and every lens judge same diff
-                               # against same rulebook — splitting pay twice, leave duplicate
-                               # findings to dedupe. It sweep style, elegance, structure and
-                               # correctness in one pass and report which ran.
 
 build:                         # how THIS project build — project win over plugin default
   command: ""                  # e.g. "ign app", "make build", "./scripts/build.sh". Empty → XcodeBuildMCP

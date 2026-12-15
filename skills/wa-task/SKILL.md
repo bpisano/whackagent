@@ -51,7 +51,7 @@ Read: voice, components, tasks, store, git
    - `sprint` → **Sprints**. Default empty.
    - `wiki:` → `[[page]]` links to existing pages; note missing ones.
    - `## Context / Decisions` → decisions from the grill.
-   - `## Acceptance criteria` → observable checks (on screen, input → output), concrete, YAGNI: they drive `wa-verifier`. None only with no runnable surface.
+   - `## Acceptance criteria` → observable checks (on screen, input → output), concrete, YAGNI: they drive review and shots. None with no runnable surface.
 7. **Place it** — under Todo, next to its sprint siblings, else bottom. Always below its blockers.
    - `files` → backlog line to Todo, link relative to the backlog's folder, `· <Sprint>`.
    - `board` → `move`.

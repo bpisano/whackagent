@@ -36,7 +36,7 @@ Kind `other`: the surface's `shot` command, run from its `root` in the worktree,
 
 ## Upload
 
-From `wa-pr-writer`'s body and `wa-screenshot`'s return, matched by shot id:
+From the PR body's markers and `wa-screenshot`'s return, matched by shot id:
 
 1. **Swap** — each `<!-- shot:<id> -->` → its images as `![<what> <state>](<file>.png)`, path relative to the body file's folder (else gh leaves a dead link), laid out per **pr → Screenshots** (screen) or **how-it-works → UI bullet** (component, behavior). Shot failed or skipped → marker line deleted. Pair or sequence missing an image → whole shot dropped.
 2. **Attach** — `gh pr edit <pr> --body-file … --attach <file>…` (`gh pr create` at `/wa-close`). Paths rewritten to `user-attachments` URLs.
