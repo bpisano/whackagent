@@ -7,7 +7,8 @@ Checks, deterministic:
     a task taken and not delivered, a delivered PR-flow task without its draft PR, a close task not finalized,
     a finalized PR-flow task whose PR is not ready.
   - the turn's last answer to the user: voice-check --reply (banned words, dash as separator).
-An agent or command still running in the background → silent: the session waits on it.
+An agent or command still running in the background → silent: the session waits on it. A wa-captain started
+in the session → runs left to it, only the answer is checked.
 Something missing → {"decision": "block", "reason": <the list>}: Claude goes on and fixes it. Never more than
 2 blocks in a row for a session: the 3rd time it lets the turn end and shows the list as ⚠️ (never a wall).
 Any error → silent, exit 0. Stdlib only.
@@ -130,7 +131,9 @@ def main():
     transcript = data.get("transcript_path") or ""
     if transcript and background_running(transcript):  # waiting on its agents: not the end of the step
         return 0
-    miss = run_misses(root, started(transcript)) if transcript else []
+    # a wa-captain runs the command: the runs are its work, it reports what is left (its questions)
+    captained = transcript and "whackagent:wa-captain" in open(transcript, errors="replace").read()
+    miss = run_misses(root, started(transcript)) if transcript and not captained else []
     answer = last_answer(transcript) if transcript else ""
     if answer:
         done = subprocess.run([os.path.join(HERE, "voice-check"), "--reply", "-"], input=answer,

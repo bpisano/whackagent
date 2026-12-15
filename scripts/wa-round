@@ -242,8 +242,21 @@ def sync(cwd, branch, step):
         git(cwd, "merge", "-q", "--ff-only", remote, step=step)
     elif run(cwd, "git", "diff", "--quiet", "HEAD", remote).returncode == 0:
         return True
+    elif folded_over(cwd, branch, remote):
+        return True
     else:
         rebase(cwd, remote, step)
+    return False
+
+
+def folded_over(cwd, branch, remote):
+    """True when the last rebase of the branch (fixups folded) started from a commit holding the remote:
+    the remote is only behind a rewrite of our own work, so the push is forced, never a rebase onto it."""
+    entries = run(cwd, "git", "reflog", "--format=%H %gs", branch).stdout.splitlines()
+    for index, entry in enumerate(entries[:-1]):
+        if "rebase" in entry and "(finish)" in entry:
+            before = entries[index + 1].split(" ", 1)[0]
+            return run(cwd, "git", "merge-base", "--is-ancestor", remote, before).returncode == 0
     return False
 
 

@@ -750,6 +750,16 @@ _txt = _wf.task_text(types.SimpleNamespace(board=True, root=str(repo), rel=lambd
 os.chdir(_cwd)
 check("status: to-test" in _txt, f"task file in a worktree, relative path from the main checkout: read in the worktree: {_txt[:80]}")
 
+# two finalizes alongside: each writes only its own record, neither is lost
+_sf = tmp / "state-test" / "close.json"
+_c = types.SimpleNamespace(state_file=lambda name: str(_sf))
+_wf.save_state(_c, {"tasks": {"a": {"v": 0}, "b": {"v": 0}}}, "close")
+_mine = json.load(open(_sf)); _other = json.load(open(_sf))
+_other["tasks"]["b"]["v"] = 2; _wf.save_state(_c, _other, "close", only="b")
+_mine["tasks"]["a"]["v"] = 1; _wf.save_state(_c, _mine, "close", only="a")
+_got = json.load(open(_sf))["tasks"]
+check(_got == {"a": {"v": 1}, "b": {"v": 2}}, f"parallel finalize: both records kept: {_got}")
+
 # publish: push, draft PR + link-pr, Closes #42, card follows the file, lock released
 body = tmp / "gbody.md"
 body.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")

@@ -294,11 +294,25 @@ def load_state(cfg, name="flow"):
         raise Stop(f"no run in progress: wa-flow {'autopilot' if name == 'flow' else name} prepare first")
 
 
-def save_state(cfg, state, name="flow"):
+def save_state(cfg, state, name="flow", only=None):
+    """Written under a lock. `only` = a task key: that task's record lands in the state on disk, the
+    rest as it is there now (another task's finalize may run alongside, `close` in PR flow)."""
+    import fcntl
     path = cfg.state_file(name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(state, f, indent=1, ensure_ascii=False)
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if only is not None:
+            try:
+                disk = json.load(open(path))
+            except (OSError, ValueError):
+                disk = state
+            disk.setdefault("tasks", {})[only] = state["tasks"][only]
+            state = disk
+        tmp = f"{path}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=1, ensure_ascii=False)
+        os.replace(tmp, path)
 
 
 def split_sections(text):
@@ -1555,12 +1569,12 @@ def phase_close_finalize(args):
             board(cfg, "release", round_n(rec), "coding")
         rec["outcome"] = "stopped"
         rec["stop"] = first
-        save_state(cfg, state, "close")
+        save_state(cfg, state, "close", only=rec["key"])
         js({"key": rec["key"], "stop": first})
         return 1
     if "ready to split" in first:
         found = re.search(r"HEAD (\w+)", first)
-        save_state(cfg, state, "close")
+        save_state(cfg, state, "close", only=rec["key"])
         js({"key": rec["key"], "needs_split": True, "head": found.group(1) if found else None,
             "task_file": rec["task_file"], "base": (rec["base"] or cfg.base), "build": build_cmd(cfg)})
         return 0
@@ -1578,7 +1592,7 @@ def phase_close_finalize(args):
     if rec["sprint_complete"]:
         members = [t for t in load_tasks(cfg) if t.sprint == rec["sprint"] and t.status != "canceled"]
         emit(f"🏁 {rec['sprint']} {len(members)}/{len(members)}")
-    save_state(cfg, state, "close")
+    save_state(cfg, state, "close", only=rec["key"])
     js({"key": rec["key"], "finalized": rec["where"], "needs_publish": publish, "writer": rec.get("writer"),
         "sprint_complete": rec["sprint"] if rec["sprint_complete"] else None, "warnings": rec["warnings"]})
     return 0
@@ -1615,7 +1629,7 @@ def phase_close_publish(args):
         job["base"] = close_target(cfg, rec)
     code, lines, rec["pr"], rec["url"] = do_publish(cfg, job, args.title, args.body_file, ready=True)
     emit(*lines)
-    save_state(cfg, state, "close")
+    save_state(cfg, state, "close", only=rec["key"])
     if code != 0:
         return 1
     js({"key": rec["key"], "pr": rec["pr"], "url": rec["url"]})
