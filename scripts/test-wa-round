@@ -179,6 +179,17 @@ lacks "$log" "pr create" "later round"
   || err "later round: edited before back to draft"
 [ "$fail" = 0 ] && echo "✅ later round → pulled, back to draft, PR edited"
 
+# Fixups folded here (same tree as the remote, history rewritten): kept, pushed with force, never rebased back.
+reset_logs
+echo fix > "$REPO/b.txt" && git -C "$REPO" add b.txt && git -C "$REPO" commit -q --fixup=HEAD
+git -C "$REPO" push -q origin HEAD:refs/heads/wa/42-x
+GIT_SEQUENCE_EDITOR=true git -C "$REPO" rebase -q -i --autosquash HEAD~2
+out=$("$ROUND" publish "$REPO" 42 --base main --pr 140 --title "Speed up round end" --body-file "$BODY"); code=$?
+[ "$code" = 0 ] || err "folded fixups: exit $code ($out)"
+[ "$(remote_sha wa/42-x)" = "$(git -C "$REPO" rev-parse HEAD)" ] || err "folded fixups: remote not the folded history"
+git -C "$REPO" log --format=%s -3 | grep -q '^fixup!' && err "folded fixups: fixup pulled back"
+[ "$fail" = 0 ] && echo "✅ folded fixups → kept, force-pushed"
+
 # Push rejected: the remote moves between fetch and push (pre-push hook) → rebase, retry once.
 reset_logs
 cat > "$REPO/.git/hooks/pre-push" <<EOF

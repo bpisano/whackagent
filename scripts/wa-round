@@ -232,15 +232,19 @@ def resume(cwd, step):
 
 
 def sync(cwd, branch, step):
-    """Brings the branch up to its remote copy: fast-forward, else rebase. `git pull`, decided here."""
+    """Brings the branch up to its remote copy: fast-forward, else rebase. `git pull`, decided here.
+    True when the local branch is a rewrite of the remote one (fixups folded, same tree): kept, push forced."""
     remote = f"origin/{branch}"
     if not has_ref(cwd, remote) or count(cwd, f"HEAD..{remote}") == 0:
-        return
+        return False
     if count(cwd, f"{remote}..HEAD") == 0:
         need_clean(cwd, step)
         git(cwd, "merge", "-q", "--ff-only", remote, step=step)
+    elif run(cwd, "git", "diff", "--quiet", "HEAD", remote).returncode == 0:
+        return True
     else:
         rebase(cwd, remote, step)
+    return False
 
 
 def toplevel(folder):
@@ -741,8 +745,7 @@ def publish(args):
             pr_check(cwd, args.body_file, args.base)
     attach, shot_tags = shots_in(args.body_file, args.shots) if args.body_file and not args.blocked else ([], [])
     git(cwd, "fetch", "-q", "origin", step="fetch")
-    if not args.stacked:
-        sync(cwd, branch, "pull")
+    rewritten = False if args.stacked else sync(cwd, branch, "pull")
     if args.blocked and kind in BOARDS and has_ref(cwd, f"origin/{branch}") \
             and count(cwd, f"origin/{branch}..HEAD") == 0:
         free = board(kind, cwd, "release", args.n, "coding", "--reset-to", "todo", "--unassign", "me",
@@ -752,7 +755,7 @@ def publish(args):
         return f"{label(args.n)} released: nothing to push"
     if pr and pr["isDraft"] is False and not args.ready:
         gh(cwd, "pr", "ready", str(pr["number"]), "--undo", step="draft")
-    push(cwd, branch, args.stacked)
+    push(cwd, branch, args.stacked or rewritten)
     tags = []
     if args.blocked:
         tags += reconcile(kind, cwd, args.n, branch)
@@ -942,7 +945,7 @@ def close(args):
         if pr_on:
             git(cwd, "fetch", "-q", "origin", step="fetch")
             if not args.stacked:
-                sync(cwd, branch, "pull")
+                force = sync(cwd, branch, "pull") or force
             if count(cwd, f"HEAD..origin/{args.base}") or conflicting(cwd, branch):
                 rebase(cwd, f"origin/{args.base}", "rebase", keep=True)
                 tags += [f"rebased on {args.base}", *rebuild(cwd, args.n, args.build)]

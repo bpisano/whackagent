@@ -7,12 +7,14 @@ Checks, deterministic:
     a task taken and not delivered, a delivered PR-flow task without its draft PR, a close task not finalized,
     a finalized PR-flow task whose PR is not ready.
   - the turn's last answer to the user: voice-check --reply (banned words, dash as separator).
+An agent or command still running in the background → silent: the session waits on it.
 Something missing → {"decision": "block", "reason": <the list>}: Claude goes on and fixes it. Never more than
 2 blocks in a row for a session: the 3rd time it lets the turn end and shows the list as ⚠️ (never a wall).
 Any error → silent, exit 0. Stdlib only.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +45,36 @@ def last_answer(transcript):
     except OSError:
         pass
     return text
+
+
+def background_running(transcript):
+    """True while an agent or command this session sent to the background has not reported back: the
+    session is waiting on it, its turn ends on purpose."""
+    launched, done = set(), set()
+    try:
+        for line in open(transcript):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            msg = entry.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "tool_result":
+                    text = block.get("content")
+                    text = text if isinstance(text, str) else json.dumps(text)
+                    if "Async agent launched" in text or "running in background" in text or "resumedAgentId" in text:
+                        launched.add(block.get("tool_use_id"))
+                text = block.get("text") or ""
+                if "<task-notification>" in text:
+                    for tid in re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", text):
+                        if re.search(r"<status>(completed|failed|killed|stopped|cancell?ed)</status>", text):
+                            done.add(tid)
+    except OSError:
+        return False
+    return bool(launched - done)
 
 
 def started(transcript):
@@ -96,6 +128,8 @@ def main():
     if not root or not os.path.exists(os.path.join(root, ".whackagent", "config.md")):
         return 0
     transcript = data.get("transcript_path") or ""
+    if transcript and background_running(transcript):  # waiting on its agents: not the end of the step
+        return 0
     miss = run_misses(root, started(transcript)) if transcript else []
     answer = last_answer(transcript) if transcript else ""
     if answer:
