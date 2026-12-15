@@ -531,6 +531,9 @@ def resolve(tokens, tasks, cfg):
     whole = [t for t in tasks if phrase and phrase in (t.slug, plain(t.title))]
     if len(whole) == 1 and " " in " ".join(tokens).strip():
         return whole, []
+    sprint = next((sp for sp in sprints if phrase and plain(sp) == phrase), None)  # "Rendu des mails": one name
+    if sprint:
+        return [t for t in tasks if t.sprint == sprint], [sprint]
     for token in [p.lstrip("#") if cfg.board else p for tok in tokens for p in re.split(r"[,\s]+", tok) if p]:
         span = re.fullmatch(r"(\d+)-(\d+)", token)
         if span and token not in by_slug:
@@ -1766,7 +1769,7 @@ def which_task(tasks, states, text, verb):
     for t in tasks:
         if t.status in states:
             emit(f"  {t.index} · {t.slug} · {t.title} · {t.status.replace('-', ' ')}"
-                 + (f" · {t.sprint}" if t.sprint else "") + (f" · {t.summary}" if t.summary else ""))
+                 + (f" · {t.sprint}" if t.sprint else "") + (f" · {t.summary}" if getattr(t, "summary", "") else ""))
     raise Stop("", 3)
 
 

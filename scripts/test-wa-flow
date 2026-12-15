@@ -760,6 +760,13 @@ _mine["tasks"]["a"]["v"] = 1; _wf.save_state(_c, _mine, "close", only="a")
 _got = json.load(open(_sf))["tasks"]
 check(_got == {"a": {"v": 1}, "b": {"v": 2}}, f"parallel finalize: both records kept: {_got}")
 
+# a sprint named in words, as typed: its tasks, never "which task"
+_T = [types.SimpleNamespace(slug=f"x-{i}", title=f"X {i}", index=f"#{i}", status="todo", sprint="Rendu des mails") for i in (1, 2)]
+_T.append(types.SimpleNamespace(slug="y", title="Y", index="#3", status="todo", sprint=""))
+for _q in (["Rendu des mails"], ["rendu", "des", "mails"]):
+    _p, _n = _wf.resolve(_q, _T, types.SimpleNamespace(board=True))
+    check(_n == ["Rendu des mails"] and [t.slug for t in _p] == ["x-1", "x-2"], f"sprint in words {_q}: {_n} {[t.slug for t in _p]}")
+
 # publish: push, draft PR + link-pr, Closes #42, card follows the file, lock released
 body = tmp / "gbody.md"
 body.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
