@@ -61,7 +61,7 @@ Read: voice, components, tasks, store, git
 
 `board` only. Ends the grill.
 
-1. **Base** — sprint → sprint branch (**git → Sprint branch**); absent on remote → create from `branch.base`, push. Else `branch.base`.
+1. **Base** — `branch.base`; sprint branch only if `branch.sprint_prefix` set (**git → Sprint branch**).
 2. **Land** — write the task file anywhere, then one call: `github-board land <n> <file> --branch <prefix><n>-<slug> --base <base> --title "<title>"` (**store → Helper**). It creates the branch, commits, pushes and moves the card. Never by hand, never a script of your own.
 3. Failed → its error says why: fix, same call again, then **Question**.
 

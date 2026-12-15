@@ -732,6 +732,17 @@ check("status: to-test" in git(wt, "show", "HEAD:.whackagent/tasks/42-add-a.md")
       f"github deliver: status to-test in the file, writer reads the worktree's file: {data}")
 check(not (repo / ".whackagent" / "BACKLOG.md").exists() or "42" not in (repo / ".whackagent" / "BACKLOG.md").read_text(), "github deliver: no backlog")
 
+# a task file in its worktree, named from the main checkout by a relative path: read there, not from git
+import importlib.machinery, importlib.util, types
+_ld = importlib.machinery.SourceFileLoader("wa_flow_mod", str(plugin / "scripts" / "wa-flow"))
+_wf = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa_flow_mod", _ld))
+sys.path.insert(0, str(plugin / "scripts")); _ld.exec_module(_wf)
+_cwd = os.getcwd(); os.chdir(repo)
+_rel = os.path.relpath(wt / ".whackagent/tasks/42-add-a.md", repo)
+_txt = _wf.task_text(types.SimpleNamespace(board=True, root=str(repo), rel=lambda p: os.path.relpath(p, repo)), _rel, "wa/42-add-a")
+os.chdir(_cwd)
+check("status: to-test" in _txt, f"task file in a worktree, relative path from the main checkout: read in the worktree: {_txt[:80]}")
+
 # publish: push, draft PR + link-pr, Closes #42, card follows the file, lock released
 body = tmp / "gbody.md"
 body.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")

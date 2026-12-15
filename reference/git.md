@@ -30,11 +30,10 @@ Only when `branch.per_task: true` (PR flow: always).
 
 ## Sprint branch
 
-`<branch.sprint_prefix><kebab(sprint)>` → `sprint/login-refacto`.
+Off by default (`branch.sprint_prefix: ""`): sprint tasks fork from and land on `branch.base`, like any task.
 
-- Created from `branch.base` when first needed, else updated.
-- Only closed tasks (`/wa-close` merges them).
-- `branch.sprint_prefix: ""` → off, tasks use `branch.base`.
+- On only when the config sets a prefix: `<branch.sprint_prefix><kebab(sprint)>` → `sprint/login-refacto`.
+- Created from `branch.base` when first needed. Only closed tasks.
 
 ## Sprint test branch
 

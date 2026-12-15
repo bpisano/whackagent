@@ -129,26 +129,15 @@ branch:
                                # PR flow: always true
   prefix: "wa/"                # branch name: <prefix><key> → wa/add-apple-login (github: wa/42-add-apple-login)
   base: current                # fork point: current | main | <branch name>
-  sprint_prefix: "sprint/"     # task carrying `sprint:` branch off SPRINT branch, not base:
-                               #   sprint/login-refacto   ← kebab of sprint "Login refacto",
-                               #                            created from base: on first task
-                               #   wa/add-apple-login     ← forked from it, merged back by /wa-close
-                               #   (github backend: wa/42-add-apple-login)
-                               # So task 3 of sprint see task 1 work — same screen, no blind conflict.
-                               # Created by whoever need it first: /wa-autopilot
-                               # wave setup. Empty string → sprint get no branch, tasks use base:.
-                               #   sprint/login-refacto-test ← LOCAL test branch: sprint + every
-                               #                            delivered task, rebuilt and checked out after
-                               #                            each delivery and at end of /wa-autopilot.
-                               #                            Launch project there, test whole sprint.
-                               #                            Never pushed, never merged.
+  sprint_prefix: ""            # off by default: every task, sprint or not, forks from base: and
+                               # lands there. Set it (e.g. "sprint/") only to want a SPRINT branch:
+                               #   sprint/login-refacto ← created from base: on first task, each task
+                               #   forks from it and /wa-close merges back into it.
   checkout_next: true          # after /wa-close commit, hop onto next task branch
                                # (only when per_task AND commit.auto_commit_after_validation)
 
-close:                         # WHERE work goes when /wa-close finish a task. Task in a sprint
-                               # always merge into its sprint branch first — this block say what
-                               # happen to branch that has nowhere left to go (standalone task,
-                               # or sprint branch itself once its last task close).
+close:                         # WHERE work goes when /wa-close finish a task (sprint_prefix set:
+                               # a sprint task merges into its sprint branch first).
   strategy: nothing            # nothing — /wa-close stop after commit, branch left alone.
                                #   YOU open the PR. Safest, and default.
                                # pr     — push branch + open PR onto target: (`gh pr create`).

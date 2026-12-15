@@ -55,7 +55,7 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
    - Branch per task (`wa/add-apple-login`) or current? → `branch.per_task`. Yes → confirm `branch.prefix`, `branch.base` (`current` or `main`).
    - Say: + auto-commit → closing checks out the next task branch (`branch.checkout_next`, offer off). `/wa-autopilot` always branches.
    - `per_task` → **on close**: `close.strategy` (`nothing` | `pr` | `merge`) + `close.target`, recommend `nothing`.
-     - Sprint task merges into its sprint branch first; this sets the sprint's end.
+     - `branch.sprint_prefix` set → a sprint task merges into its sprint branch first; this sets the sprint's end.
      - `pr` needs `gh`, asks before each PR. `close.delete_branch` stays `auto`.
 7. **Task store** — GitHub remote only, else `files` → `tasks.backend`. Recommend `github` for a team, `files` alone.
    - Explain `github`: issue per task on a Project (column = state, order = priority, sprint = milestone); task file on `wa/<n>-<slug>`, cards follow your pushes and merges (no GitHub Actions); locks; one draft PR per task.

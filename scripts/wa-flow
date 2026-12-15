@@ -271,10 +271,15 @@ def fill_blockers(cfg, tasks, picked):
 def task_text(cfg, path, branch=None):
     """A task file's text. github, its branch not checked out here → read from the branch
     (store-github → Helper, read): local first, else origin."""
-    here = session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    # the checkout holding the path (main checkout or a task worktree) and the branch it has out
+    near = os.path.dirname(os.path.abspath(path))
+    while not os.path.isdir(near):
+        near = os.path.dirname(near)
+    top = session_links.git(near, "rev-parse", "--show-toplevel") or cfg.root
+    here = session_links.git(top, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not cfg.board or not branch or here == branch:
         return open(path).read()
-    rel = cfg.rel(path)
+    rel = os.path.relpath(os.path.abspath(path), top)
     for ref in (branch, f"origin/{branch}"):
         shown = run("git", "show", f"{ref}:{rel}", cwd=cfg.root)
         if shown.returncode == 0:
