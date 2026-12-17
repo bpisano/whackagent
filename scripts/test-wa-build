@@ -24,6 +24,7 @@ printf '%s\n' "\$@" > "$TMP/xcodebuild.args"
 EOF
 cat > "$TMP/bin/xcrun" <<EOF
 #!/usr/bin/env bash
+if [ "\$1" = xcstringstool ]; then printf '%s\n' "\$@" > "$TMP/xcstrings.args"; echo synced >> "\$3"; exit 0; fi
 cat "$TMP/sims.json"
 EOF
 cat > "$TMP/bin/swift" <<EOF
@@ -157,6 +158,28 @@ echo '<Scheme><TestAction><Testables><TestableReference/></Testables></TestActio
 [ "$(sed -n 1p "$TMP/xcodebuild.args")" = test ] || err "apple test: kind not passed"
 grep -qx 'platform=iOS Simulator,id=OLD' "$TMP/xcodebuild.args" || err "apple test: booted simulator not picked"
 [ "$fail" = 0 ] && echo "✅ apple → raw xcodebuild, cache args, fixed DerivedData"
+
+# String catalogs: a green worktree build syncs them from the build's .stringsdata, as Xcode does.
+SRC="$(cd "$APP" && pwd -P)/Sources"
+mkdir -p "$SRC/Resources"
+echo 'Text("Hi")' > "$SRC/A.swift"; echo 'Text("Yo")' > "$SRC/B.swift"; echo '{}' > "$SRC/Resources/Localizable.xcstrings"
+git -C "$WT" add ios/Sources && git -C "$WT" commit -qm catalog
+OBJ="$REPO/.git/worktrees/wt/whackagent/DerivedData/Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64"
+mkdir -p "$OBJ"
+for f in A B; do printf '{"source": "%s", "tables": {}}' "$SRC/$f.swift" > "$OBJ/$f.stringsdata"; done
+printf '{"source": "%s", "tables": {}}' "$SRC/Gone.swift" > "$OBJ/Gone.stringsdata"
+out=$("$BUILD" build "$APP" 7 "")
+echo "$out" | grep -q "🌐 strings: ios/Sources/Resources/Localizable.xcstrings synced" || err "catalog: not synced: $out"
+grep -q synced "$SRC/Resources/Localizable.xcstrings" || err "catalog: file unchanged"
+grep -q "Gone.stringsdata" "$TMP/xcstrings.args" && err "catalog: data of a deleted source passed"
+grep -q -- "--skip-marking-strings-stale" "$TMP/xcstrings.args" && err "catalog: every source has data, yet adds only"
+rm "$OBJ/B.stringsdata"; git -C "$WT" checkout -q -- ios/Sources
+"$BUILD" build "$APP" 7 "" > /dev/null
+grep -q -- "--skip-marking-strings-stale" "$TMP/xcstrings.args" || err "catalog: a source without data, still drops strings"
+git -C "$WT" checkout -q -- ios/Sources
+out=$("$BUILD" build "$APP" 7 "echo ok")
+echo "$out" | grep -q "🌐" && err "catalog: synced under a custom build command"
+[ "$fail" = 0 ] && echo "✅ string catalogs synced from a worktree build, adds only when data is missing"
 
 # Apple: workspace over project, scheme from xcodebuild -list, macOS, no simulator.
 mkdir -p "$APP/App.xcworkspace"

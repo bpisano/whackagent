@@ -166,6 +166,26 @@ out=$(cd "$N" && "$WA" shots nav push k1)
   && grep -q other "$N/.whackagent/wiki/screenshots/ios/Common.swift" \
   && ok "shots nav push: new screen saved, a concurrent edit kept aside" || ko "shots nav push: $out"
 
+# shots nav in a task worktree: written there (rides with the task), the user's checkout stays clean;
+# .whackagent/ ignored by git → the main checkout's copy, the one that lasts
+M="$TMP/navm"; mkdir -p "$M"; git -C "$M" init -q; git -C "$M" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$M" worktree add -q "$TMP/navw" -b wa/k3; mkdir -p "$M/.git/whackagent" "$M/side"
+printf '{"tasks": {"k3": {"dir": "%s"}}}' "$TMP/navw" > "$M/.git/whackagent/close.json"
+(cd "$M" && "$WA" shots nav pull k3 ios side > /dev/null)
+echo "// row" > "$M/side/Nav/Row.swift"; (cd "$M" && "$WA" shots nav push k3 > /dev/null)
+changes=$(python3 - "$WA" "$M" "$TMP/navw" <<'PYEOF3'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+print(" ".join(sorted(m.nav_changes(sys.argv[2], sys.argv[3]))))
+PYEOF3
+)
+[ -f "$TMP/navw/.whackagent/wiki/screenshots/ios/Row.swift" ] && [ -z "$(git -C "$M" status --porcelain -- .whackagent)" ] \
+  && [ "$changes" = ".whackagent/wiki/screenshots/ios/Common.swift .whackagent/wiki/screenshots/ios/Row.swift" ] \
+  && ok "shots nav in a worktree: saved there, for its commit; main checkout clean" || ko "shots nav in a worktree: $changes"
+echo ".whackagent/" > "$M/.gitignore"
+(cd "$M" && "$WA" shots nav pull k3 ios side > /dev/null)
+[ -f "$M/.whackagent/wiki/screenshots/ios/Common.swift" ] && ok "shots nav, .whackagent ignored: main checkout's copy" || ko "shots nav ignored: not in main"
+
 # autosquash: never over merges (a stacked blocker merged into the base would be flattened in)
 python3 - "$WA" <<'PYEOF2' && ok "autosquash: merges under the fixups → kept as commits" || ko "autosquash over merges"
 import importlib.machinery, importlib.util, os, subprocess, sys, tempfile

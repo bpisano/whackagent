@@ -284,8 +284,16 @@ def on_simulator(command, udid):
     return re.sub(r"(platform=[^,'\"]*Simulator),(name|id)=[^,'\"]+", rf"\1,id={udid}", command)
 
 
+def fork_of(folder, base):
+    """Newest common ancestor of HEAD and the base, local or origin: a local base behind origin (or ahead,
+    unpushed) never drags others' commits into the task's diff."""
+    name = base.removeprefix("origin/")
+    refs = [r for r in (name, f"origin/{name}") if git(folder, "rev-parse", "-q", "--verify", r + "^{commit}")]
+    return git(folder, "merge-base", "HEAD", *refs) if refs else ""
+
+
 def changed(folder, base):
-    point = git(folder, "merge-base", "HEAD", base) or base
+    point = fork_of(folder, base) or base
     files = git(folder, "diff", "--name-only", point).splitlines() + git(folder, "ls-files", "--others", "--exclude-standard").splitlines()
     return [f for f in dict.fromkeys(files) if os.path.exists(os.path.join(folder, f))]
 
@@ -390,10 +398,24 @@ def drop_shot_simulators(key):
 NAV_KINDS = ("ios",)
 
 
-def nav_wiki(root, kind):
-    """The wiki's shared navigation for a surface kind: `{wiki}/screenshots/<kind>/`."""
-    wiki = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
-    return os.path.join(root, wiki, "screenshots", kind)
+def nav_wiki(root, kind, key=None):
+    """The wiki's shared navigation for a surface kind: `{wiki}/screenshots/<kind>/`. In the task's worktree
+    when git tracks it there: its changes ride with the task's commit, the user's checkout stays clean.
+    Ignored by git (`.whackagent/` local only) → the main checkout's copy, the one that lasts."""
+    rel = os.path.join(cfg(root, "paths", "wiki", "") or ".whackagent/wiki", "screenshots", kind)
+    folder = next((r["dir"] for r in (run_state(root, n).get("tasks", {}).get(key) for n in ("close", "flow", "feedback"))
+                   if key and r and r.get("dir") and os.path.isdir(r["dir"])), root)
+    if folder != root and sh("git", "check-ignore", "-q", rel, cwd=root).returncode == 0:
+        folder = root
+    return os.path.join(folder, rel)
+
+
+def nav_changes(root, folder):
+    """Navigation files changed in a task worktree (`wa shots nav push`): paths for its finalize commit."""
+    if os.path.realpath(folder) == os.path.realpath(root):
+        return []
+    rel = os.path.join(cfg(root, "paths", "wiki", "") or ".whackagent/wiki", "screenshots")
+    return [line[3:] for line in git(folder, "status", "--porcelain", "-uall", "--", rel).splitlines() if line[3:]]
 
 
 def nav_files(folder):
@@ -420,7 +442,7 @@ def cmd_shots_nav(root, args):
         if kind not in NAV_KINDS:
             print(f"❌ shots nav · {kind}: no shared navigation for this kind yet")
             return 2
-        wiki = nav_wiki(root, kind)
+        wiki = nav_wiki(root, kind, key)
         if not os.path.isdir(wiki):
             os.makedirs(os.path.join(wiki, "screens"))
             os.makedirs(os.path.join(wiki, "flows"))
@@ -428,7 +450,7 @@ def cmd_shots_nav(root, args):
         for d in dirs:
             shutil.rmtree(os.path.join(d, "Nav"), ignore_errors=True)
             shutil.copytree(wiki, os.path.join(d, "Nav"), ignore=shutil.ignore_patterns("*.md"))
-        state[key] = {"kind": kind, "dirs": dirs, "files": nav_files(wiki)}
+        state[key] = {"kind": kind, "dirs": dirs, "files": nav_files(wiki), "wiki": wiki}
         os.makedirs(os.path.dirname(state_path), exist_ok=True)
         json.dump(state, open(state_path, "w"), indent=1)
         print(f"🧭 nav: {len(state[key]['files'])} files → {len(dirs)} sides ({os.path.relpath(wiki, root)})")
@@ -439,7 +461,7 @@ def cmd_shots_nav(root, args):
         if not run:
             print(f"❌ shots nav · {key}: no pull to push")
             return 2
-        wiki, nav = nav_wiki(root, run["kind"]), os.path.join(run["dirs"][0], "Nav")
+        wiki, nav = run.get("wiki") or nav_wiki(root, run["kind"], key), os.path.join(run["dirs"][0], "Nav")
         now, pulled, saved = nav_files(wiki), run["files"], []
         for rel, sha in nav_files(nav).items():
             if pulled.get(rel) == sha:
@@ -480,7 +502,7 @@ def cmd_shots_run(root, args):
     if "--before" in args:
         _, rec = task_record(root, key)
         base = rec.get("base") or cfg(root, "branch", "base", "main")
-        point = git(after, "merge-base", "HEAD", f"origin/{base}") or git(after, "merge-base", "HEAD", base)
+        point = fork_of(after, base)
         sides.append({"side": "before", "folder": wa_config.task_worktree(root, "base"),
                       "udid": own_simulator(f"shot-base-{key}", ""), "point": point})
     if not all(s["udid"] for s in sides):
@@ -595,7 +617,7 @@ def fork_point(root, folder, key):
     stored = [run_state(root, n).get("tasks", {}).get(key, {}).get("base") for n in ("flow", "close", "feedback")]
     for base in [*stored, cfg(root, "branch", "base", ""), "main", "master", "develop"]:
         if base and base != "current":
-            point = git(folder, "merge-base", "HEAD", base) or git(folder, "merge-base", "HEAD", f"origin/{base}")
+            point = fork_of(folder, base)
             if point:
                 return point, base
     return None, None
@@ -860,7 +882,7 @@ def dossier(root, data):
     key, folder = data["key"], data.get("dir") or root
     reports = os.path.join(root, cfg(root, "paths", "reports", ".whackagent/reports"))
     base = cfg(root, "branch", "base", "main")
-    point = (git(folder, "merge-base", "HEAD", f"origin/{base}") or git(folder, "merge-base", "HEAD", base))
+    point = fork_of(folder, base)
     parts = [f"# Dossier · {key}", ""]
     task = next((os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(root, cfg(root, "paths", "tasks", ".whackagent/tasks")))
                  for f in fs if f.endswith(".md") and (f == f"{key}.md" or f.endswith(f"-{key}.md") or f.startswith(f"{key}-"))), None)
@@ -925,7 +947,7 @@ def cmd_feedback(root, args):
 
 def autosquash(folder, base):
     """`fixup!` commits of feedback rounds folded into the step they fix. Never fails finalize."""
-    point = git(folder, "merge-base", "HEAD", base)
+    point = fork_of(folder, base)
     if not point or "fixup! " not in git(folder, "log", "--format=%s", f"{point}..HEAD"):
         return None
     if git(folder, "rev-list", "--merges", f"{point}..HEAD"):  # a rebase would flatten others' merged work in
@@ -943,7 +965,7 @@ STEPPED_FILES = 6  # one commit touching more files than this is not a step: wa-
 
 def stepped(folder, base):
     """The coder already committed per step: two commits or more, or one small enough to be one step."""
-    point = git(folder, "merge-base", "HEAD", base)
+    point = fork_of(folder, base)
     commits = git(folder, "rev-list", f"{point}..HEAD").split() if point else []
     if len(commits) >= 2:
         return True
@@ -1032,7 +1054,7 @@ def review_pack(root, key):
         return None
     folder = rec.get("dir") or root
     base = rec.get("base") or cfg(root, "branch", "base", "main")
-    point = git(folder, "merge-base", "HEAD", base) or git(folder, "merge-base", "HEAD", f"origin/{base}")
+    point = fork_of(folder, base)
     if not point:
         return None
     task = open(rec["task_file"]).read() if rec.get("task_file") and os.path.exists(rec["task_file"]) else ""
@@ -1155,7 +1177,9 @@ def close_finalize(root, rest):
             print(squashed)
     steps_made = not split and stepped(folder, base)
     keep = [k for k in keep if k != "--anyway"]
-    code, data = flow(root, "close", "finalize", key, *(["--pages", *pages] if pages else []), *keep)
+    nav = nav_changes(root, folder)
+    code, data = flow(root, "close", "finalize", key, *(["--pages", *pages] if pages else []),
+                      *(["--include", *nav] if nav else []), *keep)
     if code == 0 and data and data.get("needs_split") and steps_made:  # made while coding: no history rewrite
         print("steps made while coding: history kept")
         code, data = flow(root, "close", "finalize", key, "--split-fallback", "skip: steps made while coding")
