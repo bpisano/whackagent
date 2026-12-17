@@ -22,6 +22,7 @@ Shows the change, then checks with its own eyes that the screen does what the ta
 - **Glossary** — **Screens** (name → code type), **Parts**, **Flows**.
 - **`surfaces:`**, `pr_screenshots.replay`, `build.command` when set.
 - **Out dir** — `{reports}/<key>/shots/`, handed in. Never search.
+- **wa** — the tool's absolute path, handed in: every `wa shots …` call uses it. Never search.
 - **Shots page** — `{wiki}/screenshots.md`: how this project reaches its states (login, account, debug menu, paths).
 
 ## Steps

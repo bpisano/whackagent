@@ -66,6 +66,10 @@ out=$(scripts/pr-check check "$tmp" --diff $F/swift/diff.patch) && err "swift bo
 has "$out" "banned word \`permet de\`" "wording"
 has "$out" "several \`→\` in a sentence" "wording"
 echo "$out" | grep -q "Lancement → écran" && err "wording: path line flagged"
+has "$out" "fix: \`la valeur est sauvée en mètres\` is a sentence, not a screen" "wording: path fix named"
+tmp2=$(mktemp); printf -- '- [ ] Ajouter + → Circuit → cocher deux exercices dans la liste → Créer → la sheet\n' > "$tmp2"
+has "$(scripts/pr-check words "$tmp2")" "fix: one \`→\` a check" "wording: checkbox fix named"
+rm -f "$tmp2"
 rm -f "$tmp"
 [ "$fail" = 0 ] && echo "✅ wording tics fail"
 

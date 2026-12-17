@@ -48,7 +48,7 @@ The captain's block. Shots and wiki run in the background while you review, fix 
 
 ## Shots
 
-Config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet), background: task file (criteria and feedback pick the shots), diff range, glossary, `surfaces:`, `{wiki}/screenshots.md`, out dir `{reports}/<key>/shots/`.
+Config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet), background: task file (criteria and feedback pick the shots), diff range, glossary, `surfaces:`, `{wiki}/screenshots.md`, out dir `{reports}/<key>/shots/`, the tool's absolute path `${CLAUDE_PLUGIN_ROOT}/scripts/wa`.
 
 ## Reviewer
 

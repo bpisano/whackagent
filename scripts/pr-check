@@ -437,6 +437,14 @@ def prose(text):
     return out
 
 
+def chain_fix(line, parts):
+    """How to fix a `→` chain, by kind of line (reference/phrasing.md → To test)."""
+    if re.match(r"\s*[-*] \[[ xX]\]", line):
+        return " · fix: one `→` a check, the steps before it as a sentence (`Cocher 2 exos, puis taper `Créer` → …`)"
+    long = next(p.strip() for p in parts if len(p.split()) > 5)
+    return f" · fix: `{long[:40]}` is a sentence, not a screen: one `→` a line, or a sentence under the path"
+
+
 def wording(text, where):
     """Banned words, and `→` chains whose parts are sentences (one arrow a sentence)."""
     miss, words = [], banned_words()
@@ -447,7 +455,7 @@ def wording(text, where):
                 miss.append(f"{where}: banned word `{w}` (voice → Tics): {l.strip()[:60]}")
         parts = l.split("→")
         if len(parts) > 2 and any(len(p.split()) > 5 for p in parts):
-            miss.append(f"{where}: several `→` in a sentence (voice → Human style): {l.strip()[:60]}")
+            miss.append(f"{where}: several `→` in a sentence (voice → Human style): {l.strip()[:60]}" + chain_fix(l, parts))
     return miss
 
 
