@@ -5,6 +5,7 @@ mod conversation;
 mod help;
 mod inbox;
 mod project_details;
+mod prompt;
 mod thread_history;
 mod thread_tasks;
 mod workspace_timeline;

@@ -1668,6 +1668,16 @@ impl App {
         self.act(action)
     }
 
+    /// Starts the sessions of `step` at once and asks before its merges, which have no undo.
+    fn ask_merge(&mut self, step: NextStep) -> Flow {
+        let flow = step
+            .clone()
+            .without_merges()
+            .map_or(Flow::Continue, |launches| self.act(Action::Next(launches)));
+        self.field = step.only_merges().map(|merges| Field::new(Purpose::Next(merges)));
+        flow
+    }
+
     /// Hands `action` to the event loop for the open project, and empties its selection. An
     /// update asked while one is pending does nothing; a step that only grills one draft opens
     /// its grill instead.
@@ -1980,6 +1990,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Back => return app.go_back(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
+        Msg::OpenField(Purpose::Next(step)) => return app.ask_merge(step),
         Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
         Msg::EditField(edit) => app.edit_field(edit),
         Msg::CompleteField => app.complete_field(),

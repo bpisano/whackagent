@@ -17,14 +17,15 @@ pub(super) use footer::{
 use sections::Sections;
 use task_list::TaskList;
 
-use super::{Inbox, ScreenState};
+use super::{Inbox, ScreenState, prompt::Prompt};
 use crate::{
     actions::{Action, INSTALL_STEPS},
-    app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
     components::{
-        Badge, EmptyState, ListMove, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState,
+        Badge, EmptyState, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
+        TabState,
     },
-    domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
+    domain::{Mark, NextStep, Project, Selection, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -218,6 +219,25 @@ impl<'a> Board<'a> {
         })
     }
 
+    /// The tasks of the open project whose pull request the merge confirm merges, in merge
+    /// order; none while it doesn't show.
+    fn merged_tasks(&self) -> Option<Vec<&'a Task>> {
+        let Some(Purpose::Next(step)) = self.app.field().map(Field::purpose) else {
+            return None;
+        };
+        let tasks = &self.app.open_project()?.tasks;
+        Some(
+            step.merges()
+                .iter()
+                .filter_map(|number| {
+                    tasks.iter().find(|task| {
+                        task.pr.as_ref().is_some_and(|pr| pr.number == *number)
+                    })
+                })
+                .collect(),
+        )
+    }
+
     /// The row of the cursor: the first row until the user moves it, or once its row is gone.
     fn cursor(&self) -> Option<BoardRow> {
         let rows = self.sections.as_ref()?.rows(self.app.is_done_unfolded());
@@ -320,7 +340,19 @@ impl StatefulWidget for Board<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
         let next_step = self.next_step();
+        let merged = self.merged_tasks();
+        let prompt = merged.as_ref().map(|tasks| Prompt::Merge {
+            prs: tasks.iter().filter_map(|task| task.pr.as_ref()).collect(),
+            frame: self.app.frame(),
+        });
+        // While the merge confirm waits, its tasks stand out as if picked.
+        let concerned = merged.as_ref().map(|tasks| {
+            let mut concerned = Selection::default();
+            tasks.iter().for_each(|task| concerned.toggle(task.key.clone()));
+            concerned
+        });
         let footer = Footer::new(self.app, self.release_purpose().is_some())
+            .with_prompt(prompt)
             .on_update(on_update)
             .with_next(next_step.as_ref())
             .with_plan(
@@ -376,7 +408,7 @@ impl StatefulWidget for Board<'_> {
                     self.app.is_done_unfolded(),
                     self.app.frame(),
                 )
-                .with_selection(self.app.selection())
+                .with_selection(concerned.as_ref().or(self.app.selection()))
                 .with_unfolded_plans(self.app.unfolded_plans())
                 .with_update_progress(self.app.update_progress())
                 .render(body, buf, state);
@@ -384,6 +416,11 @@ impl StatefulWidget for Board<'_> {
         }
         if let Some(panel) = panel {
             Inbox::new(self.app).render(panel, buf, &mut state.sessions);
+        }
+        if merged.is_some() {
+            for area in [Some(nav), Some(tabs), panel].into_iter().flatten() {
+                Muted.render(area, buf);
+            }
         }
         footer.render(footer_area, buf);
     }
@@ -1018,13 +1055,71 @@ mod tests {
         Ok(())
     }
 
+    /// weathr on GitHub, the pull request of #194 bringing in `wa/194-ajouter-les-badges`
+    /// onto `main`.
+    fn weathr_with_branches() -> App {
+        let mut project = fixture::weathr();
+        project.backend = Backend::Github;
+        if let Some(pr) = project
+            .tasks
+            .iter_mut()
+            .find(|task| task.key == PR_194)
+            .and_then(|task| task.pr.as_mut())
+        {
+            "wa/194-ajouter-les-badges".clone_into(&mut pr.head);
+            "main".clone_into(&mut pr.base);
+        }
+        App::new(vec![project])
+    }
+
     #[test]
-    fn the_merge_confirm_lists_the_whole_step() -> anyhow::Result<()> {
-        let mut app = weathr_on_github();
+    fn the_merge_confirm_starts_the_rest_and_asks_in_the_toolbar() -> anyhow::Result<()> {
+        let mut app = weathr_with_branches();
         pick(&mut app, &[194, 218, 120]);
         press_all(&mut app, &[KeyCode::Tab]);
+        let Some(Purpose::Next(step)) = app.field().map(Field::purpose) else {
+            panic!("the merge confirm shows");
+        };
+        assert_eq!((step.launches(), step.merges()), (&[][..], &[195][..]));
         insta::assert_snapshot!(snapshot(&app, 80, 10)?);
         Ok(())
+    }
+
+    #[test]
+    fn the_merge_confirm_dims_all_but_its_tasks() -> anyhow::Result<()> {
+        let mut app = weathr_with_branches();
+        crate::app::update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        crate::app::update(&mut app, Msg::Select(BoardRow::Task(PR_194)));
+        press_all(&mut app, &[KeyCode::Tab]);
+        let (buffer, _) = draw(&app, 120, 24)?;
+        let row = |y: u16| -> String { (0..120).map(|x| buffer[(x, y)].symbol()).collect() };
+        let found = |text: &str| (0..24).find(|&y| row(y).contains(text));
+        let (Some(merged), Some(other)) = (found("#194"), found("#220")) else {
+            panic!("both tasks show");
+        };
+        let bright = |y: u16| {
+            (0..70).any(|x| buffer[(x, y)].fg == crate::theme::colors::FOREGROUND)
+        };
+        assert!(bright(merged));
+        assert!(!bright(other));
+        assert!(!bright(0), "the nav bar goes secondary");
+        let toolbar = row(22);
+        assert!(
+            toolbar.contains("?  Merger PR #195  wa/194-ajouter-les-badges → main"),
+            "{toolbar}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn esc_on_the_merge_confirm_merges_nothing() {
+        let mut app = weathr_with_branches();
+        crate::app::update(&mut app, Msg::Select(BoardRow::Task(PR_194)));
+        press_all(&mut app, &[KeyCode::Tab]);
+        let esc = crate::screens::ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(esc, Some(Msg::CloseField));
+        assert_eq!(crate::app::update(&mut app, Msg::CloseField), crate::app::Flow::Continue);
+        assert_eq!(app.field(), None);
     }
 
     #[test]

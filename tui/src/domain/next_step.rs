@@ -127,6 +127,15 @@ impl NextStep {
         })
     }
 
+    /// Its merges without its sessions to start, none when it merges nothing.
+    #[must_use]
+    pub fn only_merges(self) -> Option<Self> {
+        (!self.merges.is_empty()).then(|| Self {
+            launches: Vec::new(),
+            merges: self.merges,
+        })
+    }
+
     /// How many tasks it moves.
     #[must_use]
     pub fn task_count(&self) -> usize {
@@ -306,6 +315,17 @@ mod tests {
         assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
         let merging = NextStep::of(&[merge]);
         assert_eq!(merging.and_then(NextStep::without_merges), None);
+    }
+
+    #[test]
+    fn only_merges_keeps_only_the_pull_requests_to_merge() {
+        let merge = with_pr(task(41, TaskState::ToClose), 57, PrState::Open);
+        let tasks = [task(12, TaskState::ToTest), merge];
+        let step = NextStep::of(&tasks).and_then(NextStep::only_merges);
+        assert_eq!(step.as_ref().map(commands), Some(Vec::new()));
+        assert_eq!(step.map(|step| step.merges().to_vec()), Some(vec![57]));
+        let closing = NextStep::of(&[task(12, TaskState::ToTest)]);
+        assert_eq!(closing.and_then(NextStep::only_merges), None);
     }
 
     #[test]

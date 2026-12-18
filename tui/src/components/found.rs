@@ -1,5 +1,6 @@
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
+use super::Muted;
 use crate::theme::styles;
 
 /// Drawn over an area already drawn: its text goes secondary, each place `query` shows in a
@@ -28,9 +29,7 @@ impl Widget for Found<'_> {
                     (!symbol.is_empty()).then(|| (x, symbol.to_lowercase()))
                 })
                 .collect();
-            for x in area.left()..area.right() {
-                buf[(x, y)].set_style(styles::MUTED_ROW);
-            }
+            Muted.render(Rect::new(area.x, y, area.width, 1), buf);
             if query.is_empty() || cells.len() < query.len() {
                 continue;
             }
