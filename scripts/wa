@@ -354,6 +354,8 @@ def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
                 env = {**os.environ, "WA_SIMULATOR": udid}
         done = sh(BUILD, kind, folder, key, *([command] if command else []), *extra, env=env)
         if done.returncode == 2:  # nothing to run for this kind here: said, never red
+            if re.search(r"not run: (no \w+ command|scheme .* runs no test)$", done.stdout.strip()):
+                continue  # the project's own choice (no tests, no lint): nothing for the user to do, not shown
             if done.stdout.strip():
                 shown.append(done.stdout.strip())
             continue

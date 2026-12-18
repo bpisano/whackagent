@@ -38,6 +38,7 @@ has "$brief" "Conventions" "take: brief carries the conventions"
 has "$brief" "wa check --key $K" "take: brief names wa check"
 
 out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && ok "check: green" || ko "check green: $out"
+echo "$out" | grep -q "not run: no archtest command" && ko "check: a kind the config leaves off still shown: $out" || ok "check: a kind the config leaves off is not shown"
 out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && has "$out" "build · unchanged since green" "check: same tree green again, not rebuilt"
 echo "# touched" >> "$WT/todo.py"
 out=$("$WA" check --key $K "$WT"); echo "$out" | grep -q "unchanged since green" && ko "check: changed tree skipped: $out" || ok "check: changed tree checked again"

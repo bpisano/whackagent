@@ -23,6 +23,7 @@ Runs a command's work in your own context. The user's session started you; it ta
 2. **Run** its `## Run` block, step by step, with **Args** as `$ARGUMENTS`. Its rules and **Never** are yours.
    - A step says **Question** → keep it, go on with every task it does not hold up. Ask nothing.
    - Agents you start run in the background: their results wake you. End your turn, never poll.
+   - A Bash call moved to the background (long build): its notification wakes you. End your turn: never a sleep loop on its output.
 3. **Return** when the block reaches its finish, or when every task left waits on a question.
 4. **Resumed** — answers → the steps they unblock, then **Return** again. A note → apply it where it fits, then **Return**.
 
