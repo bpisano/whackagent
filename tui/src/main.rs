@@ -26,12 +26,12 @@ use ratatui::{
 };
 use whackagent::{
     actions::{
-        self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request, WorkspaceLauncher,
+        self, Action, Actions, ReleaseInstaller, Request, WorkspaceLauncher,
     },
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{
-        HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents,
+        HiddenSessions, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents,
         WorkspaceId,
     },
     hidden_sessions::HiddenSessionsFile,
@@ -40,9 +40,7 @@ use whackagent::{
     render,
     saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{
-        LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner, WorkspaceJournal,
-    },
+    sources::{PluginRoots, SystemProcesses, SystemRunner, WorkspaceJournal},
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
     thread_events::ThreadEventsFile,
@@ -58,8 +56,6 @@ const TICK: Duration = Duration::from_millis(100);
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Quiet time after the first answers: the projects they rebuilt still have to land.
 const SETTLE: Duration = Duration::from_millis(500);
-/// Where the board scripts and `scripts/board-hook` write the links, in tests.
-const LINKS_VAR: &str = "WA_LINKS_FILE";
 const CLAUDE_HOME: &str = ".claude";
 
 fn main() -> Result<()> {
@@ -82,10 +78,6 @@ fn main() -> Result<()> {
             let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
             let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
-            let linker = JobLinker::new(
-                SessionsSource::new(home.join(CLAUDE_HOME), Arc::new(SystemProcesses)),
-                links_source(&home),
-            );
             let mut terminal = ratatui::init();
             restore_modes_on_panic();
             let loop_io = LoopIo {
@@ -97,7 +89,6 @@ fn main() -> Result<()> {
                 journal: &journal,
                 actions: &actions,
                 installer: &installer,
-                linker: &linker,
                 outbox: &sender,
             };
             let result = OuterModes::ask(&mut io::stdout())
@@ -182,15 +173,10 @@ fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
         plugins,
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
-        links: links_source(home),
         journal: WorkspaceJournal::in_home(home),
         machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }
-}
-
-fn links_source(home: &Path) -> LinksSource {
-    env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new)
 }
 
 /// The tabs as the user left them; none from a file an older build wrote.
@@ -230,7 +216,6 @@ struct LoopIo<'a> {
     journal: &'a WorkspaceJournal,
     actions: &'a Actions,
     installer: &'a ReleaseInstaller,
-    linker: &'a JobLinker,
     /// Back into the inbox: what the action threads report.
     outbox: &'a Sender<Msg>,
 }
@@ -250,7 +235,6 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
         thread_events,
         actions,
         installer,
-        linker,
         outbox,
         ..
     } = io;
@@ -305,7 +289,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
                     Flow::Open(target) => {
-                        open(&mut app, target, thread_events, actions, linker, outbox);
+                        open(&mut app, target, thread_events, actions, outbox);
                     }
                     Flow::Attach(job) => {
                         let size = conversation_size(terminal, &app)?;
@@ -389,30 +373,21 @@ fn open(
     target: SessionTarget,
     thread_events: &ThreadEventsFile,
     actions: &Actions,
-    linker: &JobLinker,
     outbox: &Sender<Msg>,
 ) {
     if app.take_seen_thread_events() {
         save_thread_events(app, thread_events);
     }
     let launcher = actions.launcher().seeing(app.busy_jobs());
-    start(app, target, launcher, linker, outbox);
+    start(app, target, launcher, outbox);
 }
 
 /// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
 /// for its session to start. The job comes back as [`Msg::Attached`], a failure as
-/// [`Msg::OpenFailed`]. A job just started for a task is then linked to it: Claude writes its
-/// session file a moment after `claude --bg` returns.
-fn start(
-    app: &App,
-    target: SessionTarget,
-    launcher: WorkspaceLauncher,
-    linker: &JobLinker,
-    outbox: &Sender<Msg>,
-) {
-    let job_link = job_link(app, &target);
+/// [`Msg::OpenFailed`].
+fn start(app: &App, target: SessionTarget, launcher: WorkspaceLauncher, outbox: &Sender<Msg>) {
     let tasks: Vec<TaskKey> = app.conversation_task().cloned().into_iter().collect();
-    let (linker, outbox) = (linker.clone(), outbox.clone());
+    let outbox = outbox.clone();
     thread::spawn(move || {
         // The inbox only closes once the user quits: nobody is left to tell.
         let job = match actions::background_job(&target, &tasks, &launcher, &SystemRunner) {
@@ -423,40 +398,8 @@ fn start(
                 return;
             }
         };
-        outbox
-            .send(Msg::Attached {
-                target,
-                job: job.clone(),
-            })
-            .ok();
-        if let Some(Err(error)) = job_link.map(|job_link| linker.link(&job_link(job))) {
-            outbox.send(Msg::ActionFailed(error.to_string())).ok();
-        }
+        outbox.send(Msg::Attached { target, job }).ok();
     });
-}
-
-/// How to link the job `target` starts for a task of the open project: none when it runs a
-/// session that was already running.
-fn job_link(
-    app: &App,
-    target: &SessionTarget,
-) -> Option<impl FnOnce(JobId) -> JobLink + Send + 'static> {
-    let cwd = match target {
-        SessionTarget::Start { cwd, .. } | SessionTarget::Resume { cwd, .. } => cwd.clone(),
-        SessionTarget::Focus { .. } | SessionTarget::Attach { .. } | SessionTarget::Unknown => {
-            return None;
-        }
-    };
-    let TaskKey::Number(task) = app.conversation_task()? else {
-        return None;
-    };
-    let (project, task) = (app.open_project()?.root().to_path_buf(), *task);
-    Some(move |job| JobLink {
-        project,
-        task,
-        job,
-        cwd,
-    })
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;

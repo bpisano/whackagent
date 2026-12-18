@@ -8,7 +8,6 @@
 mod action;
 mod background;
 mod install_release;
-mod link_job;
 mod open_session;
 mod set_aside;
 mod task_files;
@@ -17,7 +16,6 @@ mod workspace_launcher;
 
 pub use action::Action;
 pub use install_release::{INSTALL_STEPS, InstallError, InstallStep, ReleaseInstaller};
-pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
 pub use set_aside::SetAside;
 pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};

@@ -14,9 +14,8 @@ use ratatui::{
 use whackagent::{
     app::{App, Flow, Msg, update},
     domain::{
-        AgentId, AutopilotProgress, Backend, LinkEvent, LockPhase, PrState, Project, PullRequest,
-        Session, SessionId, SessionKind, SessionLink, SessionStatus, Tabs, Task, TaskId, TaskKey,
-        TaskState, TitleSource,
+        AutopilotProgress, Backend, PrState, Project, PullRequest, Session, SessionId, SessionKind,
+        SessionStatus, Tabs, Task, TaskId, TaskKey, TaskState, TitleSource,
     },
     screens::{ActiveScreen, ScreenState},
 };
@@ -128,21 +127,6 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
     }
 }
 
-/// The autopilot `session` runs: its agent `agent` took task `number`'s lock at `at`.
-fn claim(session: &str, agent: &str, number: u32, at: SystemTime) -> SessionLink {
-    SessionLink {
-        task: TaskKey::Number(TaskId(number)),
-        session: SessionId(session.to_owned()),
-        agent: Some(AgentId(agent.to_owned())),
-        phase: LockPhase::Coding,
-        event: LinkEvent::Claim,
-        change: None,
-        cwd: root("acme-shop"),
-        at,
-        running: None,
-    }
-}
-
 fn project(name: &str, tasks: Vec<Task>, sessions: Vec<Session>) -> Project {
     let mut project = Project::new(root(name));
     project.tasks = tasks;
@@ -193,11 +177,6 @@ fn acme_shop(now: SystemTime) -> Project {
         ],
     );
     acme.backend = Backend::Github;
-    acme.links = vec![
-        claim("s1", "a41", 41, now - Duration::from_mins(18)),
-        claim("s1", "a42", 42, now - Duration::from_mins(10)),
-        claim("s1", "a43", 43, now - Duration::from_mins(9)),
-    ];
     acme
 }
 

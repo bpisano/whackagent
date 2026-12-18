@@ -642,7 +642,7 @@ mod tests {
     use crate::{
         domain::{Machine, SyncTrouble, Task, TaskId},
         sources::{
-            LinksSource, PluginRoots, WorkspaceJournal,
+            PluginRoots, WorkspaceJournal,
             testing::{AllAlive, FakeRunner, plugin_folder},
         },
         sync::{Cache, Ttls},
@@ -735,7 +735,6 @@ mod tests {
                 plugins,
                 runner,
                 processes: Arc::new(AllAlive),
-                links: LinksSource::in_home(self.home.path()),
                 journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls: Ttls::default(),

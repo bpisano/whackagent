@@ -2,7 +2,6 @@
 //! shows in the inbox and what happened to its tasks, tabs, where ↵ on a task leads and what ⇥
 //! runs next, the workspaces folded from their journal. No I/O but the local clock, no style.
 
-mod autopilot_batch;
 mod autopilot_progress;
 mod backend;
 mod blockers;
@@ -17,7 +16,6 @@ mod pull_request;
 mod release;
 mod selection;
 mod session;
-mod session_link;
 mod session_target;
 mod session_tree;
 mod sprint_steps;
@@ -33,7 +31,6 @@ mod thread_place;
 mod version;
 mod workspaces;
 
-pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
 pub use blockers::Blockers;
@@ -50,7 +47,6 @@ pub use selection::Selection;
 pub use session::{
     AskedQuestion, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
 };
-pub use session_link::{AgentId, LinkEvent, Running, SessionLink, StateChange};
 pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};
 pub(crate) use session_tree::SessionTree;
 pub use sprint_steps::sprint_steps;
