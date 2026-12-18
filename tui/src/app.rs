@@ -2908,7 +2908,7 @@ mod tests {
         assert_eq!(app.mode(), Mode::Conversation);
         assert!(matches!(
             app.conversation(),
-            Some((_, Subject::Task(task))) if task.key == task_14()
+            Some((_, Subject::Session(session))) if session.id == background_14().id
         ));
     }
 
