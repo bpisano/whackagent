@@ -13,7 +13,7 @@ use crate::{
         SessionLink, SyncTrouble, TaskKey, TaskState, resolve,
     },
     sources::{
-        Backlog, Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig,
+        Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig,
         SourceError, TaskBranches, TaskSource, read_plans,
     },
 };
@@ -76,8 +76,6 @@ pub(super) struct ProjectSync {
     pub(super) project: Project,
     pub(super) checkouts: Checkouts,
     pub(super) local: Option<FilesSource>,
-    /// The backlog its task files are numbered by, on a `files` project.
-    backlog: Option<Backlog>,
     pub(super) remote: Option<Arc<dyn TaskSource>>,
     pub(super) board: Fetch,
     pub(super) pull_requests: Fetch,
@@ -136,10 +134,6 @@ impl ProjectSync {
             project.backend = config.backend;
             project.board.clone_from(&config.board);
         }
-        let backlog = config
-            .as_ref()
-            .filter(|config| config.backend == Backend::Files)
-            .map(|config| Backlog::new(config.backlog_in(root)));
         let prs = project
             .tasks
             .iter()
@@ -158,7 +152,6 @@ impl ProjectSync {
                 };
                 FilesSource::new(config.tasks, config.branch_prefix, copies)
             }),
-            backlog,
             remote,
             board: Fetch::default(),
             pull_requests: Fetch::default(),
@@ -246,7 +239,7 @@ impl ProjectSync {
     }
 
     /// Re-reads the task files of every checkout and of every task branch: a copy on the task's
-    /// own branch wins, then the newest. On a `files` project, numbers them by the backlog.
+    /// own branch wins, then the newest.
     pub(super) fn read_local(&mut self) {
         let (Some(local), Some(branches)) = (&self.local, &self.branches) else {
             self.listed = Some(Vec::new());
@@ -255,17 +248,7 @@ impl ProjectSync {
         let read = local.list(&self.checkouts).and_then(|files| {
             let committed = branches.list(&self.checkouts)?;
             let copies = files.into_iter().chain(committed);
-            let mut listed = Listed::best(copies.map(|copy| (copy.task.branch.is_some(), copy)));
-            if let Some(backlog) = &self.backlog {
-                let indexes = backlog.display_indexes()?;
-                for copy in &mut listed {
-                    // its stored `id:` (wa ids); the backlog position only for a task not numbered yet
-                    if copy.task.display_index.is_none() {
-                        copy.task.display_index = indexes.get(&copy.task.key).copied();
-                    }
-                }
-            }
-            Ok(listed)
+            Ok(Listed::best(copies.map(|copy| (copy.task.branch.is_some(), copy))))
         });
         match read {
             Ok(listed) => {

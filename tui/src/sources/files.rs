@@ -284,6 +284,12 @@ mod tests {
     }
 
     #[test]
+    fn a_files_task_without_id_shows_no_number() {
+        let task = parse_task("add-login", "---\nstatus: todo\ntitle: Add login\n---\n");
+        assert_eq!(task.and_then(|task| task.reference()), None);
+    }
+
+    #[test]
     fn a_task_without_issue_goes_by_its_slug() {
         let task = parse_task(
             "add-login",

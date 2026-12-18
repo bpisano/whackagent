@@ -128,8 +128,8 @@ impl Task {
         }
     }
 
-    /// What its number column shows: `3`, its backlog position on a `files` project, else
-    /// `#12`, its number. None for a task file the backlog doesn't link.
+    /// What its number column shows: `3`, its `id:` on a `files` project, else `#12`, its
+    /// number. None for a `files` task not numbered yet.
     #[must_use]
     pub fn reference(&self) -> Option<String> {
         self.display_index
