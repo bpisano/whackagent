@@ -99,6 +99,8 @@ fn with_pr(task: Task, number: u32, state: PrState) -> Task {
             state,
             url: format!("https://github.com/acme/acme-shop/pull/{number}"),
             merged_at: None,
+            head: String::new(),
+            base: String::new(),
         }),
         ..task
     }
@@ -120,6 +122,7 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         kind: SessionKind::Request,
         command: None,
         request: None,
+        asked: Vec::new(),
         last_message: None,
         question: None,
         ended: false,

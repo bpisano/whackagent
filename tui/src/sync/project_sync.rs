@@ -567,6 +567,8 @@ mod tests {
             state: crate::domain::PrState::Open,
             url: "u31".to_owned(),
             merged_at: None,
+            head: String::new(),
+            base: String::new(),
         };
         sync.pull_requests_answered(Ok(vec![(TaskKey::Number(TaskId(10)), pr.clone())]));
         sync.rebuild(&[]);

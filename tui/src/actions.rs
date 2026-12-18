@@ -13,6 +13,7 @@ mod open_session;
 mod set_aside;
 mod task_files;
 mod terminal_tab;
+mod workspace_launcher;
 
 pub use action::Action;
 pub use install_release::{INSTALL_STEPS, InstallError, InstallStep, ReleaseInstaller};
@@ -21,8 +22,10 @@ pub use open_session::{OpenError, attach, background_job};
 pub use set_aside::SetAside;
 pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};
 pub use terminal_tab::FocusError;
+pub use workspace_launcher::{LaunchError, WorkspaceLauncher};
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,8 +33,8 @@ use std::{
 use crate::{
     domain::{Backend, JobId, Launch, NextStep, StepNote, TaskId, TaskKey},
     sources::{
-        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PluginRoots, PrBranches,
-        ProjectConfig, PullRequests, RunError, Runner, SourceError,
+        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, JournalError, PluginRoots,
+        PrBranches, ProjectConfig, PullRequests, RunError, Runner, SourceError,
     },
 };
 use set_aside::{Hold, close_reason, listed, notes, reason, task_of};
@@ -71,7 +74,7 @@ pub enum ActionError {
         /// The pull requests left unmerged, in merge order.
         aside: Vec<SetAside>,
         /// Why the `/wa-close` resolving them didn't start, when it didn't.
-        unlaunched: Option<RunError>,
+        unlaunched: Option<LaunchError>,
     },
     /// Task files left as they were.
     #[error(transparent)]
@@ -79,6 +82,9 @@ pub enum ActionError {
     /// A command failed.
     #[error(transparent)]
     Run(#[from] RunError),
+    /// A session's workspace could not be written.
+    #[error("journal des workspaces : {0}")]
+    Journal(#[from] JournalError),
     /// The project's config can't be read.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -96,18 +102,50 @@ impl ActionError {
     }
 }
 
+impl From<LaunchError> for ActionError {
+    fn from(error: LaunchError) -> Self {
+        match error {
+            LaunchError::Journal(error) => Self::Journal(error),
+            LaunchError::Run(error) => Self::Run(error),
+        }
+    }
+}
+
 /// Runs actions with real or fake processes.
 #[derive(Clone)]
 pub struct Actions {
     runner: Arc<dyn Runner>,
     plugins: PluginRoots,
+    launcher: WorkspaceLauncher,
 }
 
 impl Actions {
     /// Runs through `runner`, each project's board script taken from its folder in `plugins`.
     #[must_use]
-    pub const fn new(runner: Arc<dyn Runner>, plugins: PluginRoots) -> Self {
-        Self { runner, plugins }
+    pub fn new(runner: Arc<dyn Runner>, plugins: PluginRoots) -> Self {
+        Self {
+            runner,
+            plugins,
+            launcher: WorkspaceLauncher::default(),
+        }
+    }
+
+    /// The same, its sessions started in workspaces by `launcher`.
+    #[must_use]
+    pub fn with_launcher(self, launcher: WorkspaceLauncher) -> Self {
+        Self { launcher, ..self }
+    }
+
+    /// The same, knowing the `busy` jobs, whose workspaces are never absorbed.
+    #[must_use]
+    pub fn seeing(&self, busy: BTreeSet<JobId>) -> Self {
+        self.clone().with_launcher(self.launcher.seeing(busy))
+    }
+
+    /// What starts its sessions in workspaces.
+    #[must_use]
+    pub const fn launcher(&self) -> &WorkspaceLauncher {
+        &self.launcher
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
@@ -149,7 +187,7 @@ impl Actions {
                 None
             }
             Action::Next(step) => self.next(step, root)?,
-            Action::Update => self.launch(UPDATE, root)?,
+            Action::Update => self.launch(UPDATE, &[], root)?,
             Action::Stop(job) => {
                 background::stop(&*self.runner, job, root)?;
                 None
@@ -168,7 +206,7 @@ impl Actions {
         let mut jobs = step
             .launches()
             .iter()
-            .map(|launch| self.launch(&launch.to_string(), root))
+            .map(|launch| self.launch(&launch.to_string(), launch.tasks(), root))
             .collect::<Result<Vec<_>, _>>()?;
         self.merge_all(step.merges(), root)?;
         Ok(if jobs.len() == 1 {
@@ -278,8 +316,9 @@ impl Actions {
         let unlaunched = if resolved.is_empty() {
             None
         } else {
-            let command = format!("{} {}", Launch::Close(resolved), close_reason(&aside));
-            self.launch(&command, root).err()
+            let close = Launch::Close(resolved);
+            let command = format!("{close} {}", close_reason(&aside));
+            self.launch(&command, close.tasks(), root).err()
         };
         if aside.is_empty() {
             Ok(())
@@ -301,10 +340,18 @@ impl Actions {
         Ok(TaskFiles::new(source, checkouts, backlog))
     }
 
-    /// Starts `command` in a background session of its own, to attach it from the sessions
-    /// panel. Its job, when `claude --bg` named it.
-    fn launch(&self, command: &str, root: &Path) -> Result<Option<JobId>, RunError> {
-        background::start(self.runner.as_ref(), command, root)
+    /// Starts `command` on `tasks` in a background session and a workspace of its own, to
+    /// attach it from the sessions panel. Its job, when `claude --bg` named it.
+    fn launch(
+        &self,
+        command: &str,
+        tasks: &[TaskKey],
+        root: &Path,
+    ) -> Result<Option<JobId>, LaunchError> {
+        self.launcher
+            .start(root, command, tasks, |workspace| {
+                background::start(self.runner.as_ref(), command, root, workspace)
+            })
             .map(|printed| background::job_of(&printed))
     }
 }
@@ -554,6 +601,8 @@ mod tests {
                 state: PrState::Open,
                 url: format!("https://github.com/acme/weathr/pull/{pr}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..in_state(number, TaskState::ToClose)
         }
@@ -605,7 +654,7 @@ mod tests {
             anyhow::bail!("⇥ opened nothing: {flow:?}");
         };
         let runner = FakeRunner::answering("claude attach 46d122f0\n");
-        background_job(&target, &runner)?;
+        background_job(&target, &[], &WorkspaceLauncher::default(), &runner)?;
         assert_eq!(
             runner.calls(),
             [

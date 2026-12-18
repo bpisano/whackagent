@@ -13,6 +13,7 @@ use crate::theme::{Tone, glyphs, spacing, styles};
 /// right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavBar<'a> {
+    parent: Option<&'a str>,
     title: &'a str,
     title_style: Style,
     subtitle: Option<&'a str>,
@@ -27,6 +28,7 @@ impl<'a> NavBar<'a> {
     #[must_use]
     pub fn new(title: &'a str) -> Self {
         Self {
+            parent: None,
             title,
             title_style: Tone::Strong.into(),
             subtitle: None,
@@ -48,6 +50,15 @@ impl<'a> NavBar<'a> {
     pub const fn in_hue(self, hue: Color) -> Self {
         Self {
             title_style: styles::project_title(hue),
+            ..self
+        }
+    }
+
+    /// Shows `parent` before the title, a chevron between them: the screen the title is under.
+    #[must_use]
+    pub const fn under(self, parent: &'a str) -> Self {
+        Self {
+            parent: Some(parent),
             ..self
         }
     }
@@ -125,8 +136,17 @@ impl Widget for NavBar<'_> {
         let mut left = Line::from(vec![
             Span::styled(glyphs::LOGO, Tone::Strong),
             gap(spacing::LOGO_GAP),
-            Span::styled(self.title, self.title_style),
         ]);
+        if let Some(parent) = self.parent {
+            left.spans.extend([
+                Span::styled(parent, Tone::Dim),
+                gap(spacing::WORD_GAP),
+                Span::styled(glyphs::CHEVRON_RIGHT, Tone::Faint),
+                gap(spacing::WORD_GAP),
+            ]);
+        }
+        left.spans
+            .push(Span::styled(self.title, self.title_style));
         if let Some(subtitle) = self.subtitle {
             left.spans.push(gap(spacing::SUBTITLE_GAP));
             left.spans.push(Span::styled(subtitle, Tone::Dim));
