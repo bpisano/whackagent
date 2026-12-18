@@ -1,6 +1,7 @@
 //! Plain data the screens show: projects, tasks, sessions and the hidden ones, where a thread
 //! shows in the inbox and what happened to its tasks, tabs, where ↵ on a task leads and what ⇥
-//! runs next, the workspaces folded from their journal. No I/O but the local clock, no style.
+//! runs next, the workspaces folded from their journal, what `u` undoes and the tasks changed
+//! ahead of their board. No I/O but the local clock, no style.
 
 mod autopilot_batch;
 mod autopilot_progress;
@@ -10,6 +11,7 @@ mod hidden_sessions;
 mod launched;
 mod lock;
 mod next_step;
+mod pending_task;
 mod plan;
 mod plugin_versions;
 mod project;
@@ -30,6 +32,7 @@ mod thread_events;
 mod thread_history;
 mod thread_level;
 mod thread_place;
+mod undo;
 mod version;
 mod workspaces;
 
@@ -41,6 +44,7 @@ pub use hidden_sessions::HiddenSessions;
 pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
+pub use pending_task::PendingTask;
 pub use plan::{Plan, PlanStep};
 pub use plugin_versions::{PluginVersions, UpdateOffer};
 pub use project::Project;
@@ -65,6 +69,7 @@ pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;
 pub use thread_place::{RECENTS_KEPT, ThreadPlace, day_of, today};
+pub use undo::{Reversible, TaskMove, UndoStack};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
     EntryId, EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,

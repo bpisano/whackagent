@@ -335,10 +335,12 @@ struct TaskRow<'a> {
 }
 
 impl TaskRow<'_> {
-    /// `○ #201 title`, dim once closed, `✓` or `✗` then.
+    /// `○ #201 title`, dim once closed, `✓` or `✗` then, or while its board hasn't confirmed a
+    /// change made here, spinning.
     fn render(self, frame: usize, area: Rect, buf: &mut Buffer) {
         let task = self.task;
         let (icon, tone) = match task.state {
+            _ if task.pending => (state_badge::pending(frame), Tone::Dim),
             TaskState::Done => (state_badge::FINISHED, Tone::Dim),
             TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
             _ => (state_badge::of_task(task, frame), Tone::Normal),
