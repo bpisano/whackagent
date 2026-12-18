@@ -327,12 +327,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                             session.point(event, area)
                         });
                     }
-                    Flow::Act(request) => act(actions, &app, request, (*outbox).clone()),
-                    Flow::Acts(requests) => {
-                        for request in requests {
-                            act(actions, &app, request, (*outbox).clone());
-                        }
-                    }
+                    flow @ (Flow::Act(_) | Flow::Acts(_)) => act_all(actions, &app, flow, outbox),
                     Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
                     Flow::Detach => detach(&mut app, &mut conversation),
                     Flow::DetachThen(request) => {
@@ -462,6 +457,18 @@ fn job_link(
         job,
         cwd,
     })
+}
+
+/// Runs each request of `flow`, an [`Flow::Act`] or [`Flow::Acts`], on its own thread.
+fn act_all(actions: &Actions, app: &App, flow: Flow, outbox: &Sender<Msg>) {
+    let requests = match flow {
+        Flow::Act(request) => vec![request],
+        Flow::Acts(requests) => requests,
+        _ => Vec::new(),
+    };
+    for request in requests {
+        act(actions, app, request, outbox.clone());
+    }
 }
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message,
