@@ -19,7 +19,7 @@ use super::{
     workspace_timeline::TimelineLine,
 };
 use crate::{
-    app::{App, Msg, Subject, ThreadCursor, ThreadFocus},
+    app::{App, Msg, Subject, TasksCursor, ConversationFocus},
     components::{Badge, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
     domain::{NextStep, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
@@ -29,12 +29,12 @@ const DETACH: Shortcut = Shortcut::new(glyphs::CONTROL_Z, "quitter");
 const TO_TASKS: Shortcut = Shortcut::new(glyphs::SHIFT_TAB, "tâches");
 const TO_CLAUDE: Shortcut = Shortcut::new(glyphs::SHIFT_TAB, "claude");
 const TO_INBOX: Shortcut = Shortcut::new("esc", "inbox");
-const WALK_HISTORY: Shortcut = Shortcut::new(glyphs::UP_DOWN, "historique");
+const WALK_ENTRIES: Shortcut = Shortcut::new(glyphs::UP_DOWN, "historique");
 const STARTING: &str = "démarrage de la session…";
 const NEW: &str = "nouvelle conversation";
 const NO_TASKS: &str = "Aucune tâche";
 /// Blank lines between a workspace's tasks and its timeline.
-const HISTORY_GAP: u16 = 2 * spacing::SECTION_GAP;
+const TIMELINE_GAP: u16 = 2 * spacing::SECTION_GAP;
 /// The screen a workspace is under, in its breadcrumb.
 const INBOX: &str = "Inbox";
 
@@ -53,7 +53,7 @@ impl<'a> Conversation<'a> {
         Self { app, terminal }
     }
 
-    /// Where the conversation's screen goes in a window of `area`: left of the thread's tasks.
+    /// Where the conversation's screen goes in a window of `area`: left of its workspace's tasks.
     #[must_use]
     pub fn terminal_area(&self, area: Rect) -> Rect {
         let [_, _, body] = Self::layout(area);
@@ -62,10 +62,10 @@ impl<'a> Conversation<'a> {
     }
 
     /// The message `key` asks for: `ctrl+z` leaves from both sides, `shift+tab` moves the keys
-    /// between Claude and the thread's tasks, never reaching Claude. Claude gets every other key;
-    /// the tasks take `esc`, which empties the selection then leaves, and `↑↓` walking the tasks
-    /// then the history. On a task, the board's `espace`, `⇥` and `↵`; on an entry, `↵` opens
-    /// its conversation.
+    /// between Claude and the workspace's tasks, never reaching Claude. Claude gets every other
+    /// key; the tasks take `esc`, which empties the selection then leaves, and `↑↓` walking the
+    /// tasks then the timeline. On a task, the board's `espace`, `⇥` and `↵`; on an entry, `↵`
+    /// opens its conversation.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
         if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -74,16 +74,16 @@ impl<'a> Conversation<'a> {
         if key.code == KeyCode::BackTab {
             return self
                 .app
-                .shows_thread_panel()
-                .then_some(Msg::ToggleThreadFocus);
+                .shows_tasks_panel()
+                .then_some(Msg::ToggleConversationFocus);
         }
-        match self.app.thread_focus() {
-            ThreadFocus::Conversation => Some(Msg::Input(key)),
-            ThreadFocus::Tasks => self.on_history_key(key),
+        match self.app.conversation_focus() {
+            ConversationFocus::Conversation => Some(Msg::Input(key)),
+            ConversationFocus::Tasks => self.on_tasks_key(key),
         }
     }
 
-    fn on_history_key(&self, key: KeyEvent) -> Option<Msg> {
+    fn on_tasks_key(&self, key: KeyEvent) -> Option<Msg> {
         if key.code == KeyCode::Esc {
             return Some(
                 self.app
@@ -94,27 +94,27 @@ impl<'a> Conversation<'a> {
         let below = Below::of(self.app);
         let cursor = self.cursor(below.len())?;
         if let Some(to) = ListMove::from_key(key) {
-            let tasks = TaskLine::listing(&self.app.thread_tasks());
+            let tasks = TaskLine::listing(&self.app.workspace_tasks());
             // The keys walk rows, never a question's lines: how they wrap doesn't matter.
             let list = list(&tasks, &below.lines(u16::MAX));
             let moved = match to {
                 ListMove::Up | ListMove::Down => list.moved(&cursor, to).or(Some(&cursor)),
                 ListMove::SectionUp | ListMove::SectionDown => list.moved(&cursor, to),
             };
-            return moved.cloned().map(Msg::SelectThreadCursor);
+            return moved.cloned().map(Msg::SelectTasksCursor);
         }
         match (key.code, &cursor) {
-            (KeyCode::Char(' '), ThreadCursor::Task(key)) => board::pick(self.task(key)),
-            (KeyCode::Tab, ThreadCursor::Task(key)) => self.next_step(key).map(board::run_next),
-            (KeyCode::Enter, ThreadCursor::Task(key)) => Some(Msg::Open(key.clone())),
-            (KeyCode::Enter, ThreadCursor::History(index)) => {
+            (KeyCode::Char(' '), TasksCursor::Task(key)) => board::pick(self.task(key)),
+            (KeyCode::Tab, TasksCursor::Task(key)) => self.next_step(key).map(board::run_next),
+            (KeyCode::Enter, TasksCursor::Task(key)) => Some(Msg::Open(key.clone())),
+            (KeyCode::Enter, TasksCursor::Entry(index)) => {
                 let entry = below.session(*index)?;
                 let on_screen = self
                     .app
-                    .thread()
+                    .conversation_session()
                     .is_some_and(|(_, session)| session.id == entry.id);
                 Some(if on_screen {
-                    Msg::ToggleThreadFocus
+                    Msg::ToggleConversationFocus
                 } else {
                     Msg::OpenSession(entry.id.clone())
                 })
@@ -125,16 +125,16 @@ impl<'a> Conversation<'a> {
 
     /// The row of the panel under the cursor, among its tasks then its `entries` entries: on
     /// the last entry past their end, on the first row when its task left the panel.
-    fn cursor(&self, entries: usize) -> Option<ThreadCursor> {
-        let rows: Vec<ThreadCursor> = self
+    fn cursor(&self, entries: usize) -> Option<TasksCursor> {
+        let rows: Vec<TasksCursor> = self
             .app
-            .thread_tasks()
+            .workspace_tasks()
             .into_iter()
-            .map(|task| ThreadCursor::Task(task.key.clone()))
-            .chain((0..entries).map(ThreadCursor::History))
+            .map(|task| TasksCursor::Task(task.key.clone()))
+            .chain((0..entries).map(TasksCursor::Entry))
             .collect();
-        let cursor = match self.app.thread_cursor() {
-            Some(ThreadCursor::History(index)) => Some(ThreadCursor::History(
+        let cursor = match self.app.tasks_cursor() {
+            Some(TasksCursor::Entry(index)) => Some(TasksCursor::Entry(
                 (*index).min(entries.saturating_sub(1)),
             )),
             cursor => cursor.cloned(),
@@ -146,11 +146,11 @@ impl<'a> Conversation<'a> {
     }
 
     /// The row of the panel on screen under the cursor.
-    fn cursor_row(&self) -> Option<ThreadCursor> {
+    fn cursor_row(&self) -> Option<TasksCursor> {
         self.cursor(Below::of(self.app).len())
     }
 
-    /// The task `key` of the open project: the thread's, once its tasks took the keys.
+    /// The task `key` of the open project: the workspace's, once its tasks took the keys.
     fn task(&self, key: &TaskKey) -> Option<&'a Task> {
         self.app
             .open_project()?
@@ -165,7 +165,7 @@ impl<'a> Conversation<'a> {
         board::next_step(self.app, self.task(key)).and_then(NextStep::without_merges)
     }
 
-    /// The terminal column, and the thread's tasks at the right end.
+    /// The terminal column, and the workspace's tasks at the right end.
     fn columns(body: Rect) -> [Rect; 2] {
         let [terminal, _, tasks] = Layout::horizontal([
             Constraint::Fill(1),
@@ -177,16 +177,16 @@ impl<'a> Conversation<'a> {
     }
 
     /// The shortcuts of the side that has the keys: on a task under `cursor`, the board's keys
-    /// and ⇥ labelled `next`; on an entry, the history's.
+    /// and ⇥ labelled `next`; on an entry, the timeline's.
     fn shortcuts<'b>(
         &self,
-        cursor: Option<&ThreadCursor>,
+        cursor: Option<&TasksCursor>,
         next: Option<&'b str>,
     ) -> Vec<Shortcut<'b>> {
-        if !self.app.shows_thread_panel() {
+        if !self.app.shows_tasks_panel() {
             return vec![DETACH];
         }
-        if self.app.thread_focus() == ThreadFocus::Conversation {
+        if self.app.conversation_focus() == ConversationFocus::Conversation {
             return vec![TO_TASKS, DETACH];
         }
         let leave = if self.app.selection().is_some() {
@@ -194,7 +194,7 @@ impl<'a> Conversation<'a> {
         } else {
             TO_INBOX
         };
-        if let Some(ThreadCursor::Task(_)) = cursor {
+        if let Some(TasksCursor::Task(_)) = cursor {
             let next = next.map(|label| Shortcut::new(glyphs::TAB, label));
             return [
                 Some(PICK),
@@ -208,15 +208,15 @@ impl<'a> Conversation<'a> {
             .flatten()
             .collect();
         }
-        vec![WALK_HISTORY, OPEN, TO_CLAUDE, leave, DETACH]
+        vec![WALK_ENTRIES, OPEN, TO_CLAUDE, leave, DETACH]
     }
 
-    /// The thread's tasks, then its history under them while it has any, scrolled as one from
-    /// where `scroll` was to keep `cursor` clear of the edges, marked while they have the keys.
-    /// Neither, or no session known → `Aucune tâche`.
+    /// The workspace's tasks, then its timeline under them while it has any, scrolled as one
+    /// from where `scroll` was to keep `cursor` clear of the edges, marked while they have the
+    /// keys. Neither, or no workspace → `Aucune tâche`.
     fn render_tasks(
         &self,
-        cursor: Option<&ThreadCursor>,
+        cursor: Option<&TasksCursor>,
         area: Rect,
         buf: &mut Buffer,
         scroll: &mut Scroll,
@@ -224,7 +224,7 @@ impl<'a> Conversation<'a> {
         let panel = Panel::untitled();
         panel.render(area, buf);
         let content = panel.inner(area);
-        let tasks = TaskLine::listing(&self.app.thread_tasks());
+        let tasks = TaskLine::listing(&self.app.workspace_tasks());
         let below = Below::of(self.app);
         if tasks.is_empty() && below.len() == 0 {
             Span::styled(NO_TASKS, Tone::Dim).render(content, buf);
@@ -232,13 +232,13 @@ impl<'a> Conversation<'a> {
         }
         let below_lines = below.lines(content.width);
         let list = list(&tasks, &below_lines);
-        let gap = history_gap(&tasks);
+        let gap = timeline_gap(&tasks);
         let mut page = list.page(content);
         let mut rows = page.area.rows();
-        let on_tasks = self.app.thread_focus() == ThreadFocus::Tasks;
+        let on_tasks = self.app.conversation_focus() == ConversationFocus::Tasks;
         let marks = Marks {
             cursor: match cursor {
-                Some(ThreadCursor::Task(key)) if on_tasks => Some(key),
+                Some(TasksCursor::Task(key)) if on_tasks => Some(key),
                 _ => None,
             },
             selection: self.app.selection(),
@@ -247,7 +247,7 @@ impl<'a> Conversation<'a> {
             line.render(row, self.app.frame(), marks, &mut page);
         }
         let marked = match cursor {
-            Some(ThreadCursor::History(index)) if on_tasks => Some(*index),
+            Some(TasksCursor::Entry(index)) if on_tasks => Some(*index),
             _ => None,
         };
         let below_gap = rows.skip(usize::from(gap));
@@ -283,7 +283,7 @@ impl StatefulWidget for Conversation<'_> {
         });
         let cursor = self.cursor_row();
         let next = match &cursor {
-            Some(ThreadCursor::Task(key)) => self.next_step(key).map(|step| next_label(&step)),
+            Some(TasksCursor::Task(key)) => self.next_step(key).map(|step| next_label(&step)),
             _ => None,
         };
         let shortcuts = self.shortcuts(cursor.as_ref(), next.as_deref());
@@ -316,16 +316,16 @@ impl StatefulWidget for Conversation<'_> {
 }
 
 /// Blank lines above the entries: none while there is no task to part them from.
-const fn history_gap(tasks: &[TaskLine]) -> u16 {
-    if tasks.is_empty() { 0 } else { HISTORY_GAP }
+const fn timeline_gap(tasks: &[TaskLine]) -> u16 {
+    if tasks.is_empty() { 0 } else { TIMELINE_GAP }
 }
 
 /// The panel line by line: its `tasks`, then the entries `below` them under a gap while it has
 /// any. Its sections: the tasks, then each entry.
-fn list(tasks: &[TaskLine], below: &[TimelineLine]) -> List<ThreadCursor> {
-    let above = history_gap(tasks);
+fn list(tasks: &[TaskLine], below: &[TimelineLine]) -> List<TasksCursor> {
+    let above = timeline_gap(tasks);
     let tasks = tasks.iter().map(|line| match line {
-        TaskLine::Task(task) => ListLine::Row(ThreadCursor::Task(task.key.clone())),
+        TaskLine::Task(task) => ListLine::Row(TasksCursor::Task(task.key.clone())),
         TaskLine::Step(..) => ListLine::Text,
     });
     let gap = (0..above)
@@ -541,7 +541,9 @@ mod tests {
             format!(r#"{{"event":"claim","ws":"W1","task":{number},"from":"todo","to":"coding"}}"#)
         });
         let journal: Vec<String> = [
-            format!(r#"{{"event":"launch","ws":"W1","kind":"Code","command":"/wa-autopilot","project":"{root}"}}"#),
+            format!(
+                r#"{{"event":"launch","ws":"W1","kind":"Code","command":"/wa-autopilot","project":"{root}"}}"#
+            ),
             format!(
                 r#"{{"event":"job","ws":"W1","job":"{}"}}"#,
                 SessionId(session.to_owned()).job().as_str()
@@ -634,7 +636,7 @@ mod tests {
     #[test]
     fn a_conversation_of_no_workspace_says_so_in_its_panel() -> anyhow::Result<()> {
         let app = request_conversation();
-        assert!(!app.shows_thread_panel());
+        assert!(!app.shows_tasks_panel());
         insta::assert_snapshot!(draw_panel(&app)?);
         Ok(())
     }
@@ -732,15 +734,15 @@ mod tests {
     #[test]
     fn a_workspace_walks_its_tasks_then_its_entries_and_goes_back_to_claude() {
         let mut app = workspace_app();
-        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleThreadFocus));
-        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleConversationFocus));
+        assert_eq!(app.conversation_focus(), ConversationFocus::Tasks);
         for _ in 0..4 {
             press(&mut app, KeyEvent::from(KeyCode::Down));
         }
-        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::History(1)));
+        assert_eq!(app.tasks_cursor(), Some(&TasksCursor::Entry(1)));
         assert_eq!(
             press(&mut app, KeyEvent::from(KeyCode::Enter)),
-            Some(Msg::ToggleThreadFocus)
+            Some(Msg::ToggleConversationFocus)
         );
         assert_eq!(press(&mut app, CONTROL_Z), Some(Msg::Detach));
     }
@@ -780,11 +782,11 @@ mod tests {
     #[test]
     fn shift_tab_moves_the_keys_between_claude_and_the_tasks_never_to_claude() {
         let mut app = autopilot_workspace();
-        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleThreadFocus));
-        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleConversationFocus));
+        assert_eq!(app.conversation_focus(), ConversationFocus::Tasks);
         assert_eq!(press(&mut app, KeyEvent::from(KeyCode::Char('a'))), None);
-        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleThreadFocus));
-        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleConversationFocus));
+        assert_eq!(app.conversation_focus(), ConversationFocus::Conversation);
         let a = KeyEvent::from(KeyCode::Char('a'));
         assert_eq!(press(&mut app, a), Some(Msg::Input(a)));
     }
@@ -800,15 +802,15 @@ mod tests {
                 .width,
             width - spacing::PANEL_GAP - Panel::width(width)
         );
-        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleThreadFocus));
-        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleConversationFocus));
+        assert_eq!(app.conversation_focus(), ConversationFocus::Tasks);
     }
 
     #[test]
     fn shift_tab_never_reaches_claude_without_tasks() {
         let mut app = request_conversation();
         assert_eq!(press(&mut app, SHIFT_TAB), None);
-        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        assert_eq!(app.conversation_focus(), ConversationFocus::Conversation);
     }
 
     #[test]
@@ -838,12 +840,12 @@ mod tests {
         assert_eq!(app.mode(), Mode::Board);
     }
 
-    fn history_row(index: usize) -> Msg {
-        Msg::SelectThreadCursor(ThreadCursor::History(index))
+    fn entry_row(index: usize) -> Msg {
+        Msg::SelectTasksCursor(TasksCursor::Entry(index))
     }
 
     fn task_row(number: u32) -> Msg {
-        Msg::SelectThreadCursor(ThreadCursor::Task(TaskKey::Number(TaskId(number))))
+        Msg::SelectTasksCursor(TasksCursor::Task(TaskKey::Number(TaskId(number))))
     }
 
     const UP: KeyEvent = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
@@ -863,11 +865,11 @@ mod tests {
         press(&mut app, SHIFT_TAB);
         assert_eq!(
             walk(&mut app, KeyEvent::from(KeyCode::Char('}'))),
-            [history_row(0), history_row(1)]
+            [entry_row(0), entry_row(1)]
         );
         assert_eq!(
             walk(&mut app, KeyEvent::from(KeyCode::Char('{'))),
-            [history_row(0), task_row(201)]
+            [entry_row(0), task_row(201)]
         );
         press(&mut app, DOWN);
         assert_eq!(
@@ -882,24 +884,24 @@ mod tests {
         let mut app = workspace_app();
         press(&mut app, SHIFT_TAB);
         assert_eq!(
-            app.thread_cursor(),
-            Some(&ThreadCursor::Task(TaskKey::Number(TaskId(201))))
+            app.tasks_cursor(),
+            Some(&TasksCursor::Task(TaskKey::Number(TaskId(201))))
         );
         assert_eq!(press(&mut app, UP), Some(task_row(201)));
         assert_eq!(press(&mut app, DOWN), Some(task_row(199)));
         assert_eq!(press(&mut app, DOWN), Some(task_row(206)));
-        assert_eq!(press(&mut app, DOWN), Some(history_row(0)));
+        assert_eq!(press(&mut app, DOWN), Some(entry_row(0)));
         assert_eq!(press(&mut app, UP), Some(task_row(206)));
-        assert_eq!(press(&mut app, DOWN), Some(history_row(0)));
+        assert_eq!(press(&mut app, DOWN), Some(entry_row(0)));
         assert_eq!(
             Conversation::new(&app, None).on_key(ENTER),
             None,
             "a merge outside Claude has no conversation"
         );
-        assert_eq!(press(&mut app, DOWN), Some(history_row(1)));
+        assert_eq!(press(&mut app, DOWN), Some(entry_row(1)));
         assert_eq!(
             Conversation::new(&app, None).on_key(ENTER),
-            Some(Msg::ToggleThreadFocus),
+            Some(Msg::ToggleConversationFocus),
             "the entry of the conversation on screen gives the keys back to Claude"
         );
     }
@@ -948,7 +950,7 @@ mod tests {
         for _ in 0..3 {
             press(&mut app, DOWN);
         }
-        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::History(0)));
+        assert_eq!(app.tasks_cursor(), Some(&TasksCursor::Entry(0)));
         let mut terminal = Terminal::new(TestBackend::new(140, 3))?;
         terminal.draw(|frame| {
             frame.render_stateful_widget(
@@ -1114,6 +1116,6 @@ mod tests {
         press(&mut app, SHIFT_TAB);
         press(&mut app, CONTROL_Z);
         update(&mut app, Msg::OpenSession(SessionId("p".to_owned())));
-        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        assert_eq!(app.conversation_focus(), ConversationFocus::Conversation);
     }
 }

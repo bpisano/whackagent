@@ -61,13 +61,13 @@ pub enum Focus {
     Projects,
 }
 
-/// Where the keys go in a thread: its conversation, or its `Tâches` beside it.
+/// Where the keys go in a conversation: Claude, or its `Tâches` beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThreadFocus {
+pub enum ConversationFocus {
     /// The conversation: every key but `shift+tab` and `ctrl+z` is Claude's.
     #[default]
     Conversation,
-    /// The thread's tasks.
+    /// Its workspace's tasks and timeline.
     Tasks,
 }
 
@@ -107,13 +107,13 @@ pub enum UpdateProgress<'a> {
     Asking(&'a SessionId),
 }
 
-/// A row the cursor of a thread's `Tâches` panel can stand on.
+/// A row the cursor of a conversation's `Tâches` panel can stand on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ThreadCursor {
+pub enum TasksCursor {
     /// One of its tasks.
     Task(TaskKey),
     /// The entry of its history at this index, newest first.
-    History(usize),
+    Entry(usize),
 }
 
 /// What the conversation on screen is about.
@@ -135,9 +135,9 @@ enum SubjectKey {
     New,
 }
 
-/// The session whose thread the conversation on screen shows, or how to find it.
+/// The session the conversation on screen shows, or how to find it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ThreadSession {
+enum SessionLookup {
     /// Known: opened from the inbox, resumed, or found since.
     Known(SessionId),
     /// The session running this background job, once the sync lists it.
@@ -287,10 +287,10 @@ pub enum Msg {
     FocusWorkspace(WorkspaceId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
-    /// Give the keys of the thread on screen to its tasks, or back to its conversation.
-    ToggleThreadFocus,
-    /// Put the cursor of the thread's tasks on this row.
-    SelectThreadCursor(ThreadCursor),
+    /// Give the keys of the conversation on screen to its tasks, or back to Claude.
+    ToggleConversationFocus,
+    /// Put the cursor of the conversation's tasks on this row.
+    SelectTasksCursor(TasksCursor),
     /// Go to the session of a task of the open project: its tab, its resumed session, or a new
     /// one.
     Open(TaskKey),
@@ -433,9 +433,9 @@ pub struct App {
     workspaces: Workspaces,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
-    thread: Option<ThreadSession>,
-    thread_focus: ThreadFocus,
-    thread_cursor: Option<ThreadCursor>,
+    lookup: Option<SessionLookup>,
+    conversation_focus: ConversationFocus,
+    tasks_cursor: Option<TasksCursor>,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
@@ -483,9 +483,9 @@ impl App {
             workspaces: Workspaces::default(),
             notice: None,
             conversation: None,
-            thread: None,
-            thread_focus: ThreadFocus::Conversation,
-            thread_cursor: None,
+            lookup: None,
+            conversation_focus: ConversationFocus::Conversation,
+            tasks_cursor: None,
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
@@ -591,12 +591,12 @@ impl App {
 
     /// Whether something on screen moves: the first sync after launch or a refresh, a task in
     /// progress on the open board, its lock held here included, or the `?` of a session waiting.
-    /// Under a conversation, only the thread's tasks in progress or asking move.
+    /// Under a conversation, only its workspace's tasks in progress or asking move.
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
             return self
-                .thread_tasks()
+                .workspace_tasks()
                 .iter()
                 .any(|task| task.is_in_progress() || task.mark == Some(Mark::Asking));
         }
@@ -810,11 +810,11 @@ impl App {
         self.attach_failed
     }
 
-    /// The project and subject of the conversation on screen: its thread's session once known,
+    /// The project and subject of the conversation on screen: its session once known,
     /// whatever it was opened on.
     #[must_use]
     pub fn conversation(&self) -> Option<(&Project, Subject<'_>)> {
-        if let Some((project, session)) = self.thread() {
+        if let Some((project, session)) = self.conversation_session() {
             return Some((project, Subject::Session(session)));
         }
         match self.conversation.as_ref()? {
@@ -824,10 +824,10 @@ impl App {
         }
     }
 
-    /// The project and session of the thread on screen, none before its session is known.
+    /// The project and session of the conversation on screen, none before it is known.
     #[must_use]
-    pub fn thread(&self) -> Option<(&Project, &Session)> {
-        let Some(ThreadSession::Known(id)) = &self.thread else {
+    pub fn conversation_session(&self) -> Option<(&Project, &Session)> {
+        let Some(SessionLookup::Known(id)) = &self.lookup else {
             return None;
         };
         self.projects().iter().find_map(|project| {
@@ -846,13 +846,13 @@ impl App {
         if self.mode != Mode::Conversation {
             return None;
         }
-        let of_session = match &self.thread {
-            Some(ThreadSession::Job(job)) => self
+        let of_session = match &self.lookup {
+            Some(SessionLookup::Job(job)) => self
                 .workspaces
                 .workspace_of_job(job)
                 .map(|id| self.workspaces.resolve(id)),
             _ => self
-                .thread()
+                .conversation_session()
                 .and_then(|(_, session)| self.workspaces.of_session(session)),
         };
         let id = of_session.or_else(|| match &self.conversation {
@@ -866,33 +866,33 @@ impl App {
 
     /// The tasks of the panel on screen: its workspace's, none outside a workspace.
     #[must_use]
-    pub fn thread_tasks(&self) -> Vec<&Task> {
+    pub fn workspace_tasks(&self) -> Vec<&Task> {
         self.workspace_view().map_or_default(|view| view.tasks)
     }
 
     /// Whether the panel of the conversation on screen lists something: its workspace's tasks
     /// and timeline.
     #[must_use]
-    pub fn shows_thread_panel(&self) -> bool {
+    pub fn shows_tasks_panel(&self) -> bool {
         self.workspace_view()
             .is_some_and(|view| !view.tasks.is_empty() || !view.entries.is_empty())
     }
 
-    /// Where the keys go in the thread on screen: never its panel while it is empty.
+    /// Where the keys go in the conversation on screen: never its panel while it is empty.
     #[must_use]
-    pub fn thread_focus(&self) -> ThreadFocus {
-        if self.shows_thread_panel() {
-            self.thread_focus
+    pub fn conversation_focus(&self) -> ConversationFocus {
+        if self.shows_tasks_panel() {
+            self.conversation_focus
         } else {
-            ThreadFocus::Conversation
+            ConversationFocus::Conversation
         }
     }
 
-    /// The row of the thread's tasks under the cursor, none before they took the keys: a task
-    /// gone from the thread, or past the last entry when the history shrank.
+    /// The row of the panel under the cursor, none before it took the keys: a task gone from
+    /// the workspace, or past the last entry when the timeline shrank.
     #[must_use]
-    pub const fn thread_cursor(&self) -> Option<&ThreadCursor> {
-        self.thread_cursor.as_ref()
+    pub const fn tasks_cursor(&self) -> Option<&TasksCursor> {
+        self.tasks_cursor.as_ref()
     }
 
     /// Where ↵ on the task `key` of the open project leads, as the last sync resolved it. A job
@@ -991,7 +991,7 @@ impl App {
             true
         });
         self.projects = Some(projects);
-        self.bind_thread();
+        self.bind_session();
         if self.open_project().is_none() {
             self.open = self
                 .projects()
@@ -1145,38 +1145,38 @@ impl App {
         }
     }
 
-    /// Shows the conversation of `subject` when `target` opens inside the TUI, its thread on
-    /// the session it opens.
+    /// Shows the conversation of `subject` when `target` opens inside the TUI, bound to the
+    /// session it opens.
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
         if target.takes_terminal() {
             if let Some(request) = self.new_request.take_if(|request| request.job.is_none()) {
                 self.left_unstarted.push(request);
             }
             self.mode = Mode::Conversation;
-            self.thread = self.thread_session(target, &subject);
-            self.bind_thread();
+            self.lookup = self.session_lookup(target, &subject);
+            self.bind_session();
             self.starting = Some((target.clone(), subject.clone()));
             self.conversation = Some(subject);
-            self.thread_focus = ThreadFocus::Conversation;
-            self.thread_cursor = None;
+            self.conversation_focus = ConversationFocus::Conversation;
+            self.tasks_cursor = None;
             self.attach_failed = None;
         }
     }
 
     /// How to find the session `target` opens for `subject`: a new one is the newest in its
     /// folder from now on.
-    fn thread_session(
+    fn session_lookup(
         &self,
         target: &SessionTarget,
         subject: &SubjectKey,
-    ) -> Option<ThreadSession> {
+    ) -> Option<SessionLookup> {
         if let SubjectKey::Session(id) = subject {
-            return Some(ThreadSession::Known(id.clone()));
+            return Some(SessionLookup::Known(id.clone()));
         }
         match target {
-            SessionTarget::Resume { session, .. } => Some(ThreadSession::Known(session.clone())),
-            SessionTarget::Attach { job } => Some(ThreadSession::Job(job.clone())),
-            SessionTarget::Start { cwd, .. } => Some(ThreadSession::Started {
+            SessionTarget::Resume { session, .. } => Some(SessionLookup::Known(session.clone())),
+            SessionTarget::Attach { job } => Some(SessionLookup::Job(job.clone())),
+            SessionTarget::Start { cwd, .. } => Some(SessionLookup::Started {
                 cwd: cwd.clone(),
                 since: SystemTime::now(),
                 listed: self
@@ -1190,20 +1190,20 @@ impl App {
         }
     }
 
-    /// Binds the thread on screen to its session once the sync lists it.
-    fn bind_thread(&mut self) {
+    /// Binds the conversation on screen to its session once the sync lists it.
+    fn bind_session(&mut self) {
         let sessions = || {
             self.projects()
                 .iter()
                 .flat_map(|project| &project.sessions)
                 .filter(|session| session.parent.is_none())
         };
-        let found = match &self.thread {
-            None | Some(ThreadSession::Known(_)) => return,
-            Some(ThreadSession::Job(job)) => {
+        let found = match &self.lookup {
+            None | Some(SessionLookup::Known(_)) => return,
+            Some(SessionLookup::Job(job)) => {
                 sessions().find(|session| session.job.as_ref() == Some(job))
             }
-            Some(ThreadSession::Started { cwd, since, listed }) => sessions()
+            Some(SessionLookup::Started { cwd, since, listed }) => sessions()
                 .filter(|session| {
                     session.cwd == *cwd
                         && !listed.contains(&session.id)
@@ -1212,7 +1212,7 @@ impl App {
                 .max_by_key(|session| session.last_active),
         };
         if let Some(session) = found {
-            self.thread = Some(ThreadSession::Known(session.id.clone()));
+            self.lookup = Some(SessionLookup::Known(session.id.clone()));
         }
     }
 
@@ -1308,7 +1308,7 @@ impl App {
     }
 
     /// Remembers `job` for the task or new request `target` was opened on, and attaches it
-    /// while its conversation is still on screen: its thread then binds to `job`'s session, not
+    /// while its conversation is still on screen: it then binds to `job`'s session, not
     /// the newest in its folder. A new request already left has `job` stopped.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
         let shown = self.is_starting();
@@ -1334,9 +1334,9 @@ impl App {
             SubjectKey::Session(_) => {}
         }
         if shown {
-            if matches!(self.thread, Some(ThreadSession::Started { .. })) {
-                self.thread = Some(ThreadSession::Job(job.clone()));
-                self.bind_thread();
+            if matches!(self.lookup, Some(SessionLookup::Started { .. })) {
+                self.lookup = Some(SessionLookup::Job(job.clone()));
+                self.bind_session();
             }
             Flow::Attach(job)
         } else {
@@ -1364,17 +1364,19 @@ impl App {
         self.drop_unsent(request).map_or(Flow::Continue, Flow::Act)
     }
 
-    /// Gives the keys of the thread on screen to its panel while it shows something, the cursor
-    /// on its first row and its project open for the board's keys, else to Claude. Picks left
-    /// on the board outside the panel are dropped: the panel neither shows nor runs them.
-    fn toggle_thread_focus(&mut self) {
-        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_panel() {
+    /// Gives the keys of the conversation on screen to its panel while it shows something, the
+    /// cursor on its first row and its project open for the board's keys, else to Claude. Picks
+    /// left on the board outside the panel are dropped: the panel neither shows nor runs them.
+    fn toggle_conversation_focus(&mut self) {
+        if self.conversation_focus() == ConversationFocus::Conversation
+            && self.shows_tasks_panel()
+        {
             let Some(project) = self.workspace_view().map(|view| view.project) else {
                 return;
             };
             let root = project.root().to_path_buf();
             let tasks: Vec<TaskKey> = self
-                .thread_tasks()
+                .workspace_tasks()
                 .into_iter()
                 .map(|task| task.key.clone())
                 .collect();
@@ -1384,15 +1386,15 @@ impl App {
                     self.selections.remove(&root);
                 }
             }
-            self.thread_cursor = Some(
+            self.tasks_cursor = Some(
                 tasks
                     .first()
-                    .map_or(ThreadCursor::History(0), |key| ThreadCursor::Task(key.clone())),
+                    .map_or(TasksCursor::Entry(0), |key| TasksCursor::Task(key.clone())),
             );
             self.open = Some(root);
-            self.thread_focus = ThreadFocus::Tasks;
+            self.conversation_focus = ConversationFocus::Tasks;
         } else {
-            self.thread_focus = ThreadFocus::Conversation;
+            self.conversation_focus = ConversationFocus::Conversation;
         }
     }
 
@@ -1401,7 +1403,7 @@ impl App {
             self.mode = Mode::Board;
         }
         self.conversation = None;
-        self.thread = None;
+        self.lookup = None;
         self.attach_failed = None;
     }
 
@@ -1716,8 +1718,8 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
                 return Flow::Open(target);
             }
         }
-        Msg::ToggleThreadFocus => app.toggle_thread_focus(),
-        Msg::SelectThreadCursor(row) => app.thread_cursor = Some(row),
+        Msg::ToggleConversationFocus => app.toggle_conversation_focus(),
+        Msg::SelectTasksCursor(row) => app.tasks_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
         Msg::OpenFailed(why) => app.open_failed(why),
@@ -2072,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_thread_left_without_a_message_keeps_its_job() {
+    fn an_existing_conversation_left_without_a_message_keeps_its_job() {
         let background = Session {
             job: Some(new_job()),
             ..Session::sample()
@@ -2656,7 +2658,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_conversation_shows_an_empty_thread_then_follows_its_new_session() {
+    fn a_new_conversation_shows_an_empty_panel_then_follows_its_new_session() {
         let mut app = with_task_14(Vec::new());
         let older = started("old");
         let sync = synced(&app, std::slice::from_ref(&older));
@@ -2666,9 +2668,9 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::New)
         );
-        assert!(!app.shows_thread_panel());
-        update(&mut app, Msg::ToggleThreadFocus);
-        assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
+        assert!(!app.shows_tasks_panel());
+        update(&mut app, Msg::ToggleConversationFocus);
+        assert_eq!(app.conversation_focus(), ConversationFocus::Conversation);
         let new = started("new");
         let busier = Session {
             last_active: Some(SystemTime::now() + Duration::from_secs(60)),
@@ -2681,7 +2683,7 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::Session(&new))
         );
-        let tasks: Vec<&TaskKey> = app.thread_tasks().iter().map(|task| &task.key).collect();
+        let tasks: Vec<&TaskKey> = app.workspace_tasks().iter().map(|task| &task.key).collect();
         assert_eq!(tasks, vec![&task_14()]);
         update(&mut app, Msg::Detach);
         update(&mut app, Msg::OpenSession(new.id.clone()));
@@ -2692,14 +2694,14 @@ mod tests {
     }
 
     #[test]
-    fn a_task_with_no_session_shows_an_empty_thread_then_follows_its_new_session() {
+    fn a_task_with_no_session_shows_an_empty_panel_then_follows_its_new_session() {
         let mut app = with_task_14(Vec::new());
         update(&mut app, Msg::Open(task_14()));
         assert!(matches!(
             app.conversation(),
             Some((_, Subject::Task(task))) if task.key == task_14()
         ));
-        assert!(!app.shows_thread_panel());
+        assert!(!app.shows_tasks_panel());
         let new = started("new");
         let sync = synced(&app, std::slice::from_ref(&new));
         update(&mut app, sync);
@@ -2708,12 +2710,12 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::Session(&new))
         );
-        assert_eq!(app.thread_tasks().len(), 1);
+        assert_eq!(app.workspace_tasks().len(), 1);
         assert_eq!(app.conversation_task(), Some(&task_14()));
     }
 
     #[test]
-    fn a_task_with_a_session_opens_its_thread() {
+    fn a_task_with_a_session_opens_its_workspace() {
         let ended = Session {
             ended: true,
             ..Session::sample()
@@ -2734,7 +2736,7 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::Session(&ended))
         );
-        assert_eq!(app.thread_tasks().len(), 1);
+        assert_eq!(app.workspace_tasks().len(), 1);
     }
 
     #[test]

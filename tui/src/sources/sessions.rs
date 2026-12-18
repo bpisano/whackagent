@@ -552,7 +552,7 @@ mod tests {
                 "\n",
                 r#"{"type":"ai-title","aiTitle":"Add TUI inbox","sessionId":"e1"}"#,
                 "\n",
-                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a thread stay while it waits?"}]}}"#,
+                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a workspace stay while it waits?"}]}}"#,
                 "\n",
             ),
         )?;
@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(session.status, SessionStatus::Question);
         assert_eq!(
             session.question.as_deref(),
-            Some("Does a thread stay while it waits?")
+            Some("Does a workspace stay while it waits?")
         );
         assert!(session.ended);
         Ok(())

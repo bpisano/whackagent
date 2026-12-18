@@ -530,7 +530,7 @@ fn conversation_size(terminal: &DefaultTerminal, app: &App) -> Result<Size> {
     Ok(ActiveScreen::new(app).conversation_size(window))
 }
 
-/// Fits the conversation's terminal to where it shows now: the window, less the thread's tasks
+/// Fits the conversation's terminal to where it shows now: the window, less the workspace's tasks
 /// when they appear or go.
 fn fit(
     terminal: &DefaultTerminal,

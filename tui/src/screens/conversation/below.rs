@@ -1,7 +1,7 @@
 //! What stands under the tasks of the conversation's panel: its workspace's timeline.
 
 use crate::{
-    app::{App, ThreadCursor},
+    app::{App, TasksCursor},
     components::ListLine,
     domain::{Session, ViewEntry},
     screens::workspace_timeline::TimelineLine,
@@ -34,9 +34,9 @@ impl<'a> Below<'a> {
 
 /// What `line` holds for the list's cursor: a question's blank line stays within its entry's
 /// section.
-pub(super) const fn list_line(line: &TimelineLine) -> ListLine<ThreadCursor> {
+pub(super) const fn list_line(line: &TimelineLine) -> ListLine<TasksCursor> {
     match line {
-        TimelineLine::Entry(_, index) => ListLine::Row(ThreadCursor::History(*index)),
+        TimelineLine::Entry(_, index) => ListLine::Row(TasksCursor::Entry(*index)),
         TimelineLine::Gap => ListLine::Blank,
         _ => ListLine::Text,
     }

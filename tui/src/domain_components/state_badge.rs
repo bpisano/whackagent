@@ -56,8 +56,8 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     state
 }
 
-/// The glyph of `state` alone, no session or pull request around it: a task's moves in its
-/// thread's history. Work in progress doesn't spin there, and done shows.
+/// The glyph of `state` alone, no session or pull request around it: a task's moves in a
+/// timeline. Work in progress doesn't spin there, and done shows.
 pub(crate) const fn of_state(state: TaskState) -> Badge<'static> {
     match state {
         TaskState::Draft => IDEA,
