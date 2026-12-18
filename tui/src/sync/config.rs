@@ -9,7 +9,7 @@ use crate::{
 /// How often each source runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ttls {
-    /// Remote boards: `github-board list`, `plane-board list`; `git fetch` too.
+    /// Remote boards: `github-board list`; `git fetch` too.
     pub board: Duration,
     /// `gh pr list`.
     pub pull_requests: Duration,
