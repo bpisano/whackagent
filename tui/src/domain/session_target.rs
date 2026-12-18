@@ -5,9 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Holder, JobId, Machine, Running, Session, SessionId, SessionLink, SessionStatus, Task, TaskKey,
-};
+use super::{Holder, JobId, Machine, Session, SessionId, SessionStatus, Task, Workspaces};
 
 /// A lock someone else took longer ago than this is an orphan: the board's default
 /// `WA_STALE_AFTER_HOURS`.
@@ -91,23 +89,21 @@ impl Mark {
 #[derive(Clone, Copy)]
 enum Hold<'a> {
     Free,
-    /// This machine, with the latest link of the lock's step here when the board script linked
-    /// the claim.
-    Here(Option<&'a SessionLink>),
+    Here,
     Elsewhere(&'a Holder),
 }
 
 /// What this machine knows of a project: who it is, where the project is checked out, the
-/// sessions that run in it and those linked to its tasks.
+/// sessions that run in it and the workspaces holding its tasks.
 #[derive(Debug, Clone, Copy)]
 pub struct Local<'a> {
     /// This machine, none when its name can't be read: no claim is then from it.
     pub machine: Option<&'a Machine>,
     /// The main checkout, then its worktrees.
     pub checkouts: &'a [PathBuf],
-    /// Sessions of this machine linked to the project's tasks.
-    pub links: &'a [SessionLink],
-    /// Sessions running in the project now.
+    /// The workspaces, as the journal tells them.
+    pub workspaces: &'a Workspaces,
+    /// Sessions running in the project now, and those ended lately.
     pub sessions: &'a [Session],
     /// The time marks are computed at.
     pub now: SystemTime,
@@ -124,14 +120,19 @@ pub struct Resolution {
 
 /// Resolves `task` from what `local` knows of its project.
 ///
-/// Several sessions → the latest. An autopilot worker's link names its parent session. A lock
-/// held here shows what the session holding it does: works, asks, is blocked; ended, idle or
-/// unknown, it is interrupted and ↵ never starts a new session. Without a link, a session in the
-/// worktree the claim names holds it; the main checkout runs too many sessions to tell.
+/// The session of the workspace holding the task is its session. A lock held here shows what
+/// that session does: works, asks, is blocked; ended, idle or unknown, it is interrupted and ↵
+/// never starts a new session. Without a workspace, a session in the worktree the claim names
+/// holds it; the main checkout runs too many sessions to tell.
 #[must_use]
 pub fn resolve(task: &Task, local: &Local) -> Resolution {
-    let latest = links_of(&task.key, local.links).max_by_key(|link| link.at);
-    let hold = hold(task, local);
+    let own = local.checkouts.first().and_then(|root| {
+        local
+            .workspaces
+            .session_of_task(root, &task.key, local.sessions)
+    });
+    let live = own.filter(|session| !session.ended);
+    let hold = hold(task, local, live.is_some());
     let in_claimed_worktree = task.lock.as_ref().and_then(|lock| {
         let folder = lock.holder.folder()?;
         if local.checkouts.first().map(PathBuf::as_path) == Some(folder) {
@@ -147,11 +148,12 @@ pub fn resolve(task: &Task, local: &Local) -> Resolution {
             Some(Mark::Orphan(holder.clone()))
         }
         Hold::Elsewhere(holder) => Some(Mark::Held(holder.clone())),
-        Hold::Here(link) => {
-            let status = link.map_or_else(
-                || in_claimed_worktree.map(|session| session.status),
-                |link| status_of(link, local.sessions),
-            );
+        Hold::Here => {
+            let status = if own.is_some() {
+                live.map(|session| session.status)
+            } else {
+                in_claimed_worktree.map(|session| session.status)
+            };
             Some(match status {
                 Some(SessionStatus::Running) => Mark::Working,
                 Some(SessionStatus::Question) => Mark::Asking,
@@ -161,56 +163,28 @@ pub fn resolve(task: &Task, local: &Local) -> Resolution {
         }
         Hold::Free => task.unpushed.then_some(Mark::Unpushed),
     };
-    let target = match (hold, latest) {
-        (Hold::Here(Some(link)), _) | (Hold::Here(_), Some(link)) if link.running.is_some() => {
-            Some(target_of(link))
-        }
-        (Hold::Here(None), _) if in_claimed_worktree.is_some() => {
-            in_claimed_worktree.map(Session::target)
-        }
-        (Hold::Free | Hold::Here(_), Some(link)) => Some(target_of(link)),
-        (Hold::Here(_), None) => Some(SessionTarget::Unknown),
+    let target = match (hold, own) {
+        (Hold::Here, None) => Some(
+            in_claimed_worktree.map_or(SessionTarget::Unknown, Session::target),
+        ),
+        (Hold::Free | Hold::Here, Some(own)) => Some(own.target()),
         (Hold::Elsewhere(_), _) | (Hold::Free, None) => start(task, local.checkouts),
     };
     Resolution { mark, target }
 }
 
-/// What the session of `link` does, none once it ended. Running but not seen in the sessions
-/// yet, it works.
-fn status_of(link: &SessionLink, sessions: &[Session]) -> Option<SessionStatus> {
-    link.running.as_ref()?;
-    Some(
-        sessions
-            .iter()
-            .find(|session| session.id == link.session && session.parent.is_none())
-            .map_or(SessionStatus::Running, |session| session.status),
-    )
-}
-
-fn links_of<'a, 'k>(
-    key: &'k TaskKey,
-    links: &'a [SessionLink],
-) -> impl Iterator<Item = &'a SessionLink> + Clone + use<'a, 'k> {
-    links.iter().filter(move |link| link.task == *key)
-}
-
 /// The lock is held here when its claim names this machine and one of the project's
-/// checkouts, or when the latest link of its step here still holds it and the claim names no
-/// machine.
-fn hold<'a>(task: &'a Task, local: &Local<'a>) -> Hold<'a> {
+/// checkouts, or when it names no machine and the task's workspace has a live session here.
+fn hold<'a>(task: &'a Task, local: &Local<'a>, live_here: bool) -> Hold<'a> {
     let Some(lock) = &task.lock else {
         return Hold::Free;
     };
-    let link = links_of(&task.key, local.links)
-        .filter(|link| link.phase == lock.phase && link.event.is_lock())
-        .max_by_key(|link| link.at)
-        .filter(|link| link.event.holds());
     let names_a_machine = lock.holder.agent.contains(':');
     let on_this_machine = local
         .machine
         .is_some_and(|machine| lock.holder.is_on(machine, local.checkouts));
-    if on_this_machine || (link.is_some() && !names_a_machine) {
-        Hold::Here(link)
+    if on_this_machine || (live_here && !names_a_machine) {
+        Hold::Here
     } else {
         Hold::Elsewhere(&lock.holder)
     }
@@ -218,23 +192,6 @@ fn hold<'a>(task: &'a Task, local: &Local<'a>) -> Hold<'a> {
 
 fn is_stale(holder: &Holder, now: SystemTime) -> bool {
     holder.age(now) > STALE_AFTER
-}
-
-fn session_target(running: &Running) -> SessionTarget {
-    match running {
-        Running::Terminal { pid } => SessionTarget::Focus { pid: *pid },
-        Running::Background { job } => SessionTarget::Attach { job: job.clone() },
-    }
-}
-
-fn target_of(link: &SessionLink) -> SessionTarget {
-    link.running.as_ref().map_or_else(
-        || SessionTarget::Resume {
-            session: link.session.clone(),
-            cwd: link.cwd.clone(),
-        },
-        session_target,
-    )
 }
 
 /// A new idle session in the main checkout, none once the task is closed.
@@ -249,10 +206,15 @@ fn start(task: &Task, checkouts: &[PathBuf]) -> Option<SessionTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{AgentId, LinkEvent, Lock, LockPhase, TaskId, TaskState};
+    use crate::domain::{Lock, LockPhase, TaskId, TaskKey, TaskState};
 
     const ROOT: &str = "/repo";
     const HOUR: Duration = Duration::from_hours(1);
+    /// W1 launched in `/repo`, its job run by session `s1`, holding #14 and #15.
+    const HOLDING: &str = r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"job","ws":"W1","job":"s1"}
+{"event":"claim","ws":"W1","task":14,"from":"todo","to":"coding"}
+{"event":"claim","ws":"W1","task":15,"from":"todo","to":"coding"}"#;
 
     fn at(hours: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + HOUR * u32::try_from(hours).unwrap_or(u32::MAX)
@@ -283,28 +245,22 @@ mod tests {
         locked(number, "me-mbp:/repo", at(90))
     }
 
-    fn link(number: u32, session: &str, event: LinkEvent, hour: u64) -> SessionLink {
-        SessionLink {
-            task: TaskKey::Number(TaskId(number)),
-            session: SessionId(session.to_owned()),
-            event,
-            at: at(hour),
-            ..SessionLink::sample()
+    /// The session `s1` of W1, its process gone: what `/exit`, a closed terminal, a quit iTerm
+    /// and a reboot all leave.
+    fn ended() -> Session {
+        Session {
+            status: SessionStatus::Idle,
+            cwd: PathBuf::from("/wt/14"),
+            ended: true,
+            ..Session::sample()
         }
     }
 
-    fn running(link: SessionLink, pid: u32) -> SessionLink {
-        SessionLink {
-            running: Some(Running::Terminal { pid }),
-            ..link
-        }
+    fn resolved(task: &Task, sessions: &[Session]) -> Resolution {
+        resolved_in("", task, sessions)
     }
 
-    fn resolved(task: &Task, links: &[SessionLink]) -> Resolution {
-        resolved_with(task, links, &[])
-    }
-
-    fn resolved_with(task: &Task, links: &[SessionLink], sessions: &[Session]) -> Resolution {
+    fn resolved_in(journal: &str, task: &Task, sessions: &[Session]) -> Resolution {
         let machine = Machine::new("me-mbp");
         let checkouts = [PathBuf::from(ROOT), PathBuf::from("/wt/14")];
         resolve(
@@ -312,7 +268,7 @@ mod tests {
             &Local {
                 machine: Some(&machine),
                 checkouts: &checkouts,
-                links,
+                workspaces: &Workspaces::fold(journal),
                 sessions,
                 now: now(),
             },
@@ -333,78 +289,53 @@ mod tests {
         }
     }
 
-    /// A session whose process is gone with the lock still held: what `/exit`, a closed
-    /// terminal, a quit iTerm and a reboot all leave.
-    fn ended_while_holding() -> Resolution {
-        resolved(&mine(14), &[link(14, "s1", LinkEvent::Claim, 90)])
-    }
-
     #[test]
-    fn a_job_opened_here_for_a_free_task_is_attached_again() {
-        let opened = SessionLink {
-            running: Some(Running::Background {
-                job: SessionId("bf7a0cc4".to_owned()).job(),
-            }),
-            ..link(14, "bf7a0cc4-1d2e", LinkEvent::Open, 95)
+    fn a_job_of_the_workspace_of_a_free_task_is_attached_again() {
+        let job = SessionId("s1".to_owned()).job();
+        let running = Session {
+            job: Some(job.clone()),
+            ..Session::sample()
         };
         assert_eq!(
-            resolved(&task(14, TaskState::Todo), &[opened]),
+            resolved_in(HOLDING, &task(14, TaskState::Todo), &[running]),
             Resolution {
                 mark: None,
-                target: Some(SessionTarget::Attach {
-                    job: SessionId("bf7a0cc4".to_owned()).job()
-                }),
+                target: Some(SessionTarget::Attach { job }),
             }
         );
     }
 
     #[test]
-    fn a_job_opened_here_never_holds_a_lock() {
-        let links = [link(14, "s1", LinkEvent::Open, 95)];
+    fn a_workspace_never_holds_a_lock_another_machine_took() {
+        let holder = "alice-mbp:/repo";
         assert_eq!(
-            resolved(&locked(14, "teammate", at(90)), &links).mark,
+            resolved_in(HOLDING, &locked(14, holder, at(90)), &[Session::sample()]).mark,
             Some(Mark::Held(Holder {
-                agent: "teammate".to_owned(),
+                agent: holder.to_owned(),
                 since: at(90),
             }))
         );
     }
 
     #[test]
-    fn a_gone_process_holding_the_lock_is_interrupted_however_it_ended() {
+    fn a_gone_process_holding_the_lock_is_interrupted_and_resumes() {
         assert_eq!(
-            ended_while_holding(),
+            resolved_in(HOLDING, &mine(14), &[ended()]),
             Resolution {
                 mark: Some(Mark::Interrupted),
                 target: Some(resume("s1")),
             }
         );
-    }
-
-    #[test]
-    fn a_reboot_is_interrupted_and_resumes() {
-        let links = [
-            link(14, "s1", LinkEvent::Claim, 80),
-            link(15, "s2", LinkEvent::Claim, 85),
-        ];
         assert_eq!(
-            resolved(&mine(14), &links),
-            Resolution {
-                mark: Some(Mark::Interrupted),
-                target: Some(resume("s1")),
-            }
+            resolved_in(HOLDING, &mine(15), &[ended()]).target,
+            Some(resume("s1"))
         );
-        assert_eq!(resolved(&mine(15), &links).target, Some(resume("s2")));
     }
 
     #[test]
     fn exit_after_the_round_ended_resumes_without_a_mark() {
-        let links = [
-            link(14, "s1", LinkEvent::Claim, 80),
-            link(14, "s1", LinkEvent::Release, 81),
-        ];
         assert_eq!(
-            resolved(&task(14, TaskState::ToTest), &links),
+            resolved_in(HOLDING, &task(14, TaskState::ToTest), &[ended()]),
             Resolution {
                 mark: None,
                 target: Some(resume("s1")),
@@ -414,86 +345,27 @@ mod tests {
 
     #[test]
     fn a_session_running_in_a_tab_is_focused() {
-        let links = [running(link(14, "s1", LinkEvent::Claim, 90), 42)];
-        assert_eq!(
-            resolved(&mine(14), &links),
-            Resolution {
-                mark: Some(Mark::Working),
-                target: Some(SessionTarget::Focus { pid: 42 }),
-            }
-        );
-    }
-
-    #[test]
-    fn a_running_lock_holder_is_focused_over_a_newer_ended_link() {
-        let links = [
-            running(link(14, "s1", LinkEvent::Claim, 90), 42),
-            link(14, "s2", LinkEvent::Open, 95),
-        ];
-        assert_eq!(
-            resolved(&mine(14), &links),
-            Resolution {
-                mark: Some(Mark::Working),
-                target: Some(SessionTarget::Focus { pid: 42 }),
-            }
-        );
-    }
-
-    #[test]
-    fn a_background_session_is_attached_by_its_job_id() {
-        let links = [SessionLink {
-            running: Some(Running::Background {
-                job: SessionId("110c2922".to_owned()).job(),
-            }),
-            ..link(14, "110c2922-255f-49cb", LinkEvent::Claim, 90)
-        }];
-        assert_eq!(
-            resolved(&mine(14), &links).target,
-            Some(SessionTarget::Attach {
-                job: SessionId("110c2922".to_owned()).job()
-            })
-        );
-    }
-
-    #[test]
-    fn clear_hands_the_task_to_the_new_session() {
-        let links = [
-            link(14, "before-clear", LinkEvent::Claim, 80),
-            running(link(14, "after-clear", LinkEvent::Clear, 81), 42),
-        ];
-        assert_eq!(
-            resolved(&mine(14), &links),
-            Resolution {
-                mark: Some(Mark::Working),
-                target: Some(SessionTarget::Focus { pid: 42 }),
-            }
-        );
-    }
-
-    #[test]
-    fn a_killed_autopilot_leaves_its_undelivered_tasks_interrupted_on_the_parent() {
-        let worker = |number: u32, event, hour| SessionLink {
-            agent: Some(AgentId(format!("agent-{number}"))),
-            ..link(number, "parent", event, hour)
+        let tab = Session {
+            pid: 42,
+            ..Session::sample()
         };
-        let links = [
-            worker(21, LinkEvent::Claim, 80),
-            worker(22, LinkEvent::Claim, 80),
-            worker(22, LinkEvent::Release, 82),
-        ];
         assert_eq!(
-            resolved(&mine(21), &links),
+            resolved_in(HOLDING, &mine(14), &[tab]),
             Resolution {
-                mark: Some(Mark::Interrupted),
-                target: Some(resume("parent")),
+                mark: Some(Mark::Working),
+                target: Some(SessionTarget::Focus { pid: 42 }),
             }
         );
+    }
+
+    #[test]
+    fn a_task_of_no_workspace_ignores_the_sessions_of_others() {
+        let other = r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"job","ws":"W1","job":"s1"}
+{"event":"claim","ws":"W1","task":15,"from":"todo","to":"coding"}"#;
         assert_eq!(
-            resolved(&task(22, TaskState::ToTest), &links),
-            Resolution {
-                mark: None,
-                target: Some(resume("parent")),
-            }
+            resolved_in(other, &task(14, TaskState::Todo), &[Session::sample()]).target,
+            Some(start_here())
         );
     }
 
@@ -509,22 +381,6 @@ mod tests {
                 mark: Some(Mark::Held(holder)),
                 target: Some(start_here()),
             }
-        );
-    }
-
-    #[test]
-    fn a_take_over_resumes_the_new_session() {
-        let mut links = vec![link(14, "mine-before", LinkEvent::Release, 50)];
-        let taken = task(14, TaskState::Todo);
-        assert_eq!(resolved(&taken, &links).target, Some(resume("mine-before")));
-        let elsewhere = locked(14, "alice-mbp:/repo", at(60));
-        assert_eq!(resolved(&elsewhere, &links).target, Some(start_here()));
-
-        links.push(running(link(14, "taken-over", LinkEvent::Claim, 95), 7));
-        let mine_now = locked(14, "me-mbp:/repo", at(95));
-        assert_eq!(
-            resolved(&mine_now, &links).target,
-            Some(SessionTarget::Focus { pid: 7 })
         );
     }
 
@@ -574,22 +430,20 @@ mod tests {
         let word = concat!("descr", "iption");
         for source in [
             include_str!("session_target.rs"),
-            include_str!("session_link.rs"),
-            include_str!("../sources/links.rs"),
             include_str!("../../../scripts/board-hook"),
         ] {
             assert!(!source.contains(word));
         }
     }
 
-    /// The claim `github-board list --owners` prints for a task this machine locked before the
-    /// hook was installed: no link.
+    /// The claim `github-board list --owners` prints for a task this machine locked outside any
+    /// workspace.
     fn claimed_by(agent: &str, hours_ago: u64) -> Task {
         locked(14, agent, at(100 - hours_ago))
     }
 
     #[test]
-    fn a_claim_of_this_machine_without_link_is_interrupted_and_opens_no_new_session() {
+    fn a_claim_of_this_machine_without_workspace_is_interrupted_and_opens_no_new_session() {
         let claimed = claimed_by("Me-MBP:/repo", 1);
         assert_eq!(
             resolved(&claimed, &[]),
@@ -614,7 +468,7 @@ mod tests {
                 ..Session::sample()
             };
             assert_eq!(
-                resolved_with(&claimed_by("me-mbp:/wt/14", 1), &[], &[there]),
+                resolved(&claimed_by("me-mbp:/wt/14", 1), &[there]),
                 Resolution {
                     mark: Some(mark),
                     target: Some(SessionTarget::Focus { pid: 9 }),
@@ -636,7 +490,7 @@ mod tests {
             ..Session::sample()
         };
         assert_eq!(
-            resolved_with(&claimed, &[], &[elsewhere, there]),
+            resolved(&claimed, &[elsewhere, there]),
             Resolution {
                 mark: Some(Mark::Working),
                 target: Some(SessionTarget::Focus { pid: 9 }),
@@ -645,14 +499,14 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_without_link_in_the_main_checkout_is_interrupted_whatever_runs_there() {
+    fn a_claim_without_workspace_in_the_main_checkout_is_interrupted_whatever_runs_there() {
         let unrelated = Session {
             id: SessionId("other".to_owned()),
             pid: 9,
             ..Session::sample()
         };
         assert_eq!(
-            resolved_with(&claimed_by("me-mbp:/repo", 1), &[], &[unrelated]),
+            resolved(&claimed_by("me-mbp:/repo", 1), &[unrelated]),
             Resolution {
                 mark: Some(Mark::Interrupted),
                 target: Some(SessionTarget::Unknown),
@@ -661,33 +515,15 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_linked_session_with_another_running_at_the_claim_is_interrupted() {
-        let there = Session {
-            id: SessionId("other".to_owned()),
-            pid: 9,
-            ..Session::sample()
-        };
-        let links = [link(14, "s1", LinkEvent::Claim, 90)];
-        assert_eq!(
-            resolved_with(&mine(14), &links, &[there]),
-            Resolution {
-                mark: Some(Mark::Interrupted),
-                target: Some(resume("s1")),
-            }
-        );
-    }
-
-    #[test]
-    fn a_dead_linked_session_with_another_running_in_the_claimed_worktree_resumes_its_own() {
+    fn an_ended_workspace_session_with_another_running_in_the_claimed_worktree_resumes_its_own() {
         let there = Session {
             id: SessionId("other".to_owned()),
             pid: 9,
             cwd: PathBuf::from("/wt/14"),
             ..Session::sample()
         };
-        let links = [link(14, "s1", LinkEvent::Claim, 99)];
         assert_eq!(
-            resolved_with(&claimed_by("me-mbp:/wt/14", 1), &links, &[there]),
+            resolved_in(HOLDING, &claimed_by("me-mbp:/wt/14", 1), &[ended(), there]),
             Resolution {
                 mark: Some(Mark::Interrupted),
                 target: Some(resume("s1")),
@@ -696,12 +532,8 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_session_asking_blocked_or_idle_shows_it_and_is_attached() {
-        let job = SessionId("f3da2455".to_owned()).job();
-        let links = [SessionLink {
-            running: Some(Running::Background { job: job.clone() }),
-            ..link(14, "f3da2455-d5fa", LinkEvent::Claim, 90)
-        }];
+    fn a_workspace_session_asking_blocked_or_idle_shows_it_and_is_attached() {
+        let job = SessionId("s1".to_owned()).job();
         for (status, mark) in [
             (SessionStatus::Blocked, Mark::Blocked),
             (SessionStatus::Question, Mark::Asking),
@@ -709,13 +541,12 @@ mod tests {
             (SessionStatus::Running, Mark::Working),
         ] {
             let waiting = Session {
-                id: SessionId("f3da2455-d5fa".to_owned()),
                 status,
                 job: Some(job.clone()),
                 ..Session::sample()
             };
             assert_eq!(
-                resolved_with(&mine(14), &links, &[waiting]),
+                resolved_in(HOLDING, &mine(14), &[waiting]),
                 Resolution {
                     mark: Some(mark),
                     target: Some(SessionTarget::Attach { job: job.clone() }),
@@ -726,23 +557,18 @@ mod tests {
 
     #[test]
     fn an_autopilot_worker_lock_shows_its_parent_session() {
-        let links = [SessionLink {
-            agent: Some(AgentId("agent-21".to_owned())),
-            ..running(link(14, "parent", LinkEvent::Claim, 90), 42)
-        }];
         let worker = Session {
             id: SessionId("agent-21".to_owned()),
             status: SessionStatus::Running,
-            parent: Some(SessionId("parent".to_owned())),
+            parent: Some(SessionId("s1".to_owned())),
             ..Session::sample()
         };
         let parent = Session {
-            id: SessionId("parent".to_owned()),
             status: SessionStatus::Question,
             ..Session::sample()
         };
         assert_eq!(
-            resolved_with(&mine(14), &links, &[worker, parent]).mark,
+            resolved_in(HOLDING, &mine(14), &[worker, parent]).mark,
             Some(Mark::Asking)
         );
     }
@@ -754,8 +580,10 @@ mod tests {
             unpushed: true,
             ..mine(14)
         };
-        let links = [running(link(14, "s1", LinkEvent::Claim, 90), 42)];
-        assert_eq!(resolved(&claimed, &links).mark, Some(Mark::Working));
+        assert_eq!(
+            resolved_in(HOLDING, &claimed, &[Session::sample()]).mark,
+            Some(Mark::Working)
+        );
     }
 
     #[test]

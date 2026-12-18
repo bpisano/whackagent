@@ -13,7 +13,7 @@ use std::{
 use super::{Board, Merge, SyncConfig, project_sync::ProjectSync};
 use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
-    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey, Workspaces},
+    domain::{Backend, Project, PullRequest, Session, TaskKey, Workspaces},
     sources::{
         Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
         ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
@@ -57,7 +57,6 @@ pub(super) struct Collector {
     projects: BTreeMap<PathBuf, ProjectSync>,
     cached: HashMap<PathBuf, (Project, Merge)>,
     sessions: Vec<Session>,
-    links: BTreeMap<PathBuf, Vec<SessionLink>>,
     /// The workspaces last sent.
     workspaces: Workspaces,
     /// Projects whose task files or refs changed since their last read: true when refs moved.
@@ -103,7 +102,6 @@ impl Collector {
             projects: BTreeMap::new(),
             cached: HashMap::new(),
             sessions: Vec::new(),
-            links: BTreeMap::new(),
             workspaces: Workspaces::default(),
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
@@ -200,7 +198,6 @@ impl Collector {
         {
             self.sessions_at = Some(Instant::now());
             self.read_sessions();
-            self.read_links();
             self.read_workspaces();
         }
         if self
@@ -248,7 +245,7 @@ impl Collector {
             &self.git,
             self.cached.remove(&root),
         );
-        sync.links = self.links.get(&root).cloned().unwrap_or_default();
+        sync.workspaces.clone_from(&self.workspaces);
         sync.machine = Some(self.config.machine.clone());
         self.projects.insert(root, sync);
         self.changed = true;
@@ -354,28 +351,6 @@ impl Collector {
         }
     }
 
-    /// Links each project to the sessions of this machine that took its tasks' locks.
-    fn read_links(&mut self) {
-        // Unreadable session files or links keep the links last seen.
-        let Ok(running) = self.sessions_source.running() else {
-            return;
-        };
-        let Ok(links) = self.config.links.list(&running) else {
-            return;
-        };
-        if links == self.links {
-            return;
-        }
-        self.links = links;
-        for (root, sync) in &mut self.projects {
-            let links = self.links.get(root).cloned().unwrap_or_default();
-            if links != sync.links {
-                sync.links = links;
-                self.changed |= sync.rebuild(&self.sessions);
-            }
-        }
-    }
-
     /// Archives the workspaces the projects show finished, then sends the journal's
     /// workspaces when they changed.
     fn read_workspaces(&mut self) {
@@ -396,6 +371,10 @@ impl Collector {
         };
         if workspaces != self.workspaces {
             self.workspaces.clone_from(&workspaces);
+            for sync in self.projects.values_mut() {
+                sync.workspaces.clone_from(&workspaces);
+                self.changed |= sync.rebuild(&self.sessions);
+            }
             // The loop notices a closed UI at its next publish.
             self.out.send(Msg::Workspaces(workspaces)).ok();
         }
