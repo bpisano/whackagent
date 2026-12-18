@@ -1182,27 +1182,7 @@ impl App {
             *task = launched.shown();
             true
         });
-        self.pending.retain(|(root, key), pending| {
-            let Some(project) = projects.iter_mut().find(|project| project.root() == root) else {
-                return false;
-            };
-            let synced = project.tasks.iter().position(|task| task.key == *key);
-            if pending.is_confirmed_by(synced.map(|index| &project.tasks[index]))
-                || pending.has_expired(now)
-            {
-                return false;
-            }
-            pending.listed = synced.is_some();
-            match synced {
-                Some(index) => {
-                    pending.real = project.tasks[index].clone();
-                    project.tasks[index] = pending.shown();
-                }
-                None if pending.state.is_live() => project.tasks.push(pending.shown()),
-                None => {}
-            }
-            true
-        });
+        self.keep_pending(&mut projects, now);
         let listed = || projects.iter().flat_map(|project| &project.sessions);
         let dropped: Vec<&Session> = listed()
             .filter(|session| self.dropped_jobs.contains(&job_of(session)))
@@ -1228,6 +1208,32 @@ impl App {
         } else {
             Flow::Continue
         }
+    }
+
+    /// Shows in `projects`, fresh from the sync at `now`, the tasks changed here its boards
+    /// haven't confirmed yet: a task put back that a board lists no more included.
+    fn keep_pending(&mut self, projects: &mut [Project], now: Instant) {
+        self.pending.retain(|(root, key), pending| {
+            let Some(project) = projects.iter_mut().find(|project| project.root() == root) else {
+                return false;
+            };
+            let synced = project.tasks.iter().position(|task| task.key == *key);
+            if pending.is_confirmed_by(synced.map(|index| &project.tasks[index]))
+                || pending.has_expired(now)
+            {
+                return false;
+            }
+            pending.listed = synced.is_some();
+            match synced {
+                Some(index) => {
+                    pending.real = project.tasks[index].clone();
+                    project.tasks[index] = pending.shown();
+                }
+                None if pending.state.is_live() => project.tasks.push(pending.shown()),
+                None => {}
+            }
+            true
+        });
     }
 
     /// Gives the open project the next hue on `side`, saved with the tabs.
@@ -1334,23 +1340,23 @@ impl App {
 
     /// Gives `tasks`, each of the project at its root, to the workspace `to`, or to none, on
     /// screen at once, the journal written next, kept for `u`, and empties the picks.
-    fn move_tasks(&mut self, tasks: &[(PathBuf, TaskKey)], to: Option<WorkspaceId>) -> Flow {
+    fn move_tasks(&mut self, tasks: &[(PathBuf, TaskKey)], to: Option<&WorkspaceId>) -> Flow {
         self.selections.clear();
         let moves: Vec<TaskMove> = tasks
             .iter()
             .map(|(root, task)| TaskMove {
                 task: task.clone(),
                 from: self.workspaces.holder(root, task).cloned(),
-                to: to.clone(),
+                to: to.cloned(),
             })
             .filter(|moved| moved.from != moved.to)
             .collect();
         if moves.is_empty() {
             return Flow::Continue;
         }
-        let moved = Reversible::Move(moves);
-        self.undo.record(moved.clone());
-        self.apply(moved, Instant::now())
+        let action = Reversible::Move(moves);
+        self.undo.record(action.clone());
+        self.apply(action, Instant::now())
     }
 
     /// Opens the dialog asking where to move `tasks`: the workspaces of their project the inbox
@@ -1383,7 +1389,7 @@ impl App {
         let Some(to) = dialog.choices.get(dialog.at).cloned() else {
             return Flow::Continue;
         };
-        self.move_tasks(&dialog.tasks, to)
+        self.move_tasks(&dialog.tasks, to.as_ref())
     }
 
     /// The dialog `m` opened, while it shows.
@@ -1911,7 +1917,7 @@ impl App {
                 return Flow::Journal(action);
             }
         };
-        let mut changes: Vec<(PathBuf, Backend, Vec<(TaskKey, TaskState)>)> = Vec::new();
+        let mut requests: Vec<Request> = Vec::new();
         for (root, task) in tasks {
             let state = if canceled {
                 TaskState::Canceled
@@ -1948,32 +1954,29 @@ impl App {
                 None => project.tasks.push(pending.shown()),
             }
             self.pending.insert(key, pending);
-            match changes.iter_mut().find(|(changed, ..)| changed == root) {
-                Some((.., states)) => states.push((task.key.clone(), state)),
-                None => changes.push((
-                    root.clone(),
-                    project.backend,
-                    vec![(task.key.clone(), state)],
-                )),
+            let index = requests
+                .iter()
+                .position(|request| request.root == *root)
+                .unwrap_or_else(|| {
+                    requests.push(Request {
+                        root: root.clone(),
+                        backend: project.backend,
+                        action: if canceled {
+                            Action::Cancel { tasks: Vec::new() }
+                        } else {
+                            Action::Restore { tasks: Vec::new() }
+                        },
+                    });
+                    requests.len() - 1
+                });
+            match &mut requests[index].action {
+                Action::Cancel { tasks } => tasks.push(task.key.clone()),
+                Action::Restore { tasks } => tasks.push((task.key.clone(), state)),
+                _ => {}
             }
         }
         self.in_flight.push(action);
-        Flow::Acts(
-            changes
-                .into_iter()
-                .map(|(root, backend, states)| Request {
-                    root,
-                    backend,
-                    action: if canceled {
-                        Action::Cancel {
-                            tasks: states.into_iter().map(|(key, _)| key).collect(),
-                        }
-                    } else {
-                        Action::Restore { tasks: states }
-                    },
-                })
-                .collect(),
-        )
+        Flow::Acts(requests)
     }
 
     /// Takes the board's answer for `tasks` of the project at `root`: they spin no more; a
@@ -2287,6 +2290,50 @@ fn no_session_known(key: &TaskKey) -> String {
     format!("{NO_SESSION_KNOWN} · /wa-task release {task}")
 }
 
+impl App {
+    /// Follows the update of the project at `root` as `job`, or forgets it when it didn't
+    /// start.
+    fn update_started(&mut self, root: PathBuf, job: Option<JobId>) {
+        match job {
+            Some(job) => {
+                self.updates.insert(root, UpdateJob::Starting(job));
+            }
+            None => {
+                self.updates.remove(&root);
+            }
+        }
+    }
+
+    /// Applies `msg`, about an action `u` can take back.
+    fn reversibly(&mut self, msg: Msg) -> Flow {
+        match msg {
+            Msg::Cancel(tasks) => return self.cancel(&tasks),
+            Msg::MoveTasks(tasks, to) => return self.move_tasks(&tasks, to.as_ref()),
+            Msg::ShowMoveDialog(tasks) => self.show_move_dialog(tasks),
+            Msg::PickMoveChoice(at) => {
+                if let Some(dialog) = &mut self.move_dialog {
+                    dialog.at = at.min(dialog.choices.len().saturating_sub(1));
+                }
+            }
+            Msg::ConfirmMove => return self.confirm_move(),
+            Msg::HideMoveDialog => {
+                self.move_dialog = None;
+                self.mode = Mode::Board;
+            }
+            Msg::JournalFailed(action, why) => self.journal_failed(&action, why),
+            Msg::Undo => return self.undo(false),
+            Msg::Redo => return self.undo(true),
+            Msg::Settled {
+                root,
+                tasks,
+                failure,
+            } => self.settled(&root, &tasks, failure),
+            _ => {}
+        }
+        Flow::Continue
+    }
+}
+
 /// Applies `msg` to `app`.
 pub fn update(app: &mut App, msg: Msg) -> Flow {
     match msg {
@@ -2372,36 +2419,18 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
-        Msg::Cancel(tasks) => return app.cancel(&tasks),
-        Msg::MoveTasks(tasks, to) => return app.move_tasks(&tasks, to),
-        Msg::ShowMoveDialog(tasks) => app.show_move_dialog(tasks),
-        Msg::PickMoveChoice(at) => {
-            if let Some(dialog) = &mut app.move_dialog {
-                dialog.at = at.min(dialog.choices.len().saturating_sub(1));
-            }
-        }
-        Msg::ConfirmMove => return app.confirm_move(),
-        Msg::HideMoveDialog => {
-            app.move_dialog = None;
-            app.mode = Mode::Board;
-        }
-        Msg::JournalFailed(action, why) => app.journal_failed(&action, why),
-        Msg::Undo => return app.undo(false),
-        Msg::Redo => return app.undo(true),
-        Msg::Settled {
-            root,
-            tasks,
-            failure,
-        } => app.settled(&root, &tasks, failure),
+        msg @ (Msg::Cancel(_)
+        | Msg::MoveTasks(..)
+        | Msg::ShowMoveDialog(_)
+        | Msg::PickMoveChoice(_)
+        | Msg::ConfirmMove
+        | Msg::HideMoveDialog
+        | Msg::JournalFailed(..)
+        | Msg::Undo
+        | Msg::Redo
+        | Msg::Settled { .. }) => return app.reversibly(msg),
         Msg::StepFailed { root, step, why } => return app.step_failed(&root, &step, why),
-        Msg::UpdateStarted { root, job } => match job {
-            Some(job) => {
-                app.updates.insert(root, UpdateJob::Starting(job));
-            }
-            None => {
-                app.updates.remove(&root);
-            }
-        },
+        Msg::UpdateStarted { root, job } => app.update_started(root, job),
     }
     Flow::Continue
 }

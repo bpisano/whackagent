@@ -55,7 +55,7 @@ impl<'a> MoveTasks<'a> {
     }
 
     /// What the choice `index` of `dialog` reads.
-    fn label(&self, dialog: &MoveDialog, index: usize) -> String {
+    fn label(self, dialog: &MoveDialog, index: usize) -> String {
         let Some(Some(id)) = dialog.choices().get(index) else {
             return NO_WORKSPACE.to_owned();
         };
@@ -140,7 +140,7 @@ mod tests {
         let dialog = app.move_dialog().ok_or_else(|| anyhow::anyhow!("no dialog"))?;
         let w = |id: &str| Some(WorkspaceId(id.to_owned()));
         assert_eq!(dialog.choices(), [w("W17"), w("W16"), None]);
-        let mut terminal = Terminal::new(TestBackend::new(50, 9))?;
+        let mut terminal = Terminal::new(TestBackend::new(50, 14))?;
         terminal.draw(|frame| MoveTasks::new(&app).render(frame.area(), frame.buffer_mut()))?;
         insta::assert_snapshot!(terminal.backend());
         Ok(())
