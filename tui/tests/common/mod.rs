@@ -4,7 +4,7 @@ use whackagent::{
     app::{App, Msg, update},
     domain::{
         Backend, PrState, Project, PullRequest, Session, SessionId, SessionKind, SessionStatus,
-        Tabs, Task, TaskId, TaskKey, TaskState, TitleSource,
+        Tabs, Task, TaskId, TaskKey, TaskState, TitleSource, Workspaces,
     },
 };
 
@@ -160,12 +160,43 @@ pub fn projects() -> Vec<Project> {
     ]
 }
 
+/// One workspace for each session of `projects`, in order, holding its project's first task.
+pub fn workspaces(projects: &[Project]) -> Workspaces {
+    let sessions = projects
+        .iter()
+        .flat_map(|project| project.sessions.iter().map(move |session| (project, session)));
+    let journal: Vec<String> = sessions
+        .zip(1..)
+        .flat_map(|((project, session), number)| {
+            let ws = format!("W{number}");
+            let launch = format!(
+                r#"{{"event":"launch","ws":"{ws}","project":"{}"}}"#,
+                project.root().display()
+            );
+            let job = format!(
+                r#"{{"event":"job","ws":"{ws}","job":"{}"}}"#,
+                session.id.job()
+            );
+            let claim = project.tasks.first().and_then(|task| {
+                let number = task.id()?.0;
+                Some(format!(
+                    r#"{{"event":"claim","ws":"{ws}","task":{number}}}"#
+                ))
+            });
+            [Some(launch), Some(job), claim].into_iter().flatten()
+        })
+        .collect();
+    Workspaces::fold(&journal.join("\n"))
+}
+
 /// The prototype's board: its projects, weathr open.
 pub fn proto_app() -> App {
     let mut app = App::loading().with_tabs(Tabs {
         open: Some(root("weathr")),
         ..Tabs::default()
     });
-    update(&mut app, Msg::Projects(projects()));
+    let projects = projects();
+    update(&mut app, Msg::Workspaces(workspaces(&projects)));
+    update(&mut app, Msg::Projects(projects));
     app
 }

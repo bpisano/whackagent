@@ -204,7 +204,10 @@ fn projects_with_agents() -> Vec<Project> {
 
 #[test]
 fn wide_screen_shows_every_agent_beside_the_board() {
-    let mut app = App::new(projects_with_agents());
+    let projects = projects_with_agents();
+    let workspaces = common::workspaces(&projects);
+    let mut app = App::new(projects);
+    update(&mut app, Msg::Workspaces(workspaces));
     update(&mut app, Msg::Resize(TERMINAL.width));
     update(&mut app, Msg::Focus(Focus::Sessions));
     insta::assert_snapshot!(render::to_text(&app, TERMINAL));

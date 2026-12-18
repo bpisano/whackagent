@@ -149,8 +149,8 @@ mod tests {
         app::{PanelRow, Side, update},
         components::{Link, Panel},
         domain::{
-            Backend, Project, Session, SessionId, SessionStatus, SessionTarget, Task, TaskId,
-            TaskKey, TaskState,
+            Backend, Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState,
+            WorkspaceId, Workspaces,
         },
     };
     use ratatui::{Terminal, backend::TestBackend};
@@ -255,20 +255,25 @@ mod tests {
         );
     }
 
-    /// Sessions `a`, `b` and `c` running in one project, in that order in the panel, on a
+    /// Workspaces `W1`, `W2` and `W3` of one project, the newest first in the panel, on a
     /// terminal `width` columns wide.
-    fn three_sessions(width: u16) -> App {
-        let session = |id: &str| Session {
-            id: SessionId(id.to_owned()),
-            title: id.to_owned(),
-            status: SessionStatus::Running,
-            ..Session::sample()
-        };
-        let mut project = Project::new("/repo");
-        project.sessions = vec![session("c"), session("a"), session("b")];
-        let mut app = App::new(vec![project]);
+    fn three_workspaces(width: u16) -> App {
+        let journal = [1, 2, 3].map(|number| {
+            format!(
+                "{{\"event\":\"launch\",\"ws\":\"W{number}\",\"command\":\"/wa-code\",\"project\":\"/repo\"}}"
+            )
+        });
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(
+            &mut app,
+            Msg::Workspaces(Workspaces::fold(&journal.join("\n"))),
+        );
         update(&mut app, Msg::Resize(width));
         app
+    }
+
+    fn row(ws: &str) -> PanelRow {
+        PanelRow::Workspace(WorkspaceId(ws.to_owned()))
     }
 
     /// Presses `0` in `app` and applies what it asks.
@@ -280,51 +285,45 @@ mod tests {
         msg
     }
 
-    fn assert_on_top_session(app: &App) {
+    fn assert_on_top_workspace(app: &App) {
         assert_eq!(app.focus(), Focus::Sessions);
-        assert_eq!(
-            app.panel_cursor(),
-            Some(&PanelRow::Session(SessionId("a".to_owned())))
-        );
+        assert_eq!(app.panel_cursor(), Some(&row("W3")));
     }
 
     #[test]
-    fn zero_on_the_board_focuses_the_top_agent() {
-        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH);
+    fn zero_on_the_board_focuses_the_top_workspace() {
+        let mut app = three_workspaces(spacing::PANEL_MIN_SCREEN_WIDTH);
         press_zero(&mut app);
-        assert_on_top_session(&app);
+        assert_on_top_workspace(&app);
     }
 
     #[test]
-    fn zero_on_the_project_tabs_focuses_the_top_agent() {
-        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH);
+    fn zero_on_the_project_tabs_focuses_the_top_workspace() {
+        let mut app = three_workspaces(spacing::PANEL_MIN_SCREEN_WIDTH);
         update(&mut app, Msg::Focus(Focus::Projects));
         press_zero(&mut app);
-        assert_on_top_session(&app);
+        assert_on_top_workspace(&app);
     }
 
     #[test]
     fn zero_in_the_panel_puts_the_cursor_back_on_top() {
-        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH);
+        let mut app = three_workspaces(spacing::PANEL_MIN_SCREEN_WIDTH);
         update(&mut app, Msg::Focus(Focus::Sessions));
-        update(
-            &mut app,
-            Msg::SelectPanel(PanelRow::Session(SessionId("c".to_owned()))),
-        );
+        update(&mut app, Msg::SelectPanel(row("W1")));
         press_zero(&mut app);
-        assert_on_top_session(&app);
+        assert_on_top_workspace(&app);
     }
 
     #[test]
     fn zero_does_nothing_while_the_panel_hides() {
-        let mut app = three_sessions(spacing::PANEL_MIN_SCREEN_WIDTH - 1);
+        let mut app = three_workspaces(spacing::PANEL_MIN_SCREEN_WIDTH - 1);
         assert_eq!(press_zero(&mut app), None);
         assert_eq!(app.focus(), Focus::Board);
         assert_eq!(app.panel_cursor(), None);
     }
 
     #[test]
-    fn zero_does_nothing_without_a_session() {
+    fn zero_does_nothing_without_a_workspace() {
         let mut app = App::new(vec![Project::new("/repo")]);
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         assert_eq!(press_zero(&mut app), None);

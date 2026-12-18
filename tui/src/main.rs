@@ -30,7 +30,10 @@ use whackagent::{
     },
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
-    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents},
+    domain::{
+        HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents,
+        WorkspaceId,
+    },
     hidden_sessions::HiddenSessionsFile,
     hyperlinks,
     preferences::Preferences,
@@ -72,7 +75,8 @@ fn main() -> Result<()> {
                 .with_thread_events(saved_thread_events(&thread_events)?);
             let (sender, inbox) = mpsc::channel();
             let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
-            let launcher = WorkspaceLauncher::new(WorkspaceJournal::in_home(&home));
+            let journal = WorkspaceJournal::in_home(&home);
+            let launcher = WorkspaceLauncher::new(journal.clone());
             let actions =
                 Actions::new(Arc::new(SystemRunner), plugins.clone()).with_launcher(launcher);
             let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
@@ -90,6 +94,7 @@ fn main() -> Result<()> {
                 preferences: &preferences,
                 hidden: &hidden,
                 thread_events: &thread_events,
+                journal: &journal,
                 actions: &actions,
                 installer: &installer,
                 linker: &linker,
@@ -222,6 +227,7 @@ struct LoopIo<'a> {
     preferences: &'a Preferences,
     hidden: &'a HiddenSessionsFile,
     thread_events: &'a ThreadEventsFile,
+    journal: &'a WorkspaceJournal,
     actions: &'a Actions,
     installer: &'a ReleaseInstaller,
     linker: &'a JobLinker,
@@ -241,13 +247,12 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
     let LoopIo {
         worker,
         inbox,
-        preferences,
-        hidden,
         thread_events,
         actions,
         installer,
         linker,
         outbox,
+        ..
     } = io;
     let width = terminal.size().context("reading the terminal size")?.width;
     update(&mut app, Msg::Resize(width));
@@ -293,9 +298,10 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                 match update(&mut app, msg) {
                     Flow::Continue => {}
                     Flow::Refresh => worker.refresh(),
-                    Flow::SaveTabs => save_tabs(&mut app, preferences),
-                    Flow::SaveHidden => save_hidden(&mut app, hidden),
-                    Flow::SaveThreadEvents => save_thread_events(&mut app, thread_events),
+                    flow @ (Flow::SaveTabs
+                    | Flow::SaveHidden
+                    | Flow::SaveThreadEvents
+                    | Flow::Archive(_)) => persist(&mut app, &flow, io),
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
                     Flow::Open(target) => {
@@ -541,6 +547,17 @@ fn draw(
         .context("printing the links")
 }
 
+/// Writes to disk what `flow` says `app` changed, nothing for a flow that changed nothing.
+fn persist(app: &mut App, flow: &Flow, io: &LoopIo) {
+    match flow {
+        Flow::SaveTabs => save_tabs(app, io.preferences),
+        Flow::SaveHidden => save_hidden(app, io.hidden),
+        Flow::SaveThreadEvents => save_thread_events(app, io.thread_events),
+        Flow::Archive(ids) => archive(app, io.journal, ids),
+        _ => {}
+    }
+}
+
 /// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
 fn save_tabs(app: &mut App, preferences: &Preferences) {
     if let Err(error) = preferences.save(&app.tabs()) {
@@ -557,6 +574,17 @@ fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
         update(
             app,
             Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Writes the workspaces `ids` as archived: a failure shows as a notice, the TUI keeps
+/// running.
+fn archive(app: &mut App, journal: &WorkspaceJournal, ids: &[WorkspaceId]) {
+    if let Err(error) = journal.archive(|_| ids.to_vec()) {
+        update(
+            app,
+            Msg::ActionFailed(format!("workspaces non archivés : {error}")),
         );
     }
 }

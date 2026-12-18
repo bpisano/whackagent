@@ -126,12 +126,12 @@ impl<'a> Footer<'a> {
         })
     }
 
-    /// How many sessions are picked while the inbox has the keys, else how many tasks,
+    /// How many workspaces are picked while the inbox has the keys, else how many tasks,
     /// none when nothing is.
     fn picked_count(&self) -> Option<usize> {
-        let sessions = self.app.picked_sessions().len();
-        if self.on_panel() && sessions > 0 {
-            Some(sessions)
+        let workspaces = self.app.picked_workspaces().len();
+        if self.on_panel() && workspaces > 0 {
+            Some(workspaces)
         } else {
             self.app.selection().map(Selection::len)
         }

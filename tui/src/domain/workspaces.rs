@@ -1,7 +1,9 @@
 //! Workspaces: one session the TUI launched, with the tasks it works on. The workspace journal
 //! is the truth for them, and folding it is deterministic: nothing is read from the sessions.
-//! The view then reads one beside its project. No I/O.
+//! The inbox then reads them beside the projects, and the view reads one beside its project.
+//! No I/O.
 
+mod inbox;
 mod journal_event;
 mod launch;
 mod view;
@@ -18,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use self::journal_event::TaskEvent;
 use super::{JobId, SessionId, SessionKind, TaskKey, TaskState};
 
+pub use self::inbox::{InboxGroup, InboxQuestion, InboxWorkspace, Urgency};
 pub(crate) use self::journal_event::JournalEvent;
 pub use self::view::{EntrySource, ViewEntry, ViewTask, WorkspaceView};
 
@@ -28,6 +31,13 @@ const RESUMED: &str = "reprise";
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WorkspaceId(pub String);
+
+impl WorkspaceId {
+    /// Its number, `3` for `W3`: the higher, the newer the workspace.
+    fn number(&self) -> Option<u32> {
+        self.0.strip_prefix('W')?.parse().ok()
+    }
+}
 
 impl fmt::Display for WorkspaceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,6 +157,11 @@ impl Workspaces {
             current = next;
         }
         current
+    }
+
+    /// Archives the workspace `id` here, ahead of the journal line telling so.
+    pub(crate) fn archive(&mut self, id: &WorkspaceId) {
+        self.set_archived(id, true);
     }
 
     fn apply(&mut self, event: JournalEvent, at: Option<SystemTime>) {

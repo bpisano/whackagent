@@ -376,8 +376,20 @@ impl Collector {
         }
     }
 
-    /// Sends the journal's workspaces when they changed.
+    /// Archives the workspaces the projects show finished, then sends the journal's
+    /// workspaces when they changed.
     fn read_workspaces(&mut self) {
+        // A journal that can't be written keeps its finished workspaces listed: the next round
+        // tries again.
+        self.config
+            .journal
+            .archive(|workspaces| {
+                self.projects
+                    .values()
+                    .flat_map(|sync| workspaces.finished(&sync.project))
+                    .collect()
+            })
+            .ok();
         // An unreadable journal keeps the workspaces last seen.
         let Ok(workspaces) = self.config.journal.read() else {
             return;
@@ -779,6 +791,40 @@ mod tests {
             .projects
             .get(&repo.root)
             .ok_or_else(|| anyhow::anyhow!("{} not tracked", repo.root.display()))
+    }
+
+    #[test]
+    fn a_workspace_with_every_task_done_and_idle_is_archived() -> anyhow::Result<()> {
+        let repo = Repo::new("files")?;
+        fs::create_dir_all(repo.root.join(".whackagent/tasks"))?;
+        fs::write(
+            repo.root.join(TASK_FILE),
+            "---\nissue: 10\nstatus: done\n---\n",
+        )?;
+        let journal = repo.home.path().join(".cache/whackagent/workspaces.jsonl");
+        fs::create_dir_all(repo.home.path().join(".cache/whackagent"))?;
+        fs::write(
+            &journal,
+            format!(
+                "{{\"event\":\"launch\",\"ws\":\"W1\",\"project\":{:?}}}\n\
+                 {{\"event\":\"claim\",\"ws\":\"W1\",\"task\":10}}\n",
+                repo.root
+            ),
+        )?;
+        let plugins = PluginRoots::new(None, repo.claude_home());
+        let (mut collector, _inbox, msgs) =
+            repo.collector_with(plugins, Arc::new(repo.runner()))?;
+        collector.read_workspaces();
+        let sent = msgs.try_iter().find_map(|msg| match msg {
+            Msg::Workspaces(workspaces) => Some(workspaces),
+            _ => None,
+        });
+        assert_eq!(
+            sent.map(|workspaces| workspaces.iter().all(|workspace| workspace.archived)),
+            Some(true)
+        );
+        assert!(fs::read_to_string(&journal)?.contains(r#""event":"archive""#));
+        Ok(())
     }
 
     #[test]
