@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# Proves scripts/wa on the todo fixture, local flow, no claude, no gh: autopilot open → take (worktree +
+# brief with Design + conventions) → check (green, red) → done refuses red, delivers green → finish (state
+# glyphs) → plan → say (clean shown, bad refused) → close open/take/reviewed → finalize refuses without a wiki
+# answer, folds fixups, finalizes → clean removes the settled worktree. Hermetic: temp dirs only.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+WA="$ROOT/scripts/wa"
+TMP=$(cd "$(mktemp -d)" && pwd -P)
+export WA_HOME="$TMP/wa-home"
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 WA_LINKS_FILE="$TMP/links.json"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+mkdir -p "$HOME" && git config --global user.email t@t && git config --global user.name t
+fail=0
+ok() { echo "✅ $1"; }
+ko() { echo "❌ $1"; fail=1; }
+has() { case "$1" in *"$2"*) ok "$3";; *) ko "$3: no '$2' in: $(echo "$1" | head -c 400)";; esac; }
+
+P="$TMP/p"
+cp -R scripts/bench-fixtures/todo/project "$P"
+K=add-due-dates-to-todos
+sed -i '' 's/per_task: false/per_task: true/' "$P/.whackagent/config.md" 2>/dev/null || sed -i 's/per_task: false/per_task: true/' "$P/.whackagent/config.md"
+for kv in "auto_commit_after_validation: .*/auto_commit_after_validation: true"; do
+  sed -i '' "s/$kv/" "$P/.whackagent/config.md" 2>/dev/null || sed -i "s/$kv/" "$P/.whackagent/config.md"
+done
+printf '\n## Design\n\n- `Todo.due: date | None`, in todo.py\n' >> "$P/.whackagent/tasks/$K.md"
+(cd "$P" && git init -q -b main && git add -A && git commit -qm Fixture)
+
+out=$(cd "$P" && "$WA" autopilot open $K); has "$out" "1 task" "autopilot open: batch"
+WT=$(PYTHONPATH="$ROOT/scripts" python3 -c "import wa_config,sys; print(wa_config.worktrees_dir(sys.argv[1]))" "$P")/$K
+[ -d "$WT" ] && ok "open: one task taken in the same call, worktree made" || ko "open one task: no worktree: $out"
+brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["taken"][0].get("brief",""))')
+has "$brief" "Task file (" "take: brief carries the task file"
+has "$brief" "Conventions" "take: brief points at the conventions"
+has "$brief" "Conventions" "take: brief carries the conventions"
+has "$brief" "wa check --key $K" "take: brief names wa check"
+
+out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && ok "check: green" || ko "check green: $out"
+echo "$out" | grep -q "not run: no archtest command" && ko "check: a kind the config leaves off still shown: $out" || ok "check: a kind the config leaves off is not shown"
+out=$("$WA" check --key $K "$WT"); [ $? = 0 ] && has "$out" "build · unchanged since green" "check: same tree green again, not rebuilt"
+echo "# touched" >> "$WT/todo.py"
+out=$("$WA" check --key $K "$WT"); echo "$out" | grep -q "unchanged since green" && ko "check: changed tree skipped: $out" || ok "check: changed tree checked again"
+(cd "$WT" && git checkout -q todo.py)
+echo "def broken(:" >> "$WT/todo.py"
+out=$(printf 'RESULT: done\nFILES: todo.py\nBUILD: ✅\n' | (cd "$P" && "$WA" done $K)); code=$?
+[ $code = 1 ] && ok "done: red check refused" || ko "done red: $code $out"
+has "$out" "checks red, not delivered yet" "done: says why"
+(cd "$WT" && git checkout -q todo.py && echo "# due dates" >> todo.py && git commit -qam "feat: due dates on todos")
+report='● 1 · **Add due dates to todos**
+
+**Done**
+- Todos take a due date
+
+build ✅ · tests ✅
+→ next: /wa-close 1'
+out=$(printf 'RESULT: done\nCRITERIA: due date shown\nNOTES: none\n=== REPORT ===\n%s\n' "$report" | (cd "$P" && "$WA" done $K)); code=$?
+[ $code = 0 ] && ok "done: delivered" || ko "done green: $code $out"
+impl=$(git -C "$P" show "wa/$K:.whackagent/tasks/$K.md" 2>&1)
+has "$impl" '`todo.py`' "done: FILES filled from git when the receipt leaves it out"
+has "$impl" "wa check green" "done: BUILD filled when the receipt leaves it out"
+out=$(cd "$P" && "$WA" finish); has "$out" "● 1 · **Add due dates to todos**" "finish: state glyph line"
+
+out=$(cd "$P" && "$WA" plan set $K "Model" "View"); [ -f "$P/.git/whackagent/plan-$K.json" ] && ok "plan: file written" || ko "plan: $out"
+
+printf '%s\n' "$report" > "$TMP/good.md"
+out=$("$WA" say "$TMP/good.md"); [ $? = 0 ] && has "$out" "→ next: /wa-close 1" "say: clean output shown" || ko "say clean: $out"
+printf 'Je vais le faire\n' > "$TMP/bad.md"
+out=$("$WA" say "$TMP/bad.md"); [ $? = 1 ] && has "$out" "output not shown" "say: bad output refused" || ko "say bad: $out"
+
+# close: local flow, merge into main
+out=$(cd "$P" && "$WA" close open $K); code=$?; has "$out" "Add due dates to todos" "close open"
+[ $code = 0 ] && has "$out" '"taken"' "close open: one task taken in the same call" || ko "close open take: $out"
+has "$out" '"review_modules"' "close open: review modules listed"
+has "$out" "care: quick" "close open: care tier from the real diff, a one-line change is quick"
+pack=$(printf '%s' "$out" | sed -n 's/.*"review_pack": "\([^"]*\)".*/\1/p')
+[ -f "$pack" ] && grep -q '^## Acceptance criteria' "$pack" && grep -q '^```diff' "$pack" && grep -q '^[+-]' "$pack" \
+  && ok "close take: review pack with criteria and diff" || ko "review pack: $pack"
+out=$(cd "$P" && echo "# fix" >> todo.py && "$WA" fixup $K)
+has "$out" "✅ fixup! feat: due dates on todos · todo.py" "fixup: the change goes to the step that touched the file"
+out=$(echo "" | (cd "$P" && "$WA" close reviewed $K)); has "$out" "to close" "close reviewed"
+out=$(cd "$P" && "$WA" close finalize $K); code=$?
+[ $code = 0 ] && has "$out" "no wiki answer" "finalize: no wiki answer is a warning, never a stop" || ko "finalize no wiki: $code $out"
+has "$out" "fixups folded" "finalize: fixup folded into its step"
+[ -z "$(git -C "$P" log --format=%s main | grep '^fixup!')" ] && ok "finalize: no fixup commit on main" || ko "finalize: fixup left on main"
+(cd "$P" && "$WA" close finish >/dev/null)
+
+out=$(cd "$P" && "$WA" clean); [ ! -d "$WT" ] && ok "clean: settled worktree removed" || ko "clean: $out"
+
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+print(m.absolute_files(["k", "--title", "T", "--body-file", "r/pr.md"])[-1])
+EOF
+)
+case "$out" in /*/r/pr.md) ok "publish: body file made absolute, the job runs in the worktree" ;; *) ko "publish body file: $out" ;; esac
+
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys, io
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+calls = []
+m.task_dir = lambda root, name, key: ("/x", None)
+m.holder = lambda root, key: "/x"
+m.check = lambda *a, **k: True
+m.drop_simulator = lambda key: False
+m.filled = lambda root, folder, key, receipt: receipt
+m.changed_files = lambda folder, since: ["a.py"]
+m.git = lambda *a: ""
+m.flow = lambda root, name, verb, *a, **k: (0, {"key": "k", "needs_publish": True})
+m.cmd_publish = lambda root, args, name="autopilot", quiet=False: calls.append((args, name, quiet)) or 0
+sys.stdin = io.StringIO("RESULT: done\n")
+m.cmd_done("/r", ["k"])
+sys.stdin = io.StringIO("=== ASKED ===\nx\n")
+m.cmd_feedback("/r", ["done", "k"])
+print("CALLS", calls)
+EOF
+)
+has "$out" "CALLS [(['k'], 'autopilot', True), (['k'], 'feedback', True)]" "done publishes the draft PR itself: one call less, one WA-JSON line"
+has "$out" '"needs_publish": false' "done: needs_publish cleared once published"
+
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+m.cfg = lambda root, section, key, default="": "[style.md, swiftui.md, testing.md, wording.md, apple.md, architecture-app.md]"
+m.run_state = lambda root, name: {"conventions": "/c"}
+m.holder = lambda root, key: "/w"
+m.fork_point = lambda root, folder, key: ("abc", "main")
+m.changed_files = lambda folder, since: ["app/Model.py"]
+print("PY", [p.rsplit("/", 1)[1] for p in m.review_modules("/r", "k")])
+m.changed_files = lambda folder, since: ["App/Tests/ATests.swift", "App/fr.lproj/Localizable.strings"]
+print("SW", [p.rsplit("/", 1)[1] for p in m.review_modules("/r", "k")])
+EOF
+)
+has "$out" "PY ['style.md', 'architecture-app.md']" "review modules: no Swift, test or strings file → those modules skipped"
+has "$out" "SW ['style.md', 'testing.md', 'wording.md', 'apple.md', 'architecture-app.md']" "review modules: test and strings files keep theirs, SwiftUI only with a view"
+
+out=$(cd /tmp && python3 - "$WA" <<'EOF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("wa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", loader)); loader.exec_module(m)
+conf = {"sensitive": "auth/, Migrations/"}
+m.cfg = lambda root, section, key, default="": conf.get(key, default)
+t = lambda size, files, lines, added=(): m.tier("/r", "k", size, files, lines, list(added))[0]
+print("T", t("quickwin", ["a.swift"], 23), t("quickwin", ["a.swift"], 23, ["b.swift"]), t("quickwin", ["a", "b", "c", "d"], 20),
+      t("medium", ["a"], 200), t("large", ["a"], 5), t("medium", [f"f{i}" for i in range(16)], 300),
+      t("quickwin", ["App/auth/Token.swift"], 2), t("quickwin", ["db/Migrations/1.sql"], 2))
+EOF
+)
+has "$out" "T quick normal normal normal careful careful careful careful" "care tier: small diff quick, new file or big normal, large / many files / sensitive path careful"
+
+# shots nav: pull seeds the wiki from the template, copies to each side; push saves changes, never over another's edit
+N="$TMP/nav"; mkdir -p "$N/after" "$N/before"; git -C "$N" init -q
+(cd "$N" && "$WA" shots nav pull k1 ios after before > /dev/null)
+[ -f "$N/.whackagent/wiki/screenshots/ios/Common.swift" ] && [ -f "$N/after/Nav/Common.swift" ] && [ -f "$N/before/Nav/Common.swift" ] \
+  && ok "shots nav pull: wiki seeded, both sides fed" || ko "shots nav pull"
+mkdir -p "$N/after/Nav/screens" && echo "// open sheet" > "$N/after/Nav/screens/Sheet.swift"
+(cd "$N" && "$WA" shots nav pull k2 ios after2 > /dev/null 2>&1; mkdir -p after2 && "$WA" shots nav pull k2 ios after2 > /dev/null)
+echo "// edit" >> "$N/after/Nav/Common.swift"
+echo "// other" >> "$N/after2/Nav/Common.swift"
+(cd "$N" && "$WA" shots nav push k2 > /dev/null)
+out=$(cd "$N" && "$WA" shots nav push k1)
+[ -f "$N/.whackagent/wiki/screenshots/ios/screens/Sheet.swift" ] && [ -f "$N/.whackagent/wiki/screenshots/ios/Common.k1.swift" ] \
+  && grep -q other "$N/.whackagent/wiki/screenshots/ios/Common.swift" \
+  && ok "shots nav push: new screen saved, a concurrent edit kept aside" || ko "shots nav push: $out"
+
+# shots nav in a task worktree: written there (rides with the task), the user's checkout stays clean;
+# .whackagent/ ignored by git → the main checkout's copy, the one that lasts
+M="$TMP/navm"; mkdir -p "$M"; git -C "$M" init -q; git -C "$M" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$M" worktree add -q "$TMP/navw" -b wa/k3; mkdir -p "$M/.git/whackagent" "$M/side"
+printf '{"tasks": {"k3": {"dir": "%s"}}}' "$TMP/navw" > "$M/.git/whackagent/close.json"
+(cd "$M" && "$WA" shots nav pull k3 ios side > /dev/null)
+echo "// row" > "$M/side/Nav/Row.swift"; (cd "$M" && "$WA" shots nav push k3 > /dev/null)
+changes=$(python3 - "$WA" "$M" "$TMP/navw" <<'PYEOF3'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+print(" ".join(sorted(m.nav_changes(sys.argv[2], sys.argv[3]))))
+PYEOF3
+)
+[ -f "$TMP/navw/.whackagent/wiki/screenshots/ios/Row.swift" ] && [ -z "$(git -C "$M" status --porcelain -- .whackagent)" ] \
+  && [ "$changes" = ".whackagent/wiki/screenshots/ios/Common.swift .whackagent/wiki/screenshots/ios/Row.swift" ] \
+  && ok "shots nav in a worktree: saved there, for its commit; main checkout clean" || ko "shots nav in a worktree: $changes"
+echo ".whackagent/" > "$M/.gitignore"
+(cd "$M" && "$WA" shots nav pull k3 ios side > /dev/null)
+[ -f "$M/.whackagent/wiki/screenshots/ios/Common.swift" ] && ok "shots nav, .whackagent ignored: main checkout's copy" || ko "shots nav ignored: not in main"
+
+# wiki pages as the wiki agent names them → paths in the task folder, for its finalize commit;
+# .whackagent/ ignored by git → written in the main checkout, nothing to commit
+mkdir -p "$TMP/navw/.whackagent/wiki"; echo "# a" > "$TMP/navw/.whackagent/wiki/push-server.md"; echo "# b" > "$TMP/navw/.whackagent/wiki/mail.md"
+wiki_case() { python3 - "$WA" "$M" "$TMP/navw" <<'PYEOF4'
+import importlib.machinery, importlib.util, os, sys
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+print(os.path.realpath(m.wiki_home(sys.argv[2], sys.argv[3])) == os.path.realpath(sys.argv[2]))
+print(" ".join(m.page_paths(sys.argv[2], sys.argv[3], ["push-server", sys.argv[3] + "/.whackagent/wiki/mail.md", "gone"])))
+PYEOF4
+}
+pages=$(wiki_case)
+[ "$pages" = "True" ] && ok "wiki, .whackagent ignored: main checkout, no page to commit" || ko "wiki ignored: $pages"
+rm "$M/.gitignore"
+pages=$(wiki_case)
+[ "$pages" = "$(printf 'False\n⚠️ wiki page .whackagent/wiki/gone.md not in %s: not committed\n.whackagent/wiki/push-server.md .whackagent/wiki/mail.md .whackagent/wiki/gone.md' "$TMP/navw")" ] \
+  && ok "wiki pages: in the task folder, names and absolute paths → its paths, a missing one said" || ko "wiki pages: $pages"
+
+# autosquash: never over merges (a stacked blocker merged into the base would be flattened in)
+python3 - "$WA" <<'PYEOF2' && ok "autosquash: merges under the fixups → kept as commits" || ko "autosquash over merges"
+import importlib.machinery, importlib.util, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+d = tempfile.mkdtemp()
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+open(f"{d}/a", "w").write("1"); g("add", "-A"); g("commit", "-qm", "base")
+g("switch", "-qc", "blocker"); open(f"{d}/b", "w").write("1"); g("add", "-A"); g("commit", "-qm", "blocker")
+g("switch", "-q", "main"); g("switch", "-qc", "other"); open(f"{d}/o", "w").write("1"); g("add", "-A"); g("commit", "-qm", "other task")
+g("switch", "-q", "main"); g("merge", "-q", "--no-ff", "-m", "merge other", "other")
+g("switch", "-q", "blocker"); g("merge", "-q", "--no-ff", "-m", "merge main", "main")
+open(f"{d}/t", "w").write("1"); g("add", "-A"); g("commit", "-qm", "feat: task")
+open(f"{d}/t", "w").write("2"); g("add", "-A"); g("commit", "-qm", "fixup! feat: task")
+head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+out = m.autosquash(d, "blocker~3")
+assert out and "merges" in out, out
+assert subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
+PYEOF2
+
+# steps: two sharing a message → said with the amend! that renames it, folded at close;
+# a fix in a new file → fixup of the step that made its folder
+python3 - "$WA" <<'PYEOF5' && ok "steps: same message said and renamed at fold; new file's fix → its folder's step" || ko "steps naming / fixup folder"
+import contextlib, importlib.machinery, importlib.util, io, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+d = tempfile.mkdtemp()
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True, text=True).stdout.strip()
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+open(f"{d}/a", "w").write("1"); g("add", "-A"); g("commit", "-qm", "base")
+base = g("rev-parse", "HEAD")
+os.makedirs(f"{d}/Pkg"); open(f"{d}/Pkg/A.swift", "w").write("1"); g("add", "-A"); g("commit", "-qm", "fix: crash")
+open(f"{d}/B.swift", "w").write("1"); g("add", "-A"); g("commit", "-qm", "fix: crash")
+m.fork_point = lambda root, folder, key: (base, "main")
+m.holder = lambda root, key: d
+lines = m.same_subjects(d, d, "k")
+second = g("rev-parse", "--short", "HEAD")
+assert len(lines) == 1 and second in lines[0] and "amend!" in lines[0], lines
+open(f"{d}/Pkg/.swiftlint.yml", "w").write("x")
+with contextlib.redirect_stdout(io.StringIO()):
+    m.cmd_fixup(d, ["k"])
+assert g("log", "-1", "--format=%s") == "fixup! fix: crash" and g("show", "--name-only", "--format=", "HEAD") == "Pkg/.swiftlint.yml"
+pkg_step = g("rev-list", "--reverse", f"{base}..HEAD").split()[0]
+g("commit", "-q", "--allow-empty", "-m", f"amend! {second}", "-m", "fix: close sheets on logout")
+assert m.autosquash(d, base) == "fixups folded into their steps"
+subjects = g("log", "--format=%s", f"{base}..HEAD").splitlines()
+assert subjects == ["fix: close sheets on logout", "fix: crash"], subjects
+assert "Pkg/.swiftlint.yml" in g("show", "--name-only", "--format=", "HEAD~1"), "fixup folded into the folder's step"
+PYEOF5
+
+# doctor: a stack base merged and deleted → fixed in place (line dropped); a branch diverged from origin → ⚠️ with facts, never a stop
+python3 - "$WA" <<'PYEOF3' && ok "doctor: gone stack base fixed, diverged branch → warning with facts" || ko "doctor"
+import importlib.machinery, importlib.util, io, contextlib, json, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+o, d = tempfile.mkdtemp(), tempfile.mkdtemp()
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", o], check=True)
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t"); g("remote", "add", "origin", o)
+os.makedirs(f"{d}/.whackagent/tasks"); open(f"{d}/a", "w").write("1")
+open(f"{d}/.whackagent/tasks/k.md", "w").write("---\ntitle: K\n---\n## Implementation\nstacked on: wa/gone @ abc123\nfiles\n")
+g("add", "-A"); g("commit", "-qm", "base"); g("push", "-q", "origin", "main")
+g("switch", "-qc", "wa/k"); open(f"{d}/t", "w").write("1"); g("add", "t"); g("commit", "-qm", "feat: k"); g("push", "-q", "origin", "wa/k")
+problems, fixed, facts = m.doctor(d, "k")
+assert not problems and any("wa/gone" in f for f in fixed), (problems, fixed)
+assert "stacked on" not in open(f"{d}/.whackagent/tasks/k.md").read()
+g("commit", "-q", "--amend", "--no-edit")  # a rewrite here (restack, fixups folded): force push, no repair
+assert not m.doctor(d, "k")[0], "rewrite flagged"
+g("commit", "-q", "--amend", "-m", "feat: k again")  # origin's commit missing here: repair
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    code = m.healthy(d, "k", "wa close finalize k")
+out = buf.getvalue()
+assert code is None and "⚠️ git" in out and "missing here" in out, out  # never a stop: facts for the pilot
+g("reset", "-q", "--hard", "origin/wa/k")  # another task's commit copied in, the base got it too: dropped
+g("switch", "-q", "main"); open(f"{d}/o", "w").write("1"); g("add", "o"); g("commit", "-qm", "feat: other"); g("push", "-q", "origin", "main")
+g("switch", "-q", "wa/k"); g("cherry-pick", "main")
+problems, fixed, facts = m.doctor(d, "k")
+assert not problems and any("already in main" in f for f in fixed), (problems, fixed)
+assert subprocess.run(["git", "-C", d, "cherry", "origin/main", "HEAD"], capture_output=True, text=True).stdout.count("- ") == 0
+PYEOF3
+
+exit "$fail"

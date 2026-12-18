@@ -4,7 +4,7 @@ Detail of each `Changes` bullet, for a reviewer new to the task.
 
 ## Signals
 
-Before writing, from the repo: `${CLAUDE_PLUGIN_ROOT}/scripts/pr-check signals <base-branch>`. `<base-branch>` = branch name (`develop`; sprint PR → sprint branch), never a sha. Generated → `generated (skipped)`, no signal. Close with `commit.steps: on` → **steps → Changes**.
+Before writing, from the repo: `${CLAUDE_PLUGIN_ROOT}/scripts/pr-check signals <base-branch>`. `<base-branch>` = branch name (`develop`; sprint PR → sprint branch), never a sha. Generated → `generated (skipped)`, no signal.
 
 - **Coverage**: each code file → one `Changes` line. In none → add its line. Tests follow their code.
 - **Split**: new types of a line not linked → one line per group.

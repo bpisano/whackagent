@@ -32,13 +32,13 @@ One **Plan** (config, wiring, autofix commit, baseline, draft). Linter config al
 3. **Autofix** the whole repo, commit alone (`chore: lint autofix`, **git → Commits**). Say how many files.
 4. **Baseline** the rest (**Tools**). Swift → add `baseline: .swiftlint.baseline` to the yml. No baseline tool → list the count, recommend fixing now in one task.
    - Anything frozen → draft `Clear lint baseline` (**store → create**), summary = count per rule.
-5. **Prove** — one build, green. Red → stop, report the first error.
+5. **Prove** — one build, green. Red → fix it, build again. Red twice → **Question**, first error shown.
 
 ## Rules
 
 - Linter config + baseline = the project's. `/wa-update` offers new template rules, never rewrites.
 - Template rule new to a project → its violations join the baseline, as setup.
-- Each lint-backed module section carries `lint: <rule ids>`. The build proves it; the verifier skips it.
+- Each lint-backed module section carries `lint: <rule ids>`. The build proves it; review skips it.
 
 ## Size limits
 
