@@ -376,7 +376,9 @@ impl StatefulWidget for Board<'_> {
         // While the merge confirm waits, its tasks stand out as if picked.
         let concerned = merged.as_ref().map(|tasks| {
             let mut concerned = Selection::default();
-            tasks.iter().for_each(|task| concerned.toggle(task.key.clone()));
+            for task in tasks {
+                concerned.toggle(task.key.clone());
+            }
             concerned
         });
         let footer = Footer::new(self.app, self.release_purpose().is_some())
