@@ -575,7 +575,7 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #13 @ /repo/weathr"#
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #13 @ /repo/weathr"#
             ]
         );
         Ok(())
@@ -644,7 +644,7 @@ mod tests {
             commands(&requests)?,
             [
                 r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo/weathr"#,
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #13 @ /repo/weathr"#,
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #13 @ /repo/weathr"#,
             ]
         );
         assert_eq!(app.mode(), crate::app::Mode::Board);
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #12 @ /repo/weathr"#
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #12 @ /repo/weathr"#
             ]
         );
         Ok(())
@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #12 @ /repo/weathr"#
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #12 @ /repo/weathr"#
             ]
         );
         Ok(())

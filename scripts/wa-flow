@@ -17,8 +17,8 @@ Each phase prints what the user must see (reference/components.md shapes), then 
 line and the task's Report prose, from `-` (stdin) too.
 
 place() is the one rule for where a task is coded: `branch.per_task: false` (and no PR flow) →
-in-place, current branch, sequential; else autopilot → worktree `../.wa-worktrees/<key>`,
-wa-code / wa-feedback / wa-close → the task branch in the main checkout.
+in-place, current branch, sequential; else autopilot → worktree `~/.whackagent/worktrees/<repo>/<key>`,
+wa-feedback / wa-close → the task branch in the main checkout.
 
 Backends `files` and `github` (reference/store-github.md): a github task is a board ticket, its key
 `<n>-<slug>` from its task branch, its file `{tasks}/<key>.md` on that branch. Its locks, pushes and
@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,10 +56,12 @@ def load(name):
 ROUND = load("wa-round")
 BOARD = load("files-board")
 
-SIZES = {"quickwin": "🟢", "medium": "🟡", "large": "🔴"}
+# State glyphs, the TUI's (tui/src/theme/glyphs.rs): what a task line starts with.
+GLYPHS = {"draft": "✎", "grilling": "✎", "todo": "○", "coding": "⠋", "to-test": "●", "to-close": "\uf407",
+          "question": "?", "blocked": "✗", "done": "", "canceled": ""}
 SETTLED = ("done", "canceled")
 DELIVERED = ("to-test", "to-close")
-FIELDS = ("RESULT", "TASK", "FILES", "BUILD", "CHECKS", "SCREENSHOTS", "BEHAVIOR", "NOTES", "BLOCKED")
+FIELDS = ("RESULT", "TASK", "FILES", "BUILD", "CHECKS", "SCREENSHOTS", "BEHAVIOR", "CRITERIA", "NOTES", "BLOCKED")
 SEPARATOR = "=== REPORT ==="
 BACKENDS = ("files", "github")
 
@@ -89,7 +92,7 @@ class Config:
                        + (" (plane: #191)" if self.backend == "plane" else ""))
         self.board = self.backend == "github"
         self.prefix = get("branch", "prefix", "wa/")
-        self.sprint_prefix = get("branch", "sprint_prefix", "sprint/")
+        self.sprint_prefix = get("branch", "sprint_prefix", "")  # v2: no sprint branch unless the config names one
         self.pr_flow = ROUND.pr_flow(self.root, self.backend)
         self.per_task = get("branch", "per_task", "false") == "true" or self.pr_flow
         self.tasks = self.path(get("paths", "tasks", ".whackagent/tasks"))
@@ -100,6 +103,12 @@ class Config:
         self.common = session_links.git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")
         base = get("branch", "base", "current")
         self.base = self.current_base() if base == "current" else base
+        found = re.search(r"^discussion_language:[ \t]*([\w-]+)", text, re.M)
+        self.fr = bool(found) and found.group(1) == "fr"
+
+    def say(self, fr, en):
+        """A line the user reads, in discussion_language (fr or en)."""
+        return fr if self.fr else en
 
     def current_base(self):
         """`branch.base: current`: where HEAD is. On a task or sprint branch, that branch's fork point: the base a
@@ -146,13 +155,43 @@ def read_task(path):
     blockers = re.search(r"^blocked_by:[ \t]*\[(.*?)\]", frontmatter(text), re.M)
     slug = os.path.basename(path)[:-3]
     return SimpleNamespace(
-        slug=slug, key=slug, path=path, title=field("title") or slug, status=field("status"),
+        slug=slug, key=slug, path=path, id=field("id"), title=field("title") or slug, status=field("status"),
+        summary=field("summary") or "",
         type=field("type"), sprint=field("sprint"), size=field("size"), pr=field("pr"),
         blocked_by=[b.strip().strip("\"'") for b in blockers.group(1).split(",") if b.strip()] if blockers else [])
 
 
-def load_tasks(cfg):
-    """Every task, backlog order first. Index = position among the unsettled, never stored."""
+def assign_ids(tasks, write=False):
+    """`files`: a task's number is its `id:`, set once, never reused (reference/tasks.md → Ids). A task
+    without one: next free number, live tasks first in backlog order (their old position), then the rest.
+    In memory only, unless `write` (`wa ids`: at creation and by the migration), so a read never dirties."""
+    used = [int(t.id) for t in tasks if (t.id or "").isdigit()]
+    missing = [t for t in tasks if not (t.id or "").isdigit()]
+    missing.sort(key=lambda t: t.status in SETTLED)  # stable: backlog order kept inside each group
+    for number, task in enumerate(missing, start=max(used, default=0) + 1):
+        task.id = str(number)
+        if not write:
+            continue
+        text = open(task.path).read()
+        match = BOARD.FRONTMATTER.match(text)
+        if match:
+            open(task.path, "w").write(f"---\nid: {number}\n{match.group(1)}---\n{text[match.end():]}")
+    return missing
+
+
+def phase_ids(args):
+    """`wa ids`: writes the missing `id:` lines. One line per task numbered."""
+    cfg = here_cfg()
+    if cfg.board:
+        return 0
+    tasks = load_tasks(cfg, numbered=False)
+    for task in assign_ids(tasks, write=True):
+        emit(f"{task.id} → {task.slug}")
+    return 0
+
+
+def load_tasks(cfg, numbered=True):
+    """Every task, backlog order first. Index = its stored `id:` (assign_ids)."""
     if cfg.board:
         return board_tasks(cfg)
     found = {}
@@ -167,9 +206,10 @@ def load_tasks(cfg):
                 order.append(slug)
     order += [slug for slug in found if slug not in order]
     tasks = [found[slug] for slug in order]
-    live = [t for t in tasks if t.status not in SETTLED]
+    if numbered:
+        assign_ids(tasks)
     for task in tasks:
-        task.index = str(live.index(task) + 1) if task in live else task.slug
+        task.index = task.id or task.slug
     return tasks
 
 
@@ -231,10 +271,15 @@ def fill_blockers(cfg, tasks, picked):
 def task_text(cfg, path, branch=None):
     """A task file's text. github, its branch not checked out here → read from the branch
     (store-github → Helper, read): local first, else origin."""
-    here = session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    # the checkout holding the path (main checkout or a task worktree) and the branch it has out
+    near = os.path.dirname(os.path.abspath(path))
+    while not os.path.isdir(near):
+        near = os.path.dirname(near)
+    top = session_links.git(near, "rev-parse", "--show-toplevel") or cfg.root
+    here = session_links.git(top, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not cfg.board or not branch or here == branch:
         return open(path).read()
-    rel = cfg.rel(path)
+    rel = os.path.relpath(os.path.abspath(path), top)
     for ref in (branch, f"origin/{branch}"):
         shown = run("git", "show", f"{ref}:{rel}", cwd=cfg.root)
         if shown.returncode == 0:
@@ -249,11 +294,25 @@ def load_state(cfg, name="flow"):
         raise Stop(f"no run in progress: wa-flow {'autopilot' if name == 'flow' else name} prepare first")
 
 
-def save_state(cfg, state, name="flow"):
+def save_state(cfg, state, name="flow", only=None):
+    """Written under a lock. `only` = a task key: that task's record lands in the state on disk, the
+    rest as it is there now (another task's finalize may run alongside, `close` in PR flow)."""
+    import fcntl
     path = cfg.state_file(name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(state, f, indent=1, ensure_ascii=False)
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if only is not None:
+            try:
+                disk = json.load(open(path))
+            except (OSError, ValueError):
+                disk = state
+            disk.setdefault("tasks", {})[only] = state["tasks"][only]
+            state = disk
+        tmp = f"{path}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=1, ensure_ascii=False)
+        os.replace(tmp, path)
 
 
 def split_sections(text):
@@ -322,14 +381,13 @@ def place(task, cfg, batch_size, flow="autopilot"):
     """Where a task is coded. Every phase of every command asks here, nothing else decides.
 
     `per_task: false` (PR flow forces it true) → in-place: current branch, main checkout, one task
-    per wave. Else autopilot → worktree, wa-code / wa-feedback / wa-close → task branch in the main
+    per wave. Else autopilot → worktree, wa-feedback / wa-close → task branch in the main
     checkout (`round take`)."""
     if not cfg.per_task:
         return SimpleNamespace(mode="in-place", dir=cfg.root, branch=None, base=None, sprint_branch=None,
                                sequential=batch_size > 1)
     sprint = sprint_branch(cfg, task)
-    where = os.path.normpath(os.path.join(cfg.root, "..", ".wa-worktrees", task.key)) \
-        if flow == "autopilot" else cfg.root
+    where = wa_config.task_worktree(cfg.root, task.key) if flow == "autopilot" else cfg.root
     return SimpleNamespace(mode="worktree" if flow == "autopilot" else "branch", dir=where,
                            branch=cfg.prefix + task.key, base=sprint or cfg.base, sprint_branch=sprint,
                            sequential=False)
@@ -367,20 +425,25 @@ def section(text, heading):
 def set_state(cfg, rec, folder, state, note=None):
     """files store: frontmatter `status:` + the backlog line moved to its section. github: `status:`
     only, the card follows at the next push (store-github → Reconcile).
-    `note`: set `note: <note>`; "" drops a `note: blocked` left by an earlier blocked round."""
+    `note`: set `note: <note>`; "blocked" goes in front of the user's note; "" drops it again."""
     path = path_obj(os.path.join(folder, task_rel(cfg, rec)))
     BOARD.set_status(path, state)
     if note is not None:
         text = path.read_text()
         head = frontmatter(text)
+        rest = text[len(head) + 8:]  # after the closing `---`, cut before the head changes length
         old = re.search(r"^note:[ \t]*(.*)\n", head, re.M)
-        if note and old:
+        mine = (old.group(1).strip() if old else "").removeprefix("blocked").lstrip(" ·")  # the user's own note
+        if note == "blocked":  # a marker in front of the user's note, never in place of it
+            head = head.replace(old.group(0), f"note: blocked · {mine}\n" if mine else "note: blocked\n") if old \
+                else head + "note: blocked\n"
+        elif note and old:
             head = head.replace(old.group(0), f"note: {note}\n")
         elif note:
             head += f"note: {note}\n"
-        elif old and old.group(1).strip() == "blocked":
-            head = head.replace(old.group(0), "")
-        path.write_text(f"---\n{head}---\n{text[len(head) + 8:]}")
+        elif old and old.group(1).strip().startswith("blocked"):
+            head = head.replace(old.group(0), f"note: {mine}\n" if mine else "")
+        path.write_text(f"---\n{head}---\n{rest}")
     if folder == cfg.root and not cfg.board:  # a worktree's backlog stays as is: sibling task branches would conflict on it
         BOARD.move_line(SimpleNamespace(backlog=path_obj(cfg.backlog)), path, state)
 
@@ -415,9 +478,9 @@ def keep_stacked(cfg, rec, folder):
 # ---------------------------------------------------------------- shapes
 
 
-def task_line(task, extra=()):
-    size = SIZES.get(task.size, "")
-    head = f"{task.index} · " + (size + " " if size else "") + f"**{task.title}**"
+def task_line(task, extra=(), state=None):
+    glyph = GLYPHS.get(state or getattr(task, "status", None) or "", "")
+    head = (glyph + " " if glyph else "") + f"{task.index} · **{task.title}**"
     return " · ".join([head, *([task.sprint] if task.sprint else []), *extra])
 
 
@@ -432,7 +495,10 @@ def run(*argv, cwd=None, stdin=None):
 def round_job(*args):
     """One wa-round job: (exit code, its lines)."""
     result = run(sys.executable, os.path.join(HERE, "wa-round"), *args)
-    return result.returncode, result.stdout.strip().splitlines()
+    lines = result.stdout.strip().splitlines()
+    if result.returncode != 0 and result.stderr.strip():  # a crash or usage error: never a silent stop
+        lines += result.stderr.strip().splitlines()[-3:]
+    return result.returncode, lines
 
 
 def voice(kind, text):
@@ -445,6 +511,12 @@ def build_cmd(cfg):
     return cfg.get("build", "command", "")
 
 
+def close_target(cfg, rec=None):
+    """Where /wa-close merges: `close.target`, `base` = the task's own base (its fork point)."""
+    target = cfg.get("close", "target", cfg.base)
+    return (rec.get("base") or cfg.base) if target == "base" and rec else target
+
+
 # ---------------------------------------------------------------- prepare
 
 
@@ -454,6 +526,14 @@ def resolve(tokens, tasks, cfg):
     live = {t.index: t for t in tasks if t.status not in SETTLED}
     sprints = sorted({t.sprint for t in tasks if t.sprint})
     picked, named = [], []
+    plain = lambda text: kebab(unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode())
+    phrase = plain(" ".join(tokens))
+    whole = [t for t in tasks if phrase and phrase in (t.slug, plain(t.title))]
+    if len(whole) == 1 and " " in " ".join(tokens).strip():
+        return whole, []
+    sprint = next((sp for sp in sprints if phrase and plain(sp) == phrase), None)  # "Rendu des mails": one name
+    if sprint:
+        return [t for t in tasks if t.sprint == sprint], [sprint]
     for token in [p.lstrip("#") if cfg.board else p for tok in tokens for p in re.split(r"[,\s]+", tok) if p]:
         span = re.fullmatch(r"(\d+)-(\d+)", token)
         if span and token not in by_slug:
@@ -559,7 +639,7 @@ def payload(cfg, rec):
     has_surfaces = bool(surfaces and ((surfaces.group(1) or "").strip() not in ("", "[]")
                                       or surfaces.group(2).strip()))
     owed = mode in ("autopilot", "always") and has_surfaces
-    lines = [f"Task {rec['n']} {rec['title']}: read {rec['task_file']} (read only, never write it).",
+    lines = [f"Task {rec['n']} {rec['title']}: {rec['task_file']}, its text below (read only, never write it).",
              f"Conventions: {cfg.conventions}"]
     if rec["mode"] == "worktree":
         lines.append(f"Work only under {rec['dir']}, absolute paths, never the main checkout or another worktree.")
@@ -576,9 +656,9 @@ def payload(cfg, rec):
     lines.append("autopilot: true")
     if rec.get("stack"):
         lines.append(f"Stacked: the code of {', '.join(rec['stack'])} is here, reuse it.")
-    plan = os.path.join(HERE, "wa-plan")
-    lines.append(f"Plan: run `{plan} set {rec['key']} \"<brick>\" …` once bricks are split, "
-                 f"`{plan} step {rec['key']} <i>` per brick done. Never `clear`.")
+    plan = os.path.join(HERE, "wa") + " plan"
+    lines.append(f"Plan: run `{plan} set {rec['key']} \"<step>\" …` once the steps are split, "
+                 f"`{plan} step {rec['key']} <i>` per step done. Never `clear`.")
     return "\n".join(lines)
 
 
@@ -612,7 +692,11 @@ def phase_prepare(args):
     lines = []
     ids = [t for t in args.ids if t.strip()]
     if ids:
-        picked, named = resolve(ids, tasks, cfg)
+        try:
+            picked, named = resolve(ids, tasks, cfg)
+        except Stop:
+            which_task(tasks, ("todo",), " ".join(ids), "autopilot")
+            raise
     else:
         picked, named = [t for t in tasks if t.status == "todo"], []
     for sprint in named:
@@ -714,6 +798,8 @@ def blocker_failed(state, rec):
 def take_one(cfg, state, rec):
     """One task: state `coding`, then its place. Returns an exit code, 0 even when skipped.
     github: the claim (wa-round take) is the lock and the state check (store-github → Locks)."""
+    if rec["outcome"] == "blocked":  # its question answered: coded again, same worktree
+        rec["outcome"] = "pending"
     if rec["outcome"] != "pending":
         emit(f"{rec['n']} skipped: already {rec['outcome']}")
         return 0
@@ -725,7 +811,7 @@ def take_one(cfg, state, rec):
     failed = blocker_failed(state, rec)
     if failed:
         rec["outcome"] = "skipped"
-        emit(f"{rec['n']} skipped: ⛔ {failed['n']} did not deliver")
+        emit(cfg.say(f"{rec['n']} sautée : ⛔ {failed['n']} pas livrée", f"{rec['n']} skipped: ⛔ {failed['n']} did not deliver"))
         return 0
     for slug in rec["blocked_by"]:
         other = state["tasks"].get(slug)
@@ -793,6 +879,14 @@ def receipt_paths(text, folder):
     return paths
 
 
+def fork_of(folder, base):
+    """Newest common ancestor of HEAD and the base, local or origin: a local base behind origin (or ahead,
+    unpushed) never drags others' commits into the task's files."""
+    name = base.removeprefix("origin/")
+    refs = [r for r in (name, f"origin/{name}") if session_links.git(folder, "rev-parse", "-q", "--verify", r + "^{commit}")]
+    return session_links.git(folder, "merge-base", "HEAD", *refs) if refs else None
+
+
 def bullets(text):
     return [f"- {l.strip().lstrip('-').strip()}" for l in text.splitlines() if l.strip()]
 
@@ -833,14 +927,15 @@ def phase_deliver(args):
     implementation = [l for l in (keep_stacked(cfg, rec, folder),) if l] + [
         "- Files: " + ", ".join(f"`{p}`" for p in files), f"- Build: {receipt['BUILD']}"]
     implementation += bullets(receipt.get("NOTES", ""))
-    verification = bullets(receipt.get("CHECKS", "")) or ["- Build and tests are the proof, no runtime check."]
+    verification = bullets(receipt.get("CHECKS", "")) + bullets(receipt.get("CRITERIA", "")) \
+        or ["- Build and tests are the proof, no runtime check."]
     if receipt.get("SCREENSHOTS"):
         verification.append(f"- Screenshots: {receipt['SCREENSHOTS']}")
     warn = voice("--ai", "\n".join(implementation + verification))
     write_section(cfg, rec, folder, "Implementation", "\n".join(implementation))
     write_section(cfg, rec, folder, "Verification", "\n".join(verification))
     set_state(cfg, rec, folder, "to-test", note="")
-    paths = list(files)
+    paths = list(dict.fromkeys(files))
     if cfg.board:  # the task file rides on the task branch: its push moves the card
         paths.append(task_rel(cfg, rec))
     elif not cfg.pr_flow:
@@ -850,9 +945,11 @@ def phase_deliver(args):
         argv += ["--type", rec["type"]]
     if rec["mode"] == "worktree" and not cfg.pr_flow:
         argv.append("--remove")
-    code, lines = round_job(*argv, "--", *paths)
+    # the coder commits its steps: no path left to commit is the normal case, never an error
+    code, lines = round_job(*argv, "--", *paths) if paths else (0, [])
     emit(f"{ref(rec)} → to test", *lines, *[f"⚠️ notes: {w}" for w in warn])
     if code != 0:
+        emit(f"{rec['n']} stop at commit: not delivered, fix then `wa done {rec['key']}` again")
         return 1
     rec["outcome"] = "delivered"
     saved = save_report(cfg, rec, report)
@@ -869,9 +966,9 @@ def save_report(cfg, rec, report):
     if not report.strip():
         return None
     where = rec["branch"] or session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD") or cfg.base
-    branch = f"branch: {where} — you're on it" if rec["mode"] == "in-place" else f"branch: {where}"
+    branch = f"branch: {where}, you're on it" if rec["mode"] == "in-place" else f"branch: {where}"
     if rec.get("stacked_on"):
-        branch += f" · ⇡ stacked on {rec['stacked_on']}: land it first"
+        branch += f" · ⇡ stacked on {rec['stacked_on']}: finalize it first"
     lines = report.strip("\n").splitlines()
     at = next((i for i, l in enumerate(lines) if re.match(r"^build [✅❌]", l)), len(lines))
     lines[at:at] = [branch, ""] if at < len(lines) else ["", branch]
@@ -892,7 +989,8 @@ def deliver_blocked(cfg, state, rec, question):
     clear_plan(cfg, rec["key"])
     rec["outcome"], rec["question"] = "blocked", question
     save_state(cfg, state)
-    emit(f"⛔ {ref(rec)} blocked: {question}" + (f" · worktree kept {rec['dir']}" if rec["mode"] == "worktree" else ""))
+    emit(cfg.say(f"⛔ {ref(rec)} : bloquée", f"⛔ {ref(rec)}: blocked"), question,
+         *([cfg.say(f"Code gardé dans {rec['dir']}", f"Code kept in {rec['dir']}")] if rec["mode"] == "worktree" else []))
     if cfg.board:  # store-github → Locks, abort before any push: lock freed, card back to todo
         emit(*round_job("publish", rec["dir"], round_n(rec), "--base", rec["base"], "--blocked", question)[1])
     js({"key": rec["key"], "state": "blocked", "question": question, "dir": rec["dir"]})
@@ -902,11 +1000,27 @@ def deliver_blocked(cfg, state, rec, question):
 # ---------------------------------------------------------------- publish
 
 
+def draft_body(cfg, rec):
+    """A round's draft PR body, by script: the task's criteria. The writer writes the real text at close.
+    (title, body file)."""
+    text = task_text(cfg, rec["task_file"], rec.get("branch"))
+    crit = section(text, "Acceptance criteria").strip()
+    folder = os.path.join(cfg.reports, rec["key"])
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "draft-body.md")
+    open(path, "w").write(f"Draft. The description is written at /wa-close.\n\n## Acceptance criteria\n\n{crit}\n")
+    return rec["title"], path
+
+
 def do_publish(cfg, rec, title, body_file, ready=False):
-    """`round publish` for a task: (exit code, its lines, PR number, url)."""
+    """`round publish` for a task: (exit code, its lines, PR number, url). No title → the script's draft body."""
+    auto = not title or not body_file
+    if auto:
+        title, body_file = draft_body(cfg, rec)
+    title = tagged(cfg, rec, title)
     if cfg.board:
         closes(body_file, round_n(rec))
-    argv = ["publish", rec["dir"], round_n(rec), "--base", rec["base"], "--title", title,
+    argv = ["publish", rec["dir"], round_n(rec), "--base", (rec["base"] or cfg.base), "--title", title,
             "--body-file", body_file, "--build", build_cmd(cfg)]
     if rec["type"]:
         argv += ["--type", rec["type"]]
@@ -914,11 +1028,34 @@ def do_publish(cfg, rec, title, body_file, ready=False):
         argv.append("--stacked")
     if ready:
         argv.append("--ready")
-    if rec["mode"] == "worktree":
+    if auto:
+        argv.append("--draft-body")
+    shots = os.path.join(cfg.reports, rec["key"], "shots")
+    if os.path.isdir(shots):
+        argv += ["--shots", shots]
+    if rec["mode"] == "worktree" and not cfg.pr_flow:  # PR flow: kept for feedback and close, wa clean drops it once merged
         argv.append("--remove")
     code, lines = round_job(*argv)
     found = re.search(r"PR #(\d+).*?(https?://\S+)", lines[0]) if lines else None
     return code, lines, found.group(1) if found else None, found.group(2) if found else None
+
+
+def tagged(cfg, rec, title):
+    """`pr_title_tags: "<path>=<tag>, …"`: each tag whose path the branch touches leads the title, in config order.
+    Added by script, never asked of the writer."""
+    found = re.search(r'^pr_title_tags:[ \t]*"([^"]*)"', cfg.text, re.M)
+    pairs = [p.split("=", 1) for p in (found.group(1) if found else "").split(",") if "=" in p]
+    if not pairs:
+        return title
+    folder, base = rec.get("dir") or cfg.root, rec.get("base") or cfg.base
+    point = fork_of(folder, base)
+    files = session_links.git(folder, "diff", "--name-only", point, "HEAD").split() if point else []
+    tags = []
+    for path, tag in pairs:
+        if any(f.startswith(path.strip()) for f in files) and tag.strip() not in tags:
+            tags.append(tag.strip())
+    missing = [t for t in tags if t not in title]
+    return " ".join(missing + [title]) if missing else title
 
 
 def closes(body_file, n):
@@ -979,7 +1116,7 @@ def build_test_branch(cfg, state, delivered):
     if not delivered:
         return ["no test branch: nothing delivered"]
     if not cfg.per_task:
-        return [f"branch: {here()} — you're on it"]
+        return [f"branch: {here()}, you're on it"]
     all_tasks = state["tasks"]
     order = sorted(delivered, key=lambda r: list(all_tasks).index(r["key"]))
     done = {r["key"] for r in order}
@@ -999,16 +1136,21 @@ def build_test_branch(cfg, state, delivered):
         blocker = next((s for s in rec["blocked_by"] if s in done), "")
         specs.append(f"{rec['key']}={rec['branch']}" + (f":{blocker}" if blocker else ""))
     names = " · ".join(r["n"] for r in ordered)
-    sprints = {r["sprint"] for r in ordered}
-    if len(ordered) == 1 and not ordered[0]["sprint"]:
+    sprints = {r["sprint_branch"] for r in ordered}  # a sprint without its own branch (no sprint prefix) is no sprint here
+    if len(ordered) == 1 and not ordered[0]["sprint_branch"]:
         rec = ordered[0]
         code, lines = round_job("take", cfg.root, round_n(rec), "--base", rec["base"], "--branch", rec["branch"],
                                 "--claim", "none")
         if code == 0:
-            return [f"branch: {rec['branch']} — you're on it"]
-        return [f"⚠️ {rec['branch']} not checked out — {lines[0].split(': ', 1)[-1] if lines else 'busy'} · "
+            return [f"branch: {rec['branch']}, you're on it"]
+        if lines and rec.get("dir") and f"busy at {os.path.realpath(rec['dir'])}" in lines[0]:
+            return [f"branch: {rec['branch']} · worktree {rec['dir']}"]  # its own worktree holds it: a fact, nothing to fix
+        return [f"⚠️ {rec['branch']} not checked out: {lines[0].split(': ', 1)[-1] if lines else 'busy'} · "
                 f"git checkout {rec['branch']}"]
-    if len(sprints) == 1 and "" not in sprints:
+    one_sprint = len(sprints) == 1 and None not in sprints
+    if not one_sprint and cfg.get("autopilot", "test_branch", "off") != "on":  # v2: no test branch unless asked
+        return ["branches: " + " · ".join(f"{r['n']} {r['branch']}" for r in ordered)]
+    if one_sprint:
         name = f"{ordered[0]['sprint_branch']}-test"
         argv = ["test-branch", cfg.root, name, "--base", ordered[0]["sprint_branch"], "--sprint"]
         label = f"test branch: {name} = sprint + {names}"
@@ -1035,9 +1177,9 @@ def finish_lines(cfg, name, code, lines, label, now):
     deleted = [f"deleted {t.removeprefix('deleted ')}" for t in re.findall(r"deleted (\S+)", lines[0])]
     if "not checked out" in lines[0] or now != name:
         files = dirty_files(cfg)
-        return [f"⚠️ built {name}, not checked out — dirty tree ({', '.join(files) or '?'}) · git checkout {name}",
+        return [f"⚠️ built {name}, not checked out: dirty tree ({', '.join(files) or '?'}) · git checkout {name}",
                 label, *extra, *deleted]
-    return [f"{label} — you're on it", *extra, *deleted]
+    return [f"{label}, you're on it", *extra, *deleted]
 
 
 def phase_finish(args):
@@ -1058,23 +1200,22 @@ def phase_finish(args):
     for rec in recs:
         task = SimpleNamespace(index=rec["n"], size=rec["size"], title=rec["title"], sprint=rec["sprint"] if mixed else "")
         stack = [f"⇡ {state['tasks'][b]['n']}" for b in rec["blocked_by"] if b in state["tasks"]] if cfg.per_task else []
-        word = {"delivered": "to test", "blocked": "blocked"}.get(rec["outcome"], "skipped")
-        icon = SIZES.get(rec["size"], "")
-        line = task_line(task, stack)
-        recap.append(f"{line} — {word}")
+        glyph = {"delivered": "to-test", "blocked": "question"}.get(rec["outcome"], "blocked")
+        recap.append(task_line(task, stack, state=glyph))
     for key, info in state["skipped"].items():
-        recap.append(f"{info['n']} · **{info['title']}** · {info['reason']} — skipped")
+        recap.append(f"✗ {info['n']} · **{info['title']}** · {info['reason']}")
     out = [head, "", *recap, "", *branch_lines]
     for rec in delivered:
-        text = open(rec["report"]).read().strip() if rec.get("report") else f"{ref(rec)} — to test"
+        text = open(rec["report"]).read().strip() if rec.get("report") else f"{ref(rec)} : to test"
         out += ["", "---", text]
     for rec in recs:
         if rec["outcome"] == "blocked":
-            kept = f"\nworktree kept {rec['dir']}" if rec["mode"] == "worktree" else ""
-            out += ["", "---", f"**{rec['n']} {rec['question']}**",
-                    f"→ **/wa-task {rec['n']}** (recommended): settle it, then /wa-autopilot {rec['n']}.{kept}"]
+            kept = [cfg.say(f"Code gardé dans {rec['dir']}", f"Code kept in {rec['dir']}")] if rec["mode"] == "worktree" else []
+            out += ["", "---", cfg.say(f"⛔ **{ref(rec)}** : bloquée", f"⛔ **{ref(rec)}**: blocked"), rec["question"], *kept,
+                    cfg.say(f"→ réponds avec /wa-task {rec['n']}, puis relance /wa-autopilot {rec['n']}",
+                            f"→ answer with /wa-task {rec['n']}, then run /wa-autopilot {rec['n']} again")]
     first = delivered[0]["n"] if delivered else None
-    out += ["", f"→ next: /wa-close {first}" if first else "→ next: /wa-board"]
+    out += ["", f"→ next: /wa-close {first}" if first else "→ next: /wa-autopilot"]
     text = "\n".join(out) + "\n"
     folder = args.report_dir or cfg.reports
     os.makedirs(folder, exist_ok=True)
@@ -1130,9 +1271,10 @@ def diff_id(cfg, rec):
                if not cfg.rel(p).startswith("..")]
     rev = next((r for r in ([rec["branch"], f"origin/{rec['branch']}"] if rec["branch"] else [])
                 if ROUND.has_ref(cfg.root, r)), "HEAD")
+    folder = work_dir(cfg, rec)
     parts = [session_links.git(cfg.root, "rev-parse", rev) or "",
-             run("git", "diff", "HEAD", "--", ".", *exclude, cwd=cfg.root).stdout,
-             run("git", "ls-files", "--others", "--exclude-standard", "--", ".", *exclude, cwd=cfg.root).stdout]
+             run("git", "diff", "HEAD", "--", ".", *exclude, cwd=folder).stdout,
+             run("git", "ls-files", "--others", "--exclude-standard", "--", ".", *exclude, cwd=folder).stdout]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:12]
 
 
@@ -1151,6 +1293,8 @@ def take_branch(cfg, rec, dirty=None, claim=None):
     open_blockers = [b for b in rec["blocked_by"] if b in tasks and tasks[b].status not in SETTLED]
     stack = chain_prune([(b, cfg.prefix + b) for b in open_blockers], {b: tasks[b] for b in open_blockers})
     argv = ["take", cfg.root, round_n(rec), "--base", cfg.base, "--branch", rec["branch"]]
+    if rec.get("mode") == "worktree":
+        argv += ["--worktree", rec["dir"]]
     if claim:
         argv += ["--claim", claim]
     if rec["sprint_branch"]:
@@ -1196,14 +1340,21 @@ def sprint_test_branch(cfg, task, tasks):
 CLOSABLE = ("to-test", "to-close")
 
 
+def work_dir(cfg, rec):
+    """Where a close job runs: the task's worktree when it holds the branch (PR flow), else the main checkout."""
+    return rec["dir"] if rec.get("mode") == "worktree" else cfg.root
+
+
 def closing_rec(cfg, task, tasks, kept_slugs):
     spot = place(task, cfg, len(kept_slugs), flow="close")
     rec = record(cfg, task, spot, len(kept_slugs), kept_slugs, tasks)
-    worktree = os.path.normpath(os.path.join(cfg.root, "..", ".wa-worktrees", task.key))
+    worktree = wa_config.task_worktree(cfg.root, task.key)
     text = task_text(cfg, task.path, getattr(task, "branch", None))
     rec.update(status=task.status, mode="in-place" if spot.mode == "in-place" else "branch",
                stacked_at=stacked_at(text), outcome="pending", behavior=[], findings=[],
                worktree=worktree if os.path.isdir(worktree) else None, warnings=[])
+    if cfg.pr_flow and rec["worktree"] and rec["mode"] == "branch":  # the autopilot's worktree holds the branch:
+        rec.update(mode="worktree", dir=rec["worktree"], worktree=None)  # close there, the user's checkout untouched
     rec["diff_id"] = diff_id(cfg, rec)
     stamp = re.findall(r"^diff: (\w+)", section(text, "Review"), re.M)
     rec["review"] = "needed" if task.status == "to-test" else ("fresh" if stamp and stamp[-1] == rec["diff_id"] else "stale")
@@ -1242,7 +1393,11 @@ def phase_close_prepare(args):
     tokens = args.ids.split()
     lines = []
     if tokens:
-        picked, named = resolve(tokens, tasks, cfg)
+        try:
+            picked, named = resolve(tokens, tasks, cfg)
+        except Stop:
+            which_task(tasks, CLOSABLE, args.ids, "close")
+            raise
     else:
         pool = [t for t in tasks if t.status == "to-close"] or [t for t in tasks if t.status == "to-test"]
         picked, named = pool[-1:], []
@@ -1256,7 +1411,7 @@ def phase_close_prepare(args):
             why = "not coded" if task.status in LIVE else task.status
             lines.append(f"{task.index} {task.title} → {why}, left out")
     if not batch:
-        emit(*lines, "nothing to close: no to-test or to-close task", "→ next: /wa-board")
+        emit(*lines, "nothing to close: no to-test or to-close task", "→ next: /wa-autopilot")
         raise Stop("", 1)
     fill_blockers(cfg, tasks, batch)
     notes, kept = [], list(batch)
@@ -1312,10 +1467,14 @@ def phase_close_take(args):
         emit(f"{rec['n']} on {now_branch(cfg)} (in place)")
         js({"key": rec["key"], "branch": now_branch(cfg), "base": rec["base"]})
         return 0
+    before = ROUND.dirty(cfg.root)
     code, lines = take_branch(cfg, rec, args.dirty, claim="keep-state" if cfg.board else None)
     emit(*lines)
     if code == 3:
         rec["outcome"] = "skipped"
+    if code == 0:  # still dirty on the task branch (carried, or already there) = the task's work: finalize commits it
+        after = set(ROUND.dirty(cfg.root))
+        rec["carried"] = list(dict.fromkeys(rec.get("carried", []) + [f for f in before if f in after]))
     save_state(cfg, state, "close")
     if code not in (0, 3):
         return 1
@@ -1334,7 +1493,7 @@ def phase_close_reviewed(args):
         raise Stop(f"{rec['n']}: review.autofix is on, findings open: run the autofix round, then pass --autofixed")
     moved = diff_id(cfg, rec) != rec["diff_id"]
     rec["diff_id"] = diff_id(cfg, rec)
-    path = rec["task_file"]
+    path = os.path.join(home(cfg, rec), task_rel(cfg, rec))
     text = open(path).read()
     old = section(text, "Review").strip()
     old = "" if old.startswith("<!--") else old
@@ -1344,17 +1503,17 @@ def phase_close_reviewed(args):
     if args.blocking:
         rec["findings"] = [l.split(" ", 1)[-1].strip() for l in flat if l.startswith(("🔴", "🟠"))]
         rec["outcome"] = "open"
-        set_state(cfg, rec, cfg.root, "to-test")
+        set_state(cfg, rec, home(cfg, rec), "to-test")
         emit(f"⛔ {ref(rec)} · {len(rec['findings'])} open · back to test")
         # pr-flow → Rounds: the autofix is committed and pushed, no body. github: the task file too, its push
         # moves the card back and frees the review lock (store-github → Reconcile).
         if cfg.pr_flow and (moved or cfg.board):
             keep = set() if cfg.board else {task_rel(cfg, rec), cfg.rel(cfg.backlog)}
-            paths = [p for p in ROUND.dirty(cfg.root) if p not in keep]
-            argv = ["commit", cfg.root, round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
+            paths = [p for p in ROUND.dirty(work_dir(cfg, rec)) if p not in keep]
+            argv = ["commit", work_dir(cfg, rec), round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
             code, lines = round_job(*argv, "--", *paths) if paths else (0, [])
             if code == 0:
-                code, more = round_job("publish", cfg.root, round_n(rec), "--base", rec["base"] or cfg.base, "--build", build_cmd(cfg),
+                code, more = round_job("publish", work_dir(cfg, rec), round_n(rec), "--base", (rec["base"] or cfg.base), "--build", build_cmd(cfg),
                                        *(["--type", rec["type"]] if rec["type"] else []), *(["--stacked"] if rec["stack"] else []))
                 lines += more
             emit(*lines)
@@ -1363,15 +1522,15 @@ def phase_close_reviewed(args):
             emit(*sprint_test_branch(cfg, next(t for t in tasks if t.key == rec["key"]), tasks))
     else:
         rec["outcome"] = "pending"
-        set_state(cfg, rec, cfg.root, "to-close")
+        set_state(cfg, rec, home(cfg, rec), "to-close")
         emit(f"{ref(rec)} → to close")
     save_state(cfg, state, "close")
     js({"key": rec["key"], "state": "to-test" if args.blocking else "to-close", "diff_id": rec["diff_id"]})
     return 0
 
 
-def land_argv(cfg, rec, args, paths):
-    argv = ["close", cfg.root, round_n(rec), "--base", rec["base"] or cfg.base, "--title", rec["title"]]
+def finalize_argv(cfg, rec, args, paths):
+    argv = ["close", work_dir(cfg, rec), round_n(rec), "--base", (rec["base"] or cfg.base), "--title", rec["title"]]
     if rec["type"]:
         argv += ["--type", rec["type"]]
     if cfg.per_task:
@@ -1383,7 +1542,7 @@ def land_argv(cfg, rec, args, paths):
             argv.append("--commit")
         if not cfg.per_task:
             argv.append("--no-branch")
-        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", cfg.get("close", "target", cfg.base),
+        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", close_target(cfg, rec),
                  "--delete-branch", cfg.get("close", "delete_branch", "auto")]
     argv += ["--build", build_cmd(cfg)]
     if rec.get("stacked_on") or rec.get("stack") or rec.get("stacked_at"):
@@ -1394,62 +1553,60 @@ def land_argv(cfg, rec, args, paths):
         argv += ["--split", args.split]
     elif args.split_fallback:
         argv += ["--split-fallback", args.split_fallback]
-    elif cfg.get("commit", "steps", "on") == "on" and (cfg.pr_flow or "--commit" in argv):
-        argv.append("--prepare")
     return argv + ["--", *paths]
 
 
-def phase_close_land(args):
+def phase_close_finalize(args):
     cfg = here_cfg()
     state = load_state(cfg, "close")
     rec = need_rec(state, args.key)
-    task = read_task(rec["task_file"])
-    if rec["outcome"] == "open" or (task.status != "to-close" and not rec.get("landing")):
+    task = read_task(os.path.join(home(cfg, rec), task_rel(cfg, rec)))
+    if rec["outcome"] == "open" or (task.status != "to-close" and not rec.get("finalizing")):
         raise Stop(f"{rec['n']} not reviewed: state {task.status}, review it first")
     early = not cfg.pr_flow and cfg.get("commit", "auto_commit_after_validation", "false") == "true"
-    head = session_links.git(cfg.root, "rev-parse", "HEAD")
+    head = session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD")
     if not cfg.pr_flow and early:
-        rec["landing"] = True
-        set_state(cfg, rec, cfg.root, "done")
-    paths = list(dict.fromkeys(rec["files"] + args.pages + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))]
-                                                           if args.glossary else [])))
+        rec["finalizing"] = True
+        set_state(cfg, rec, home(cfg, rec), "done")
+    paths = list(dict.fromkeys(rec["files"] + rec.get("carried", []) + args.include + args.pages
+                               + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))] if args.glossary else [])))
     paths += [task_rel(cfg, rec)] + ([cfg.rel(cfg.backlog)] if not cfg.pr_flow else [])
-    code, lines = round_job(*land_argv(cfg, rec, args, paths))
+    code, lines = round_job(*finalize_argv(cfg, rec, args, paths))
     emit(*lines)
     first = lines[0] if lines else ""
     if code != 0:
-        if early and "in progress" not in first and session_links.git(cfg.root, "rev-parse", "HEAD") == head:
-            set_state(cfg, rec, cfg.root, "to-close")
-            rec["landing"] = False
+        if early and "in progress" not in first and session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD") == head:
+            set_state(cfg, rec, home(cfg, rec), "to-close")
+            rec["finalizing"] = False
         if cfg.board and "in progress" not in first:  # store-github → Locks, review aborted: lock freed alone
             board(cfg, "release", round_n(rec), "coding")
         rec["outcome"] = "stopped"
         rec["stop"] = first
-        save_state(cfg, state, "close")
+        save_state(cfg, state, "close", only=rec["key"])
         js({"key": rec["key"], "stop": first})
         return 1
     if "ready to split" in first:
         found = re.search(r"HEAD (\w+)", first)
-        save_state(cfg, state, "close")
+        save_state(cfg, state, "close", only=rec["key"])
         js({"key": rec["key"], "needs_split": True, "head": found.group(1) if found else None,
-            "task_file": rec["task_file"], "base": rec["base"] or cfg.base, "build": build_cmd(cfg)})
+            "task_file": rec["task_file"], "base": (rec["base"] or cfg.base), "build": build_cmd(cfg)})
         return 0
-    where = re.search(r"landed (\S+)", first)
+    where = re.search(r"finalized (\S+)", first)
     rec["where"] = where.group(1) if where else None
     rec["warnings"] += [f"{rec['n']} {w}" for w in re.findall(r"(steps fallback: [^·]+)", first)]
     rec["warnings"] += [f"{rec['n']} {l}" for l in lines[1:] if l.startswith("⚠️")]
     if not cfg.pr_flow and not early:
-        set_state(cfg, rec, cfg.root, "done")
+        set_state(cfg, rec, home(cfg, rec), "done")
     publish = cfg.pr_flow or cfg.get("close", "strategy", "nothing") == "pr"
-    rec["outcome"] = "landed"
-    rec["landing"] = True
+    rec["outcome"] = "finalized"
+    rec["finalizing"] = True
     sprint_left = [t for t in load_tasks(cfg) if rec["sprint"] and t.sprint == rec["sprint"] and t.status in LIVE]
     rec["sprint_complete"] = bool(rec["sprint"] and not sprint_left and not cfg.pr_flow)
     if rec["sprint_complete"]:
         members = [t for t in load_tasks(cfg) if t.sprint == rec["sprint"] and t.status != "canceled"]
-        emit(f"🏁 {rec['sprint']} — {len(members)}/{len(members)}")
-    save_state(cfg, state, "close")
-    js({"key": rec["key"], "landed": rec["where"], "needs_publish": publish, "writer": rec.get("writer"),
+        emit(f"🏁 {rec['sprint']} {len(members)}/{len(members)}")
+    save_state(cfg, state, "close", only=rec["key"])
+    js({"key": rec["key"], "finalized": rec["where"], "needs_publish": publish, "writer": rec.get("writer"),
         "sprint_complete": rec["sprint"] if rec["sprint_complete"] else None, "warnings": rec["warnings"]})
     return 0
 
@@ -1462,7 +1619,7 @@ def phase_close_sprint(args):
         raise Stop("no complete sprint in this run")
     argv = ["sprint", cfg.root, rec["sprint_branch"], "--base", cfg.base]
     if not cfg.pr_flow:
-        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", cfg.get("close", "target", cfg.base),
+        argv += ["--strategy", cfg.get("close", "strategy", "nothing"), "--target", close_target(cfg, rec),
                  "--delete-branch", cfg.get("close", "delete_branch", "auto")]
     if args.ship:
         argv.append("--ship")
@@ -1477,15 +1634,15 @@ def phase_close_publish(args):
     cfg = here_cfg()
     state = load_state(cfg, "close")
     rec = need_rec(state, args.key)
-    if rec["outcome"] != "landed":
-        raise Stop(f"{rec['n']}: land it first")
-    rec["dir"] = cfg.root
-    rec["mode"] = "branch"
+    if rec["outcome"] != "finalized":
+        raise Stop(f"{rec['n']}: finalize it first")
+    # a copy: the stored record keeps its mode, so a publish run again still works in the task's worktree
+    job = dict(rec, dir=work_dir(cfg, rec), mode="branch")  # PR flow: the worktree stays until the merge (wa clean)
     if not cfg.pr_flow:
-        rec["base"] = cfg.get("close", "target", cfg.base)
-    code, lines, rec["pr"], rec["url"] = do_publish(cfg, rec, args.title, args.body_file, ready=True)
+        job["base"] = close_target(cfg, rec)
+    code, lines, rec["pr"], rec["url"] = do_publish(cfg, job, args.title, args.body_file, ready=True)
     emit(*lines)
-    save_state(cfg, state, "close")
+    save_state(cfg, state, "close", only=rec["key"])
     if code != 0:
         return 1
     js({"key": rec["key"], "pr": rec["pr"], "url": rec["url"]})
@@ -1493,7 +1650,7 @@ def phase_close_publish(args):
 
 
 def next_branch(cfg, state):
-    """close step 12: after a local landing, the top unblocked `todo` task's branch."""
+    """close step 12: after a local finalize, the top unblocked `todo` task's branch."""
     if cfg.pr_flow or not cfg.per_task or cfg.get("branch", "checkout_next", "true") != "true" \
             or cfg.get("commit", "auto_commit_after_validation", "false") != "true":
         return None, []
@@ -1507,7 +1664,7 @@ def next_branch(cfg, state):
     rec = {"key": nxt.key, "branch": spot.branch, "base": spot.base, "sprint_branch": spot.sprint_branch,
            "blocked_by": nxt.blocked_by, "task_file": nxt.path}
     code, lines = take_branch(cfg, rec)
-    return (nxt, [f"branch: {rec['branch']} — you're on it"]) if code == 0 else (None, [])
+    return (nxt, [f"branch: {rec['branch']}, you're on it"]) if code == 0 else (None, [])
 
 
 def phase_close_finish(args):
@@ -1515,10 +1672,10 @@ def phase_close_finish(args):
     state = load_state(cfg, "close")
     recs = list(state["tasks"].values())
     by = state["tasks"]
-    landed = [r for r in recs if r["outcome"] == "landed"]
+    done = [r for r in recs if r["outcome"] == "finalized"]
     out = []
-    if len(landed) == 1:
-        r = landed[0]
+    if len(done) == 1:
+        r = done[0]
         if r.get("pr"):
             where = f"PR #{r['pr']} ready"
         elif r["branch"] and r["where"] == r["branch"]:
@@ -1526,13 +1683,13 @@ def phase_close_finish(args):
         elif r["branch"]:
             where = f"{r['branch']} → {r['where']}"
         else:
-            where = f"landed on {r['where']}"
+            where = f"finalized on {r['where']}"
         out.append(f"✅ {r['n']} **{r['title']}** · {where}")
-    elif landed:
-        sprints = {r["sprint"] for r in landed if r["sprint"]}
-        out.append(f"✅ {len(landed)} tasks ready" + (f" · **{sprints.copy().pop()}**" if len(sprints) == 1 else "")
-                   + (" · merge in order" if any(r["stack"] for r in landed) else ""))
-        for i, r in enumerate(landed, 1):
+    elif done:
+        sprints = {r["sprint"] for r in done if r["sprint"]}
+        out.append(f"✅ {len(done)} tasks ready" + (f" · **{sprints.copy().pop()}**" if len(sprints) == 1 else "")
+                   + (" · merge in order" if any(r["stack"] for r in done) else ""))
+        for i, r in enumerate(done, 1):
             out.append(f"  {i}.  {r['n']}  {r['title']}  " + (f"PR #{r['pr']}" if r.get("pr") else f"→ {r['where']}"))
     for r in recs:
         if r["outcome"] == "open":
@@ -1546,32 +1703,32 @@ def phase_close_finish(args):
                 by[b]["n"] for b in r["blocked_by"] if by.get(b, {}).get("outcome") in ("open", "stopped")) + ".")
     for note in state.get("notes", []):
         out.append(note)
-    warns = [f"⚠️ retest {r['n']} : {line}" for r in landed for line in r["behavior"]]
-    warns += [f"⚠️ {w}" for r in landed for w in r["warnings"]]
+    warns = [f"⚠️ retest {r['n']} : {line}" for r in done for line in r["behavior"]]
+    warns += [f"⚠️ {w}" for r in done for w in r["warnings"]]
     if cfg.get("close", "strategy", "nothing") == "nothing" and not cfg.pr_flow and cfg.per_task:
-        warns += [f"⚠️ {r['n']} branch kept: PR is yours" for r in landed if r["where"] == r["branch"]]
+        warns += [f"⚠️ {r['n']} branch kept: PR is yours" for r in done if r["where"] == r["branch"]]
     if warns:
         out += ["", *warns]
-    nxt, branch_lines = next_branch(cfg, state) if landed else (None, [])
+    nxt, branch_lines = next_branch(cfg, state) if done else (None, [])
     if branch_lines:
         out += ["", *branch_lines]
-    pr = next((r for r in landed if r.get("url")), None)
+    pr = next((r for r in done if r.get("url")), None)
     stopped = next((r for r in recs if r["outcome"] == "open"), None)
     if nxt:
-        follow = f"/wa-code {nxt.index}"
+        follow = f"/wa-autopilot {nxt.index}"
     elif pr:
         follow = f"merge {pr['url']}"
-    elif stopped and not landed:
+    elif stopped and not done:
         follow = f"/wa-feedback {stopped['n']}"
     else:
-        follow = "/wa-board"
+        follow = "/wa-autopilot"
     out += ["", f"→ next: {follow}"]
     text = "\n".join(out).strip("\n")
     emit(text)
     for line in voice("--ai", text):
-        emit(f"⚠️ landing {line}")
-    sprint = next((r["sprint"] for r in landed if r.get("sprint_complete")), None)
-    js({"landed": [r["key"] for r in landed], "sprint_complete": sprint, "next": follow,
+        emit(f"⚠️ finalize {line}")
+    sprint = next((r["sprint"] for r in done if r.get("sprint_complete")), None)
+    js({"finalized": [r["key"] for r in done], "sprint_complete": sprint, "next": follow,
         "target": cfg.get("close", "target", cfg.base)})
     return 0
 
@@ -1584,11 +1741,64 @@ def round_number(text):
 
 
 def feedback_rec(cfg, task, tasks):
+    """Feedback codes in the task's worktree (`wa_config.task_worktree`) (warm build, the user's checkout
+    untouched), unless the main checkout is already on the task branch."""
     spot = place(task, cfg, 1, flow="feedback")
     rec = record(cfg, task, spot, 1, set(), tasks)
-    rec.update(mode="in-place" if spot.mode == "in-place" else "branch",
-               stacked_at=stacked_at(task_text(cfg, task.path, getattr(task, "branch", None))))
+    mode = "in-place" if spot.mode == "in-place" else "branch"
+    if mode == "branch" and now_branch(cfg) != rec["branch"]:
+        mode, rec["dir"] = "worktree", wa_config.task_worktree(cfg.root, task.key)
+    rec.update(mode=mode, stacked_at=stacked_at(task_text(cfg, task.path, getattr(task, "branch", None))))
     return rec
+
+
+PR_REF = re.compile(r"\s*(?:PR\s*#?\s*|https?://\S+/pull/)(\d+)\b[\s,:;—–-]*", re.I)
+
+
+def task_by_pr(cfg, tasks, number):
+    """The task whose PR is `number`: its `pr:` field, else the PR's branch (`gh pr view`)."""
+    own = [t for t in tasks if str(t.pr or "").lstrip("#") == number]
+    if own:
+        return own[0]
+    done = run("gh", "pr", "view", number, "--json", "headRefName", "-q", ".headRefName", cwd=cfg.root)
+    branch = done.stdout.strip() if done.returncode == 0 else ""
+    return next((t for t in tasks if branch and (branch == cfg.prefix + t.slug or branch.endswith("/" + t.slug)
+                                                 or branch.endswith("-" + t.slug))), None)
+
+
+def which_task(tasks, states, text, verb):
+    """No sure match: the tasks it could mean, for the pilot to pick (exit 3). Never a guess here.
+    None could → returns: the caller's own stop stands."""
+    if not any(t.status in states for t in tasks):
+        return
+    emit(f"? which task: \"{text[:80]}\" names none for sure. Pick the one meant, then "
+         f"`wa {verb} open \"<slug>{' <notes>' if verb == 'feedback' else ''}\"`; two fit → ask.")
+    sprints = sorted({t.sprint for t in tasks if t.sprint and t.status in states})
+    if verb == "autopilot" and sprints:
+        emit("  sprints: " + " · ".join(sprints))
+    for t in tasks:
+        if t.status in states:
+            emit(f"  {t.index} · {t.slug} · {t.title} · {t.status.replace('-', ' ')}"
+                 + (f" · {t.sprint}" if t.sprint else "") + (f" · {t.summary}" if getattr(t, "summary", "") else ""))
+    raise Stop("", 3)
+
+
+def title_in_front(raw, tasks):
+    """`Bloquer le swipe de la sheet séries\n- notes…` → (that task, the notes). None found → (None, raw)."""
+    plain = lambda text: kebab(unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode())
+    names = {}
+    for task in tasks:
+        if task.status not in SETTLED:
+            names.setdefault(plain(task.title), task)
+            names.setdefault(task.slug, task)
+    words = list(re.finditer(r"\S+", raw))
+    for k in range(len(words), 0, -1):
+        if not re.search(r"\w", words[k - 1].group()):  # "-" of a notes list: not part of the title
+            continue
+        found = names.get(plain(raw[:words[k - 1].end()]))
+        if found:
+            return found, re.sub(r"^\s*[:—–]?\s*", "", raw[words[k - 1].end():]).strip()  # a list dash stays
+    return None, raw
 
 
 def phase_feedback_prepare(args):
@@ -1599,13 +1809,25 @@ def phase_feedback_prepare(args):
     by_slug = {t.slug: t for t in tasks}
     live = {t.index: t for t in tasks if t.status not in SETTLED}
     task, notes = by_slug.get(head) or live.get(head) or (live.get("#" + head.lstrip("#")) if cfg.board else None), rest.strip()
+    pr = PR_REF.match(raw)
+    if pr:  # "PR 1523", "PR #1523", a PR link: always a PR, never a task id
+        task, notes = task_by_pr(cfg, tasks, pr.group(1)), raw[pr.end():].strip()
+        if not task:
+            raise Stop(f"no task for PR #{pr.group(1)}")
+    elif not task and re.fullmatch(r"#?\d+", head):  # bare number, no such task: maybe a PR
+        task = task_by_pr(cfg, tasks, head.lstrip("#"))
+    if not task and not pr:  # a title (or slug) in front, the notes after: longest match wins
+        task, notes = title_in_front(raw, tasks)
+    open_ones = [t for t in tasks if t.status in ("coding", "to-test", "to-close")]
+    if not task and raw and len(open_ones) > 1:
+        which_task(tasks, ("coding", "to-test", "to-close"), raw, "feedback")
     if not task:
         notes = raw
         coding = [t for t in tasks if t.status == "coding"]
         pool = coding or [t for t in tasks if t.status == "to-test"]
         task = pool[-1] if pool else None
     if not task:
-        emit("nothing to apply notes on: no coding or to-test task", "→ next: /wa-board")
+        emit("nothing to apply notes on: no coding or to-test task", "→ next: /wa-autopilot")
         raise Stop("", 1)
     if task.status not in ("coding", "to-test", "to-close"):
         raise Stop(f"{task.index} {task.title} is {task.status.replace('-', ' ')}: nothing to apply notes on")
@@ -1632,22 +1854,22 @@ def phase_feedback_prepare(args):
             emit(*lines)
             if code != 0:
                 raise Stop("", 1)
-        else:
+        elif rec["mode"] == "branch":
             switch = f"⚠️ code on {rec['branch']}, you're on {here}: switch?"
             emit(switch)
     if task.status == "to-close":
-        emit("to close: the review goes stale, the round ends to test")
+        emit("to close: stays to close, the PR stays ready; this round is published like any other")
     for other in tasks:
         if task.slug in other.blocked_by and other.status in ("coding", *CLOSABLE):
             emit(f"⚠️ {other.index} {other.title} is stacked above: stale until its next round")
-    if cfg.pr_flow and task.pr:
+    if cfg.pr_flow and task.pr and task.status != "to-close":  # a PR ready to merge stays ready
         run("gh", "pr", "ready", "--undo", task.pr, cwd=cfg.root)
     emit("", "```task", *[f"## {h}\n{section(text, h).strip()}\n" for h in
                           ("Acceptance criteria", "Implementation", "Review") if section(text, h).strip()], "```")
-    plan = os.path.join(HERE, "wa-plan")
+    plan = os.path.join(HERE, "wa") + " plan"
     js({"key": task.key, "n": task.index, "title": task.title, "status": task.status, "task_file": task.path,
         "round": round_number(text), "notes": notes, "mode": rec["mode"], "branch": rec["branch"] or here,
-        "switch": bool(switch), "take": cfg.board, "pr_flow": cfg.pr_flow, "files": impl_files(text),
+        "switch": bool(switch), "take": cfg.board or rec["mode"] == "worktree", "dir": rec["dir"], "pr_flow": cfg.pr_flow, "files": impl_files(text),
         "verify": cfg.get("verify", "mode", "autopilot"), "build": build_cmd(cfg),
         "test": cfg.get("build", "test_command", ""), "lint": cfg.get("lint", "fix_command", ""),
         "inline_micro_fixes": cfg.get("review", "inline_micro_fixes", "true") != "false",
@@ -1716,14 +1938,14 @@ def phase_feedback_deliver(args):
     if not task:
         raise Stop(f"{args.key} is not a task")
     rec = feedback_rec(cfg, task, tasks)
-    rec["dir"] = cfg.root
     parts = parts_of(sys.stdin.read())
     report = parts.get("REPORT", "")
     bad = voice("--ai", report) if report else []
     if bad:
         emit(f"{rec['n']} stop at report: voice-check", *bad)
         return 1
-    path = task.path
+    where = home(cfg, rec)
+    path = os.path.join(where, task_rel(cfg, rec)) if where != cfg.root else task.path
     text = open(path).read()
     number = round_number(text)
     files = receipt_paths(parts.get("FILES", ""), cfg.root)
@@ -1757,11 +1979,12 @@ def phase_feedback_deliver(args):
         text = set_section(text, "Context / Decisions", swap_lines(section(text, "Context / Decisions"), bare(parts.get("SUPERSEDES", "")),
                                                                     bare(parts["CONTEXT"])))
     open(path, "w").write(text)
-    set_state(cfg, rec, cfg.root, "to-test", note="")
+    state = "to-close" if task.status == "to-close" else "to-test"  # ready to merge stays ready to merge
+    set_state(cfg, rec, where, state, note="")
     lines = []
     if cfg.pr_flow:
-        argv = ["commit", cfg.root, round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
-        code, lines = round_job(*argv, "--", *files, cfg.rel(path))
+        argv = ["commit", rec["dir"], round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
+        code, lines = round_job(*argv, "--", *dict.fromkeys(files), task_rel(cfg, rec))  # repo-relative: right in the task worktree too
         if code != 0:
             emit(*lines)
             return 1
@@ -1771,8 +1994,8 @@ def phase_feedback_deliver(args):
     if saved:
         emit(open(saved).read().rstrip("\n"))
     emit(*lines, *branch_lines, *[f"⚠️ notes: {w}" for w in warn])
-    js({"key": rec["key"], "state": "to-test", "round": number, "report": saved, "needs_publish": cfg.pr_flow,
-        "writer": writer_inputs(cfg, {**rec, "dir": cfg.root}) if cfg.pr_flow else None})
+    js({"key": rec["key"], "state": state, "round": number, "report": saved, "needs_publish": cfg.pr_flow,
+        "writer": writer_inputs(cfg, rec) if cfg.pr_flow else None})
     return 0
 
 
@@ -1783,8 +2006,8 @@ def phase_feedback_publish(args):
     if not task or not cfg.pr_flow:
         raise Stop(f"{args.key}: nothing to publish (PR flow task)")
     rec = feedback_rec(cfg, task, tasks)
-    rec["dir"], rec["mode"] = cfg.root, "branch"
-    code, lines, pr, url = do_publish(cfg, rec, args.title, args.body_file)
+    # ready to merge stays ready: a feedback round never puts the PR back to draft
+    code, lines, pr, url = do_publish(cfg, rec, args.title, args.body_file, ready=task.status == "to-close")
     emit(*lines)
     if code != 0:
         return 1
@@ -1798,6 +2021,8 @@ def phase_feedback_publish(args):
 def parser():
     p = argparse.ArgumentParser(prog="wa-flow", description="whackagent flow driver (internal)")
     top = p.add_subparsers(dest="command", required=True)
+    s = top.add_parser("ids")
+    s.set_defaults(func=phase_ids)
     s = top.add_parser("read")
     s.add_argument("specs", nargs="+")
     s.set_defaults(func=phase_read)
@@ -1822,8 +2047,8 @@ def parser():
     s = sub.add_parser("publish")
     s.add_argument("repo")
     s.add_argument("key")
-    s.add_argument("--title", required=True)
-    s.add_argument("--body-file", required=True)
+    s.add_argument("--title")
+    s.add_argument("--body-file")
     s.set_defaults(func=phase_publish)
     s = sub.add_parser("finish")
     s.add_argument("repo")
@@ -1844,13 +2069,14 @@ def parser():
     s.add_argument("--autofixed", action="store_true")
     s.add_argument("--behavior", action="append", default=[])
     s.set_defaults(func=phase_close_reviewed)
-    s = sub.add_parser("land")
+    s = sub.add_parser("finalize")
     s.add_argument("key")
     s.add_argument("--pages", nargs="*", default=[])
     s.add_argument("--glossary", action="store_true")
+    s.add_argument("--include", nargs="*", default=[])
     s.add_argument("--split")
     s.add_argument("--split-fallback")
-    s.set_defaults(func=phase_close_land)
+    s.set_defaults(func=phase_close_finalize)
     s = sub.add_parser("publish")
     s.add_argument("key")
     s.add_argument("--title", required=True)
@@ -1877,8 +2103,8 @@ def parser():
     s.set_defaults(func=phase_feedback_deliver)
     s = sub.add_parser("publish")
     s.add_argument("key")
-    s.add_argument("--title", required=True)
-    s.add_argument("--body-file", required=True)
+    s.add_argument("--title")
+    s.add_argument("--body-file")
     s.set_defaults(func=phase_feedback_publish)
     return p
 

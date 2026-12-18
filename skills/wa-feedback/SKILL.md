@@ -1,31 +1,61 @@
 ---
 name: wa-feedback
-description: Applies your notes on a coded task, then re-checks it. Use after /wa-code or /wa-autopilot.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/wa-run:*)
+description: Applies your notes on a coded task, then re-checks it. Use after /wa-autopilot.
+model: opus
 ---
 
 # /wa-feedback
 
-Applies the user's notes on a coded task, without losing rules. Ends at `to-test`. `wa-run` triages the notes, fixes, proves build and tests, writes the task file and report: you relay its output and its questions.
+Applies the user's notes on a coded task. Each note becomes a criterion the task must meet. Ends at `to-test`, or stays `to-close`. `wa` does the plumbing (task, branch, checks, task file, draft PR) and never refuses. You triage and fix.
+
+Read: voice, components
+
+`wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Bash `timeout` 600000 on every call. Every call prints what to show, then `WA-JSON: {…}`: read it, never filter it out.
 
 ## Steps
 
-1. **Run** — the notes reach the script through stdin, never through a shell string. Bash `timeout` 600000:
+1. **Open** — `wa feedback open "$ARGUMENTS"`: the task, its sections, JSON (`key`, `notes`, `round`, `files`, `take`, `mode`, `dir`, `dossier`).
+   - Exit 3 `? which task` → pick from its list the task the user means, open again with its slug. Two fit → **Question**, best first.
+   - `take` or `switch` → `wa feedback take <key>`: a dirty tree rides along, never asked.
+2. **Triage** — split the notes into sentences. Each one, bucket said out loud:
+   - **defect** — misses a criterion → fix.
+   - **adjustment** — works, not what the user wants → fix + a new criterion in the user's words, replacing any it contradicts.
+   - **new scope** — never covered → not coded: propose `/wa-task <desc>`.
+   - **rule** — durable preference ("always X", "never Y") → *Rule*, then adjustment.
+   - Never "already in place": the user saw the app. What they ask is not on screen yet.
+3. **Fix** — yourself, in `dir`. Coded in this session → you know the code. Else the `dossier` file first: task, commits, diff.
+   - Minimal diff, only what the notes name.
+   - Then `wa fixup <key>`: each changed file → `fixup!` of its step, `/wa-close` folds them.
+   - Each criterion the round adds: say where it shows on screen.
+4. **Deliver** — one call, it runs the checks:
    ```
-   ${CLAUDE_PLUGIN_ROOT}/scripts/wa-run feedback "$PWD" --stdin <<'WA_NOTES'
-   $ARGUMENTS
-   WA_NOTES
+   wa feedback done <key> <<'EOF'
+   === ASKED ===     the user's words
+   === TRIAGE ===    one line a note
+   === CHANGES ===   one line a fix
+   === VERIFY ===    one line a new criterion: how it is met
+   === RULE ===      rule captured, optional
+   === CRITERIA ===  one line a defect or adjustment sentence, as a checkable criterion
+   === REPLACES ===  criterion it contradicts, verbatim, optional
+   === REPORT ===
+   <components → Report, feedback variant>
+   EOF
    ```
-2. **Show** — its output verbatim, no prose of your own. The `WA-JSON:` line stays unshown.
-3. **Ask** — exit 3 + a `WA-ASK: {…}` line: `AskUserQuestion` with its `question` and `options`, `recommended` first and marked (Recommended). Then `${CLAUDE_PLUGIN_ROOT}/scripts/wa-run feedback "$PWD" --resume <run> --answer "<picked option or typed text>"`, back to step 2. `<run>` = the line's `run`.
-4. **Cut off** — Bash timed out, no `WA-JSON:` line → `${CLAUDE_PLUGIN_ROOT}/scripts/wa-run feedback "$PWD" --resume last`, back to step 2.
+   - `🔁 checks red` → fix the ❌ lines, again. Still red after 2 → add `--anyway`.
+   - PR: `wa feedback done` pushes and updates it. `needs_publish` still true → `wa feedback publish <key>`.
+   - `⚠️ git: …` → sort it out with git in `dir` (facts given), then the same call again.
+5. **Reply** — in your words, from its output: no file, no `wa say`. The end-of-turn hook checks the voice.
+
+## Rule
+
+Into `{conventions}/project.md`, under its topic section (`## UI`, `## Style`…), added if missing. Base modules read-only. Draft the line, show it, write only on yes.
 
 ## Never
 
-- Never read, edit or run anything else: no git, no task file, no plugin file.
-- Never answer a `WA-ASK` yourself.
-- Never add prose to the output.
+- Never ask before a push or a PR edit: the PR flow is the user's standing yes.
+- Never widen scope, never set `done`.
+- Never leave the user stuck: worst case one **Question**, your recommendation first, and you do it on yes.
 
 ## Next
 
-- Printed by the output (`→ next: …`).
+- `→ next: test it, then /wa-feedback <id> <notes> or /wa-close <id>`.

@@ -259,7 +259,10 @@ impl ProjectSync {
             if let Some(backlog) = &self.backlog {
                 let indexes = backlog.display_indexes()?;
                 for copy in &mut listed {
-                    copy.task.display_index = indexes.get(&copy.task.key).copied();
+                    // its stored `id:` (wa ids); the backlog position only for a task not numbered yet
+                    if copy.task.display_index.is_none() {
+                        copy.task.display_index = indexes.get(&copy.task.key).copied();
+                    }
                 }
             }
             Ok(listed)

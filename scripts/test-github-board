@@ -150,6 +150,31 @@ board.op_claim = lambda args: None
 os.environ["WA_WORKSPACES_FILE"] = str(blocked / "workspaces.jsonl")
 check(run(home, "claim", "14", "coding") == 0, "unwritable journal leaves the claim a success")
 
+# land: the grill's task file pushed on its branch in one call, then the card reconciled
+import subprocess
+g = lambda cwd, *a: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout.strip()
+env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+os.environ.update(env)
+origin, repo = tmp / "origin.git", tmp / "repo"
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+(repo / "README").write_text("x\n")
+g(repo, "add", "-A"); g(repo, "commit", "-qm", "init"); g(repo, "remote", "add", "origin", str(origin))
+g(repo, "push", "-q", "origin", "main"); g(repo, "push", "-q", "origin", "main:refs/heads/wa/7-add-x")
+task = tmp / "7-add-x.md"
+task.write_text("---\nissue: 7\nstatus: todo\n---\n")
+reconciled = []
+board.load = lambda: {"repo": "o/r", "tasks_path": ".whackagent/tasks"}
+board.gh = lambda args: (_ for _ in ()).throw(AssertionError("branch exists: no gh issue develop"))
+board.op_reconcile = lambda a: reconciled.append(a.number)
+os.chdir(repo)
+check(run(home, "land", "7", str(task), "--branch", "wa/7-add-x", "--base", "main", "--title", "Add x") == 0, "land succeeds")
+shown = g(origin, "show", "wa/7-add-x:.whackagent/tasks/7-add-x.md")
+check("status: todo" in shown and g(origin, "log", "-1", "--format=%s", "wa/7-add-x") == "Grill #7 Add x",
+      f"land pushes the task file in one commit: {shown}")
+check(reconciled == [[7]], f"land reconciles the card itself: {reconciled}")
+check(len(g(repo, "worktree", "list").splitlines()) == 1, "land leaves no worktree behind")
+
 sys.exit(1 if fail else 0)
 EOF
 status=$?
