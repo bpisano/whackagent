@@ -11,7 +11,7 @@ import os
 import time
 from pathlib import Path
 
-import session_links
+import git_tools
 
 WORKSPACE_VAR = "WA_WORKSPACE"
 
@@ -46,7 +46,7 @@ def record(event, task, phase=None, before=None, after=None, checkout=None):
     if os.environ.get(WORKSPACE_VAR):
         row["ws"] = os.environ[WORKSPACE_VAR]
     try:
-        project = session_links.main_checkout(checkout or os.getcwd())
+        project = git_tools.main_checkout(checkout or os.getcwd())
         if project:
             row["project"] = project
         append(row)
