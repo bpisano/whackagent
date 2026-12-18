@@ -224,6 +224,35 @@ assert out and "merges" in out, out
 assert subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
 PYEOF2
 
+# steps: two sharing a message → said with the amend! that renames it, folded at close;
+# a fix in a new file → fixup of the step that made its folder
+python3 - "$WA" <<'PYEOF5' && ok "steps: same message said and renamed at fold; new file's fix → its folder's step" || ko "steps naming / fixup folder"
+import contextlib, importlib.machinery, importlib.util, io, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+d = tempfile.mkdtemp()
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True, text=True).stdout.strip()
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+open(f"{d}/a", "w").write("1"); g("add", "-A"); g("commit", "-qm", "base")
+base = g("rev-parse", "HEAD")
+os.makedirs(f"{d}/Pkg"); open(f"{d}/Pkg/A.swift", "w").write("1"); g("add", "-A"); g("commit", "-qm", "fix: crash")
+open(f"{d}/B.swift", "w").write("1"); g("add", "-A"); g("commit", "-qm", "fix: crash")
+m.fork_point = lambda root, folder, key: (base, "main")
+m.holder = lambda root, key: d
+lines = m.same_subjects(d, d, "k")
+second = g("rev-parse", "--short", "HEAD")
+assert len(lines) == 1 and second in lines[0] and "amend!" in lines[0], lines
+open(f"{d}/Pkg/.swiftlint.yml", "w").write("x")
+with contextlib.redirect_stdout(io.StringIO()):
+    m.cmd_fixup(d, ["k"])
+assert g("log", "-1", "--format=%s") == "fixup! fix: crash" and g("show", "--name-only", "--format=", "HEAD") == "Pkg/.swiftlint.yml"
+pkg_step = g("rev-list", "--reverse", f"{base}..HEAD").split()[0]
+g("commit", "-q", "--allow-empty", "-m", f"amend! {second}", "-m", "fix: close sheets on logout")
+assert m.autosquash(d, base) == "fixups folded into their steps"
+subjects = g("log", "--format=%s", f"{base}..HEAD").splitlines()
+assert subjects == ["fix: close sheets on logout", "fix: crash"], subjects
+assert "Pkg/.swiftlint.yml" in g("show", "--name-only", "--format=", "HEAD~1"), "fixup folded into the folder's step"
+PYEOF5
+
 # doctor: a stack base merged and deleted → fixed in place (line dropped); a branch diverged from origin → ⚠️ with facts, never a stop
 python3 - "$WA" <<'PYEOF3' && ok "doctor: gone stack base fixed, diverged branch → warning with facts" || ko "doctor"
 import importlib.machinery, importlib.util, io, contextlib, json, os, subprocess, sys, tempfile

@@ -17,6 +17,7 @@ Read: voice, components
 3. **Captain returns**
    - `QUESTIONS` → each one **Question**, recommendation first. Answers → `SendMessage` the captain, back to 3.
    - Else reply in your words per **components → Close report**, from `FINISH`: each `WARNINGS` line, `GLOSSARY` as **Glossary rows**, one line per NOTE of the args. No file, no `wa say`. The end-of-turn hook checks the voice.
+4. **Captain's finish notice** after its return was relayed → one short line ("already reported above", user's language), never the report again.
 
 ## Run
 

@@ -180,10 +180,12 @@ def brief(root, task, folder):
             "- Read the modules and wiki pages your change touches, then the code around it.",
             f"- Plan ≤ 8 steps, one line each as a reviewer reads them: `{wa} plan set {key} \"<step>\" …`.",
             "- Each step: code matching the surrounding style, files where the architecture module puts them; "
-            f"`git -C {folder} commit` (`<prefix>: <what>`, per git → Commits), then `{wa} plan step {key} <i>`. "
+            f"`git -C {folder} commit` (`<prefix>: <what this step does>`, never the task title, per git → Commits), "
+            f"then `{wa} plan step {key} <i>`. "
             "No build between steps.",
             f"- All steps in → checks once: `{wa} check --key {key} {folder}`, Bash timeout 600000. Red → fix it, "
-            f"`{wa} fixup {key}`, checks again. Never build, test or lint any other way.",
+            f"`{wa} fixup {key}`, checks again: a fix (config, resolved packages too) is never a commit of its own. "
+            "Never build, test or lint any other way.",
             "- Lint error = build error, never silenced. Every user-facing string in every localization file. "
             "Code the task replaces → deleted.",
             "- Before the receipt: each acceptance criterion, how the code meets it. A product choice the task "
@@ -704,9 +706,13 @@ def cmd_fixup(root, args):
         return 1
     shas = [l.split()[0] for l in steps]
     groups = {}
-    for f in files:  # the newest step that touched it, else the newest step
-        touched = git(folder, "log", "--format=%H", f"{point}..HEAD", "--", f).split()
-        sha = next((t for t in touched if t in shas), shas[0])
+    for f in files:  # the newest step that touched it, else its nearest folder, else the newest step
+        sha, path = None, f
+        while sha is None and path:
+            touched = git(folder, "log", "--format=%H", f"{point}..HEAD", "--", path).split()
+            sha = next((t for t in touched if t in shas), None)
+            path = os.path.dirname(path)
+        sha = sha or shas[0]
         groups.setdefault(sha, []).append(f)
     for sha, group in groups.items():
         sh("git", "add", "-A", "--", *group, cwd=folder)
@@ -715,6 +721,24 @@ def cmd_fixup(root, args):
         print(("✅" if done.returncode == 0 else "❌") + f" fixup! {subject} · {', '.join(group)}"
               + ("" if done.returncode == 0 else f" · {done.stderr.strip()[-200:]}"))
     return 0
+
+
+def same_subjects(root, folder, key):
+    """Steps sharing one message (the task title on each): a reviewer can't tell them apart. One line per step
+    to rename, with the `amend!` commit that renames it when /wa-close folds the fixups."""
+    point, _ = fork_point(root, folder, key)
+    if not point:
+        return []
+    seen, out = set(), []
+    for line in reversed(git(folder, "log", "--format=%h %s", f"{point}..HEAD").splitlines()):
+        sha, _, subject = line.partition(" ")
+        if subject.startswith(("fixup! ", "amend! ")):
+            continue
+        if subject in seen:
+            out.append(f"⚠️ step {sha} has the same message as another step («{subject}»): rename it with what it does: "
+                       f"`git -C {folder} commit --allow-empty -m \"amend! {sha}\" -m \"<prefix>: <what it does>\"`")
+        seen.add(subject)
+    return out
 
 
 def cmd_done(root, args):
@@ -734,6 +758,8 @@ def cmd_done(root, args):
         print(f"⚠️ {key}: delivered with red checks")
     if not blocked:
         receipt = filled(root, folder, key, receipt)
+        for line in same_subjects(root, folder, key):
+            print(line)
     code, data = flow(root, "autopilot", "deliver", root, key, stdin=receipt)
     if code == 0 and isinstance(data, dict) and data.get("needs_publish"):  # the draft PR, one call less
         data["needs_publish"] = cmd_publish(root, [key], quiet=True) != 0
@@ -983,7 +1009,7 @@ def cmd_feedback(root, args):
 def autosquash(folder, base):
     """`fixup!` commits of feedback rounds folded into the step they fix. Never fails finalize."""
     point = fork_of(folder, base)
-    if not point or "fixup! " not in git(folder, "log", "--format=%s", f"{point}..HEAD"):
+    if not point or not re.search(r"^(fixup|amend)! ", git(folder, "log", "--format=%s", f"{point}..HEAD"), re.M):
         return None
     if git(folder, "rev-list", "--merges", f"{point}..HEAD"):  # a rebase would flatten others' merged work in
         return "⚠️ fixups kept as commits: merges under them"

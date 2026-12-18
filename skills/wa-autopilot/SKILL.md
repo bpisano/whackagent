@@ -16,6 +16,7 @@ Read: voice, components
 3. **Captain returns**
    - `QUESTIONS` → each one **Question**, recommendation first. Answers → `SendMessage` the captain, back to 3.
    - Else reply in your words per **components → Batch report**, from `FINISH`; each `WARNINGS` line → **Warning**. No file, no `wa say`. The end-of-turn hook checks the voice.
+4. **Captain's finish notice** after its return was relayed → one short line ("already reported above", user's language), never the report again.
 
 ## Run
 
@@ -34,6 +35,7 @@ The captain's block. `wa` = `${CLAUDE_PLUGIN_ROOT}/scripts/wa`. Bash `timeout` 6
    - `RESULT: blocked` → its question → **Question**, `wa done <key>` anyway: the task waits with it.
    - `needs_publish` still true → `wa publish <key>`.
    - `⚠️ git: …` → sort it out with git in the task's worktree (facts given), then the same call again.
+   - `⚠️ step … same message` → its command, with what that step does.
    - Wave done → next wave, step 3.
 6. **Finish** — every wave done: `wa finish`, once.
 7. **Answered** — `wa take <key>`, code it (you, or `SendMessage` its coder), step 5, then `wa finish` again.
