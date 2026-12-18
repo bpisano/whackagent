@@ -72,21 +72,18 @@ fn merge_line<'a>(prs: &[&'a PullRequest], frame: usize) -> Line<'a> {
         Span::styled(MERGE, Tone::Dim),
         gap(spacing::WORD_GAP),
     ];
-    match prs {
-        [pr] => {
-            spans.push(Span::styled(format!("PR #{}", pr.number), Tone::Strong));
-            if !pr.head.is_empty() {
-                spans.extend([gap(spacing::ICON_GAP), Span::styled(pr.head.as_str(), Tone::Running)]);
-            }
+    if let [pr] = prs {
+        spans.push(Span::styled(format!("PR #{}", pr.number), Tone::Strong));
+        if !pr.head.is_empty() {
+            spans.extend([gap(spacing::ICON_GAP), Span::styled(pr.head.as_str(), Tone::Running)]);
         }
-        _ => {
-            let numbers: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
-            spans.extend([
-                Span::styled(format!("{} PR", prs.len()), Tone::Strong),
-                gap(spacing::WORD_GAP),
-                Span::styled(numbers.join(" "), Tone::Dim),
-            ]);
-        }
+    } else {
+        let numbers: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
+        spans.extend([
+            Span::styled(format!("{} PR", prs.len()), Tone::Strong),
+            gap(spacing::WORD_GAP),
+            Span::styled(numbers.join(" "), Tone::Dim),
+        ]);
     }
     if let Some(first) = prs.first().filter(|pr| !pr.base.is_empty()) {
         spans.extend([
