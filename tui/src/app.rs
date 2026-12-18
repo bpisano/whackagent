@@ -18,7 +18,7 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, BatchTaskState, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
+        Backend, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
         Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
         SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
@@ -621,11 +621,10 @@ impl App {
     #[must_use]
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
-            return self.thread_tasks().iter().any(|(task, batch)| {
-                *batch == Some(BatchTaskState::Coding)
-                    || task.is_in_progress()
-                    || task.mark == Some(Mark::Asking)
-            });
+            return self
+                .thread_tasks()
+                .iter()
+                .any(|task| task.is_in_progress() || task.mark == Some(Mark::Asking));
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
@@ -909,25 +908,18 @@ impl App {
         self.workspaces.view(id, self.projects())
     }
 
-    /// The tasks of the panel on screen: its workspace's, else those its thread works on, none
-    /// before its session is known.
+    /// The tasks of the panel on screen: its workspace's, none outside a workspace.
     #[must_use]
-    pub fn thread_tasks(&self) -> Vec<(&Task, Option<BatchTaskState>)> {
-        if let Some(view) = self.workspace_view() {
-            return view.tasks.into_iter().map(|task| (task, None)).collect();
-        }
-        self.thread()
-            .map_or_default(|(project, session)| project.thread_tasks(session))
+    pub fn thread_tasks(&self) -> Vec<&Task> {
+        self.workspace_view().map_or_default(|view| view.tasks)
     }
 
-    /// Whether the panel of the conversation on screen lists something: a thread's tasks, its
-    /// history under them, or a workspace's tasks and timeline.
+    /// Whether the panel of the conversation on screen lists something: its workspace's tasks
+    /// and timeline.
     #[must_use]
     pub fn shows_thread_panel(&self) -> bool {
-        match self.workspace_view() {
-            Some(view) => !view.tasks.is_empty() || !view.entries.is_empty(),
-            None => !self.thread_tasks().is_empty(),
-        }
+        self.workspace_view()
+            .is_some_and(|view| !view.tasks.is_empty() || !view.entries.is_empty())
     }
 
     /// Where the keys go in the thread on screen: never its panel while it is empty.
@@ -1417,18 +1409,14 @@ impl App {
     /// on the board outside the panel are dropped: the panel neither shows nor runs them.
     fn toggle_thread_focus(&mut self) {
         if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_panel() {
-            let Some(project) = self
-                .workspace_view()
-                .map(|view| view.project)
-                .or_else(|| self.thread().map(|(project, _)| project))
-            else {
+            let Some(project) = self.workspace_view().map(|view| view.project) else {
                 return;
             };
             let root = project.root().to_path_buf();
             let tasks: Vec<TaskKey> = self
                 .thread_tasks()
                 .into_iter()
-                .map(|(task, _)| task.key.clone())
+                .map(|task| task.key.clone())
                 .collect();
             if let Some(selection) = self.selections.get_mut(&root) {
                 selection.retain(|key| tasks.contains(key));
@@ -1836,7 +1824,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{LinkEvent, Local, Running, SessionLink, TaskId, TaskState, resolve};
+    use crate::domain::{Local, TaskId, TaskState, resolve};
     use std::time::{Duration, Instant, SystemTime};
 
     #[test]
@@ -1852,25 +1840,37 @@ mod tests {
         assert_eq!(app.selection(), None);
     }
 
-    /// Task `#14` of `/repo`, its target resolved from `links` as the sync does.
-    fn with_task_14(links: Vec<SessionLink>) -> App {
+    /// Task `#14` of `/repo`, held by the workspace W1 whose jobs run `sessions`, its target
+    /// resolved as the sync does.
+    fn with_task_14(sessions: Vec<Session>) -> App {
         let mut project = Project::new("/repo");
         let mut task = Task::new(
             TaskKey::Number(TaskId(14)),
             "Link sessions",
             TaskState::Todo,
         );
+        let jobs = sessions.iter().map(|session| {
+            format!(r#"{{"event":"job","ws":"W1","job":"{}"}}"#, job_of(session).as_str())
+        });
+        let journal: Vec<String> = [
+            r#"{"event":"launch","ws":"W1","project":"/repo"}"#.to_owned(),
+            r#"{"event":"claim","ws":"W1","task":14}"#.to_owned(),
+        ]
+        .into_iter()
+        .chain(jobs)
+        .collect();
+        let workspaces = Workspaces::fold(&journal.join("\n"));
         let checkouts = [PathBuf::from("/repo")];
         let local = Local {
             machine: None,
             checkouts: &checkouts,
-            links: &links,
-            sessions: &[],
+            workspaces: &workspaces,
+            sessions: &sessions,
             now: SystemTime::now(),
         };
         task.target = resolve(&task, &local).target;
         project.tasks = vec![task];
-        project.links = links;
+        project.sessions = sessions;
         App::new(vec![project])
     }
 
@@ -2692,11 +2692,10 @@ mod tests {
         assert_eq!(app.mode(), Mode::Board);
     }
 
-    /// The sync's projects of `app` with `sessions` listed and `links` written.
-    fn synced(app: &App, sessions: &[Session], links: Vec<SessionLink>) -> Msg {
+    /// The sync's projects of `app` with `sessions` listed.
+    fn synced(app: &App, sessions: &[Session]) -> Msg {
         let mut projects = app.projects().to_vec();
         projects[0].sessions = sessions.to_vec();
-        projects[0].links = links;
         Msg::Projects(projects)
     }
 
@@ -2710,20 +2709,22 @@ mod tests {
         }
     }
 
-    /// A link of the session `id` creating task `#14`.
-    fn created_14(id: &str) -> SessionLink {
-        SessionLink {
-            session: SessionId(id.to_owned()),
-            event: LinkEvent::Create,
-            ..SessionLink::sample()
-        }
+    /// The journal of a workspace whose session `id` created task `#14`.
+    fn created_14(id: &str) -> Msg {
+        let journal = format!(
+            r#"{{"event":"launch","ws":"W1","project":"/repo"}}
+{{"event":"job","ws":"W1","job":"{}"}}
+{{"event":"create","ws":"W1","task":14,"to":"draft"}}"#,
+            SessionId(id.to_owned()).job().as_str()
+        );
+        Msg::Workspaces(Workspaces::fold(&journal))
     }
 
     #[test]
     fn a_new_conversation_shows_an_empty_thread_then_follows_its_new_session() {
         let mut app = with_task_14(Vec::new());
         let older = started("old");
-        let sync = synced(&app, std::slice::from_ref(&older), Vec::new());
+        let sync = synced(&app, std::slice::from_ref(&older));
         update(&mut app, sync);
         update(&mut app, Msg::NewConversation);
         assert_eq!(
@@ -2738,17 +2739,14 @@ mod tests {
             last_active: Some(SystemTime::now() + Duration::from_secs(60)),
             ..older
         };
-        let sync = synced(&app, &[busier, new.clone()], vec![created_14("new")]);
+        let sync = synced(&app, &[busier, new.clone()]);
         update(&mut app, sync);
+        update(&mut app, created_14("new"));
         assert_eq!(
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::Session(&new))
         );
-        let tasks: Vec<&TaskKey> = app
-            .thread_tasks()
-            .iter()
-            .map(|(task, _)| &task.key)
-            .collect();
+        let tasks: Vec<&TaskKey> = app.thread_tasks().iter().map(|task| &task.key).collect();
         assert_eq!(tasks, vec![&task_14()]);
         update(&mut app, Msg::Detach);
         update(&mut app, Msg::OpenSession(new.id.clone()));
@@ -2768,8 +2766,9 @@ mod tests {
         ));
         assert!(!app.shows_thread_panel());
         let new = started("new");
-        let sync = synced(&app, std::slice::from_ref(&new), vec![created_14("new")]);
+        let sync = synced(&app, std::slice::from_ref(&new));
         update(&mut app, sync);
+        update(&mut app, created_14("new"));
         assert_eq!(
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::Session(&new))
@@ -2792,9 +2791,9 @@ mod tests {
             }),
             ..Task::new(task_14(), "Link sessions", TaskState::Coding)
         }];
-        project.links = vec![SessionLink::sample()];
         project.sessions = vec![ended.clone()];
         let mut app = App::new(vec![project]);
+        update(&mut app, created_14("s1"));
         update(&mut app, Msg::Open(task_14()));
         assert_eq!(
             app.conversation().map(|(_, subject)| subject),
@@ -2894,9 +2893,10 @@ mod tests {
 
     #[test]
     fn open_resumes_the_latest_session_of_the_task() {
-        let mut app = with_task_14(vec![SessionLink {
-            event: LinkEvent::Release,
-            ..SessionLink::sample()
+        let mut app = with_task_14(vec![Session {
+            cwd: PathBuf::from("/wt/14"),
+            ended: true,
+            ..Session::sample()
         }]);
         assert_eq!(
             update(&mut app, Msg::Open(task_14())),
@@ -2951,13 +2951,11 @@ mod tests {
         assert_eq!(app.notice(), None);
     }
 
-    fn background_14() -> SessionLink {
-        SessionLink {
-            session: SessionId("110c2922-255f".to_owned()),
-            running: Some(Running::Background {
-                job: SessionId("110c2922".to_owned()).job(),
-            }),
-            ..SessionLink::sample()
+    fn background_14() -> Session {
+        Session {
+            id: SessionId("110c2922-255f".to_owned()),
+            job: Some(SessionId("110c2922".to_owned()).job()),
+            ..Session::sample()
         }
     }
 
@@ -2979,9 +2977,9 @@ mod tests {
 
     #[test]
     fn open_on_a_tab_stays_on_the_board() {
-        let tab = SessionLink {
-            running: Some(Running::Terminal { pid: 7 }),
-            ..SessionLink::sample()
+        let tab = Session {
+            pid: 7,
+            ..Session::sample()
         };
         let mut app = with_task_14(vec![tab]);
         assert_eq!(
@@ -3073,9 +3071,9 @@ mod tests {
         let mut app = with_task_14(Vec::new());
         open_and_attach(&mut app);
         update(&mut app, Msg::Detach);
-        let tab = SessionLink {
-            running: Some(Running::Terminal { pid: 7 }),
-            ..SessionLink::sample()
+        let tab = Session {
+            pid: 7,
+            ..Session::sample()
         };
         app.projects = Some(with_task_14(vec![tab]).projects().to_vec());
         assert_eq!(
