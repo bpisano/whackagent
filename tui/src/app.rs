@@ -1616,7 +1616,7 @@ impl App {
 
     /// Picks the live task `key` of the project at `root` or takes it out, unless workspaces
     /// are picked.
-    fn toggle_task_selection(&mut self, root: PathBuf, key: TaskKey) {
+    fn toggle_task_selection(&mut self, root: &Path, key: TaskKey) {
         if !self.picked_workspaces.is_empty() {
             self.notice = Some(WORKSPACES_ONLY.to_owned());
             return;
@@ -1630,10 +1630,10 @@ impl App {
         if !live {
             return;
         }
-        let selection = self.selections.entry(root.clone()).or_default();
+        let selection = self.selections.entry(root.to_path_buf()).or_default();
         selection.toggle(key);
         if selection.is_empty() {
-            self.selections.remove(&root);
+            self.selections.remove(root);
         }
     }
 
@@ -1948,7 +1948,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
         Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
         Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
-        Msg::ToggleTaskSelection(root, key) => app.toggle_task_selection(root, key),
+        Msg::ToggleTaskSelection(root, key) => app.toggle_task_selection(&root, key),
         Msg::ClearPicks => {
             app.picked_workspaces.clear();
             app.selections.clear();

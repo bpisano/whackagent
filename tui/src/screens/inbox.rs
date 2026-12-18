@@ -670,6 +670,9 @@ mod tests {
     #[test]
     fn esc_from_a_task_opened_in_the_inbox_puts_the_cursor_back_on_it() {
         let mut app = autopilot();
+        let mut projects = app.projects().to_vec();
+        projects[0].sessions[0].job = Some(SessionId("auto".to_owned()).job());
+        update(&mut app, Msg::Projects(projects));
         update(&mut app, Msg::Focus(Focus::Sessions));
         update(&mut app, Msg::SelectPanel(task_row(201)));
         let PanelKey::Taken(Some(open)) = press(&app, KeyCode::Enter) else {
