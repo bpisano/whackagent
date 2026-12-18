@@ -111,9 +111,28 @@ impl Workspaces {
         projects: &'a [Project],
         is_dropped: impl Fn(&Session) -> bool,
     ) -> Vec<InboxWorkspace<'a>> {
+        self.listing(projects, is_dropped, false)
+    }
+
+    /// The archived workspaces of `projects`, ranked like the inbox.
+    #[must_use]
+    pub fn archived<'a>(
+        &'a self,
+        projects: &'a [Project],
+        is_dropped: impl Fn(&Session) -> bool,
+    ) -> Vec<InboxWorkspace<'a>> {
+        self.listing(projects, is_dropped, true)
+    }
+
+    fn listing<'a>(
+        &'a self,
+        projects: &'a [Project],
+        is_dropped: impl Fn(&Session) -> bool,
+        archived: bool,
+    ) -> Vec<InboxWorkspace<'a>> {
         let mut inbox: Vec<InboxWorkspace<'a>> = self
             .iter()
-            .filter(|workspace| !workspace.archived)
+            .filter(|workspace| workspace.archived == archived)
             .filter_map(|workspace| {
                 let project = project_of(projects, workspace)?;
                 let sessions: Vec<&Session> = self

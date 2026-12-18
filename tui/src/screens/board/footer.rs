@@ -9,9 +9,10 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Focus, Msg, Purpose, UpdateProgress},
+    app::{App, Field, Focus, Msg, Purpose, UpdateProgress},
     components::{Badge, Edit, Shortcut, TextField, Toolbar},
     domain::{NextStep, Selection},
+    screens::prompt::Prompt,
     theme::{Tone, glyphs},
 };
 
@@ -69,16 +70,34 @@ const FIELD_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new("esc", "annuler"),
     Shortcut::new(glyphs::ENTER, "valider"),
 ];
+const MERGE_SHORTCUTS: [Shortcut; 2] = [
+    Shortcut::new(glyphs::ENTER, "merger"),
+    Shortcut::new("esc", "annuler"),
+];
+/// `↵` and `esc` while typing a search's query.
+pub(in crate::screens) const SEARCH_SHORTCUTS: [Shortcut; 2] = [
+    Shortcut::new(glyphs::ENTER, "parcourir"),
+    Shortcut::new("esc", "effacer"),
+];
+/// `n` and `b` while walking a search's matches.
+pub(in crate::screens) const BROWSE_SHORTCUTS: [Shortcut; 2] = [
+    Shortcut::new("n", "suivant"),
+    Shortcut::new("b", "précédent"),
+];
+/// `esc` while walking a search's matches: back to typing its query.
+pub(in crate::screens) const TYPE_AGAIN: Shortcut = Shortcut::new("esc", "search");
 const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 
-/// Bottom of the board: the open text field over its keys, else the toolbar, after why the last
-/// action failed, else how many tasks are picked.
+/// Bottom of the board: the open text field over its keys, else the hint bar, after why the
+/// last action failed, else how many tasks are picked, under the toolbar while something waits on
+/// the user.
 pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
     on_update: bool,
     next: Option<&'a NextStep>,
     planned: bool,
+    prompt: Option<Prompt<'a>>,
 }
 
 impl<'a> Footer<'a> {
@@ -90,22 +109,28 @@ impl<'a> Footer<'a> {
             on_update: false,
             next: None,
             planned: false,
+            prompt: None,
         }
+    }
+
+    /// The same footer, `prompt` in the toolbar over the hint bar.
+    pub(super) fn with_prompt(self, prompt: Option<Prompt<'a>>) -> Self {
+        Self { prompt, ..self }
     }
 
     /// The same footer, ↵ updating whackagent when `on_update`: the cursor is on its row. No ↵
     /// while that update runs, ↵ replying while it asks.
-    pub(super) const fn on_update(self, on_update: bool) -> Self {
+    pub(super) fn on_update(self, on_update: bool) -> Self {
         Self { on_update, ..self }
     }
 
     /// The same footer, offering ⇥ to run `next`.
-    pub(super) const fn with_next(self, next: Option<&'a NextStep>) -> Self {
+    pub(super) fn with_next(self, next: Option<&'a NextStep>) -> Self {
         Self { next, ..self }
     }
 
     /// The same footer, offering `o` while `planned`: the cursor's task has a plan.
-    pub(super) const fn with_plan(self, planned: bool) -> Self {
+    pub(super) fn with_plan(self, planned: bool) -> Self {
         Self { planned, ..self }
     }
 
@@ -119,11 +144,20 @@ impl<'a> Footer<'a> {
         }
     }
 
-    /// Lines it takes: the field, or every line of its confirm, and its keys, else the toolbar.
+    /// Lines it takes: the field, or every line of its confirm, and its keys, else the hint
+    /// bar, under the toolbar while it shows.
     pub(super) fn height(&self) -> u16 {
-        self.app.field().map_or(1, |field| {
-            u16::try_from(prompt(field.purpose()).len() + 1).unwrap_or(u16::MAX)
-        })
+        self.field().map_or_else(
+            || if self.prompt.is_some() { 2 } else { 1 },
+            |field| u16::try_from(prompt(field.purpose()).len() + 1).unwrap_or(u16::MAX),
+        )
+    }
+
+    /// The open field, none for the merge confirm: the toolbar shows it.
+    fn field(&self) -> Option<&'a Field> {
+        self.app
+            .field()
+            .filter(|field| !matches!(field.purpose(), Purpose::Next(_)))
     }
 
     /// How many workspaces or tasks are picked while the inbox has the keys, else how many
@@ -173,13 +207,34 @@ impl<'a> Footer<'a> {
                 .map_or(offered.len(), |cancel| cancel + 1);
             offered.insert(after_cancel, RELEASE);
         }
+        if let Some(Prompt::Search { .. }) = self.prompt {
+            // `n` walks the matches then, and `esc` goes back to the query.
+            offered.retain(|&shortcut| shortcut != NEW_CONVERSATION && shortcut != CLEAR_SELECTION);
+            offered.splice(0..0, BROWSE_SHORTCUTS);
+            offered.push(TYPE_AGAIN);
+        }
         offered
     }
 }
 
 impl Widget for Footer<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let Some(field) = self.app.field() else {
+        let Some(field) = self.field() else {
+            let [bar, area] = Prompt::split(self.prompt.as_ref(), area);
+            if let Some(prompt) = &self.prompt {
+                prompt.render(bar, buf);
+            }
+            match &self.prompt {
+                Some(Prompt::Merge { .. }) => {
+                    Toolbar::new(&MERGE_SHORTCUTS).render(area, buf);
+                    return;
+                }
+                Some(Prompt::Search { search, .. }) if !search.is_browsing() => {
+                    Toolbar::new(&SEARCH_SHORTCUTS).render(area, buf);
+                    return;
+                }
+                _ => {}
+            }
             let next = self.next.map(next_label);
             let shortcuts = self.shortcuts(next.as_deref());
             let picked = self.picked_count().map(picked);
@@ -219,32 +274,13 @@ impl Widget for Footer<'_> {
     }
 }
 
-/// What the field asks, one line for each: `Sprint`, `Libérer #12 ?`. A next step that also
-/// starts sessions lists them before its merges.
+/// What the field asks, one line for each: `Sprint`, `Libérer #12 ?`. The merge confirm asks
+/// in the toolbar.
 fn prompt(purpose: &Purpose) -> Vec<Cow<'static, str>> {
     match purpose {
         Purpose::Sprint(_) => vec![Cow::Borrowed("Sprint")],
         Purpose::Release { task, .. } => vec![Cow::Owned(format!("Libérer {task} ?"))],
-        Purpose::Next(step) => {
-            let merges = step
-                .merges()
-                .iter()
-                .map(|pr| format!("#{pr}"))
-                .collect::<Vec<_>>()
-                .join(" puis ");
-            let merge = Cow::Owned(format!("Merger PR {merges} ?"));
-            if step.launches().is_empty() {
-                return vec![merge];
-            }
-            std::iter::once(Cow::Borrowed("Lancer :"))
-                .chain(
-                    step.launches()
-                        .iter()
-                        .map(|launch| Cow::Owned(format!("  {launch}"))),
-                )
-                .chain(std::iter::once(merge))
-                .collect()
-        }
+        Purpose::Next(_) => Vec::new(),
     }
 }
 

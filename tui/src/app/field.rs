@@ -16,7 +16,8 @@ pub enum Purpose {
         /// The step its lock was taken for.
         phase: LockPhase,
     },
-    /// Whether to run this next step, which merges pull requests: a yes, nothing typed.
+    /// Whether to merge the pull requests of this next step, its merges only: a yes, nothing
+    /// typed. Shown in the toolbar.
     Next(NextStep),
 }
 

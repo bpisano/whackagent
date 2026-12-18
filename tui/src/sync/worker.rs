@@ -611,6 +611,8 @@ mod tests {
                 state: crate::domain::PrState::Open,
                 url: "u30".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..crate::domain::Task::new(
                 TaskKey::Number(TaskId(10)),
