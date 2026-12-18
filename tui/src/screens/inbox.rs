@@ -14,8 +14,8 @@ use workspace_row::WorkspaceRow;
 
 use super::board::NEW_CONVERSATION;
 use crate::{
-    app::{App, Focus, Msg, PanelRow},
-    components::{Emphasis, EmptyState, List, ListLine, ListMove, Panel, Row, Scroll},
+    app::{App, Focus, Msg, PanelRow, Search},
+    components::{Emphasis, EmptyState, Found, List, ListLine, ListMove, Panel, Row, Scroll},
     domain::{InboxGroup, InboxWorkspace, PlanStep, Task, TaskState, ThreadLevel, WorkspaceId},
     domain_components::{
         plan_step::{self, PlanStepRow, Stage},
@@ -151,6 +151,30 @@ impl<'a> Inbox<'a> {
             .map(|listed| listed.workspace.id.clone())
     }
 
+    /// Its rows in reading order, each with whether `search` finds it: a workspace by its
+    /// title, a task by its reference and title.
+    pub(super) fn search_rows(self, search: &Search) -> Vec<(PanelRow, bool)> {
+        let workspaces = self.app.inbox();
+        entries(&workspaces, 0)
+            .iter()
+            .filter_map(|entry| {
+                let found = match entry {
+                    Entry::Workspace(listed) => search.finds(&listed.title),
+                    Entry::Task(_, task) => search.finds_task(task),
+                    _ => false,
+                };
+                row(entry).map(|row| (row, found))
+            })
+            .collect()
+    }
+
+    /// The row under the cursor, none while it lists none.
+    pub(super) fn cursor_row(self) -> Option<PanelRow> {
+        let workspaces = self.app.inbox();
+        let rows: Vec<PanelRow> = entries(&workspaces, 0).iter().filter_map(row).collect();
+        self.cursor(&rows).cloned()
+    }
+
     /// The row under the cursor: the one picked while it is still listed, else the first.
     fn cursor(self, rows: &[PanelRow]) -> Option<&PanelRow> {
         let picked = self.app.panel_cursor();
@@ -260,16 +284,19 @@ impl StatefulWidget for Inbox<'_> {
         }
         list.viewport(page, Vec::new(), cursor)
             .show(inner, buf, scroll);
+        if let Some(search) = self.app.search().filter(|search| !search.query().is_empty()) {
+            Found::new(search.query()).render(inner, buf);
+        }
     }
 }
 
 /// The lines of `workspaces` on `width` columns: a blank line between two of a group, two
-/// between groups.
+/// between groups. The archived ones a search found go last, a group of their own.
 fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a>> {
     let mut entries = Vec::new();
     let mut shown_group = None;
     for listed in workspaces {
-        let group = listed.urgency.group();
+        let group = (listed.workspace.archived, listed.urgency.group());
         if let Some(shown) = shown_group {
             entries.push(Entry::Gap);
             if shown != group {
@@ -290,7 +317,7 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
         if asked.is_none() {
             entries.extend(question(DETAIL_INDENT));
         }
-        let level = match group {
+        let level = match group.1 {
             InboxGroup::Action => ThreadLevel::Attention,
             InboxGroup::Running => ThreadLevel::Running,
             InboxGroup::Waiting => ThreadLevel::Idle,

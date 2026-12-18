@@ -6,6 +6,7 @@ mod help;
 mod inbox;
 mod project_details;
 mod prompt;
+mod search;
 mod thread_history;
 mod thread_tasks;
 mod workspace_timeline;
@@ -84,11 +85,14 @@ impl<'a> ActiveScreen<'a> {
     }
 
     /// The message `key` asks for on this screen. `^C` quits from anywhere, a conversation,
-    /// a field or a confirm included.
+    /// a field or a confirm included. A search open takes the keys it needs first.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Some(Msg::Quit);
+        }
+        if let Some(msg) = search::on_key(self.app, key) {
+            return msg;
         }
         match self.app.mode() {
             Mode::Conversation => Conversation::new(self.app, self.terminal).on_key(key),

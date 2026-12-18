@@ -17,12 +17,12 @@ pub(super) use footer::{
 use sections::Sections;
 use task_list::TaskList;
 
-use super::{Inbox, ScreenState, prompt::Prompt};
+use super::{Inbox, ScreenState, prompt::Prompt, search};
 use crate::{
     actions::{Action, INSTALL_STEPS},
-    app::{App, BoardRow, Field, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, Msg, Purpose, ReleaseMsg, Search, Side, UpdateProgress},
     components::{
-        Badge, EmptyState, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
+        Badge, EmptyState, Found, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
         TabState,
     },
     domain::{Mark, NextStep, Project, Selection, SyncTrouble, Task, TaskKey},
@@ -238,8 +238,27 @@ impl<'a> Board<'a> {
         )
     }
 
+    /// Its task rows in reading order, each with whether `search` finds it.
+    pub(super) fn search_rows(&self, search: &Search) -> Vec<(BoardRow, bool)> {
+        let (Some(sections), Some(project)) = (&self.sections, self.app.open_project()) else {
+            return Vec::new();
+        };
+        sections
+            .rows(self.app.is_done_unfolded())
+            .into_iter()
+            .filter_map(|row| {
+                let BoardRow::Task(key) = &row else {
+                    return None;
+                };
+                let task = project.tasks.iter().find(|task| task.key == *key)?;
+                let found = search.finds_task(task);
+                Some((row, found))
+            })
+            .collect()
+    }
+
     /// The row of the cursor: the first row until the user moves it, or once its row is gone.
-    fn cursor(&self) -> Option<BoardRow> {
+    pub(super) fn cursor(&self) -> Option<BoardRow> {
         let rows = self.sections.as_ref()?.rows(self.app.is_done_unfolded());
         let cursor = self.app.cursor();
         rows.iter()
@@ -341,10 +360,19 @@ impl StatefulWidget for Board<'_> {
         let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
         let next_step = self.next_step();
         let merged = self.merged_tasks();
-        let prompt = merged.as_ref().map(|tasks| Prompt::Merge {
-            prs: tasks.iter().filter_map(|task| task.pr.as_ref()).collect(),
-            frame: self.app.frame(),
-        });
+        let searching = self.app.search();
+        let prompt = merged
+            .as_ref()
+            .map(|tasks| Prompt::Merge {
+                prs: tasks.iter().filter_map(|task| task.pr.as_ref()).collect(),
+                frame: self.app.frame(),
+            })
+            .or_else(|| {
+                searching.map(|search| Prompt::Search {
+                    search,
+                    found: search::found(self.app, search),
+                })
+            });
         // While the merge confirm waits, its tasks stand out as if picked.
         let concerned = merged.as_ref().map(|tasks| {
             let mut concerned = Selection::default();
@@ -413,6 +441,9 @@ impl StatefulWidget for Board<'_> {
                 .with_update_progress(self.app.update_progress())
                 .render(body, buf, state);
             }
+        }
+        if let Some(search) = searching.filter(|search| !search.query().is_empty()) {
+            Found::new(search.query()).render(body, buf);
         }
         if let Some(panel) = panel {
             Inbox::new(self.app).render(panel, buf, &mut state.sessions);

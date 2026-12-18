@@ -74,6 +74,16 @@ const MERGE_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new(glyphs::ENTER, "merger"),
     Shortcut::new("esc", "annuler"),
 ];
+const SEARCH_SHORTCUTS: [Shortcut; 2] = [
+    Shortcut::new(glyphs::ENTER, "parcourir"),
+    Shortcut::new("esc", "effacer"),
+];
+const BROWSE_SHORTCUTS: [Shortcut; 2] = [
+    Shortcut::new("n", "suivant"),
+    Shortcut::new("b", "précédent"),
+];
+/// `esc` while walking a search's matches: back to typing its query.
+const TYPE_AGAIN: Shortcut = Shortcut::new("esc", "search");
 const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 
 /// Bottom of the board: the open text field over its keys, else the hint bar, after how many
@@ -194,6 +204,12 @@ impl<'a> Footer<'a> {
                 .map_or(offered.len(), |cancel| cancel + 1);
             offered.insert(after_cancel, RELEASE);
         }
+        if let Some(Prompt::Search { .. }) = self.prompt {
+            // `n` walks the matches then, and `esc` goes back to the query.
+            offered.retain(|&shortcut| shortcut != NEW_CONVERSATION && shortcut != CLEAR_SELECTION);
+            offered.splice(0..0, BROWSE_SHORTCUTS);
+            offered.push(TYPE_AGAIN);
+        }
         offered
     }
 }
@@ -205,9 +221,16 @@ impl Widget for Footer<'_> {
             if let Some(prompt) = &self.prompt {
                 prompt.render(bar, buf);
             }
-            if let Some(Prompt::Merge { .. }) = self.prompt {
-                Toolbar::new(&MERGE_SHORTCUTS).render(area, buf);
-                return;
+            match &self.prompt {
+                Some(Prompt::Merge { .. }) => {
+                    Toolbar::new(&MERGE_SHORTCUTS).render(area, buf);
+                    return;
+                }
+                Some(Prompt::Search { search, .. }) if !search.is_browsing() => {
+                    Toolbar::new(&SEARCH_SHORTCUTS).render(area, buf);
+                    return;
+                }
+                _ => {}
             }
             let next = self.next.map(next_label);
             let shortcuts = self.shortcuts(next.as_deref());
