@@ -119,7 +119,7 @@ impl<'a> Conversation<'a> {
                     Msg::OpenSession(entry.id.clone())
                 })
             }
-            _ => None,
+            _ => board::shared_key(key),
         }
     }
 
