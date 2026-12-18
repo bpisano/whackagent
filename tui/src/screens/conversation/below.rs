@@ -39,14 +39,30 @@ impl<'a> Below<'a> {
         }
     }
 
-    /// The conversation the entry at `index` ran in.
-    pub(super) fn session(&self, index: usize) -> Option<&Session> {
+    /// The rows of its entries for the cursor, newest first.
+    pub(super) fn rows(&self) -> Vec<ThreadCursor> {
         match self {
-            Self::Thread(history) => match history.get(index)?.source {
-                HistorySource::Session(session) => Some(session),
-                HistorySource::PullRequest(_) | HistorySource::Held(_) => None,
-            },
-            Self::Workspace(entries) => entries.get(index)?.session,
+            Self::Thread(history) => (0..history.len()).map(ThreadCursor::History).collect(),
+            Self::Workspace(entries) => entries
+                .iter()
+                .map(|entry| ThreadCursor::Entry(entry.id))
+                .collect(),
+        }
+    }
+
+    /// The conversation the entry at `row` ran in.
+    pub(super) fn session(&self, row: &ThreadCursor) -> Option<&Session> {
+        match (self, row) {
+            (Self::Thread(history), ThreadCursor::History(index)) => {
+                match history.get(*index)?.source {
+                    HistorySource::Session(session) => Some(session),
+                    HistorySource::PullRequest(_) | HistorySource::Held(_) => None,
+                }
+            }
+            (Self::Workspace(entries), ThreadCursor::Entry(id)) => {
+                entries.iter().find(|entry| entry.id == *id)?.session
+            }
+            _ => None,
         }
     }
 
@@ -76,20 +92,32 @@ impl BelowLine<'_> {
     /// section.
     pub(super) const fn list_line(&self) -> ListLine<ThreadCursor> {
         match self {
-            Self::History(HistoryLine::Entry(_, index))
-            | Self::Timeline(TimelineLine::Entry(_, index)) => {
+            Self::History(HistoryLine::Entry(_, index)) => {
                 ListLine::Row(ThreadCursor::History(*index))
             }
+            Self::Timeline(TimelineLine::Entry(entry)) => ListLine::Row(ThreadCursor::Entry(entry.id)),
             Self::History(HistoryLine::Gap) | Self::Timeline(TimelineLine::Gap) => ListLine::Blank,
             Self::History(HistoryLine::Task(..)) | Self::Timeline(_) => ListLine::Text,
         }
     }
 
     /// Draws it in `area`, the entry at `cursor` marked when the panel has the keys.
-    pub(super) fn render(self, area: Rect, cursor: Option<usize>, buf: &mut Buffer) {
+    pub(super) fn render(self, area: Rect, cursor: Option<&ThreadCursor>, buf: &mut Buffer) {
         match self {
-            Self::History(line) => line.render(area, cursor, buf),
-            Self::Timeline(line) => line.render(area, cursor, buf),
+            Self::History(line) => {
+                let index = match cursor {
+                    Some(ThreadCursor::History(index)) => Some(*index),
+                    _ => None,
+                };
+                line.render(area, index, buf);
+            }
+            Self::Timeline(line) => {
+                let id = match cursor {
+                    Some(ThreadCursor::Entry(id)) => Some(*id),
+                    _ => None,
+                };
+                line.render(area, id, buf);
+            }
         }
     }
 }

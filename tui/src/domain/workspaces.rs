@@ -22,7 +22,7 @@ use super::{JobId, SessionId, SessionKind, TaskKey, TaskState};
 
 pub use self::inbox::{InboxGroup, InboxQuestion, InboxWorkspace, Urgency};
 pub(crate) use self::journal_event::JournalEvent;
-pub use self::view::{EntrySource, ViewEntry, ViewTask, WorkspaceView};
+pub use self::view::{EntryId, EntrySource, ViewEntry, ViewTask, WorkspaceView};
 
 /// The command of the timeline entry a reopened conversation gets.
 const RESUMED: &str = "reprise";

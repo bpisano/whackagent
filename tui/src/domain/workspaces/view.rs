@@ -17,6 +17,15 @@ pub enum EntrySource<'a> {
     Merged(u32),
 }
 
+/// What an entry of a workspace's timeline is known by, wherever newer entries push it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EntryId {
+    /// The run at this line of the workspace's timeline, counted from its first.
+    Run(usize),
+    /// The merge of this pull request.
+    Merged(u32),
+}
+
 /// A task under an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewTask<'a> {
@@ -33,6 +42,8 @@ pub struct ViewTask<'a> {
 /// One entry of the view's timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewEntry<'a> {
+    /// What it is known by.
+    pub id: EntryId,
     /// What happened.
     pub source: EntrySource<'a>,
     /// The conversation it ran in, none once no sync lists it.
@@ -135,7 +146,8 @@ impl Workspaces {
         let mut entries: Vec<(Option<SystemTime>, ViewEntry<'a>)> = workspace
             .timeline
             .iter()
-            .map(|run| {
+            .enumerate()
+            .map(|(line, run)| {
                 // A reopened conversation is the absorbed workspace's: only what it asks from
                 // then on is this entry's.
                 let (jobs, since): (Vec<&JobId>, _) = match &run.resumed {
@@ -175,6 +187,7 @@ impl Workspaces {
                     })
                     .collect();
                 let entry = ViewEntry {
+                    id: EntryId::Run(line),
                     source: EntrySource::Run(run),
                     session,
                     tasks,
@@ -234,6 +247,7 @@ fn merges<'a>(
             None => merges.push((
                 Some(merged_at),
                 ViewEntry {
+                    id: EntryId::Merged(pr.number),
                     source: EntrySource::Merged(pr.number),
                     session: None,
                     tasks: vec![moved],

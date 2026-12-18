@@ -18,7 +18,7 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, BatchTaskState, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
+        Backend, BatchTaskState, EntryId, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
         Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
         SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
@@ -115,6 +115,8 @@ pub enum ThreadCursor {
     Task(TaskKey),
     /// The entry of its history at this index, newest first.
     History(usize),
+    /// An entry of its workspace's timeline.
+    Entry(EntryId),
 }
 
 /// What the conversation on screen is about.
