@@ -82,15 +82,15 @@ impl<'a> ActiveScreen<'a> {
         Size::new(area.width.max(1), area.height.max(1))
     }
 
-    /// The message `key` asks for on this screen. `^C` quits from anywhere but a
-    /// conversation, which gets it.
+    /// The message `key` asks for on this screen. `^C` quits from anywhere, a conversation,
+    /// a field or a confirm included.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> Option<Msg> {
-        let control_c =
-            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Some(Msg::Quit);
+        }
         match self.app.mode() {
             Mode::Conversation => Conversation::new(self.app, self.terminal).on_key(key),
-            Mode::Board | Mode::Help | Mode::ProjectDetails if control_c => Some(Msg::Quit),
             Mode::Board if self.app.field().is_some() => Board::on_field_key(key),
             Mode::Board => match self.app.focus() {
                 Focus::Board => Board::new(self.app).on_key(key),
@@ -341,7 +341,30 @@ mod tests {
     }
 
     #[test]
-    fn control_c_reaches_the_conversation() {
+    fn control_c_quits_from_the_merge_confirm() {
+        let mut project = Project::new("/repo");
+        project.tasks = vec![Task {
+            pr: Some(crate::domain::PullRequest {
+                number: 57,
+                state: crate::domain::PrState::Open,
+                url: String::new(),
+                merged_at: None,
+            }),
+            ..Task::new(TaskKey::Number(TaskId(41)), "Merge me", TaskState::ToClose)
+        }];
+        let mut app = App::new(vec![project]);
+        let step = crate::domain::NextStep::of(&app.projects()[0].tasks);
+        let Some(step) = step.filter(|step| !step.merges().is_empty()) else {
+            panic!("#41 to close has its PR merged");
+        };
+        update(&mut app, Msg::OpenField(crate::app::Purpose::Next(step)));
+        assert!(app.field().is_some(), "the merge confirm shows");
+        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Quit));
+    }
+
+    #[test]
+    fn control_c_quits_from_the_conversation() {
         let mut project = Project::new("/repo");
         let task_key = TaskKey::Number(TaskId(16));
         project.tasks = vec![Task {
@@ -352,8 +375,9 @@ mod tests {
         }];
         let mut app = App::new(vec![project]);
         update(&mut app, Msg::Open(task_key));
+        assert_eq!(app.mode(), Mode::Conversation);
         let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Input(key)));
+        assert_eq!(ActiveScreen::new(&app).on_key(key), Some(Msg::Quit));
     }
 
     #[test]

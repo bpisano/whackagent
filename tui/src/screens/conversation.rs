@@ -475,16 +475,6 @@ mod tests {
     }
 
     #[test]
-    fn control_c_goes_to_the_conversation() {
-        let app = in_conversation();
-        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(
-            Conversation::new(&app, None).on_key(key),
-            Some(Msg::Input(key))
-        );
-    }
-
-    #[test]
     fn a_newer_release_shows_no_offer_and_u_goes_to_the_conversation() -> anyhow::Result<()> {
         let mut app = in_conversation();
         update(
