@@ -18,9 +18,10 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark,
-        NextStep, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote,
-        Tabs, Task, TaskKey, ThreadEvents,
+        Backend, BatchTaskState, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
+        Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
+        SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents, Urgency, WorkspaceId,
+        WorkspaceView, Workspaces,
     },
     theme::{ProjectHue, spacing},
 };
@@ -94,10 +95,8 @@ pub enum BoardRow {
 /// A row the cursor of the inbox can stand on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRow {
-    /// The thread of a session, in the inbox or under `Récents`.
-    Session(SessionId),
-    /// The header of `Récents`: threads archived or finished before today.
-    Recents,
+    /// A workspace.
+    Workspace(WorkspaceId),
 }
 
 /// Where the open project's update stands, once asked here.
@@ -277,17 +276,16 @@ pub enum Msg {
     Focus(Focus),
     /// Put the panel cursor on this row.
     SelectPanel(PanelRow),
-    /// Hide these sessions from the inbox, with every row under them, and empty its
-    /// selection.
-    HideSessions(Vec<SessionId>),
-    /// Add this session to the inbox's selection, or take it out.
-    ToggleSessionSelection(SessionId),
+    /// The workspaces as the journal tells them now.
+    Workspaces(Workspaces),
+    /// Archive these workspaces, and empty the inbox's selection.
+    ArchiveWorkspaces(Vec<WorkspaceId>),
+    /// Add this workspace to the inbox's selection, or take it out.
+    ToggleWorkspaceSelection(WorkspaceId),
     /// Empty the inbox's selection.
-    ClearSessionSelection,
-    /// Fold or unfold `Récents`.
-    ToggleRecents,
-    /// Give the keys to the inbox, its cursor on this session.
-    FocusSession(SessionId),
+    ClearWorkspaceSelection,
+    /// Give the keys to the inbox, its cursor on this workspace.
+    FocusWorkspace(WorkspaceId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
     /// Give the keys of the thread on screen to its tasks, or back to its conversation.
@@ -387,6 +385,8 @@ pub enum Flow {
     SaveHidden,
     /// Save [`App::thread_events`], then draw.
     SaveThreadEvents,
+    /// Write these workspaces as archived in the journal, then draw.
+    Archive(Vec<WorkspaceId>),
     /// Restore the terminal and exit.
     Quit,
     /// Take the user to a session away from the UI thread, then draw.
@@ -434,11 +434,11 @@ pub struct App {
     focus: Focus,
     focus_below: Focus,
     panel_cursor: Option<PanelRow>,
-    picked_sessions: BTreeSet<SessionId>,
+    picked_workspaces: BTreeSet<WorkspaceId>,
+    workspaces: Workspaces,
     hidden: HiddenSessions,
     thread_events: ThreadEvents,
     thread_events_seen: bool,
-    recents_unfolded: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     thread: Option<ThreadSession>,
@@ -468,7 +468,7 @@ impl App {
 
     /// The board before the sync sent anything.
     #[must_use]
-    pub const fn loading() -> Self {
+    pub fn loading() -> Self {
         Self {
             projects: None,
             open: None,
@@ -487,11 +487,11 @@ impl App {
             focus: Focus::Board,
             focus_below: Focus::Board,
             panel_cursor: None,
-            picked_sessions: BTreeSet::new(),
+            picked_workspaces: BTreeSet::new(),
+            workspaces: Workspaces::default(),
             hidden: HiddenSessions::new(),
             thread_events: ThreadEvents::new(),
             thread_events_seen: false,
-            recents_unfolded: false,
             notice: None,
             conversation: None,
             thread: None,
@@ -634,26 +634,26 @@ impl App {
             || self
                 .open_project()
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
-            || self.panel_shows(SessionStatus::Running)
+            || self.panel_shows(Urgency::Running)
             || self.shows_a_question()
     }
 
-    /// Whether the inbox shows and lists a session in `status`, those folded under
-    /// `Récents` left out.
-    fn panel_shows(&self, status: SessionStatus) -> bool {
+    /// Whether the inbox shows a workspace or one of its tasks in `urgency`.
+    fn panel_shows(&self, urgency: Urgency) -> bool {
         self.shows_sessions_panel()
-            && self.projects().iter().any(|project| {
-                project.sessions.iter().any(|session| {
-                    session.status == status
-                        && (self.recents_unfolded || !self.hidden.contains(&session.id))
-                })
+            && self.inbox().iter().any(|listed| {
+                listed.urgency == urgency
+                    || listed
+                        .tasks
+                        .iter()
+                        .any(|task| Urgency::of_task(task) == Some(urgency))
             })
     }
 
-    /// Whether a pulsing `?` shows: a session asking in the inbox, on a task of the open
-    /// board, or on the update row.
+    /// Whether a pulsing `?` shows: a workspace asking in the inbox, a task of the open
+    /// board, or the update row.
     fn shows_a_question(&self) -> bool {
-        self.panel_shows(SessionStatus::Question)
+        self.panel_shows(Urgency::Question)
             || matches!(self.update_progress(), Some(UpdateProgress::Asking(_)))
             || self.open_project().is_some_and(|project| {
                 project
@@ -720,10 +720,17 @@ impl App {
         self.panel_cursor.as_ref()
     }
 
-    /// The sessions picked in the inbox, empty when none is.
+    /// The workspaces picked in the inbox, empty when none is.
     #[must_use]
-    pub const fn picked_sessions(&self) -> &BTreeSet<SessionId> {
-        &self.picked_sessions
+    pub const fn picked_workspaces(&self) -> &BTreeSet<WorkspaceId> {
+        &self.picked_workspaces
+    }
+
+    /// The workspaces the inbox lists, in order.
+    #[must_use]
+    pub fn inbox(&self) -> Vec<InboxWorkspace<'_>> {
+        self.workspaces
+            .inbox(self.projects(), |session| self.is_dropped(session))
     }
 
     /// The sessions the user hid from the inbox: saved, restored at the next launch.
@@ -742,12 +749,6 @@ impl App {
     /// thread events then need saving.
     pub const fn take_seen_thread_events(&mut self) -> bool {
         std::mem::replace(&mut self.thread_events_seen, false)
-    }
-
-    /// Whether `Récents` shows its threads, folded by default.
-    #[must_use]
-    pub const fn is_recents_unfolded(&self) -> bool {
-        self.recents_unfolded
     }
 
     /// The tabs to restore at the next launch. Once every project answered, roots no project
@@ -883,24 +884,56 @@ impl App {
         })
     }
 
-    /// The tasks the thread on screen works on: none before its session is known.
+    /// The workspace of the conversation on screen: the one its session runs in, else the one
+    /// holding the task it was opened on. None for a conversation of no workspace.
+    #[must_use]
+    pub fn workspace_view(&self) -> Option<WorkspaceView<'_>> {
+        if self.mode != Mode::Conversation {
+            return None;
+        }
+        let of_session = match &self.thread {
+            Some(ThreadSession::Job(job)) => self
+                .workspaces
+                .workspace_of_job(job)
+                .map(|id| self.workspaces.resolve(id)),
+            _ => self
+                .thread()
+                .and_then(|(_, session)| self.workspaces.of_session(session)),
+        };
+        let id = of_session.or_else(|| match &self.conversation {
+            Some(SubjectKey::Task(key)) => {
+                self.workspaces.holder(self.open_project()?.root(), key)
+            }
+            _ => None,
+        })?;
+        self.workspaces.view(id, self.projects())
+    }
+
+    /// The tasks of the panel on screen: its workspace's, else those its thread works on, none
+    /// before its session is known.
     #[must_use]
     pub fn thread_tasks(&self) -> Vec<(&Task, Option<BatchTaskState>)> {
+        if let Some(view) = self.workspace_view() {
+            return view.tasks.into_iter().map(|task| (task, None)).collect();
+        }
         self.thread()
             .map_or_default(|(project, session)| project.thread_tasks(session))
     }
 
-    /// Whether the thread on screen lists tasks in its panel, its history under them: the
-    /// panel is empty without any.
+    /// Whether the panel of the conversation on screen lists something: a thread's tasks, its
+    /// history under them, or a workspace's tasks and timeline.
     #[must_use]
-    pub fn shows_thread_tasks(&self) -> bool {
-        !self.thread_tasks().is_empty()
+    pub fn shows_thread_panel(&self) -> bool {
+        match self.workspace_view() {
+            Some(view) => !view.tasks.is_empty() || !view.entries.is_empty(),
+            None => !self.thread_tasks().is_empty(),
+        }
     }
 
     /// Where the keys go in the thread on screen: never its panel while it is empty.
     #[must_use]
     pub fn thread_focus(&self) -> ThreadFocus {
-        if self.shows_thread_tasks() {
+        if self.shows_thread_panel() {
             self.thread_focus
         } else {
             ThreadFocus::Conversation
@@ -1021,8 +1054,6 @@ impl App {
             .hidden
             .after_sync(listed(), self.launch == Launch::Synced)
             || !dropped.is_empty();
-        self.picked_sessions
-            .retain(|id| !self.hidden.contains(id) && listed().any(|session| session.id == *id));
         self.projects = Some(projects);
         self.bind_thread();
         if self.open_project().is_none() {
@@ -1096,9 +1127,9 @@ impl App {
     }
 
     /// Gives the keys to the inbox, its cursor on `id`.
-    fn focus_session(&mut self, id: SessionId) {
+    fn focus_workspace(&mut self, id: WorkspaceId) {
         self.move_focus(Focus::Sessions);
-        self.panel_cursor = Some(PanelRow::Session(id));
+        self.panel_cursor = Some(PanelRow::Workspace(id));
     }
 
     fn move_focus(&mut self, focus: Focus) {
@@ -1113,29 +1144,30 @@ impl App {
     /// Empties the inbox's selection once the keys left it.
     fn leave_panel(&mut self) {
         if self.focus() != Focus::Sessions {
-            self.picked_sessions.clear();
+            self.picked_workspaces.clear();
         }
     }
 
-    /// Hides the sessions `ids` from now, and empties the inbox's selection.
-    fn hide_sessions(&mut self, ids: &[SessionId]) -> Flow {
-        let now = SystemTime::now();
-        let listed: Vec<&Session> = self
-            .projects
-            .iter()
-            .flatten()
-            .flat_map(|project| &project.sessions)
-            .collect();
-        for session in listed.iter().filter(|session| ids.contains(&session.id)) {
-            self.hidden.hide(session, listed.iter().copied(), now);
-        }
-        self.picked_sessions.clear();
-        Flow::SaveHidden
+    /// Takes the journal's `workspaces`: one archived since leaves the inbox's selection.
+    fn set_workspaces(&mut self, workspaces: Workspaces) {
+        self.picked_workspaces
+            .retain(|id| workspaces.get(id).is_some_and(|found| !found.archived));
+        self.workspaces = workspaces;
     }
 
-    fn toggle_session_selection(&mut self, id: SessionId) {
-        if !self.picked_sessions.remove(&id) {
-            self.picked_sessions.insert(id);
+    /// Archives the workspaces `ids` on screen at once, the journal written next, and empties
+    /// the inbox's selection.
+    fn archive_workspaces(&mut self, ids: Vec<WorkspaceId>) -> Flow {
+        for id in &ids {
+            self.workspaces.archive(id);
+        }
+        self.picked_workspaces.clear();
+        Flow::Archive(ids)
+    }
+
+    fn toggle_workspace_selection(&mut self, id: WorkspaceId) {
+        if !self.picked_workspaces.remove(&id) {
+            self.picked_workspaces.insert(id);
         }
     }
 
@@ -1274,6 +1306,20 @@ impl App {
         self.hidden.is_dropped(&session.id) || self.dropped_jobs.contains(&job_of(session))
     }
 
+    /// The background jobs whose session, or one of its agents, works or waits on the user.
+    #[must_use]
+    pub fn busy_jobs(&self) -> BTreeSet<JobId> {
+        let sessions = || self.projects().iter().flat_map(|project| &project.sessions);
+        let busy: BTreeSet<&SessionId> = sessions()
+            .filter(|session| session.status != SessionStatus::Idle)
+            .map(|session| session.parent.as_ref().unwrap_or(&session.id))
+            .collect();
+        sessions()
+            .filter(|session| busy.contains(&session.id))
+            .filter_map(|session| session.job.clone())
+            .collect()
+    }
+
     /// Notes that the user pressed `key` in the conversation on screen.
     fn pressed(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Enter
@@ -1366,17 +1412,21 @@ impl App {
         self.drop_unsent(request).map_or(Flow::Continue, Flow::Act)
     }
 
-    /// Gives the keys of the thread on screen to its tasks while they show, the cursor on the
-    /// first one and the thread's project open for the board's keys, else to Claude. Picks
-    /// left on the board outside the thread are dropped: the panel neither shows nor runs them.
+    /// Gives the keys of the thread on screen to its panel while it shows something, the cursor
+    /// on its first row and its project open for the board's keys, else to Claude. Picks left
+    /// on the board outside the panel are dropped: the panel neither shows nor runs them.
     fn toggle_thread_focus(&mut self) {
-        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
-            let Some((project, session)) = self.thread() else {
+        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_panel() {
+            let Some(project) = self
+                .workspace_view()
+                .map(|view| view.project)
+                .or_else(|| self.thread().map(|(project, _)| project))
+            else {
                 return;
             };
             let root = project.root().to_path_buf();
-            let tasks: Vec<TaskKey> = project
-                .thread_tasks(session)
+            let tasks: Vec<TaskKey> = self
+                .thread_tasks()
                 .into_iter()
                 .map(|(task, _)| task.key.clone())
                 .collect();
@@ -1386,7 +1436,11 @@ impl App {
                     self.selections.remove(&root);
                 }
             }
-            self.thread_cursor = tasks.first().cloned().map(ThreadCursor::Task);
+            self.thread_cursor = Some(
+                tasks
+                    .first()
+                    .map_or(ThreadCursor::History(0), |key| ThreadCursor::Task(key.clone())),
+            );
             self.open = Some(root);
             self.thread_focus = ThreadFocus::Tasks;
         } else {
@@ -1487,6 +1541,15 @@ impl App {
         Flow::Open(target)
     }
 
+    /// Keeps the exit `code` of a failed `claude attach` on screen, the job of the task it was
+    /// opened on forgotten.
+    fn attach_ended(&mut self, code: u32) {
+        if let Some(SubjectKey::Task(key)) = &self.conversation {
+            self.jobs.remove(key);
+        }
+        self.attach_failed = Some(code);
+    }
+
     /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
     /// its draft back, a new request that never started is forgotten.
     fn open_failed(&mut self, why: String) {
@@ -1538,9 +1601,9 @@ impl App {
         self.end_launches(|_, launched| launched.has_expired(now));
     }
 
-    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were:
-    /// a held pull request on the `/wa-close` thread of its task, the rest in the notice, none
-    /// when nothing is left. [`Flow::SaveThreadEvents`] when a thread was told.
+    /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were,
+    /// in the notice; a held pull request is also told to the `/wa-close` thread of its task.
+    /// [`Flow::SaveThreadEvents`] when a thread was told.
     fn step_failed(&mut self, root: &Path, step: &NextStep, why: Vec<StepNote>) -> Flow {
         let now = SystemTime::now();
         let project = self
@@ -1551,10 +1614,12 @@ impl App {
         let mut said = Vec::new();
         for note in why {
             match note {
-                StepNote::Held(held) => match project.and_then(|project| held.thread_in(project)) {
-                    Some(thread) => told.push((thread.clone(), held)),
-                    None => said.push(held.to_string()),
-                },
+                StepNote::Held(held) => {
+                    said.push(held.to_string());
+                    if let Some(thread) = project.and_then(|project| held.thread_in(project)) {
+                        told.push((thread.clone(), held));
+                    }
+                }
                 StepNote::Notice(text) => said.push(text),
             }
         }
@@ -1713,11 +1778,11 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Focus(focus) => app.move_focus(focus),
         Msg::SelectPanel(row) => app.panel_cursor = Some(row),
-        Msg::HideSessions(ids) => return app.hide_sessions(&ids),
-        Msg::ToggleSessionSelection(id) => app.toggle_session_selection(id),
-        Msg::ClearSessionSelection => app.picked_sessions.clear(),
-        Msg::ToggleRecents => app.recents_unfolded = !app.recents_unfolded,
-        Msg::FocusSession(id) => app.focus_session(id),
+        Msg::Workspaces(workspaces) => app.set_workspaces(workspaces),
+        Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
+        Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
+        Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
+        Msg::FocusWorkspace(id) => app.focus_workspace(id),
         Msg::OpenSession(id) => {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
@@ -1744,12 +1809,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             return Flow::Paste(text);
         }
         Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
-        Msg::AttachFailed(code) => {
-            if let Some(SubjectKey::Task(key)) = &app.conversation {
-                app.jobs.remove(key);
-            }
-            app.attach_failed = Some(code);
-        }
+        Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
@@ -2485,14 +2545,27 @@ mod tests {
         assert!(!app.is_animating());
     }
 
-    /// A wide screen showing the inbox with one session in `status`, the launch sync over.
+    /// The workspace `W1` of `/repo`, running `session` in its job.
+    fn workspace_of(session: &Session) -> Workspaces {
+        let job = session.job.clone().unwrap_or_else(|| session.id.job());
+        Workspaces::fold(&format!(
+            "{{\"event\":\"launch\",\"ws\":\"W1\",\"project\":\"/repo\"}}\n\
+             {{\"event\":\"job\",\"ws\":\"W1\",\"job\":\"{job}\"}}"
+        ))
+    }
+
+    /// A wide screen showing the inbox with one workspace, its session in `status`, the launch
+    /// sync over.
     fn panel_with(status: SessionStatus) -> App {
-        let mut project = Project::new("/repo");
-        project.sessions = vec![Session {
+        let session = Session {
             status,
             ..Session::sample()
-        }];
+        };
+        let workspaces = workspace_of(&session);
+        let mut project = Project::new("/repo");
+        project.sessions = vec![session];
         let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Workspaces(workspaces));
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         update(&mut app, Msg::Progress(None));
         app
@@ -2505,12 +2578,17 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_session_folded_under_recents_animates_only_unfolded() {
+    fn archiving_a_workspace_takes_it_out_at_once() {
         let mut app = panel_with(SessionStatus::Question);
-        update(&mut app, Msg::HideSessions(vec![Session::sample().id]));
+        let w1 = WorkspaceId("W1".to_owned());
+        update(&mut app, Msg::ToggleWorkspaceSelection(w1.clone()));
+        assert_eq!(
+            update(&mut app, Msg::ArchiveWorkspaces(vec![w1.clone()])),
+            Flow::Archive(vec![w1])
+        );
+        assert_eq!(app.inbox(), []);
+        assert!(app.picked_workspaces().is_empty());
         assert!(!app.is_animating());
-        update(&mut app, Msg::ToggleRecents);
-        assert!(app.is_animating());
     }
 
     fn wide() -> App {
@@ -2556,27 +2634,20 @@ mod tests {
     }
 
     #[test]
-    fn select_session_moves_the_panel_cursor() {
+    fn select_panel_moves_the_panel_cursor() {
         let mut app = App::new(Vec::new());
-        update(
-            &mut app,
-            Msg::SelectPanel(PanelRow::Session(SessionId("s2".to_owned()))),
-        );
-        assert_eq!(
-            app.panel_cursor(),
-            Some(&PanelRow::Session(SessionId("s2".to_owned())))
-        );
+        let row = PanelRow::Workspace(WorkspaceId("W2".to_owned()));
+        update(&mut app, Msg::SelectPanel(row.clone()));
+        assert_eq!(app.panel_cursor(), Some(&row));
     }
 
     #[test]
-    fn focus_session_gives_the_keys_to_the_panel_on_that_session() {
+    fn focus_workspace_gives_the_keys_to_the_panel_on_that_workspace() {
         let mut app = wide();
-        update(&mut app, Msg::FocusSession(SessionId("s2".to_owned())));
+        let w2 = WorkspaceId("W2".to_owned());
+        update(&mut app, Msg::FocusWorkspace(w2.clone()));
         assert_eq!(app.focus(), Focus::Sessions);
-        assert_eq!(
-            app.panel_cursor(),
-            Some(&PanelRow::Session(SessionId("s2".to_owned())))
-        );
+        assert_eq!(app.panel_cursor(), Some(&PanelRow::Workspace(w2)));
     }
 
     #[test]
@@ -2659,7 +2730,7 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::New)
         );
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         update(&mut app, Msg::ToggleThreadFocus);
         assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
         let new = started("new");
@@ -2695,7 +2766,7 @@ mod tests {
             app.conversation(),
             Some((_, Subject::Task(task))) if task.key == task_14()
         ));
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         let new = started("new");
         let sync = synced(&app, std::slice::from_ref(&new), vec![created_14("new")]);
         update(&mut app, sync);
@@ -2753,6 +2824,7 @@ mod tests {
         let mut project = Project::new("/repo");
         project.sessions = vec![waiting.clone()];
         let mut app = App::new(vec![project]);
+        update(&mut app, Msg::Workspaces(workspace_of(&waiting)));
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
         update(&mut app, Msg::Progress(None));
         assert!(app.is_animating());
@@ -3101,7 +3173,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pr_refused_goes_to_the_close_thread_of_its_task_not_the_notice() -> anyhow::Result<()> {
+    fn a_pr_refused_shows_in_the_notice_and_on_the_close_thread_of_its_task() -> anyhow::Result<()>
+    {
         let (mut app, step) = closed_by_a_thread()?;
         let flow = update(
             &mut app,
@@ -3113,7 +3186,7 @@ mod tests {
         );
         let close = SessionId("close".to_owned());
         assert_eq!(flow, Flow::SaveThreadEvents);
-        assert_eq!(app.notice(), None);
+        assert_eq!(app.notice(), Some("PR #140 non mergée : checks en échec"));
         assert!(app.thread_events().unseen(&close));
         update(&mut app, Msg::OpenSession(close.clone()));
         assert!(!app.thread_events().unseen(&close));

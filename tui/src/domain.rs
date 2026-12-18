@@ -1,6 +1,6 @@
 //! Plain data the screens show: projects, tasks, sessions and the hidden ones, where a thread
 //! shows in the inbox and what happened to its tasks, tabs, where ↵ on a task leads and what ⇥
-//! runs next. No I/O but the local clock, no style.
+//! runs next, the workspaces folded from their journal. No I/O but the local clock, no style.
 
 mod autopilot_batch;
 mod autopilot_progress;
@@ -31,6 +31,7 @@ mod thread_history;
 mod thread_level;
 mod thread_place;
 mod version;
+mod workspaces;
 
 pub use autopilot_batch::{BatchTask, BatchTaskState};
 pub use autopilot_progress::AutopilotProgress;
@@ -47,7 +48,7 @@ pub use pull_request::{PrState, PullRequest};
 pub use release::newer_release;
 pub use selection::Selection;
 pub use session::{
-    JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
+    AskedQuestion, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
 };
 pub use session_link::{AgentId, LinkEvent, Running, SessionLink, StateChange};
 pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};
@@ -64,3 +65,8 @@ pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;
 pub use thread_place::{RECENTS_KEPT, ThreadPlace, day_of, today};
+pub(crate) use workspaces::JournalEvent;
+pub use workspaces::{
+    EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
+    Urgency, ViewEntry, ViewTask, Workspace, WorkspaceId, WorkspaceView, Workspaces,
+};
