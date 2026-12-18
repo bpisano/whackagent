@@ -11,7 +11,7 @@ mod thread_task_row;
 use thread_task_row::ThreadTaskRow;
 
 use crate::{
-    domain::{BatchTaskState, PlanStep, Project, Selection, Session, Task, TaskKey, ThreadLevel},
+    domain::{BatchTaskState, PlanStep, Selection, Task, TaskKey, ThreadLevel},
     domain_components::{
         picked_emphasis,
         plan_step::{self, PlanStepRow, Stage},
@@ -41,11 +41,10 @@ pub(super) enum TaskLine<'a> {
 }
 
 impl<'a> TaskLine<'a> {
-    /// The lines of the tasks the thread of `session` works on, each followed by the steps left
-    /// in its plan.
-    pub(super) fn of(project: &'a Project, session: &Session) -> Vec<Self> {
+    /// The lines of `tasks`, each followed by the steps left in its plan.
+    pub(super) fn listing(tasks: Vec<(&'a Task, Option<BatchTaskState>)>) -> Vec<Self> {
         let mut lines = Vec::new();
-        for (task, batch) in project.thread_tasks(session) {
+        for (task, batch) in tasks {
             lines.push(Self::Task(task, batch));
             let Some(plan) = &task.plan else {
                 continue;
