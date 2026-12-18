@@ -12,14 +12,15 @@ use ratatui::{
 use crate::{
     components::{Badge, Row, wrap},
     domain::{
-        AskedQuestion, CLOSE, EntrySource, SessionKind, TaskState, TimelineEntry, ViewEntry,
-        ViewTask, command_name,
+        AskedQuestion, EntrySource, SessionKind, TaskState, TimelineEntry, ViewEntry, ViewTask,
+        command_name,
     },
     domain_components::state_badge,
     theme::{Tone, colors, glyphs, spacing},
 };
 
 const AUTOPILOT: &str = "wa-autopilot";
+const CLOSE: &str = "wa-close";
 const FEEDBACK: &str = "wa-feedback";
 /// Where a task hangs under its entry: past the entry's icon, under its text.
 const TASK_INDENT: u16 = 1 + spacing::ICON_GAP;

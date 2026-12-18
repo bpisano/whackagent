@@ -18,10 +18,9 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
-        Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
-        SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents, Urgency, WorkspaceId,
-        WorkspaceView, Workspaces,
+        Backend, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep, Project,
+        Selection, Session, SessionId, SessionStatus, SessionTarget, Tabs, Task, TaskKey, Urgency,
+        WorkspaceId, WorkspaceView, Workspaces,
     },
     theme::{ProjectHue, spacing},
 };
@@ -342,8 +341,8 @@ pub enum Msg {
         root: PathBuf,
         /// What ⇥ ran.
         step: NextStep,
-        /// Why: the held pull requests a thread tells, the rest in the user's words.
-        why: Vec<StepNote>,
+        /// Why, part by part, in the user's words.
+        why: Vec<String>,
     },
     /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
     /// didn't name its job.
@@ -381,10 +380,6 @@ pub enum Flow {
     Refresh,
     /// Save [`App::tabs`], then draw.
     SaveTabs,
-    /// Save [`App::hidden`], then draw.
-    SaveHidden,
-    /// Save [`App::thread_events`], then draw.
-    SaveThreadEvents,
     /// Write these workspaces as archived in the journal, then draw.
     Archive(Vec<WorkspaceId>),
     /// Restore the terminal and exit.
@@ -436,9 +431,6 @@ pub struct App {
     panel_cursor: Option<PanelRow>,
     picked_workspaces: BTreeSet<WorkspaceId>,
     workspaces: Workspaces,
-    hidden: HiddenSessions,
-    thread_events: ThreadEvents,
-    thread_events_seen: bool,
     notice: Option<String>,
     conversation: Option<SubjectKey>,
     thread: Option<ThreadSession>,
@@ -489,9 +481,6 @@ impl App {
             panel_cursor: None,
             picked_workspaces: BTreeSet::new(),
             workspaces: Workspaces::default(),
-            hidden: HiddenSessions::new(),
-            thread_events: ThreadEvents::new(),
-            thread_events_seen: false,
             notice: None,
             conversation: None,
             thread: None,
@@ -524,21 +513,6 @@ impl App {
             tab_order: tabs.order,
             open: tabs.open,
             hues,
-            ..self
-        }
-    }
-
-    /// The same app with the sessions the user hid.
-    #[must_use]
-    pub fn with_hidden(self, hidden: HiddenSessions) -> Self {
-        Self { hidden, ..self }
-    }
-
-    /// The app with what the threads were told, as saved.
-    #[must_use]
-    pub fn with_thread_events(self, thread_events: ThreadEvents) -> Self {
-        Self {
-            thread_events,
             ..self
         }
     }
@@ -730,24 +704,6 @@ impl App {
     pub fn inbox(&self) -> Vec<InboxWorkspace<'_>> {
         self.workspaces
             .inbox(self.projects(), |session| self.is_dropped(session))
-    }
-
-    /// The sessions the user hid from the inbox: saved, restored at the next launch.
-    #[must_use]
-    pub const fn hidden(&self) -> &HiddenSessions {
-        &self.hidden
-    }
-
-    /// What the threads were told outside their sessions.
-    #[must_use]
-    pub const fn thread_events(&self) -> &ThreadEvents {
-        &self.thread_events
-    }
-
-    /// Whether opening a thread marked what it was told as seen since the last call: the
-    /// thread events then need saving.
-    pub const fn take_seen_thread_events(&mut self) -> bool {
-        std::mem::replace(&mut self.thread_events_seen, false)
     }
 
     /// The tabs to restore at the next launch. Once every project answered, roots no project
@@ -975,7 +931,7 @@ impl App {
     }
 
     /// Takes the sync's `projects` at `now`: a task still waiting for its launch to show keeps
-    /// showing in progress. [`Flow::SaveHidden`] when the hidden sessions changed with them.
+    /// showing in progress. [`Flow::Archive`] when a dropped request's workspace leaves.
     fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) -> Flow {
         for project in &projects {
             if !self.tab_order.iter().any(|root| root == project.root()) {
@@ -1034,18 +990,6 @@ impl App {
             *task = launched.shown();
             true
         });
-        let listed = || projects.iter().flat_map(|project| &project.sessions);
-        let dropped: Vec<&Session> = listed()
-            .filter(|session| self.dropped_jobs.contains(&job_of(session)))
-            .collect();
-        for session in &dropped {
-            self.hidden.drop_session(session, SystemTime::now());
-            self.dropped_jobs.remove(&job_of(session));
-        }
-        let hidden_changed = self
-            .hidden
-            .after_sync(listed(), self.launch == Launch::Synced)
-            || !dropped.is_empty();
         self.projects = Some(projects);
         self.bind_thread();
         if self.open_project().is_none() {
@@ -1054,11 +998,27 @@ impl App {
                 .first()
                 .map(|project| project.root().to_path_buf());
         }
-        if hidden_changed {
-            Flow::SaveHidden
-        } else {
-            Flow::Continue
+        self.archive_dropped()
+    }
+
+    /// Archives the workspaces of the new requests left without a message once the journal
+    /// names their job: they leave the inbox for good, restarts included. [`Flow::Archive`]
+    /// when one left.
+    fn archive_dropped(&mut self) -> Flow {
+        let ids: Vec<WorkspaceId> = self
+            .dropped_jobs
+            .iter()
+            .filter_map(|job| self.workspaces.workspace_of_job(job))
+            .filter(|id| self.workspaces.get(id).is_some_and(|found| !found.archived))
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return Flow::Continue;
         }
+        for id in &ids {
+            self.workspaces.archive(id);
+        }
+        Flow::Archive(ids)
     }
 
     /// Gives the open project the next hue on `side`, saved with the tabs.
@@ -1292,10 +1252,10 @@ impl App {
     }
 
     /// Whether `session` is a new request the user left without sending anything: its job was
-    /// stopped, its thread isn't listed.
+    /// stopped, its workspace isn't listed.
     #[must_use]
     pub fn is_dropped(&self, session: &Session) -> bool {
-        self.hidden.is_dropped(&session.id) || self.dropped_jobs.contains(&job_of(session))
+        self.dropped_jobs.contains(&job_of(session))
     }
 
     /// The background jobs whose session, or one of its agents, works or waits on the user.
@@ -1335,7 +1295,7 @@ impl App {
             .map_or(Flow::Detach, Flow::DetachThen)
     }
 
-    /// The action stopping the job of `request` when the user sent nothing in it, its thread
+    /// The action stopping the job of `request` when the user sent nothing in it, its workspace
     /// dropped from the inbox.
     fn drop_unsent(&mut self, request: NewRequest) -> Option<Request> {
         let job = request.job.filter(|_| !request.sent)?;
@@ -1590,38 +1550,12 @@ impl App {
     }
 
     /// Says `why` the next `step` of the project at `root` failed, its tasks back as they were,
-    /// in the notice; a held pull request is also told to the `/wa-close` thread of its task.
-    /// [`Flow::SaveThreadEvents`] when a thread was told.
-    fn step_failed(&mut self, root: &Path, step: &NextStep, why: Vec<StepNote>) -> Flow {
-        let now = SystemTime::now();
-        let project = self
-            .projects()
-            .iter()
-            .find(|project| project.root() == root);
-        let mut told = Vec::new();
-        let mut said = Vec::new();
-        for note in why {
-            match note {
-                StepNote::Held(held) => {
-                    said.push(held.to_string());
-                    if let Some(thread) = project.and_then(|project| held.thread_in(project)) {
-                        told.push((thread.clone(), held));
-                    }
-                }
-                StepNote::Notice(text) => said.push(text),
-            }
-        }
-        self.notice = (!said.is_empty()).then(|| said.join(" · "));
+    /// in the notice.
+    fn step_failed(&mut self, root: &Path, step: &NextStep, why: &[String]) {
+        self.notice = (!why.is_empty()).then(|| why.join(" · "));
         self.end_launches(|launched_in, launched| {
             launched_in == root && step.moves(&launched.real)
         });
-        if told.is_empty() {
-            return Flow::Continue;
-        }
-        for (thread, held) in told {
-            self.thread_events.add(thread, held, now);
-        }
-        Flow::SaveThreadEvents
     }
 
     /// Puts back as the sync last showed them the launched tasks `ended` picks.
@@ -1766,7 +1700,10 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         }
         Msg::Focus(focus) => app.move_focus(focus),
         Msg::SelectPanel(row) => app.panel_cursor = Some(row),
-        Msg::Workspaces(workspaces) => app.set_workspaces(workspaces),
+        Msg::Workspaces(workspaces) => {
+            app.set_workspaces(workspaces);
+            return app.archive_dropped();
+        }
         Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
         Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
         Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
@@ -1775,7 +1712,6 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             app.notice = None;
             if let Some(owner) = app.owning_session(&id) {
                 let (target, owner) = (owner.target(), owner.id.clone());
-                app.thread_events_seen |= app.thread_events.see(&owner);
                 app.enter_conversation(&target, SubjectKey::Session(owner));
                 return Flow::Open(target);
             }
@@ -1808,7 +1744,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
-        Msg::StepFailed { root, step, why } => return app.step_failed(&root, &step, why),
+        Msg::StepFailed { root, step, why } => app.step_failed(&root, &step, &why),
         Msg::UpdateStarted { root, job } => match job {
             Some(job) => {
                 app.updates.insert(root, UpdateJob::Starting(job));
@@ -1965,7 +1901,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_request_left_without_a_message_stops_its_job_and_drops_its_thread() {
+    fn a_new_request_left_without_a_message_stops_its_job_and_drops_its_workspace() {
         let mut app = new_request_attached();
         let session = Session {
             id: SessionId("5f0c1d2e-255f".to_owned()),
@@ -2018,23 +1954,22 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_thread_stays_dropped_after_a_restart() {
+    fn a_dropped_request_archives_its_workspace_once_the_journal_names_its_job() {
         let mut app = new_request_attached();
         update(&mut app, Msg::Detach);
-        let ended = Session {
-            id: SessionId("5f0c1d2e-255f".to_owned()),
-            job: None,
-            ended: true,
-            ..Session::sample()
-        };
-        let mut project = Project::new("/repo");
-        project.sessions = vec![ended.clone()];
-        assert_eq!(
-            update(&mut app, Msg::Projects(vec![project.clone()])),
-            Flow::SaveHidden
+        let journal = format!(
+            r#"{{"event":"launch","ws":"W1","project":"/repo"}}
+{{"event":"job","ws":"W1","job":"{}"}}"#,
+            new_job().as_str()
         );
-        let restarted = App::new(vec![project]).with_hidden(app.hidden().clone());
-        assert!(restarted.is_dropped(&ended));
+        let w1 = WorkspaceId("W1".to_owned());
+        assert_eq!(
+            update(&mut app, Msg::Workspaces(Workspaces::fold(&journal))),
+            Flow::Archive(vec![w1.clone()])
+        );
+        assert!(app.workspaces.get(&w1).is_some_and(|found| found.archived));
+        let projects = app.projects().to_vec();
+        assert_eq!(update(&mut app, Msg::Projects(projects)), Flow::Continue);
     }
 
     #[test]
@@ -2080,7 +2015,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_request_left_for_a_thread_before_its_job_starts_stops_it_once_started() {
+    fn a_new_request_left_for_another_conversation_before_its_job_starts_stops_it_once_started() {
         let ended = Session {
             ended: true,
             ..Session::sample()
@@ -3133,7 +3068,7 @@ mod tests {
             Msg::StepFailed {
                 root: PathBuf::from("/repo/weathr"),
                 step,
-                why: vec![StepNote::Notice("claude --bg a échoué".to_owned())],
+                why: vec!["claude --bg a échoué".to_owned()],
             },
         );
         assert_eq!(shown(&app), weathr(TaskState::ToTest)[0].tasks.first());
@@ -3141,71 +3076,20 @@ mod tests {
         Ok(())
     }
 
-    /// Weathr with #12 to close, closed earlier by the `/wa-close` thread `close`, ⇥ run on it.
-    fn closed_by_a_thread() -> anyhow::Result<(App, NextStep)> {
-        let mut projects = weathr(TaskState::ToClose);
-        projects[0].sessions = vec![Session {
-            id: SessionId("close".to_owned()),
-            command: Some("/wa-close".to_owned()),
-            status: SessionStatus::Idle,
-            ..Session::sample()
-        }];
-        projects[0].links = vec![crate::domain::SessionLink {
-            task: TaskKey::Number(TaskId(12)),
-            session: SessionId("close".to_owned()),
-            ..crate::domain::SessionLink::sample()
-        }];
+    #[test]
+    fn a_pr_refused_shows_in_the_notice() -> anyhow::Result<()> {
+        let projects = weathr(TaskState::ToClose);
         let step =
             NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
         let mut app = App::new(projects);
-        update(&mut app, Msg::Progress(None));
-        Ok((app, step))
-    }
-
-    fn held(task: u32) -> StepNote {
-        StepNote::Held(crate::domain::HeldPr {
-            pr: 140,
-            task: TaskKey::Number(TaskId(task)),
-            reason: "checks en échec".to_owned(),
-        })
-    }
-
-    #[test]
-    fn a_pr_refused_shows_in_the_notice_and_on_the_close_thread_of_its_task() -> anyhow::Result<()>
-    {
-        let (mut app, step) = closed_by_a_thread()?;
-        let flow = update(
-            &mut app,
-            Msg::StepFailed {
-                root: PathBuf::from("/repo/weathr"),
-                step,
-                why: vec![held(12)],
-            },
-        );
-        let close = SessionId("close".to_owned());
-        assert_eq!(flow, Flow::SaveThreadEvents);
-        assert_eq!(app.notice(), Some("PR #140 non mergée : checks en échec"));
-        assert!(app.thread_events().unseen(&close));
-        update(&mut app, Msg::OpenSession(close.clone()));
-        assert!(!app.thread_events().unseen(&close));
-        assert_eq!(app.thread_events().of(&close).count(), 1);
-        assert!(app.take_seen_thread_events());
-        update(&mut app, Msg::OpenSession(close.clone()));
-        assert!(!app.take_seen_thread_events());
-        Ok(())
-    }
-
-    #[test]
-    fn a_pr_refused_with_no_close_thread_stays_in_the_notice() -> anyhow::Result<()> {
-        let (mut app, step) = closed_by_a_thread()?;
         let flow = update(
             &mut app,
             Msg::StepFailed {
                 root: PathBuf::from("/repo/weathr"),
                 step,
                 why: vec![
-                    held(99),
-                    StepNote::Notice("PR #141 non tentée après #140".to_owned()),
+                    "PR #140 non mergée : checks en échec".to_owned(),
+                    "PR #141 non tentée après #140".to_owned(),
                 ],
             },
         );
@@ -3214,7 +3098,6 @@ mod tests {
             app.notice(),
             Some("PR #140 non mergée : checks en échec · PR #141 non tentée après #140")
         );
-        assert!(app.thread_events().is_empty());
         Ok(())
     }
 

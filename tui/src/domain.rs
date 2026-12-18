@@ -1,11 +1,10 @@
-//! Plain data the screens show: projects, tasks, sessions and the hidden ones, where a thread
-//! shows in the inbox and what happened to its tasks, tabs, where ↵ on a task leads and what ⇥
-//! runs next, the workspaces folded from their journal. No I/O but the local clock, no style.
+//! Plain data the screens show: projects, tasks, sessions, tabs, where ↵ on a task leads and
+//! what ⇥ runs next, the workspaces folded from their journal. No I/O but the local clock, no
+//! style.
 
 mod autopilot_progress;
 mod backend;
 mod blockers;
-mod hidden_sessions;
 mod launched;
 mod lock;
 mod next_step;
@@ -17,20 +16,17 @@ mod release;
 mod selection;
 mod session;
 mod session_target;
-mod session_tree;
 mod sprint_steps;
 mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
-mod thread_events;
 mod version;
 mod workspaces;
 
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
 pub use blockers::Blockers;
-pub use hidden_sessions::HiddenSessions;
 pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
@@ -44,13 +40,11 @@ pub use session::{
     AskedQuestion, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
 };
 pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};
-pub(crate) use session_tree::SessionTree;
 pub use sprint_steps::sprint_steps;
 pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
-pub use thread_events::{CLOSE, HeldPr, StepNote, ThreadEvent, ThreadEvents};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
     EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,

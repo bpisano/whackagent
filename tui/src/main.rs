@@ -1,6 +1,6 @@
 //! Entry point: terminal setup and teardown, event loop, the embedded conversation, sync
-//! wiring, action and install threads, the relaunch after an install, saved tabs, hidden
-//! sessions and thread events, `--render` and `--version` dispatch.
+//! wiring, action and install threads, the relaunch after an install, saved tabs, `--render`
+//! and `--version` dispatch.
 
 use std::{
     collections::VecDeque,
@@ -31,10 +31,8 @@ use whackagent::{
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{
-        HiddenSessions, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents,
-        WorkspaceId,
+        Machine, Project, SessionTarget, Tabs, TaskKey, WorkspaceId,
     },
-    hidden_sessions::HiddenSessionsFile,
     hyperlinks,
     preferences::Preferences,
     render,
@@ -43,7 +41,6 @@ use whackagent::{
     sources::{PluginRoots, SystemProcesses, SystemRunner, WorkspaceJournal},
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
-    thread_events::ThreadEventsFile,
 };
 
 /// Longest wait for a key before the loop takes the sync's messages.
@@ -63,12 +60,7 @@ fn main() -> Result<()> {
         Command::Run => {
             let home = home()?;
             let preferences = Preferences::in_home(&home);
-            let hidden = HiddenSessionsFile::in_home(&home);
-            let thread_events = ThreadEventsFile::in_home(&home);
-            let app = App::loading()
-                .with_tabs(saved_tabs(&preferences)?)
-                .with_hidden(saved_hidden(&hidden)?)
-                .with_thread_events(saved_thread_events(&thread_events)?);
+            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
             let (sender, inbox) = mpsc::channel();
             let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
             let journal = WorkspaceJournal::in_home(&home);
@@ -84,8 +76,6 @@ fn main() -> Result<()> {
                 worker: &worker,
                 inbox: &inbox,
                 preferences: &preferences,
-                hidden: &hidden,
-                thread_events: &thread_events,
                 journal: &journal,
                 actions: &actions,
                 installer: &installer,
@@ -188,31 +178,11 @@ fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
     }
 }
 
-/// The sessions the user hid; none from a file an older build wrote.
-fn saved_hidden(file: &HiddenSessionsFile) -> Result<HiddenSessions> {
-    match file.load() {
-        Ok(hidden) => Ok(hidden.unwrap_or_default()),
-        Err(SavedFileError::Format(_)) => Ok(HiddenSessions::default()),
-        Err(error) => Err(error).context("reading the hidden sessions"),
-    }
-}
-
-/// What the threads were told; none from a file an older build wrote.
-fn saved_thread_events(file: &ThreadEventsFile) -> Result<ThreadEvents> {
-    match file.load() {
-        Ok(events) => Ok(events.unwrap_or_default()),
-        Err(SavedFileError::Format(_)) => Ok(ThreadEvents::default()),
-        Err(error) => Err(error).context("reading the thread events"),
-    }
-}
-
 /// What the event loop talks to besides the terminal.
 struct LoopIo<'a> {
     worker: &'a Worker,
     inbox: &'a Receiver<Msg>,
     preferences: &'a Preferences,
-    hidden: &'a HiddenSessionsFile,
-    thread_events: &'a ThreadEventsFile,
     journal: &'a WorkspaceJournal,
     actions: &'a Actions,
     installer: &'a ReleaseInstaller,
@@ -232,7 +202,6 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
     let LoopIo {
         worker,
         inbox,
-        thread_events,
         actions,
         installer,
         outbox,
@@ -282,14 +251,11 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                 match update(&mut app, msg) {
                     Flow::Continue => {}
                     Flow::Refresh => worker.refresh(),
-                    flow @ (Flow::SaveTabs
-                    | Flow::SaveHidden
-                    | Flow::SaveThreadEvents
-                    | Flow::Archive(_)) => persist(&mut app, &flow, io),
+                    flow @ (Flow::SaveTabs | Flow::Archive(_)) => persist(&mut app, &flow, io),
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
                     Flow::Open(target) => {
-                        open(&mut app, target, thread_events, actions, outbox);
+                        open(&app, target, actions, outbox);
                     }
                     Flow::Attach(job) => {
                         let size = conversation_size(terminal, &app)?;
@@ -367,17 +333,8 @@ fn typed_keys(text: &str) -> impl Iterator<Item = KeyEvent> + '_ {
     })
 }
 
-/// Takes the user to `target`, what its thread was told saved as seen first.
-fn open(
-    app: &mut App,
-    target: SessionTarget,
-    thread_events: &ThreadEventsFile,
-    actions: &Actions,
-    outbox: &Sender<Msg>,
-) {
-    if app.take_seen_thread_events() {
-        save_thread_events(app, thread_events);
-    }
+/// Takes the user to `target`.
+fn open(app: &App, target: SessionTarget, actions: &Actions, outbox: &Sender<Msg>) {
     let launcher = actions.launcher().seeing(app.busy_jobs());
     start(app, target, launcher, outbox);
 }
@@ -494,8 +451,6 @@ fn draw(
 fn persist(app: &mut App, flow: &Flow, io: &LoopIo) {
     match flow {
         Flow::SaveTabs => save_tabs(app, io.preferences),
-        Flow::SaveHidden => save_hidden(app, io.hidden),
-        Flow::SaveThreadEvents => save_thread_events(app, io.thread_events),
         Flow::Archive(ids) => archive(app, io.journal, ids),
         _ => {}
     }
@@ -511,16 +466,6 @@ fn save_tabs(app: &mut App, preferences: &Preferences) {
     }
 }
 
-/// Saves the sessions `app` hides: a failure shows as a notice, the TUI keeps running.
-fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
-    if let Err(error) = file.save(app.hidden()) {
-        update(
-            app,
-            Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
-        );
-    }
-}
-
 /// Writes the workspaces `ids` as archived: a failure shows as a notice, the TUI keeps
 /// running.
 fn archive(app: &mut App, journal: &WorkspaceJournal, ids: &[WorkspaceId]) {
@@ -528,16 +473,6 @@ fn archive(app: &mut App, journal: &WorkspaceJournal, ids: &[WorkspaceId]) {
         update(
             app,
             Msg::ActionFailed(format!("workspaces non archivés : {error}")),
-        );
-    }
-}
-
-/// Saves what the threads were told: a failure shows as a notice, the TUI keeps running.
-fn save_thread_events(app: &mut App, file: &ThreadEventsFile) {
-    if let Err(error) = file.save(app.thread_events()) {
-        update(
-            app,
-            Msg::ActionFailed(format!("événements des fils non enregistrés : {error}")),
         );
     }
 }
