@@ -1,0 +1,21 @@
+---
+source: src/screens/inbox.rs
+assertion_line: 571
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆    /wa-close #2              whackagent  "
+"┆      #2 Close me                         "
+"┆                                           "
+"┆                                           "
+"┆    /wa-code #3               whackagent  "
+"┆     ⠋ #3 Code me                          "
+"┆                                           "
+"┆                                           "
+"┆    /wa-task                  whackagent  "
+"┆     ○ #1 Grill me                         "
+"┆                                           "
+"┆                                           "
+"┆                                           "
+"┆                                           "
