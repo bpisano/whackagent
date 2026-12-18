@@ -563,6 +563,8 @@ def op_release(args):
 def op_set_state(args):
     config = load()
     set_state_raw(config, find(config, args.number, with_owners=False), args.state)
+    if args.reopen:
+        rest("PATCH", f"repos/{config['repo']}/issues/{args.number}", {"state": "open"})
     emit({"number": args.number, "state": args.state})
 
 
@@ -1200,6 +1202,7 @@ def parser():
     s = sub.add_parser("set-state")
     s.add_argument("number", type=int)
     s.add_argument("state", choices=STATES)
+    s.add_argument("--reopen", action="store_true", help="issue reopened: a cancel undone")
     s.set_defaults(func=op_set_state)
 
     s = sub.add_parser("cancel", help="Canceled column, claims dropped, issue closed not planned")

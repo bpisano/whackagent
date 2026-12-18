@@ -223,7 +223,6 @@ impl Widget for Footer<'_> {
 fn prompt(purpose: &Purpose) -> Vec<Cow<'static, str>> {
     match purpose {
         Purpose::Sprint(_) => vec![Cow::Borrowed("Sprint")],
-        Purpose::Cancel(_) => vec![Cow::Borrowed("Raison")],
         Purpose::Release { task, .. } => vec![Cow::Owned(format!("Libérer {task} ?"))],
         Purpose::Next(step) => {
             let merges = step

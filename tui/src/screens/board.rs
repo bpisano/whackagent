@@ -111,7 +111,7 @@ impl<'a> Board<'a> {
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
             KeyCode::Char('x') => self
                 .changeable_targets()
-                .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
+                .map(|tasks| Msg::Act(Action::Cancel { tasks })),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -1095,7 +1095,7 @@ mod tests {
         );
         assert_eq!(
             press(&app, KeyCode::Char('x')),
-            Some(Msg::OpenField(Purpose::Cancel(vec![login])))
+            Some(Msg::Act(Action::Cancel { tasks: vec![login] }))
         );
     }
 

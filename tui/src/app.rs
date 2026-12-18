@@ -885,7 +885,7 @@ impl App {
             Purpose::Sprint(_) => self
                 .open_project()?
                 .sprint_completing(field.input().value()),
-            Purpose::Cancel(_) | Purpose::Release { .. } | Purpose::Next(_) => None,
+            Purpose::Release { .. } | Purpose::Next(_) => None,
         }
     }
 
