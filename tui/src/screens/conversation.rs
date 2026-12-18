@@ -87,7 +87,7 @@ impl<'a> Conversation<'a> {
             return Some(
                 self.app
                     .selection()
-                    .map_or(Msg::Detach, |_| Msg::ClearSelection),
+                    .map_or(Msg::Back, |_| Msg::ClearSelection),
             );
         }
         let below = Below::of(self.app);
@@ -808,7 +808,7 @@ mod tests {
     fn esc_in_the_tasks_goes_back_to_the_inbox() {
         let mut app = autopilot_thread();
         press(&mut app, SHIFT_TAB);
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
         assert_eq!(app.mode(), Mode::Board);
         assert_eq!(app.focus(), Focus::Sessions);
     }
@@ -1013,6 +1013,27 @@ mod tests {
         assert_eq!(press(&mut app, DOWN), Some(history_row(3)));
     }
 
+    #[test]
+    fn esc_goes_back_to_the_entry_its_conversation_was_opened_from() {
+        let mut app = history_thread();
+        press(&mut app, SHIFT_TAB);
+        for _ in 0..3 {
+            press(&mut app, DOWN);
+        }
+        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::History(1)));
+        press(&mut app, ENTER);
+        let open = |app: &App| app.thread().map(|(_, session)| session.id.0.clone());
+        assert_eq!(open(&app).as_deref(), Some("feedback"));
+        press(&mut app, SHIFT_TAB);
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
+        assert_eq!(open(&app).as_deref(), Some("code"));
+        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::History(1)));
+        press(&mut app, ESC);
+        assert_eq!(app.mode(), Mode::Board);
+        assert_eq!(app.focus(), Focus::Sessions);
+    }
+
     /// #134 and #136 to test, worked on by the open thread `t`.
     fn to_test_thread() -> App {
         let link = |number: u32| SessionLink {
@@ -1128,7 +1149,7 @@ mod tests {
         assert_eq!(press(&mut app, ESC), Some(Msg::ClearSelection));
         assert_eq!(app.selection(), None);
         assert_eq!(app.mode(), Mode::Conversation);
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
         assert_eq!(app.focus(), Focus::Sessions);
     }
 
@@ -1188,7 +1209,7 @@ mod tests {
             step.map(|step| Msg::Act(Action::Next(step))),
             "⇥ runs on the task under the cursor"
         );
-        assert_eq!(press(&mut thread, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut thread, ESC), Some(Msg::Back));
     }
 
     #[test]
