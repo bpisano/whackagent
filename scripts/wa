@@ -418,6 +418,28 @@ def nav_changes(root, folder):
     return [line[3:] for line in git(folder, "status", "--porcelain", "-uall", "--", rel).splitlines() if line[3:]]
 
 
+def page_paths(root, folder, pages):
+    """Wiki pages as the wiki agent names them (`push-server`, `{wiki}/push-server.md`, an absolute path)
+    → paths relative to the task folder, for its finalize commit. A page missing there is said, never dropped
+    in silence."""
+    wiki = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
+    out = []
+    for page in pages:
+        page = page.replace("{wiki}", wiki).strip("[]")
+        if os.path.isabs(page):
+            real = os.path.realpath(page)
+            base = next((b for b in (folder, root) if real.startswith(os.path.realpath(b) + os.sep)), None)
+            page = os.path.relpath(real, os.path.realpath(base)) if base else page
+        elif "/" not in page:
+            page = os.path.join(wiki, page)
+        if not page.endswith(".md"):
+            page += ".md"
+        if not os.path.exists(os.path.join(folder, page)):
+            print(f"⚠️ wiki page {page} not in {folder}: not committed")
+        out.append(page)
+    return out
+
+
 def nav_files(folder):
     """Relative path → sha1 of every .swift under folder."""
     out = {}
@@ -1178,6 +1200,7 @@ def close_finalize(root, rest):
     steps_made = not split and stepped(folder, base)
     keep = [k for k in keep if k != "--anyway"]
     nav = nav_changes(root, folder)
+    pages = page_paths(root, folder, pages)
     code, data = flow(root, "close", "finalize", key, *(["--pages", *pages] if pages else []),
                       *(["--include", *nav] if nav else []), *keep)
     if code == 0 and data and data.get("needs_split") and steps_made:  # made while coding: no history rewrite

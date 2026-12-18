@@ -35,7 +35,7 @@ The captain's block. Shots and wiki run in the background while you review, fix 
 7. **Wait** — an agent still running → end the turn with one line; their result wakes you. Never poll files or processes, never sleep.
    - Shot `❌` verdicts → fix them (`wa fixup <key>`), `SendMessage` the screenshot agent `Only` = those ids, once. Still `❌` → `⚠️` for the reply.
 8. **Record the review** — `wa reviewed <key> --autofixed`, stdin = one line per finding `<emoji> <path>:<line> — [<lens>] <problem> → <fix>`, fixed ones `✅ fixed · <path>:<line> — [<lens>] <problem>`. Clean → empty stdin.
-9. **Finalize** — tasks on different stacks: in parallel, one Bash call each in one message, at most `parallel.max`. Same stack: blocker first. `wa finalize <key> --wiki <pages> [--glossary]`, or `--wiki-none "<why>"` (`quick`: `--wiki-none "quick: no new file"`). It checks the build, folds the fixups into their steps, pushes.
+9. **Finalize** — tasks on different stacks: in parallel, one Bash call each in one message, at most `parallel.max`. Same stack: blocker first. `wa finalize <key> --wiki <PAGES paths> [--glossary]`, or `--wiki-none "<why>"` (`quick`: `--wiki-none "quick: no new file"`). It checks the build, folds the fixups into their steps, pushes.
    - `🔁 build red` → fix the ❌ lines, again. Still red after 2 → add `--anyway`.
    - `stop … dirty: <files>` → they are the task's work: same call with `--include <files>`.
    - `stop … unmerged` → **Question**, say what would be lost.
@@ -56,7 +56,7 @@ Config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet), b
 
 ## Wiki
 
-One `wa-wiki` (model sonnet), background, mode `close`: repo root, `wiki`, `conventions`, `compress_wiki`, task file, diff range (`<base>..HEAD`), NOTES. `PAGES: none` + its reason → `--wiki-none`. `RESULT: question` → its **Question**, answer by `SendMessage`.
+One `wa-wiki` (model sonnet), background, mode `close`: task folder (Take's `dir`, pages written there), `wiki`, `conventions`, `compress_wiki`, task file, diff range (`<base>..HEAD`), NOTES. `PAGES: none` + its reason → `--wiki-none`. `RESULT: question` → its **Question**, answer by `SendMessage`.
 
 ## PR text
 

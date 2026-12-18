@@ -186,6 +186,17 @@ echo ".whackagent/" > "$M/.gitignore"
 (cd "$M" && "$WA" shots nav pull k3 ios side > /dev/null)
 [ -f "$M/.whackagent/wiki/screenshots/ios/Common.swift" ] && ok "shots nav, .whackagent ignored: main checkout's copy" || ko "shots nav ignored: not in main"
 
+# wiki pages as the wiki agent names them → paths in the task folder, for its finalize commit
+mkdir -p "$TMP/navw/.whackagent/wiki"; echo "# a" > "$TMP/navw/.whackagent/wiki/push-server.md"; echo "# b" > "$TMP/navw/.whackagent/wiki/mail.md"
+pages=$(python3 - "$WA" "$M" "$TMP/navw" <<'PYEOF4'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+print(" ".join(m.page_paths(sys.argv[2], sys.argv[3], ["push-server", sys.argv[3] + "/.whackagent/wiki/mail.md", "gone"])))
+PYEOF4
+)
+[ "$pages" = "$(printf '⚠️ wiki page .whackagent/wiki/gone.md not in %s: not committed\n.whackagent/wiki/push-server.md .whackagent/wiki/mail.md .whackagent/wiki/gone.md' "$TMP/navw")" ] \
+  && ok "wiki pages: names and absolute paths → task folder paths, a missing one said" || ko "wiki pages: $pages"
+
 # autosquash: never over merges (a stacked blocker merged into the base would be flattened in)
 python3 - "$WA" <<'PYEOF2' && ok "autosquash: merges under the fixups → kept as commits" || ko "autosquash over merges"
 import importlib.machinery, importlib.util, os, subprocess, sys, tempfile

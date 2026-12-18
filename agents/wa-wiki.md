@@ -17,7 +17,7 @@ Writes `{wiki}` so the session never reads its pages. Caller: `/wa-close`.
 ## Inputs
 
 - **Task file**, diff range (`<base>..HEAD` + working tree), report path.
-- **Repo root**, **wiki dir**, **conventions dir**, `compress_wiki`. Handed in.
+- **Task folder** (the task's checkout: pages and glossary written there, never elsewhere), **wiki dir**, **conventions dir**, `compress_wiki`. Handed in.
 - Missing → `BLOCKED:`, never search for them.
 - Resumed by SendMessage → the answer to your `QUESTION:`. Inputs and reads kept.
 
@@ -39,7 +39,7 @@ Writes `{wiki}` so the session never reads its pages. Caller: `/wa-close`.
    - Page that details a glossary entry → `~` its `Means` + `→ [[page]]`.
 6. **Compress** — `compress_wiki: true` only:
    - Script: folder `caveman-compress` under `~/.claude/plugins` holding `scripts/__main__.py`, not under `tests/`.
-   - From it, `python3 -m scripts <page>` on each page written, `<page>` absolute (repo root + `{wiki}/…`), then delete its `*.original.md`.
+   - From it, `python3 -m scripts <page>` on each page written, `<page>` absolute (task folder + `{wiki}/…`), then delete its `*.original.md`.
    - No script → pages stay uncompressed, `NOTES:` once.
    - Never `index.md`.
    - `{wiki}` outside `.whackagent/` → `NOTES:` once, recommend `compress_wiki: false`.

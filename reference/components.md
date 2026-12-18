@@ -166,8 +166,8 @@ build ✅ · tests ✅ · run ✅
 - One head line per outcome. One task → `✅ #42 **Add Apple login** · PR #57 ready`.
 - PRs in merge order, columns. `· merge in order` when stacked. No PR → `branch → target`.
 - `⛔` = not closed: findings numbered, then tasks stacked above.
-- `⚠️` = user must act: retest, failed step or shot. `📝` = each user note: followed, or not and why.
-- Fine → never shown. One raw URL in **Next**: first PR.
+- `⚠️` = user must act: retest, failed step, file left out. `📝` = per user note.
+- Fine → never shown: fixed, skipped by design, 🟡. One raw URL in **Next**: first PR.
 
 ## Batch report
 
