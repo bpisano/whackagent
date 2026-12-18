@@ -937,7 +937,7 @@ mod tests {
             said(&errors),
             ["PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45"]
         );
-        assert_eq!(heard(&errors), []);
+        assert!(heard(&errors).is_empty());
         assert_eq!(
             calls,
             [
