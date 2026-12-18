@@ -110,6 +110,7 @@ impl<'a> Board<'a> {
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
             KeyCode::Char('x') => self.cancel(),
+            KeyCode::Char('m') => self.move_targets(),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -206,6 +207,15 @@ impl<'a> Board<'a> {
         let root = self.app.open_project()?.root();
         let tasks = self.changeable_targets()?;
         Some(Msg::Cancel(
+            tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
+        ))
+    }
+
+    /// `m`: asks where to move [`Self::targets`].
+    fn move_targets(&self) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let tasks = self.targets()?;
+        Some(Msg::ShowMoveDialog(
             tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
         ))
     }

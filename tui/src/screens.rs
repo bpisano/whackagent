@@ -4,6 +4,7 @@ mod board;
 mod conversation;
 mod help;
 mod inbox;
+mod move_tasks;
 mod project_details;
 mod thread_history;
 mod thread_tasks;
@@ -13,6 +14,7 @@ pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
 pub use inbox::{Inbox, PanelKey};
+pub use move_tasks::MoveTasks;
 pub use project_details::ProjectDetails;
 
 use ratatui::{
@@ -102,6 +104,7 @@ impl<'a> ActiveScreen<'a> {
             },
             Mode::Help => Help.on_key(key),
             Mode::ProjectDetails => ProjectDetails::new(self.app).on_key(key),
+            Mode::MoveTasks => MoveTasks::new(self.app).on_key(key),
         }
     }
 }
@@ -125,6 +128,10 @@ impl StatefulWidget for ActiveScreen<'_> {
             }
             Mode::ProjectDetails => {
                 ProjectDetails::new(self.app).render(above_toolbar(area), buf);
+                state.links.clear();
+            }
+            Mode::MoveTasks => {
+                MoveTasks::new(self.app).render(above_toolbar(area), buf);
                 state.links.clear();
             }
         }

@@ -45,6 +45,8 @@ pub enum Mode {
     Help,
     /// The open project's details and hue, over the board.
     ProjectDetails,
+    /// Where to move tasks, over the board.
+    MoveTasks,
     /// A task's conversation, attached under the nav bar.
     Conversation,
 }
@@ -257,6 +259,34 @@ impl UpdateJob {
     }
 }
 
+/// Where `m` moves tasks: the workspaces of their project the inbox lists, then none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveDialog {
+    tasks: Vec<(PathBuf, TaskKey)>,
+    choices: Vec<Option<WorkspaceId>>,
+    at: usize,
+}
+
+impl MoveDialog {
+    /// The tasks it moves, each with its project's main checkout.
+    #[must_use]
+    pub fn tasks(&self) -> &[(PathBuf, TaskKey)] {
+        &self.tasks
+    }
+
+    /// Where they can go, none last: out of any workspace.
+    #[must_use]
+    pub fn choices(&self) -> &[Option<WorkspaceId>] {
+        &self.choices
+    }
+
+    /// The choice under the cursor.
+    #[must_use]
+    pub const fn at(&self) -> usize {
+        self.at
+    }
+}
+
 /// A change asked by the user or brought by the sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -375,6 +405,14 @@ pub enum Msg {
     Cancel(Vec<(PathBuf, TaskKey)>),
     /// Give these tasks, each of the project at its root, to this workspace, or to none.
     MoveTasks(Vec<(PathBuf, TaskKey)>, Option<WorkspaceId>),
+    /// Ask where to move these tasks, each of the project at its root.
+    ShowMoveDialog(Vec<(PathBuf, TaskKey)>),
+    /// Put the cursor of the move dialog on this choice.
+    PickMoveChoice(usize),
+    /// Move the dialog's tasks to the choice under its cursor.
+    ConfirmMove,
+    /// Close the move dialog, nothing moved.
+    HideMoveDialog,
     /// The journal refused the lines telling this action, shown done: why, in the user's words.
     JournalFailed(Reversible, String),
     /// Take back the last reversible action.
@@ -515,6 +553,7 @@ pub struct App {
     updates: BTreeMap<PathBuf, UpdateJob>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
     pending: BTreeMap<(PathBuf, TaskKey), PendingTask>,
+    move_dialog: Option<MoveDialog>,
     /// The reversible actions sent to the boards, waiting for their answer.
     in_flight: Vec<Reversible>,
     undo: UndoStack,
@@ -573,6 +612,7 @@ impl App {
             updates: BTreeMap::new(),
             launched: BTreeMap::new(),
             pending: BTreeMap::new(),
+            move_dialog: None,
             in_flight: Vec::new(),
             undo: UndoStack::default(),
             new_release: None,
@@ -1311,6 +1351,51 @@ impl App {
         let moved = Reversible::Move(moves);
         self.undo.record(moved.clone());
         self.apply(moved, Instant::now())
+    }
+
+    /// Opens the dialog asking where to move `tasks`: the workspaces of their project the inbox
+    /// lists, then none.
+    fn show_move_dialog(&mut self, tasks: Vec<(PathBuf, TaskKey)>) {
+        let Some((root, _)) = tasks.first() else {
+            return;
+        };
+        let choices = self
+            .inbox()
+            .into_iter()
+            .filter(|listed| listed.project.root() == root)
+            .map(|listed| Some(listed.workspace.id.clone()))
+            .chain([None])
+            .collect();
+        self.move_dialog = Some(MoveDialog {
+            tasks,
+            choices,
+            at: 0,
+        });
+        self.mode = Mode::MoveTasks;
+    }
+
+    /// Moves the dialog's tasks to the choice under its cursor, and closes it.
+    fn confirm_move(&mut self) -> Flow {
+        self.mode = Mode::Board;
+        let Some(dialog) = self.move_dialog.take() else {
+            return Flow::Continue;
+        };
+        let Some(to) = dialog.choices.get(dialog.at).cloned() else {
+            return Flow::Continue;
+        };
+        self.move_tasks(&dialog.tasks, to)
+    }
+
+    /// The dialog `m` opened, while it shows.
+    #[must_use]
+    pub const fn move_dialog(&self) -> Option<&MoveDialog> {
+        self.move_dialog.as_ref()
+    }
+
+    /// The workspaces as the journal tells them, with what the TUI did ahead of it.
+    #[must_use]
+    pub const fn workspaces(&self) -> &Workspaces {
+        &self.workspaces
     }
 
     /// The journal refused `action`, shown done: back as it was, off the undo stack, why said.
@@ -2289,6 +2374,17 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ActionFailed(why) => app.notice = Some(why),
         Msg::Cancel(tasks) => return app.cancel(&tasks),
         Msg::MoveTasks(tasks, to) => return app.move_tasks(&tasks, to),
+        Msg::ShowMoveDialog(tasks) => app.show_move_dialog(tasks),
+        Msg::PickMoveChoice(at) => {
+            if let Some(dialog) = &mut app.move_dialog {
+                dialog.at = at.min(dialog.choices.len().saturating_sub(1));
+            }
+        }
+        Msg::ConfirmMove => return app.confirm_move(),
+        Msg::HideMoveDialog => {
+            app.move_dialog = None;
+            app.mode = Mode::Board;
+        }
         Msg::JournalFailed(action, why) => app.journal_failed(&action, why),
         Msg::Undo => return app.undo(false),
         Msg::Redo => return app.undo(true),
