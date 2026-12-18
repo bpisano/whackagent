@@ -1,6 +1,6 @@
 //! Plain data the screens show: projects, tasks, sessions, tabs, where ↵ on a task leads and
-//! what ⇥ runs next, the workspaces folded from their journal. No I/O but the local clock, no
-//! style.
+//! what ⇥ runs next, the workspaces folded from their journal, what `u` undoes and the tasks
+//! changed ahead of their board. No I/O but the local clock, no style.
 
 mod autopilot_progress;
 mod backend;
@@ -8,6 +8,7 @@ mod blockers;
 mod launched;
 mod lock;
 mod next_step;
+mod pending_task;
 mod plan;
 mod plugin_versions;
 mod project;
@@ -21,6 +22,7 @@ mod sync_trouble;
 mod tabs;
 mod task;
 mod task_state;
+mod undo;
 mod version;
 mod workspaces;
 
@@ -30,6 +32,7 @@ pub use blockers::Blockers;
 pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
+pub use pending_task::PendingTask;
 pub use plan::{Plan, PlanStep};
 pub use plugin_versions::{PluginVersions, UpdateOffer};
 pub use project::Project;
@@ -45,8 +48,9 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
+pub use undo::{Reversible, TaskMove, UndoStack};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
-    EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
+    EntryId, EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
     Urgency, ViewEntry, ViewTask, Workspace, WorkspaceId, WorkspaceView, Workspaces,
 };

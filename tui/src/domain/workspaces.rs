@@ -22,7 +22,7 @@ use super::{JobId, SessionId, SessionKind, TaskKey, TaskState};
 
 pub use self::inbox::{InboxGroup, InboxQuestion, InboxWorkspace, Urgency};
 pub(crate) use self::journal_event::JournalEvent;
-pub use self::view::{EntrySource, ViewEntry, ViewTask, WorkspaceView};
+pub use self::view::{EntryId, EntrySource, ViewEntry, ViewTask, WorkspaceView};
 
 /// The command of the timeline entry a reopened conversation gets.
 const RESUMED: &str = "reprise";
@@ -159,9 +159,11 @@ impl Workspaces {
         current
     }
 
-    /// Archives the workspace `id` here, ahead of the journal line telling so.
-    pub(crate) fn archive(&mut self, id: &WorkspaceId) {
-        self.set_archived(id, true);
+    /// Applies `events` here, ahead of the journal lines telling them.
+    pub(crate) fn ahead(&mut self, events: Vec<JournalEvent>) {
+        for event in events {
+            self.apply(event, None);
+        }
     }
 
     fn apply(&mut self, event: JournalEvent, at: Option<SystemTime>) {
@@ -191,7 +193,7 @@ impl Workspaces {
             JournalEvent::Job { ws, job } => self.run_by(ws, job),
             JournalEvent::Resume { ws, from } => self.resume(&ws, from, at),
             JournalEvent::Move { task, from, to } => {
-                self.move_task(task.key(), from.as_ref(), &to);
+                self.move_task(task.key(), from.as_ref(), to.as_ref());
             }
             JournalEvent::Archive { ws } => self.set_archived(&ws, true),
             JournalEvent::Unarchive { ws } => self.set_archived(&ws, false),
@@ -279,15 +281,18 @@ impl Workspaces {
         Some(&mut run.tasks[index])
     }
 
-    fn move_task(&mut self, task: TaskKey, from: Option<&WorkspaceId>, to: &WorkspaceId) {
-        if !self.workspaces.contains_key(to) {
+    /// Gives `task` from the workspace `from` to `to`, or to none.
+    fn move_task(&mut self, task: TaskKey, from: Option<&WorkspaceId>, to: Option<&WorkspaceId>) {
+        if to.is_some_and(|to| !self.workspaces.contains_key(to)) {
             return;
         }
         if let Some(workspace) = from.and_then(|from| self.workspaces.get_mut(from)) {
             workspace.tasks.retain(|held| *held != task);
         }
-        self.join(to, &task);
-        self.task_in_latest_run(to, task);
+        if let Some(to) = to {
+            self.join(to, &task);
+            self.task_in_latest_run(to, task);
+        }
     }
 
     /// Opens a `reprise` entry in the workspace `id`, once while nothing happens in it.
@@ -423,6 +428,15 @@ mod tests {
         let w1 = workspace(&folded, "W1")?;
         assert!(!w1.archived);
         assert_eq!(w1.absorbed_into, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_moved_out_of_any_workspace_leaves_its_own() -> anyhow::Result<()> {
+        let out = r#"{"event":"move","task":42,"from":"W1"}"#;
+        let folded = fold(&[RUN, &[out]].concat());
+        assert_eq!(workspace(&folded, "W1")?.tasks, []);
+        assert_eq!(holder(&folded), None);
         Ok(())
     }
 

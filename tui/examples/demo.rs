@@ -98,6 +98,8 @@ fn with_pr(task: Task, number: u32, state: PrState) -> Task {
             state,
             url: format!("https://github.com/acme/acme-shop/pull/{number}"),
             merged_at: None,
+            head: String::new(),
+            base: String::new(),
         }),
         ..task
     }

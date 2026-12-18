@@ -1,9 +1,9 @@
 //! What stands under the tasks of the conversation's panel: its workspace's timeline.
 
 use crate::{
-    app::{App, TasksCursor},
+    app::{App, Search, TasksCursor},
     components::ListLine,
-    domain::{Session, ViewEntry},
+    domain::{EntrySource, Session, ViewEntry},
     screens::workspace_timeline::TimelineLine,
 };
 
@@ -21,9 +21,45 @@ impl<'a> Below<'a> {
         self.0.len()
     }
 
-    /// The conversation the entry at `index` ran in.
-    pub(super) fn session(&self, index: usize) -> Option<&Session> {
-        self.0.get(index)?.session
+    /// The rows of its entries for the cursor, newest first.
+    pub(super) fn rows(&self) -> Vec<TasksCursor> {
+        self.0
+            .iter()
+            .map(|entry| TasksCursor::Entry(entry.id))
+            .collect()
+    }
+
+    /// The rows of its entries, newest first, each with whether `search` finds it: in what
+    /// its row says, or in a task the entry worked on.
+    pub(super) fn search_rows(&self, search: &Search) -> Vec<(TasksCursor, bool)> {
+        self.0
+            .iter()
+            .map(|entry| {
+                let said = match entry.source {
+                    EntrySource::Run(run) => {
+                        let asked = entry.session.map_or_default(|session| {
+                            session.request.as_deref().unwrap_or(&session.title)
+                        });
+                        format!("{} {asked}", run.command)
+                    }
+                    EntrySource::Merged(number) => format!("PR #{number}"),
+                };
+                let found = search.finds(&said)
+                    || entry
+                        .tasks
+                        .iter()
+                        .any(|task| search.finds(&format!("{} {}", task.key, task.title)));
+                (TasksCursor::Entry(entry.id), found)
+            })
+            .collect()
+    }
+
+    /// The conversation the entry at `row` ran in.
+    pub(super) fn session(&self, row: &TasksCursor) -> Option<&Session> {
+        match row {
+            TasksCursor::Entry(id) => self.0.iter().find(|entry| entry.id == *id)?.session,
+            TasksCursor::Task(_) => None,
+        }
     }
 
     /// Its lines in a panel `width` cells wide.
@@ -36,7 +72,7 @@ impl<'a> Below<'a> {
 /// section.
 pub(super) const fn list_line(line: &TimelineLine) -> ListLine<TasksCursor> {
     match line {
-        TimelineLine::Entry(_, index) => ListLine::Row(TasksCursor::Entry(*index)),
+        TimelineLine::Entry(entry) => ListLine::Row(TasksCursor::Entry(entry.id)),
         TimelineLine::Gap => ListLine::Blank,
         _ => ListLine::Text,
     }

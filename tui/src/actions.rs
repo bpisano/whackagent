@@ -39,6 +39,8 @@ use set_aside::{Hold, close_reason, listed, notes, reason, task_of};
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
+/// Why the TUI cancels a task, as the board's comment and the task file say it.
+const CANCEL_REASON: &str = "canceled from the TUI";
 /// The skill that brings a project to the installed plugin version.
 const UPDATE: &str = "/wa-update";
 /// The command that prints today's local date.
@@ -167,15 +169,31 @@ impl Actions {
                 }
                 None
             }
-            Action::Cancel { tasks, reason } => {
+            Action::Cancel { tasks } => {
                 if request.backend.has_board() {
                     let board = self.board(request.backend, root)?;
-                    numbers(tasks).try_for_each(|task| board.cancel(task, reason, root))?;
+                    numbers(tasks).try_for_each(|task| board.cancel(task, CANCEL_REASON, root))?;
                 } else {
                     let today = self
                         .runner
                         .run(Path::new(DATE_COMMAND), &[DATE_FORMAT], root)?;
-                    self.task_files(root)?.cancel(tasks, reason, today.trim())?;
+                    self.task_files(root)?
+                        .cancel(tasks, CANCEL_REASON, today.trim())?;
+                }
+                None
+            }
+            Action::Restore { tasks } => {
+                if request.backend.has_board() {
+                    let board = self.board(request.backend, root)?;
+                    tasks
+                        .iter()
+                        .filter_map(|(task, state)| match task {
+                            TaskKey::Number(id) => Some((*id, *state)),
+                            TaskKey::Slug(_) => None,
+                        })
+                        .try_for_each(|(task, state)| board.restore(task, state, root))?;
+                } else {
+                    self.task_files(root)?.restore(tasks)?;
                 }
                 None
             }
@@ -446,8 +464,10 @@ mod tests {
             let Some(msg) = ActiveScreen::new(app).on_key(key) else {
                 continue;
             };
-            if let Flow::Act(request) = update(app, msg) {
-                requests.push(request);
+            match update(app, msg) {
+                Flow::Act(request) => requests.push(request),
+                Flow::Acts(acts) => requests.extend(acts),
+                _ => {}
             }
         }
         requests
@@ -501,36 +521,29 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_reason_cancels_nothing() {
+    fn x_cancels_the_cursor_task_with_no_reason_asked() -> anyhow::Result<()> {
         let mut app = weathr();
-        let requests = press(&mut app, &[KeyCode::Char('x'), KeyCode::Enter]);
-        assert_eq!(requests, Vec::new());
-        assert!(app.field().is_some());
-    }
-
-    #[test]
-    fn escape_leaves_the_reason_field_without_change() {
-        let mut app = weathr();
-        let picked = press(&mut app, &[SPACE]);
-        let mut keys = vec![KeyCode::Char('x')];
-        keys.extend(typed("doublon"));
-        keys.push(KeyCode::Esc);
-        let requests = press(&mut app, &keys);
-        assert_eq!((picked, requests), (Vec::new(), Vec::new()));
-        assert_eq!(app.field(), None);
-        assert_eq!(app.selection().map(crate::domain::Selection::len), Some(1));
-    }
-
-    #[test]
-    fn a_reason_cancels_the_cursor_task() -> anyhow::Result<()> {
-        let mut app = weathr();
-        let mut keys = vec![KeyCode::Char('x')];
-        keys.extend(typed("doublon de #13"));
-        keys.push(KeyCode::Enter);
-        let requests = press(&mut app, &keys);
+        let requests = press(&mut app, &[KeyCode::Char('x')]);
         assert_eq!(
             commands(&requests)?,
-            ["/plugin/scripts/github-board cancel 12 --reason doublon de #13 @ /repo/weathr"]
+            ["/plugin/scripts/github-board cancel 12 --reason canceled from the TUI @ /repo/weathr"]
+        );
+        assert_eq!(app.field(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_restore_puts_the_task_back_and_reopens_its_issue() -> anyhow::Result<()> {
+        let request = Request {
+            root: PathBuf::from("/repo/weathr"),
+            backend: Backend::Github,
+            action: Action::Restore {
+                tasks: vec![(TaskKey::Number(TaskId(12)), TaskState::Todo)],
+            },
+        };
+        assert_eq!(
+            commands(&[request])?,
+            ["/plugin/scripts/github-board set-state 12 todo --reopen @ /repo/weathr"]
         );
         Ok(())
     }
@@ -599,6 +612,8 @@ mod tests {
                 state: PrState::Open,
                 url: format!("https://github.com/acme/weathr/pull/{pr}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..in_state(number, TaskState::ToClose)
         }
@@ -1162,14 +1177,11 @@ mod tests {
     #[test]
     fn picked_task_files_are_canceled_in_place() -> anyhow::Result<()> {
         let (dir, mut app) = notes()?;
-        let mut keys = vec![SPACE, DOWN, SPACE, KeyCode::Char('x')];
-        keys.extend(typed("doublon"));
-        keys.push(KeyCode::Enter);
-        write(&press(&mut app, &keys))?;
+        write(&press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Char('x')]))?;
         for slug in ["add-login", "add-logout"] {
             assert_eq!(
                 read(&dir, &format!(".whackagent/tasks/{slug}.md"))?,
-                "---\nstatus: canceled\n---\n\n## Context / Decisions\n\n- Canceled 2026-12-07 : doublon\n"
+                "---\nstatus: canceled\n---\n\n## Context / Decisions\n\n- Canceled 2026-12-07 : canceled from the TUI\n"
             );
         }
         assert_eq!(
@@ -1182,10 +1194,7 @@ mod tests {
     #[test]
     fn x_cancels_only_the_cursor_task_file() -> anyhow::Result<()> {
         let (dir, mut app) = notes()?;
-        let mut keys = vec![KeyCode::Char('x')];
-        keys.extend(typed("doublon"));
-        keys.push(KeyCode::Enter);
-        write(&press(&mut app, &keys))?;
+        write(&press(&mut app, &[KeyCode::Char('x')]))?;
         assert!(read(&dir, ".whackagent/tasks/add-login.md")?.contains("status: canceled"));
         assert!(read(&dir, ".whackagent/tasks/add-logout.md")?.contains("status: todo"));
         Ok(())
@@ -1253,7 +1262,6 @@ mod tests {
             backend: Backend::Github,
             action: Action::Cancel {
                 tasks: vec![TaskKey::Number(TaskId(12))],
-                reason: "doublon".to_owned(),
             },
         };
         let error = Actions::new(Arc::new(FakeRunner::answering("{}")), no_plugin()).run(&request);
@@ -1277,7 +1285,6 @@ mod tests {
             backend: Backend::Github,
             action: Action::Cancel {
                 tasks: vec![TaskKey::Number(TaskId(12))],
-                reason: "doublon".to_owned(),
             },
         };
         Actions::new(

@@ -244,6 +244,8 @@ mod tests {
                 state: PrState::Open,
                 url: "u195".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(194)),

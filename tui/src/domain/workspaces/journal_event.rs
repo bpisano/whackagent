@@ -38,7 +38,9 @@ pub(crate) enum JournalEvent {
         /// None for a task no workspace held.
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<WorkspaceId>,
-        to: WorkspaceId,
+        /// None to take it out of any workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<WorkspaceId>,
     },
     Archive {
         ws: WorkspaceId,

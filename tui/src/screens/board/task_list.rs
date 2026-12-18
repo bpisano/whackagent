@@ -484,6 +484,8 @@ mod tests {
                 state: crate::domain::PrState::Draft,
                 url: format!("https://github.com/acme/whackagent/pull/{pr}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(number)),

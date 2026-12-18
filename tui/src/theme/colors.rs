@@ -34,6 +34,8 @@ pub const WARNING: Color = Color::Rgb(240, 160, 75);
 pub const MARK: Color = Color::Rgb(111, 168, 255);
 /// Something is in progress.
 pub const RUNNING: Color = Color::Rgb(111, 168, 255);
+/// Text a search found.
+pub const FOUND: Color = Color::Rgb(240, 208, 96);
 
 /// Steps of one question pulse: one cycle per second at the 100 ms tick.
 pub const QUESTION_PULSE_STEPS: usize = 10;

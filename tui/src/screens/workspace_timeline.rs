@@ -12,8 +12,8 @@ use ratatui::{
 use crate::{
     components::{Badge, Row, wrap},
     domain::{
-        AskedQuestion, EntrySource, SessionKind, TaskState, TimelineEntry, ViewEntry, ViewTask,
-        command_name,
+        AskedQuestion, EntryId, EntrySource, SessionKind, TaskState, TimelineEntry, ViewEntry,
+        ViewTask, command_name,
     },
     domain_components::state_badge,
     theme::{Tone, colors, glyphs, spacing},
@@ -41,7 +41,7 @@ const REMOVED: Badge = Badge::new(glyphs::REMOVED, Tone::Danger);
 /// between two entries.
 #[derive(Debug, Clone)]
 pub(super) enum TimelineLine<'a> {
-    Entry(&'a ViewEntry<'a>, usize),
+    Entry(&'a ViewEntry<'a>),
     Task(&'a ViewTask<'a>, bool),
     Question(String),
     /// The first line of an answer is marked.
@@ -60,7 +60,7 @@ impl<'a> TimelineLine<'a> {
             if index > 0 {
                 lines.push(Self::Gap);
             }
-            lines.push(Self::Entry(entry, index));
+            lines.push(Self::Entry(entry));
             let last = entry.tasks.len().saturating_sub(1);
             lines.extend(
                 entry
@@ -90,10 +90,10 @@ impl<'a> TimelineLine<'a> {
         [Self::Space].into_iter().chain(question).chain(answer)
     }
 
-    /// Draws the line in `area`, the entry at `cursor` marked when the timeline has the keys.
-    pub(super) fn render(self, area: Rect, cursor: Option<usize>, buf: &mut Buffer) {
+    /// Draws the line in `area`, the entry `cursor` marked when the timeline has the keys.
+    pub(super) fn render(self, area: Rect, cursor: Option<EntryId>, buf: &mut Buffer) {
         match self {
-            Self::Entry(entry, index) => render_entry(entry, cursor == Some(index), area, buf),
+            Self::Entry(entry) => render_entry(entry, cursor == Some(entry.id), area, buf),
             Self::Task(task, last) => render_task(task, last, area, buf),
             Self::Question(text) => render_quoted(
                 Span::styled(glyphs::QUOTE, Tone::Faint),

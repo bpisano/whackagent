@@ -27,6 +27,11 @@ pub(crate) const fn running(frame: usize) -> Badge<'static> {
     Badge::new(glyphs::spinner(frame), Tone::Running)
 }
 
+/// The spinner of a task changed here that its board hasn't confirmed yet, at animation `frame`.
+pub(crate) const fn pending(frame: usize) -> Badge<'static> {
+    Badge::new(glyphs::spinner(frame), Tone::Faint)
+}
+
 /// The `?` of a session waiting for an answer at animation `frame`, pulsing so the eye catches it.
 pub(crate) const fn question(frame: usize) -> Badge<'static> {
     Badge::new(
@@ -35,10 +40,14 @@ pub(crate) const fn question(frame: usize) -> Badge<'static> {
     )
 }
 
-/// The glyph of `task` at animation `frame`: done ones neutral, then its mark, then an open
+/// The glyph of `task` at animation `frame`: a spinner while its board hasn't confirmed a change
+/// made here, done ones neutral, then its mark, then an open
 /// pull request ready to merge, else its state. A lock held here shows its session: spinning
 /// while it works, `?` on a question, `✗` on a blocker, `‖` otherwise.
 pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
+    if task.pending {
+        return pending(frame);
+    }
     let state = match task.state {
         TaskState::Done | TaskState::Canceled => return DONE,
         TaskState::Draft => IDEA,
@@ -103,6 +112,8 @@ mod tests {
                 state: PrState::Open,
                 url: "u31".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(10)),
@@ -121,6 +132,8 @@ mod tests {
                 state: PrState::Merged,
                 url: "u31".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(10)),
@@ -129,6 +142,15 @@ mod tests {
             )
         };
         assert_eq!(of_task(&task, 0), DONE);
+    }
+
+    #[test]
+    fn a_canceled_task_its_board_hasnt_confirmed_spins_faint() {
+        let task = Task {
+            pending: true,
+            ..Task::new(TaskKey::Number(TaskId(42)), "Add login", TaskState::Canceled)
+        };
+        assert_eq!(of_task(&task, 0), pending(0));
     }
 
     #[test]

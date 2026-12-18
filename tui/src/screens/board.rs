@@ -1,6 +1,6 @@
 use ratatui::{
     buffer::Buffer,
-    crossterm::event::{KeyCode, KeyEvent},
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Flex, Layout, Rect},
     widgets::{StatefulWidget, Widget},
 };
@@ -11,33 +11,36 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT, RELEASE, SPRINT,
-    next_label,
+    BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
+    RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
 };
 use sections::Sections;
 use task_list::TaskList;
 
-use super::{Inbox, ScreenState};
+use super::{Inbox, ScreenState, prompt::Prompt, search};
 use crate::{
     actions::{Action, INSTALL_STEPS},
-    app::{App, BoardRow, Focus, Msg, Purpose, ReleaseMsg, Side, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, Msg, Purpose, ReleaseMsg, Search, Side, UpdateProgress},
     components::{
-        Badge, EmptyState, ListMove, NavBar, Panel, Progress, Shortcut, Tab, TabBar, TabState,
+        Badge, EmptyState, Found, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
+        TabState,
     },
-    domain::{Mark, NextStep, Project, SyncTrouble, Task, TaskKey},
+    domain::{Mark, NextStep, Project, Selection, SyncTrouble, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
 
 const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
 const INSTALL_LABEL: &str = "Mise à jour";
-/// The key installing a newer release, shown in its offer.
-pub(super) const INSTALL_KEY: char = 'u';
+/// The key installing a newer release, shown in its offer: `u` undoes.
+pub(super) const INSTALL_KEY: char = 'U';
 
 const EMPTY: EmptyState =
     EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
-const RETRY: Shortcut = Shortcut::new("r", "pour réessayer");
+/// The key fetching every source now: `r` redoes.
+pub(super) const REFRESH_KEY: &str = "ctrl+r";
+const RETRY: Shortcut = Shortcut::new(REFRESH_KEY, "pour réessayer");
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
 ///
@@ -70,9 +73,11 @@ impl<'a> Board<'a> {
                 ListMove::Down | ListMove::SectionUp | ListMove::SectionDown => moved,
             };
         }
+        if let Some(msg) = shared_key(key) {
+            return Some(msg);
+        }
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
-            KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(']') => Some(Msg::SwitchTab(Side::Right)),
             KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
@@ -109,9 +114,8 @@ impl<'a> Board<'a> {
             KeyCode::Char('s') => self
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
-            KeyCode::Char('x') => self
-                .changeable_targets()
-                .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
+            KeyCode::Char('x') => self.cancel(),
+            KeyCode::Char('m') => self.move_targets(),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -128,6 +132,9 @@ impl<'a> Board<'a> {
     /// project, (/) move it, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
+        if let Some(msg) = shared_key(key) {
+            return Some(msg);
+        }
         match key.code {
             KeyCode::Right | KeyCode::Char('l' | ']') => Some(Msg::SwitchTab(Side::Right)),
             KeyCode::Left | KeyCode::Char('h' | '[') => Some(Msg::SwitchTab(Side::Left)),
@@ -140,7 +147,6 @@ impl<'a> Board<'a> {
             }
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('p') => self.project_details(),
-            KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -203,6 +209,24 @@ impl<'a> Board<'a> {
         (!tasks.is_empty()).then_some(tasks)
     }
 
+    /// `x`: cancels [`Self::changeable_targets`].
+    fn cancel(&self) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let tasks = self.changeable_targets()?;
+        Some(Msg::Cancel(
+            tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
+        ))
+    }
+
+    /// `m`: asks where to move [`Self::targets`].
+    fn move_targets(&self) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let tasks = self.targets()?;
+        Some(Msg::ShowMoveDialog(
+            tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
+        ))
+    }
+
     /// Releasing the cursor task's lock, only when it is orphan and the board has a script.
     fn release_purpose(&self) -> Option<Purpose> {
         let has_board = self
@@ -218,8 +242,46 @@ impl<'a> Board<'a> {
         })
     }
 
+    /// The tasks of the open project whose pull request the merge confirm merges, in merge
+    /// order; none while it doesn't show.
+    fn merged_tasks(&self) -> Option<Vec<&'a Task>> {
+        let Some(Purpose::Next(step)) = self.app.field().map(Field::purpose) else {
+            return None;
+        };
+        let tasks = &self.app.open_project()?.tasks;
+        Some(
+            step.merges()
+                .iter()
+                .filter_map(|number| {
+                    tasks.iter().find(|task| {
+                        task.pr.as_ref().is_some_and(|pr| pr.number == *number)
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// Its task rows in reading order, each with whether `search` finds it.
+    pub(super) fn search_rows(&self, search: &Search) -> Vec<(BoardRow, bool)> {
+        let (Some(sections), Some(project)) = (&self.sections, self.app.open_project()) else {
+            return Vec::new();
+        };
+        sections
+            .rows(self.app.is_done_unfolded())
+            .into_iter()
+            .filter_map(|row| {
+                let BoardRow::Task(key) = &row else {
+                    return None;
+                };
+                let task = project.tasks.iter().find(|task| task.key == *key)?;
+                let found = search.finds_task(task);
+                Some((row, found))
+            })
+            .collect()
+    }
+
     /// The row of the cursor: the first row until the user moves it, or once its row is gone.
-    fn cursor(&self) -> Option<BoardRow> {
+    pub(super) fn cursor(&self) -> Option<BoardRow> {
         let rows = self.sections.as_ref()?.rows(self.app.is_done_unfolded());
         let cursor = self.app.cursor();
         rows.iter()
@@ -255,9 +317,6 @@ impl<'a> Board<'a> {
         {
             nav_bar = nav_bar
                 .with_notice(Badge::new(trouble.text(), Tone::Warning).with_symbol(glyphs::STALE));
-        }
-        if let Some(notice) = self.app.notice() {
-            nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
         }
         let progress = match (self.app.install_step(), self.app.progress()) {
             (Some(step), _) => Some(Progress::new(INSTALL_LABEL, step, INSTALL_STEPS)),
@@ -320,7 +379,30 @@ impl StatefulWidget for Board<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
         let next_step = self.next_step();
+        let merged = self.merged_tasks();
+        let searching = self.app.search();
+        let prompt = merged
+            .as_ref()
+            .map(|tasks| Prompt::Merge {
+                prs: tasks.iter().filter_map(|task| task.pr.as_ref()).collect(),
+                frame: self.app.frame(),
+            })
+            .or_else(|| {
+                searching.map(|search| Prompt::Search {
+                    search,
+                    found: search::found(self.app, search),
+                })
+            });
+        // While the merge confirm waits, its tasks stand out as if picked.
+        let concerned = merged.as_ref().map(|tasks| {
+            let mut concerned = Selection::default();
+            for task in tasks {
+                concerned.toggle(task.key.clone());
+            }
+            concerned
+        });
         let footer = Footer::new(self.app, self.release_purpose().is_some())
+            .with_prompt(prompt)
             .on_update(on_update)
             .with_next(next_step.as_ref())
             .with_plan(
@@ -376,14 +458,22 @@ impl StatefulWidget for Board<'_> {
                     self.app.is_done_unfolded(),
                     self.app.frame(),
                 )
-                .with_selection(self.app.selection())
+                .with_selection(concerned.as_ref().or(self.app.selection()))
                 .with_unfolded_plans(self.app.unfolded_plans())
                 .with_update_progress(self.app.update_progress())
                 .render(body, buf, state);
             }
         }
+        if let Some(search) = searching.filter(|search| !search.query().is_empty()) {
+            Found::new(search.query()).render(body, buf);
+        }
         if let Some(panel) = panel {
             Inbox::new(self.app).render(panel, buf, &mut state.sessions);
+        }
+        if merged.is_some() {
+            for area in [Some(nav), Some(tabs), panel].into_iter().flatten() {
+                Muted.render(area, buf);
+            }
         }
         footer.render(footer_area, buf);
     }
@@ -429,6 +519,17 @@ pub(super) fn pick(task: Option<&Task>) -> Option<Msg> {
 }
 
 /// Tab index of a digit key, `1` being the first tab.
+/// The keys the board, the project tabs and the workspace panel share: `u` undoes, `r` redoes,
+/// `ctrl+r` fetches every source now.
+pub(super) fn shared_key(key: KeyEvent) -> Option<Msg> {
+    match key.code {
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Msg::Refresh),
+        KeyCode::Char('u') => Some(Msg::Undo),
+        KeyCode::Char('r') => Some(Msg::Redo),
+        _ => None,
+    }
+}
+
 fn tab_index(digit: char) -> Option<usize> {
     digit
         .to_digit(10)
@@ -475,6 +576,8 @@ mod fixture {
                 state,
                 url: format!("https://github.com/acme/weathr/pull/{number}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..task
         }
@@ -631,11 +734,12 @@ mod tests {
     }
 
     #[test]
-    fn r_refreshes() {
-        assert_eq!(
-            press(&App::new(Vec::new()), KeyCode::Char('r')),
-            Some(Msg::Refresh)
-        );
+    fn ctrl_r_refreshes_u_undoes_r_redoes() {
+        let app = App::new(Vec::new());
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        assert_eq!(Board::new(&app).on_key(ctrl_r), Some(Msg::Refresh));
+        assert_eq!(press(&app, KeyCode::Char('u')), Some(Msg::Undo));
+        assert_eq!(press(&app, KeyCode::Char('r')), Some(Msg::Redo));
     }
 
     #[test]
@@ -1016,13 +1120,71 @@ mod tests {
         Ok(())
     }
 
+    /// weathr on GitHub, the pull request of #194 bringing in `wa/194-ajouter-les-badges`
+    /// onto `main`.
+    fn weathr_with_branches() -> App {
+        let mut project = fixture::weathr();
+        project.backend = Backend::Github;
+        if let Some(pr) = project
+            .tasks
+            .iter_mut()
+            .find(|task| task.key == PR_194)
+            .and_then(|task| task.pr.as_mut())
+        {
+            "wa/194-ajouter-les-badges".clone_into(&mut pr.head);
+            "main".clone_into(&mut pr.base);
+        }
+        App::new(vec![project])
+    }
+
     #[test]
-    fn the_merge_confirm_lists_the_whole_step() -> anyhow::Result<()> {
-        let mut app = weathr_on_github();
+    fn the_merge_confirm_starts_the_rest_and_asks_in_the_toolbar() -> anyhow::Result<()> {
+        let mut app = weathr_with_branches();
         pick(&mut app, &[194, 218, 120]);
         press_all(&mut app, &[KeyCode::Tab]);
+        let Some(Purpose::Next(step)) = app.field().map(Field::purpose) else {
+            panic!("the merge confirm shows");
+        };
+        assert_eq!((step.launches(), step.merges()), (&[][..], &[195][..]));
         insta::assert_snapshot!(snapshot(&app, 80, 10)?);
         Ok(())
+    }
+
+    #[test]
+    fn the_merge_confirm_dims_all_but_its_tasks() -> anyhow::Result<()> {
+        let mut app = weathr_with_branches();
+        crate::app::update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        crate::app::update(&mut app, Msg::Select(BoardRow::Task(PR_194)));
+        press_all(&mut app, &[KeyCode::Tab]);
+        let (buffer, _) = draw(&app, 120, 24)?;
+        let row = |y: u16| -> String { (0..120).map(|x| buffer[(x, y)].symbol()).collect() };
+        let found = |text: &str| (0..24).find(|&y| row(y).contains(text));
+        let (Some(merged), Some(other)) = (found("#194"), found("#220")) else {
+            panic!("both tasks show");
+        };
+        let bright = |y: u16| {
+            (0..70).any(|x| buffer[(x, y)].fg == crate::theme::colors::FOREGROUND)
+        };
+        assert!(bright(merged));
+        assert!(!bright(other));
+        assert!(!bright(0), "the nav bar goes secondary");
+        let toolbar = row(22);
+        assert!(
+            toolbar.contains("?  Merger PR #195  wa/194-ajouter-les-badges → main"),
+            "{toolbar}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn esc_on_the_merge_confirm_merges_nothing() {
+        let mut app = weathr_with_branches();
+        crate::app::update(&mut app, Msg::Select(BoardRow::Task(PR_194)));
+        press_all(&mut app, &[KeyCode::Tab]);
+        let esc = crate::screens::ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(esc, Some(Msg::CloseField));
+        assert_eq!(crate::app::update(&mut app, Msg::CloseField), crate::app::Flow::Continue);
+        assert_eq!(app.field(), None);
     }
 
     #[test]
@@ -1095,7 +1257,7 @@ mod tests {
         );
         assert_eq!(
             press(&app, KeyCode::Char('x')),
-            Some(Msg::OpenField(Purpose::Cancel(vec![login])))
+            Some(Msg::Cancel(vec![(std::path::PathBuf::from("/Users/me/Dev/notes"), login)]))
         );
     }
 
@@ -1316,10 +1478,10 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_shows_its_offer_and_u_installs_it() -> anyhow::Result<()> {
+    fn a_newer_release_shows_its_offer_and_shift_u_installs_it() -> anyhow::Result<()> {
         let app = weathr_with_a_release();
         assert_eq!(
-            press(&app, KeyCode::Char('u')),
+            press(&app, KeyCode::Char(INSTALL_KEY)),
             Some(Msg::Release(ReleaseMsg::Install))
         );
         insta::assert_snapshot!(snapshot(&app, 80, 6)?);
@@ -1327,10 +1489,10 @@ mod tests {
     }
 
     #[test]
-    fn no_newer_release_shows_no_offer_and_u_does_nothing() -> anyhow::Result<()> {
+    fn no_newer_release_shows_no_offer_and_shift_u_does_nothing() -> anyhow::Result<()> {
         let mut app = App::new(vec![fixture::weathr()]);
         update(&mut app, Msg::Progress(None));
-        assert_eq!(press(&app, KeyCode::Char('u')), None);
+        assert_eq!(press(&app, KeyCode::Char(INSTALL_KEY)), None);
         insta::assert_snapshot!(snapshot(&app, 80, 6)?);
         Ok(())
     }

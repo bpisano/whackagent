@@ -15,12 +15,17 @@ use below::Below;
 use task_line::{Marks, TaskLine};
 
 use super::{
-    board::{self, CLEAR_SELECTION, OPEN, PICK, next_label},
+    board::{
+        self, BROWSE_SHORTCUTS, CLEAR_SELECTION, OPEN, PICK, SEARCH_SHORTCUTS, TYPE_AGAIN,
+        next_label,
+    },
+    prompt::Prompt,
+    search,
     workspace_timeline::TimelineLine,
 };
 use crate::{
-    app::{App, Msg, Subject, TasksCursor, ConversationFocus},
-    components::{Badge, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
+    app::{App, ConversationFocus, Msg, Search, Subject, TasksCursor},
+    components::{Badge, Found, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
     domain::{NextStep, Task, TaskKey},
     theme::{Tone, glyphs, spacing},
 };
@@ -88,11 +93,11 @@ impl<'a> Conversation<'a> {
             return Some(
                 self.app
                     .selection()
-                    .map_or(Msg::Detach, |_| Msg::ClearSelection),
+                    .map_or(Msg::Back, |_| Msg::ClearSelection),
             );
         }
         let below = Below::of(self.app);
-        let cursor = self.cursor(below.len())?;
+        let cursor = self.cursor(&below)?;
         if let Some(to) = ListMove::from_key(key) {
             let tasks = TaskLine::listing(&self.app.workspace_tasks());
             // The keys walk rows, never a question's lines: how they wrap doesn't matter.
@@ -107,8 +112,9 @@ impl<'a> Conversation<'a> {
             (KeyCode::Char(' '), TasksCursor::Task(key)) => board::pick(self.task(key)),
             (KeyCode::Tab, TasksCursor::Task(key)) => self.next_step(key).map(board::run_next),
             (KeyCode::Enter, TasksCursor::Task(key)) => Some(Msg::Open(key.clone())),
-            (KeyCode::Enter, TasksCursor::Entry(index)) => {
-                let entry = below.session(*index)?;
+            (KeyCode::Char('x'), TasksCursor::Task(key)) => self.cancel(key),
+            (KeyCode::Enter, row @ TasksCursor::Entry(_)) => {
+                let entry = below.session(row)?;
                 let on_screen = self
                     .app
                     .conversation_session()
@@ -119,35 +125,52 @@ impl<'a> Conversation<'a> {
                     Msg::OpenSession(entry.id.clone())
                 })
             }
-            _ => None,
+            _ => board::shared_key(key),
         }
     }
 
-    /// The row of the panel under the cursor, among its tasks then its `entries` entries: on
-    /// the last entry past their end, on the first row when its task left the panel.
-    fn cursor(&self, entries: usize) -> Option<TasksCursor> {
+    /// The row of the panel under the cursor, among its tasks then the entries `below` them:
+    /// on the first row when its task or its timeline entry left the panel.
+    fn cursor(&self, below: &Below) -> Option<TasksCursor> {
         let rows: Vec<TasksCursor> = self
             .app
             .workspace_tasks()
             .into_iter()
             .map(|task| TasksCursor::Task(task.key.clone()))
-            .chain((0..entries).map(TasksCursor::Entry))
+            .chain(below.rows())
             .collect();
-        let cursor = match self.app.tasks_cursor() {
-            Some(TasksCursor::Entry(index)) => Some(TasksCursor::Entry(
-                (*index).min(entries.saturating_sub(1)),
-            )),
-            cursor => cursor.cloned(),
-        };
+        let cursor = self.app.tasks_cursor();
         rows.iter()
-            .find(|row| Some(*row) == cursor.as_ref())
+            .find(|row| Some(*row) == cursor)
             .or_else(|| rows.first())
             .cloned()
     }
 
+    /// The rows of the panel in reading order, its tasks then the entries under them, each
+    /// with whether `search` finds it.
+    pub(super) fn search_rows(&self, search: &Search) -> Vec<(TasksCursor, bool)> {
+        self.app
+            .workspace_tasks()
+            .into_iter()
+            .map(|task| (TasksCursor::Task(task.key.clone()), search.finds_task(task)))
+            .chain(Below::of(self.app).search_rows(search))
+            .collect()
+    }
+
     /// The row of the panel on screen under the cursor.
-    fn cursor_row(&self) -> Option<TasksCursor> {
-        self.cursor(Below::of(self.app).len())
+    pub(super) fn cursor_row(&self) -> Option<TasksCursor> {
+        self.cursor(&Below::of(self.app))
+    }
+
+    /// `x`: cancels the picked tasks, else the task `key`.
+    fn cancel(&self, key: &TaskKey) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let picked = self.app.picked_task_keys();
+        Some(Msg::Cancel(if picked.is_empty() {
+            vec![(root.to_path_buf(), key.clone())]
+        } else {
+            picked
+        }))
     }
 
     /// The task `key` of the open project: the workspace's, once its tasks took the keys.
@@ -188,6 +211,14 @@ impl<'a> Conversation<'a> {
         }
         if self.app.conversation_focus() == ConversationFocus::Conversation {
             return vec![TO_TASKS, DETACH];
+        }
+        match self.app.search() {
+            Some(search) if !search.is_browsing() => return SEARCH_SHORTCUTS.to_vec(),
+            Some(_) => {
+                let walk = BROWSE_SHORTCUTS.into_iter();
+                return walk.chain([OPEN, TYPE_AGAIN, DETACH]).collect();
+            }
+            None => {}
         }
         let leave = if self.app.selection().is_some() {
             CLEAR_SELECTION
@@ -247,7 +278,7 @@ impl<'a> Conversation<'a> {
             line.render(row, self.app.frame(), marks, &mut page);
         }
         let marked = match cursor {
-            Some(TasksCursor::Entry(index)) if on_tasks => Some(*index),
+            Some(TasksCursor::Entry(id)) if on_tasks => Some(*id),
             _ => None,
         };
         let below_gap = rows.skip(usize::from(gap));
@@ -256,6 +287,9 @@ impl<'a> Conversation<'a> {
         }
         list.viewport(page, Vec::new(), cursor)
             .show(content, buf, scroll);
+        if let Some(search) = self.app.search().filter(|search| !search.query().is_empty()) {
+            Found::new(search.query()).render(content, buf);
+        }
     }
 
     fn layout(area: Rect) -> [Rect; 3] {
@@ -301,7 +335,7 @@ impl StatefulWidget for Conversation<'_> {
             .app
             .attach_failed()
             .map(|code| format!("claude attach s'est arrêté (code {code})"));
-        if let Some(failure) = &failure {
+        if let Some(failure) = failure.as_deref().or_else(|| self.app.notice()) {
             nav_bar = nav_bar.with_notice(Badge::new(failure, Tone::Danger));
         } else if self.app.is_starting() {
             nav_bar = nav_bar.with_notice(Badge::new(STARTING, Tone::Dim));
@@ -311,7 +345,19 @@ impl StatefulWidget for Conversation<'_> {
         if let Some(terminal) = self.terminal {
             PseudoTerminal::new(terminal).render(terminal_area, buf);
         }
+        // The panel's own toolbar: the terminal keeps its size while a search shows.
+        let prompt = self.app.search().map(|search| Prompt::Search {
+            search,
+            found: search::found(self.app, search),
+        });
+        let [tasks_area, bar] = match &prompt {
+            Some(_) => Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(tasks_area),
+            None => [tasks_area, Rect::default()],
+        };
         self.render_tasks(cursor.as_ref(), tasks_area, buf, scroll);
+        if let Some(prompt) = &prompt {
+            prompt.render(bar, buf);
+        }
     }
 }
 
@@ -345,7 +391,7 @@ mod tests {
         app::{Flow, Focus, Mode, ReleaseMsg, update},
         components::snapshot,
         domain::{
-            AskedQuestion, AutopilotProgress, Backend, Plan, PlanStep, PrState, Project,
+            AskedQuestion, AutopilotProgress, Backend, EntryId, Plan, PlanStep, PrState, Project,
             PullRequest, Selection, Session, SessionId, SessionTarget, Task, TaskId, TaskKey,
             TaskState, Workspaces,
         },
@@ -468,16 +514,6 @@ mod tests {
         let app = in_conversation();
         let key = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert_eq!(Conversation::new(&app, None).on_key(key), Some(Msg::Detach));
-    }
-
-    #[test]
-    fn control_c_goes_to_the_conversation() {
-        let app = in_conversation();
-        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(
-            Conversation::new(&app, None).on_key(key),
-            Some(Msg::Input(key))
-        );
     }
 
     #[test]
@@ -679,6 +715,8 @@ mod tests {
                     state: PrState::Merged,
                     url: String::new(),
                     merged_at: Some(at(500)),
+                    head: String::new(),
+                    base: String::new(),
                 }),
                 ..task(201, "Fix glyphs", TaskState::Done)
             },
@@ -691,21 +729,63 @@ mod tests {
             ],
             ..session("s15", "wa-autopilot #199-205")
         }];
-        let journal = [
-            r#"{"event":"launch","ws":"W15","kind":"Code","command":"/wa-code #199","project":"/Users/me/Dev/whackagent","at":100}"#,
-            r#"{"event":"job","ws":"W15","job":"s15"}"#,
-            r#"{"event":"claim","ws":"W15","task":201,"from":"todo","to":"coding"}"#,
-            r#"{"event":"state","ws":"W15","task":201,"from":"coding","to":"to-close"}"#,
-            r#"{"event":"claim","ws":"W15","task":199,"from":"todo","to":"coding"}"#,
-            r#"{"event":"state","ws":"W15","task":199,"from":"coding","to":"to-test"}"#,
-            r#"{"event":"create","ws":"W15","task":206,"to":"draft"}"#,
-        ];
         let mut app = open_session(project, "s15");
         update(
             &mut app,
-            Msg::Workspaces(Workspaces::fold(&journal.join("\n"))),
+            Msg::Workspaces(Workspaces::fold(&W15_JOURNAL.join("\n"))),
         );
         app
+    }
+
+    /// The journal of [`workspace_app`].
+    const W15_JOURNAL: [&str; 7] = [
+        r#"{"event":"launch","ws":"W15","kind":"Code","command":"/wa-code #199","project":"/Users/me/Dev/whackagent","at":100}"#,
+        r#"{"event":"job","ws":"W15","job":"s15"}"#,
+        r#"{"event":"claim","ws":"W15","task":201,"from":"todo","to":"coding"}"#,
+        r#"{"event":"state","ws":"W15","task":201,"from":"coding","to":"to-close"}"#,
+        r#"{"event":"claim","ws":"W15","task":199,"from":"todo","to":"coding"}"#,
+        r#"{"event":"state","ws":"W15","task":199,"from":"coding","to":"to-test"}"#,
+        r#"{"event":"create","ws":"W15","task":206,"to":"draft"}"#,
+    ];
+
+    /// A run of W15 launched at `seconds` in the conversation `job`.
+    fn w15_run(command: &str, job: &str, seconds: u64) -> [String; 2] {
+        [
+            format!(
+                r#"{{"event":"launch","ws":"W15","kind":"Code","command":"{command}","project":"/Users/me/Dev/whackagent","at":{seconds}}}"#
+            ),
+            format!(r#"{{"event":"job","ws":"W15","job":"{job}"}}"#),
+        ]
+    }
+
+    #[test]
+    fn esc_lands_on_the_same_entry_after_the_timeline_moved() {
+        let mut app = workspace_app();
+        let mut projects = app.projects().to_vec();
+        projects[0].sessions.push(session("s16", "wa-feedback #199"));
+        update(&mut app, Msg::Projects(projects));
+        let mut journal: Vec<String> = W15_JOURNAL.map(str::to_owned).to_vec();
+        journal.extend(w15_run("/wa-feedback #199", "s16", 300));
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&journal.join("\n"))));
+        press(&mut app, SHIFT_TAB);
+        let feedback = TasksCursor::Entry(EntryId::Run(1));
+        update(&mut app, Msg::SelectTasksCursor(feedback.clone()));
+        assert_eq!(
+            press(&mut app, ENTER),
+            Some(Msg::OpenSession(SessionId("s16".to_owned())))
+        );
+        journal.extend(w15_run("/wa-close #199", "s17", 600));
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&journal.join("\n"))));
+        press(&mut app, SHIFT_TAB);
+        press(&mut app, ESC);
+        let open = app.conversation_session().map(|(_, session)| session.id.0.clone());
+        assert_eq!(open.as_deref(), Some("s15"));
+        assert_eq!(app.conversation_focus(), ConversationFocus::Tasks);
+        assert_eq!(
+            Conversation::new(&app, None).cursor_row(),
+            Some(feedback),
+            "a newer entry above it, the cursor still on it"
+        );
     }
 
     #[test]
@@ -732,6 +812,33 @@ mod tests {
     }
 
     #[test]
+    fn a_search_in_a_workspace_walks_its_panel_tasks_then_entries() -> anyhow::Result<()> {
+        let mut app = workspace_app();
+        press(&mut app, SHIFT_TAB);
+        let typed = ['/', 't', 'i', 'm', 'e', 'l', 'i', 'n', 'e'].map(KeyCode::Char);
+        for code in typed.into_iter().chain([KeyCode::Enter]) {
+            let screen = crate::screens::ActiveScreen::new(&app);
+            if let Some(msg) = screen.on_key(KeyEvent::from(code)) {
+                update(&mut app, msg);
+            }
+        }
+        let task_199 = TasksCursor::Task(TaskKey::Number(TaskId(199)));
+        assert_eq!(app.tasks_cursor(), Some(&task_199));
+        let next = crate::screens::ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char('n')));
+        if let Some(msg) = next {
+            update(&mut app, msg);
+        }
+        assert_eq!(app.tasks_cursor(), Some(&TasksCursor::Entry(EntryId::Run(0))));
+        let mut terminal = Terminal::new(TestBackend::new(140, 26))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(Conversation::new(&app, None), frame.area(), &mut Scroll::default());
+        })?;
+        let bottom: String = (0..140).map(|x| terminal.backend().buffer()[(x, 25)].symbol()).collect();
+        assert!(bottom.contains("Search : timeline   2 résultats"), "{bottom}");
+        Ok(())
+    }
+
+    #[test]
     fn a_workspace_walks_its_tasks_then_its_entries_and_goes_back_to_claude() {
         let mut app = workspace_app();
         assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleConversationFocus));
@@ -739,7 +846,10 @@ mod tests {
         for _ in 0..4 {
             press(&mut app, KeyEvent::from(KeyCode::Down));
         }
-        assert_eq!(app.tasks_cursor(), Some(&TasksCursor::Entry(1)));
+        assert_eq!(
+            app.tasks_cursor(),
+            Some(&TasksCursor::Entry(EntryId::Run(0)))
+        );
         assert_eq!(
             press(&mut app, KeyEvent::from(KeyCode::Enter)),
             Some(Msg::ToggleConversationFocus)
@@ -824,7 +934,7 @@ mod tests {
     fn esc_in_the_tasks_goes_back_to_the_inbox() {
         let mut app = autopilot_workspace();
         press(&mut app, SHIFT_TAB);
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
         assert_eq!(app.mode(), Mode::Board);
         assert_eq!(app.focus(), Focus::Sessions);
     }
@@ -840,8 +950,8 @@ mod tests {
         assert_eq!(app.mode(), Mode::Board);
     }
 
-    fn entry_row(index: usize) -> Msg {
-        Msg::SelectTasksCursor(TasksCursor::Entry(index))
+    fn entry_row(id: EntryId) -> Msg {
+        Msg::SelectTasksCursor(TasksCursor::Entry(id))
     }
 
     fn task_row(number: u32) -> Msg {
@@ -865,11 +975,11 @@ mod tests {
         press(&mut app, SHIFT_TAB);
         assert_eq!(
             walk(&mut app, KeyEvent::from(KeyCode::Char('}'))),
-            [entry_row(0), entry_row(1)]
+            [entry_row(EntryId::Merged(210)), entry_row(EntryId::Run(0))]
         );
         assert_eq!(
             walk(&mut app, KeyEvent::from(KeyCode::Char('{'))),
-            [entry_row(0), task_row(201)]
+            [entry_row(EntryId::Merged(210)), task_row(201)]
         );
         press(&mut app, DOWN);
         assert_eq!(
@@ -890,15 +1000,15 @@ mod tests {
         assert_eq!(press(&mut app, UP), Some(task_row(201)));
         assert_eq!(press(&mut app, DOWN), Some(task_row(199)));
         assert_eq!(press(&mut app, DOWN), Some(task_row(206)));
-        assert_eq!(press(&mut app, DOWN), Some(entry_row(0)));
+        assert_eq!(press(&mut app, DOWN), Some(entry_row(EntryId::Merged(210))));
         assert_eq!(press(&mut app, UP), Some(task_row(206)));
-        assert_eq!(press(&mut app, DOWN), Some(entry_row(0)));
+        assert_eq!(press(&mut app, DOWN), Some(entry_row(EntryId::Merged(210))));
         assert_eq!(
             Conversation::new(&app, None).on_key(ENTER),
             None,
             "a merge outside Claude has no conversation"
         );
-        assert_eq!(press(&mut app, DOWN), Some(entry_row(1)));
+        assert_eq!(press(&mut app, DOWN), Some(entry_row(EntryId::Run(0))));
         assert_eq!(
             Conversation::new(&app, None).on_key(ENTER),
             Some(Msg::ToggleConversationFocus),
@@ -950,7 +1060,10 @@ mod tests {
         for _ in 0..3 {
             press(&mut app, DOWN);
         }
-        assert_eq!(app.tasks_cursor(), Some(&TasksCursor::Entry(0)));
+        assert_eq!(
+            app.tasks_cursor(),
+            Some(&TasksCursor::Entry(EntryId::Merged(210)))
+        );
         let mut terminal = Terminal::new(TestBackend::new(140, 3))?;
         terminal.draw(|frame| {
             frame.render_stateful_widget(
@@ -1020,7 +1133,7 @@ mod tests {
         assert_eq!(press(&mut app, ESC), Some(Msg::ClearSelection));
         assert_eq!(app.selection(), None);
         assert_eq!(app.mode(), Mode::Conversation);
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
         assert_eq!(app.focus(), Focus::Sessions);
     }
 
@@ -1081,7 +1194,7 @@ mod tests {
             step.map(|step| Msg::Act(Action::Next(step))),
             "⇥ runs on the task under the cursor"
         );
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
     }
 
     #[test]
@@ -1095,6 +1208,8 @@ mod tests {
                 state: PrState::Open,
                 url: "https://github.com/acme/app/pull/57".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..project.tasks[1].clone()
         };

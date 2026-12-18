@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::domain::{JournalEvent, WorkspaceId, Workspaces};
+use crate::domain::{JournalEvent, Reversible, WorkspaceId, Workspaces};
 
 const JOURNAL: &str = ".cache/whackagent/workspaces.jsonl";
 
@@ -84,6 +84,14 @@ impl WorkspaceJournal {
             return Ok(());
         }
         self.write(|workspaces| (events(workspaces), ()))
+    }
+
+    /// Appends the lines telling `action`, taken in the TUI.
+    ///
+    /// # Errors
+    /// [`JournalError`] when the file can't be read or written.
+    pub fn record(&self, action: &Reversible) -> Result<(), JournalError> {
+        self.write(|_| (action.journal(), ()))
     }
 
     /// Appends the events `decide` draws from the workspaces as they are, each stamped `at`. The
@@ -170,6 +178,32 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&path)?.lines().count(), 3);
         assert_eq!(journal.read()?.get(&w1).map(|w1| w1.archived), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn a_move_and_its_undo_put_the_task_back() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("workspaces.jsonl");
+        let launch_w2 = r#"{"event":"launch","ws":"W2","kind":"Request","command":"","project":"/p","at":3}"#;
+        fs::write(&path, format!("{WRITTEN}{launch_w2}\n"))?;
+        let journal = WorkspaceJournal::new(&path);
+        let (w1, w2) = (WorkspaceId("W1".to_owned()), WorkspaceId("W2".to_owned()));
+        let moved = Reversible::Move(vec![crate::domain::TaskMove {
+            task: TaskKey::Number(TaskId(42)),
+            from: Some(w1.clone()),
+            to: Some(w2.clone()),
+        }]);
+        let holder = |journal: &WorkspaceJournal| -> anyhow::Result<Option<WorkspaceId>> {
+            Ok(journal
+                .read()?
+                .holder(Path::new("/p"), &TaskKey::Number(TaskId(42)))
+                .cloned())
+        };
+        journal.record(&moved)?;
+        assert_eq!(holder(&journal)?, Some(w2));
+        journal.record(&moved.inverse())?;
+        assert_eq!(holder(&journal)?, Some(w1));
         Ok(())
     }
 
