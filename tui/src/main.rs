@@ -31,8 +31,8 @@ use whackagent::{
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{
-        HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents,
-        WorkspaceId,
+        HiddenSessions, JobId, Machine, Project, Reversible, SessionTarget, Tabs, TaskKey,
+        ThreadEvents,
     },
     hidden_sessions::HiddenSessionsFile,
     hyperlinks,
@@ -301,7 +301,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                     flow @ (Flow::SaveTabs
                     | Flow::SaveHidden
                     | Flow::SaveThreadEvents
-                    | Flow::Archive(_)) => persist(&mut app, &flow, io),
+                    | Flow::Journal(_)) => persist(&mut app, &flow, io),
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
                     Flow::Open(target) => {
@@ -563,7 +563,7 @@ fn persist(app: &mut App, flow: &Flow, io: &LoopIo) {
         Flow::SaveTabs => save_tabs(app, io.preferences),
         Flow::SaveHidden => save_hidden(app, io.hidden),
         Flow::SaveThreadEvents => save_thread_events(app, io.thread_events),
-        Flow::Archive(ids) => archive(app, io.journal, ids),
+        Flow::Journal(action) => journal(app, io.journal, action),
         _ => {}
     }
 }
@@ -588,13 +588,13 @@ fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
     }
 }
 
-/// Writes the workspaces `ids` as archived: a failure shows as a notice, the TUI keeps
-/// running.
-fn archive(app: &mut App, journal: &WorkspaceJournal, ids: &[WorkspaceId]) {
-    if let Err(error) = journal.archive(|_| ids.to_vec()) {
+/// Writes the lines telling `action`, already shown: a failure takes it back and shows as a
+/// notice, the TUI keeps running.
+fn journal(app: &mut App, journal: &WorkspaceJournal, action: &Reversible) {
+    if let Err(error) = journal.record(action) {
         update(
             app,
-            Msg::ActionFailed(format!("workspaces non archivés : {error}")),
+            Msg::JournalFailed(action.clone(), format!("journal des workspaces : {error}")),
         );
     }
 }

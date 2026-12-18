@@ -20,8 +20,8 @@ use crate::{
     domain::{
         Backend, BatchTaskState, EntryId, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
         Launched, Mark, NextStep, PendingTask, Project, Reversible, Selection, Session, SessionId,
-        SessionStatus, SessionTarget, StepNote, Tabs, Task, TaskKey, TaskState, ThreadEvents,
-        UndoStack, Urgency, WorkspaceId, WorkspaceView, Workspaces,
+        SessionStatus, SessionTarget, StepNote, Tabs, Task, TaskKey, TaskMove, TaskState,
+        ThreadEvents, UndoStack, Urgency, WorkspaceId, WorkspaceView, Workspaces,
     },
     theme::{ProjectHue, spacing},
 };
@@ -373,6 +373,10 @@ pub enum Msg {
     /// Cancel these tasks, each of the project at its root: on screen at once, their board told
     /// next.
     Cancel(Vec<(PathBuf, TaskKey)>),
+    /// Give these tasks, each of the project at its root, to this workspace, or to none.
+    MoveTasks(Vec<(PathBuf, TaskKey)>, Option<WorkspaceId>),
+    /// The journal refused the lines telling this action, shown done: why, in the user's words.
+    JournalFailed(Reversible, String),
     /// Take back the last reversible action.
     Undo,
     /// Run again the last action undone.
@@ -440,8 +444,8 @@ pub enum Flow {
     SaveHidden,
     /// Save [`App::thread_events`], then draw.
     SaveThreadEvents,
-    /// Write these workspaces as archived in the journal, then draw.
-    Archive(Vec<WorkspaceId>),
+    /// Write in the journal the lines telling this action, already shown, then draw.
+    Journal(Reversible),
     /// Restore the terminal and exit.
     Quit,
     /// Take the user to a session away from the UI thread, then draw.
@@ -1272,14 +1276,48 @@ impl App {
         self.workspaces = workspaces;
     }
 
-    /// Archives the workspaces `ids` on screen at once, the journal written next, and empties
-    /// the inbox's selection.
+    /// Archives the workspaces `ids` not archived yet on screen at once, the journal written
+    /// next, kept for `u`, and empties the inbox's selection.
     fn archive_workspaces(&mut self, ids: Vec<WorkspaceId>) -> Flow {
-        for id in &ids {
-            self.workspaces.archive(id);
-        }
         self.picked_workspaces.clear();
-        Flow::Archive(ids)
+        let ids: Vec<WorkspaceId> = ids
+            .into_iter()
+            .filter(|id| self.workspaces.get(id).is_some_and(|found| !found.archived))
+            .collect();
+        if ids.is_empty() {
+            return Flow::Continue;
+        }
+        let archive = Reversible::Archive(ids);
+        self.undo.record(archive.clone());
+        self.apply(archive, Instant::now())
+    }
+
+    /// Gives `tasks`, each of the project at its root, to the workspace `to`, or to none, on
+    /// screen at once, the journal written next, kept for `u`, and empties the picks.
+    fn move_tasks(&mut self, tasks: &[(PathBuf, TaskKey)], to: Option<WorkspaceId>) -> Flow {
+        self.selections.clear();
+        let moves: Vec<TaskMove> = tasks
+            .iter()
+            .map(|(root, task)| TaskMove {
+                task: task.clone(),
+                from: self.workspaces.holder(root, task).cloned(),
+                to: to.clone(),
+            })
+            .filter(|moved| moved.from != moved.to)
+            .collect();
+        if moves.is_empty() {
+            return Flow::Continue;
+        }
+        let moved = Reversible::Move(moves);
+        self.undo.record(moved.clone());
+        self.apply(moved, Instant::now())
+    }
+
+    /// The journal refused `action`, shown done: back as it was, off the undo stack, why said.
+    fn journal_failed(&mut self, action: &Reversible, why: String) {
+        self.workspaces.ahead(action.inverse().journal());
+        self.undo.failed(action);
+        self.notice = Some(why);
     }
 
     /// Picks the workspace `id` or takes it out, unless tasks are picked: the first pick sets
@@ -1782,7 +1820,10 @@ impl App {
             Reversible::Cancel(tasks) => (tasks, true),
             Reversible::Restore(tasks) => (tasks, false),
             Reversible::Archive(_) | Reversible::Unarchive(_) | Reversible::Move(_) => {
-                return Flow::Continue;
+                self.workspaces.ahead(action.journal());
+                self.picked_workspaces
+                    .retain(|id| self.workspaces.get(id).is_some_and(|found| !found.archived));
+                return Flow::Journal(action);
             }
         };
         let mut changes: Vec<(PathBuf, Backend, Vec<(TaskKey, TaskState)>)> = Vec::new();
@@ -2247,6 +2288,8 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Act(action) => return app.act(action),
         Msg::ActionFailed(why) => app.notice = Some(why),
         Msg::Cancel(tasks) => return app.cancel(&tasks),
+        Msg::MoveTasks(tasks, to) => return app.move_tasks(&tasks, to),
+        Msg::JournalFailed(action, why) => app.journal_failed(&action, why),
         Msg::Undo => return app.undo(false),
         Msg::Redo => return app.undo(true),
         Msg::Settled {
@@ -3018,7 +3061,7 @@ mod tests {
         update(&mut app, Msg::ToggleWorkspaceSelection(w1.clone()));
         assert_eq!(
             update(&mut app, Msg::ArchiveWorkspaces(vec![w1.clone()])),
-            Flow::Archive(vec![w1])
+            Flow::Journal(Reversible::Archive(vec![w1]))
         );
         assert_eq!(app.inbox(), []);
         assert!(app.picked_workspaces().is_empty());
@@ -3975,5 +4018,54 @@ mod tests {
         update(&mut app, settled_42(Some("gh injoignable")));
         assert_eq!(state_42(&app).map(|(state, _)| state), Some(TaskState::Canceled));
         assert_ne!(update(&mut app, Msg::Undo), Flow::Continue);
+    }
+
+    /// Weathr on GitHub with #42 to do in the workspace W16, and W17 beside it.
+    fn weathr_42_in_w16() -> App {
+        let journal = [
+            r#"{"event":"launch","ws":"W16","kind":"Code","command":"/wa-code #42","project":"/repo/weathr"}"#,
+            r#"{"event":"claim","ws":"W16","task":42,"from":"todo","to":"todo"}"#,
+            r#"{"event":"launch","ws":"W17","kind":"Request","command":"","project":"/repo/weathr"}"#,
+        ];
+        let mut app = App::new(weathr_42());
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&journal.join("\n"))));
+        app
+    }
+
+    fn holder_42(app: &App) -> Option<&str> {
+        app.workspaces
+            .holder(Path::new("/repo/weathr"), &task_42())
+            .map(|id| id.0.as_str())
+    }
+
+    #[test]
+    fn m_moves_a_task_to_another_workspace_at_once_and_u_brings_it_back() {
+        let mut app = weathr_42_in_w16();
+        let w17 = WorkspaceId("W17".to_owned());
+        let flow = update(
+            &mut app,
+            Msg::MoveTasks(vec![(PathBuf::from("/repo/weathr"), task_42())], Some(w17)),
+        );
+        assert!(matches!(flow, Flow::Journal(Reversible::Move(_))));
+        assert_eq!(holder_42(&app), Some("W17"));
+        update(&mut app, Msg::Undo);
+        assert_eq!(holder_42(&app), Some("W16"));
+        update(&mut app, Msg::Redo);
+        assert_eq!(holder_42(&app), Some("W17"));
+    }
+
+    #[test]
+    fn a_move_the_journal_refuses_goes_back_and_says_why() {
+        let mut app = weathr_42_in_w16();
+        let Flow::Journal(moved) = update(
+            &mut app,
+            Msg::MoveTasks(vec![(PathBuf::from("/repo/weathr"), task_42())], None),
+        ) else {
+            panic!("a move writes the journal");
+        };
+        assert_eq!(holder_42(&app), None);
+        update(&mut app, Msg::JournalFailed(moved, "disque plein".to_owned()));
+        assert_eq!(holder_42(&app), Some("W16"));
+        assert_eq!(app.notice(), Some("disque plein"));
     }
 }

@@ -54,7 +54,7 @@ impl Workspaces {
         let moves = opening.held.iter().map(|(task, from)| JournalEvent::Move {
             task: JournalTask::from(task),
             from: from.clone(),
-            to: into.clone(),
+            to: Some(into.clone()),
         });
         let left: BTreeSet<&WorkspaceId> = opening
             .held

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use super::{Task, TaskKey, WorkspaceId};
+use super::{JournalEvent, Task, TaskKey, WorkspaceId};
 
 /// A task given to another workspace, or taken out of any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +51,32 @@ impl Reversible {
                     })
                     .collect(),
             ),
+        }
+    }
+}
+
+impl Reversible {
+    /// The workspace journal lines telling it, none for a change of task states: the board
+    /// scripts journal those.
+    pub(crate) fn journal(&self) -> Vec<JournalEvent> {
+        match self {
+            Self::Cancel(_) | Self::Restore(_) => Vec::new(),
+            Self::Archive(ids) => ids
+                .iter()
+                .map(|ws| JournalEvent::Archive { ws: ws.clone() })
+                .collect(),
+            Self::Unarchive(ids) => ids
+                .iter()
+                .map(|ws| JournalEvent::Unarchive { ws: ws.clone() })
+                .collect(),
+            Self::Move(moves) => moves
+                .iter()
+                .map(|moved| JournalEvent::Move {
+                    task: (&moved.task).into(),
+                    from: moved.from.clone(),
+                    to: moved.to.clone(),
+                })
+                .collect(),
         }
     }
 }

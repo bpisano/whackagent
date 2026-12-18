@@ -712,7 +712,10 @@ mod tests {
         let PanelKey::Taken(Some(msg)) = press(&app, KeyCode::Char('x')) else {
             panic!("x takes the workspace under the cursor");
         };
-        assert_eq!(update(&mut app, msg), Flow::Archive(vec![id("W16")]));
+        assert_eq!(
+            update(&mut app, msg),
+            Flow::Journal(crate::domain::Reversible::Archive(vec![id("W16")]))
+        );
         assert_eq!(Inbox::new(&app).top_workspace(), Some(id("W15")));
     }
 
