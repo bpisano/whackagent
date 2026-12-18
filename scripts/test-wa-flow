@@ -9,7 +9,7 @@
 # github-board from scripts/wa-flow-fixtures): keys from the task branches, take claims + worktree,
 # a held lock stops the task, deliver commits the task file, publish → draft PR + link-pr + Closes,
 # close takes a keep-state lock, finalizes, PR ready never merged; blocked frees the lock; feedback
-# claims coding; plane stops.
+# claims coding; plane stops. Each state it gives lands in the workspace journal, `ws` = $WA_WORKSPACE.
 # `read` pastes the named reference sections (partial, store by backend, whole file, missing → exit 2).
 # Hermetic: temp HOME, throwaway repos copied from scripts/bench-fixtures/todo/project.
 # Run before any commit touching scripts/wa-flow.
@@ -71,6 +71,13 @@ def sh(*argv, cwd, input=None):
 
 def git(repo, *argv):
     return sh("git", *argv, cwd=repo).stdout.strip()
+
+
+def journal():
+    """The workspace journal lines (scripts/workspaces.py) as (event, ws, task, from, to)."""
+    path = Path(os.environ["HOME"]) / ".cache" / "whackagent" / "workspaces.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return [tuple(row.get(key) for key in ("event", "ws", "task", "from", "to")) for row in rows]
 
 
 def wa(repo, *argv, input=None):
@@ -161,8 +168,10 @@ check("wave 1: 1" in text and "wave 2: 2 ⇡ 1" in text, f"in-place wave lines: 
 payload = data["tasks"][0]["payload"]
 check(f"Work in {repo}" in payload and "autopilot: true" in payload and "wa plan set add-a" in payload, f"in-place payload: {payload}")
 check("Work only under" not in payload, "in-place payload has no worktree line")
+os.environ["WA_WORKSPACE"] = "W3"
 code, text, data = wa(repo, "take", str(repo), "add-a", "--wave", "1")
 check(code == 0 and status(repo, "add-a") == "coding", f"take sets coding: {text}")
+check(journal()[-1:] == [("state", "W3", "add-a", "todo", "coding")], f"take journals coding in its workspace: {journal()}")
 check(not (wts(repo)).exists(), "in-place: no worktree made")
 check(git(repo, "branch", "--show-current") == "main", "in-place: still on main")
 (repo / "a.py").write_text("print('a')\n")
@@ -170,6 +179,8 @@ sh(str(plugin / "scripts" / "wa-plan"), "set", "add-a", "brick", cwd=repo)
 code, text, data = deliver(repo, "add-a", f"`{repo}/a.py`")
 check(code == 0, f"deliver exit {code}: {text}")
 check(status(repo, "add-a") == "to-test", "deliver: state to-test")
+check(journal()[-1:] == [("state", "W3", "add-a", "coding", "to-test")], f"deliver journals to-test: {journal()}")
+os.environ.pop("WA_WORKSPACE")
 body = task_text(repo, "add-a")
 check("- Files: `a.py`" in body and "- Build: ✅ build · tests 3 passed" in body and "- uses the todo store" in body, f"deliver: Implementation: {body}")
 check("no runtime check" in body, "deliver: Verification says build + tests")
@@ -741,6 +752,7 @@ check(code == 0 and data["needs_publish"] and "a.py" in committed and ".whackage
 check("status: to-test" in git(wt, "show", "HEAD:.whackagent/tasks/42-add-a.md") and data["writer"]["task_file"] == str(wt / ".whackagent/tasks/42-add-a.md"),
       f"github deliver: status to-test in the file, writer reads the worktree's file: {data}")
 check(not (repo / ".whackagent" / "BACKLOG.md").exists() or "42" not in (repo / ".whackagent" / "BACKLOG.md").read_text(), "github deliver: no backlog")
+check(("state", None, 42, "coding", "to-test") in journal(), f"github deliver: journaled under its number: {journal()}")
 
 # a task file in its worktree, named from the main checkout by a relative path: read there, not from git
 import importlib.machinery, importlib.util, types
