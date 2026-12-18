@@ -1348,7 +1348,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_shows_its_offer_and_u_installs_it() -> anyhow::Result<()> {
+    fn a_newer_release_shows_its_offer_and_shift_u_installs_it() -> anyhow::Result<()> {
         let app = weathr_with_a_release();
         assert_eq!(
             press(&app, KeyCode::Char(INSTALL_KEY)),
@@ -1359,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn no_newer_release_shows_no_offer_and_u_does_nothing() -> anyhow::Result<()> {
+    fn no_newer_release_shows_no_offer_and_shift_u_does_nothing() -> anyhow::Result<()> {
         let mut app = App::new(vec![fixture::weathr()]);
         update(&mut app, Msg::Progress(None));
         assert_eq!(press(&app, KeyCode::Char(INSTALL_KEY)), None);
