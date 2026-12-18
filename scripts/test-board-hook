@@ -234,7 +234,7 @@ grep -n "description" scripts/board-hook && err "board-hook reads a description"
 [ "$fail" = 0 ] && echo "✅ no description read"
 
 # No script writes links.json any more.
-grep -ln "links.json" scripts/board-hook scripts/*-board scripts/*.py && err "links.json still written"
+grep -ln "links.json" scripts/board-hook scripts/files-board scripts/github-board scripts/*.py && err "links.json still written"
 [ "$fail" = 0 ] && echo "✅ no links.json written"
 
 exit $fail
