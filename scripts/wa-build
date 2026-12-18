@@ -18,8 +18,14 @@ First run in a linked worktree seeds it once (`wa-worktree-seed seed`, marker un
 Stdout green: `✅ build 42s`. Red: `❌ build 38s · 2 errors`, error lines verbatim (max 20, then
 `… <n> more in the log`), `log: <path>`. No error line (crash, linker) → the log's last lines.
 Exit 0 green · 1 red · 2 can't run (usage, no folder, nothing to run for the kind).
+
+One build at a time per git dir (it shares one DerivedData): a run waits for the lock
+`<git-dir>/whackagent/build.lock`. Another builder in that folder takes it too:
+  wa-build lock <folder> -- <command…>      runs the command under the lock, exits with its code
 WA_BUILD_TIMEOUT = seconds before the run is killed (default 570: under the Bash tool's 10 min).
 """
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -35,7 +41,7 @@ MAX_LINES = 20
 SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa-worktree-seed")
 DERIVED_DATA = os.path.join("whackagent", "DerivedData")
 ERROR = re.compile(
-    r"\berror\b(\[\w+\]| TS\d+)?:|\bERR!|panicked at|\.\.\. FAILED$|^FAILED |--- FAIL:|^\s*FAIL\b"
+    r"(?<![:\w-])error\b(\[\w+\]| TS\d+)?:|\bERR!|panicked at|\.\.\. FAILED$|^FAILED |--- FAIL:|^\s*FAIL\b"
     r"|Test Case '.*' failed|recorded an issue",
     re.IGNORECASE,
 )
@@ -143,10 +149,15 @@ def xcodebuild(kind, folder, git_dir):
     container = containers[0]
     target = ["-workspace" if container.endswith(".xcworkspace") else "-project", container]
     home = os.path.expanduser("~")
-    return ["xcodebuild", kind, *target, "-scheme", scheme(folder, container, target),
+    chosen = scheme(folder, container, target)
+    if kind == "test":
+        files = glob.glob(os.path.join(folder, "*", "xcshareddata", "xcschemes", f"{chosen}.xcscheme"))
+        if files and "<TestableReference" not in open(files[0]).read():
+            raise CantRun(f"scheme {chosen} runs no test")  # nothing to run: skipped, never red
+    return ["xcodebuild", kind, *target, "-scheme", chosen,
             "-destination", destination(folder),
             "-derivedDataPath", os.path.join(git_dir, DERIVED_DATA),
-            "-skipPackagePluginValidation",
+            "-skipPackagePluginValidation", "-showBuildTimingSummary",
             "COMPILATION_CACHE_ENABLE_CACHING=YES",
             f"COMPILATION_CACHE_CAS_PATH={home}/Library/Developer/Xcode/DerivedData/CompilationCache.noindex"]
 
@@ -178,7 +189,8 @@ def destination(folder):
             settings += f.read()
     for sdk, runtime, platform in SIMULATORS:
         if sdk in settings:
-            return f"platform={platform},id={simulator(runtime, platform)}"
+            own = os.environ.get("WA_SIMULATOR")  # the task's own simulator (`wa check` in a worktree)
+            return f"platform={platform},id={own or simulator(runtime, platform)}"
     return "platform=macOS"
 
 
@@ -201,6 +213,77 @@ def simulator(runtime, platform):
     if not devices:
         raise CantRun(f"no {platform} available")
     return devices[0]["udid"]
+
+
+def surface_roots(root):
+    """`root:` of each `surfaces:` entry in the project config, the repo root ones dropped. The config
+    may be untracked: a worktree reads the main checkout's."""
+    common = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True).stdout.strip()
+    text = ""
+    for home in (root, os.path.dirname(common) if common else None):
+        if home and os.path.isfile(os.path.join(home, ".whackagent", "config.md")):
+            text = open(os.path.join(home, ".whackagent", "config.md")).read()
+            break
+    block = re.search(r"^surfaces:.*?(?=^\S|\Z)", text, re.M | re.S)
+    found = re.findall(r"^\s*(?:-\s+)?root:\s*([^\s#]+)", block.group(0), re.M) if block else []
+    return [r.strip("\"'").strip("/") for r in found if r.strip("\"'").strip("/") not in ("", ".")]
+
+
+def own_files(folder, dotted=False):
+    """Files this branch changes on its own: its commits found on no branch it doesn't hold (the base,
+    a sprint branch, a blocker; branches stacked above skipped), plus the working tree."""
+    run = lambda *a, stdin=None: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, input=stdin)
+    branch = run("branch", "--show-current").stdout.strip()
+    mine = {f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"} if branch else set()
+    listed = run("for-each-ref", "--no-contains=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.split() \
+        + run("for-each-ref", "--points-at=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes").stdout.split()  # base at HEAD: no own commit
+    copies = ("refs/heads/wa-backup/", "refs/heads/wa-split/", "refs/heads/wa-shot")  # whackagent's own copies of a task branch
+    refs = [r for r in dict.fromkeys(listed) if r not in mine and not r.endswith("/HEAD") and not r.startswith(copies)]
+    logged = run("log", "--format=", "--name-only", "--stdin", stdin="HEAD\n--not\n" + "\n".join(refs) + "\n")
+    files = set(logged.stdout.split()) if logged.returncode == 0 else set()
+    for line in run("status", "--porcelain", "-uall").stdout.splitlines():
+        files.add(line[3:].split(" -> ")[-1].strip('"'))
+    if dotted:
+        return [f for f in files if f]
+    return [f for f in files if f and not any(part.startswith(".") for part in f.split("/"))]  # .whackagent, tool caches
+
+
+DOCS = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".html")
+
+
+def project_home(folder, path):
+    """Deepest folder holding `path` that builds on its own (Xcode project, Package.swift, …), relative
+    to `folder`; "" = the root itself; None = nothing builds it (docs, config)."""
+    d = os.path.dirname(path)
+    while True:
+        here = os.path.join(folder, d)
+        if any(os.path.exists(os.path.join(here, m)) for m, _, _ in RUNNERS) or \
+                any(n.endswith((".xcodeproj", ".xcworkspace")) for n in os.listdir(here) if os.path.isdir(here)):
+            return d
+        if not d:
+            return None
+        d = os.path.dirname(d)
+
+
+def build_homes(root, folder):
+    """Where a default build or test runs: every surface or package holding a changed file (an app
+    and the local package it changed: both), else where it was asked."""
+    if os.path.realpath(folder) != os.path.realpath(root):
+        return [folder]
+    roots = sorted(surface_roots(root), key=len, reverse=True)
+    every = own_files(folder, dotted=True)
+    if every and all(f.lower().endswith(DOCS) or f.startswith(".whackagent/") for f in every):  # docs, wiki only
+        return []
+    homes, mine = [], own_files(folder)
+    for f in mine:
+        if not os.path.isdir(os.path.join(folder, os.path.dirname(f))):
+            continue
+        home = next((r for r in roots if f.startswith(r + "/")), None)
+        home = home if home is not None else project_home(folder, f)
+        if home is not None and home not in homes:
+            homes.append(home)
+    return [os.path.join(folder, h) if h else folder for h in homes] or [folder]
 
 
 def build_steps(kind, folder, git_dir, command):
@@ -273,9 +356,13 @@ def last_lines(log_path):
         return [line for line in f.read().splitlines() if line.strip()][-MAX_LINES:]
 
 
+TEST_FAIL = re.compile(r"Test Case '.*' failed|recorded an issue|--- FAIL:|^\s*FAIL\b|\.\.\. FAILED$")
+
+
 def report(kind, seconds, code, timed_out, log_path, warning):
     errors = error_lines(log_path)
-    if code == 0 and not errors:
+    if code == 0 and not timed_out and not any(TEST_FAIL.search(line) for line in errors):  # exit 0 = green:
+        # an `error` word in a green log is a task name (Gradle `:error:kmp…`) or a warning, never a failure
         print(f"✅ {kind} {seconds}s")
         return 0
     if timed_out:
@@ -301,8 +388,28 @@ def usage():
     sys.exit(2)
 
 
+@contextlib.contextmanager
+def build_lock(git_dir):
+    """Waits for the folder's build lock: two xcodebuild on one DerivedData fail ("unable to attach DB")."""
+    os.makedirs(os.path.join(git_dir, "whackagent"), exist_ok=True)
+    with open(os.path.join(git_dir, "whackagent", "build.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def locked_command(args):
+    """`wa-build lock <folder> -- <command…>`: another builder (PR shots) under the same lock."""
+    if len(args) < 4 or args[2] != "--" or not os.path.isdir(args[1]):
+        usage()
+    git_dir = git(os.path.abspath(args[1]), "rev-parse", "--path-format=absolute", "--git-dir")
+    with build_lock(git_dir):
+        return subprocess.run(args[3:]).returncode
+
+
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["lock"]:
+        return locked_command(args)
     files = []
     if "--files" in args:
         at = args.index("--files")
@@ -319,9 +426,21 @@ def main():
         git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
         common = git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
         files = [f for f in (os.path.join(folder, f) for f in files) if os.path.isfile(f)]
-        steps = steps_for(kind, folder, root, git_dir, command, files)
+        homes = build_homes(root, folder) if kind in ("build", "test") and not command else [folder]
+        if not homes:
+            print(f"✅ {kind} 0s · no code changed")
+            return 0
+        steps, reasons = [], []
+        for home in homes:
+            try:
+                steps += steps_for(kind, home, root, git_dir, command, files)
+            except CantRun as reason:
+                reasons.append(f"{os.path.relpath(home, folder)}: {reason}" if len(homes) > 1 else str(reason))
+        if not steps and reasons:
+            raise CantRun("; ".join(reasons))
+        folder = homes[0]
     except CantRun as reason:
-        print(f"❌ {kind} · {reason}")
+        print(f"⚠️ {kind} · not run: {reason}")
         return 2
     if not steps:
         print("✅ lint 0s · no touched files")
@@ -332,8 +451,14 @@ def main():
     log_path = os.path.join(logs, f"{key}-{kind}.log")
     timeout = int(os.environ.get("WA_BUILD_TIMEOUT", "570"))
     started = time.monotonic()
-    code, timed_out = run(steps, folder, log_path, timeout)
+    with build_lock(git_dir):
+        code, timed_out = run(steps, folder, log_path, timeout)
     seconds = round(time.monotonic() - started)
+    first = os.path.join(logs, f"{key}-{kind}-first.log")
+    if not os.path.exists(first) and os.path.exists(log_path):  # a fresh worktree's cold build, kept to study
+        with open(first, "w") as out:
+            out.write(f"# {kind} {seconds}s exit {code} · {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            out.write(open(log_path, errors="replace").read())
     return report(kind, seconds, code, timed_out, log_path, warning)
 
 

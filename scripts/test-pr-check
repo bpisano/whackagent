@@ -66,6 +66,10 @@ out=$(scripts/pr-check check "$tmp" --diff $F/swift/diff.patch) && err "swift bo
 has "$out" "banned word \`permet de\`" "wording"
 has "$out" "several \`→\` in a sentence" "wording"
 echo "$out" | grep -q "Lancement → écran" && err "wording: path line flagged"
+has "$out" "fix: \`la valeur est sauvée en mètres\` is a sentence, not a screen" "wording: path fix named"
+tmp2=$(mktemp); printf -- '- [ ] Ajouter + → Circuit → cocher deux exercices dans la liste → Créer → la sheet\n' > "$tmp2"
+has "$(scripts/pr-check words "$tmp2")" "fix: one \`→\` a check" "wording: checkbox fix named"
+rm -f "$tmp2"
 rm -f "$tmp"
 [ "$fail" = 0 ] && echo "✅ wording tics fail"
 
@@ -187,5 +191,15 @@ out=$(guard "$t/work" "gh pr create --base develop --body-file $t/good.md --assi
 out=$(guard / "cd $t/work && gh pr create -B develop -F $t/flat.md"); denied "$out" || err "guard: cd prefix not followed"
 [ "$fail" = 0 ] && echo "✅ pr-guard blocks unchecked bodies"
 
+# screenshots section: one surface heading, a code type caption, English headers in a French PR
+python3 - "$pc" <<'PYEOF2' && echo "✅ screenshots section checked" || { echo "❌ screenshots section"; fail=1; }
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("pc", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pc", l)); l.exec_module(m)
+fr = "La sheet est fermée par la croix pour une séance, le titre est du texte des exos et les séries.\n"
+bad = fr + "## 📸 Screenshots\n\n### ios\n\nReleaseNoteSheet\n\n| Before | After |\n| --- | --- |\n| a | b |\n"
+good = fr + "## 📸 Screenshots\n\nSheet nouveautés\n\n| Avant | Après |\n| --- | --- |\n| a | b |\n"
+assert len(m.screenshots_section(bad)) == 3, m.screenshots_section(bad)
+assert m.screenshots_section(good) == [], m.screenshots_section(good)
+PYEOF2
 [ "$fail" = 0 ] && echo "✅ pr-check proven"
 exit "$fail"

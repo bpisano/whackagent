@@ -18,10 +18,7 @@ Only an `ios` surface + `pr_screenshots.mode: auto`. One **Plan** row. Target pr
 └── Generated/                    ← git-ignored; one task's tests, only during a run
 ```
 
-1. **Create**, first that applies:
-   - `project.yml` (XcodeGen) / `Project.swift` (Tuist) → add target + scheme to the spec, regenerate.
-   - Xcode MCP → `XcodeNewTarget`, UI Testing Bundle `<App>Screenshots`, target the app.
-   - Else → say: File › New › Target › UI Testing Bundle `<App>Screenshots`. Then **Warning**, `pr_screenshots.replay: off`, `→ next: /wa-setup pr` once done. Stop.
+1. **Create**: XcodeGen / Tuist spec → add target + scheme, regenerate. Xcode MCP → `XcodeNewTarget`, UI Testing Bundle `<App>Screenshots`. Else → say: File › New › Target › UI Testing Bundle, **Warning**, `replay: off`, `→ next: /wa-setup pr`. Stop.
 2. **Clean** — delete the test files Xcode generated. Copy `ShotCase.swift` → `<App>Screenshots/Support/`.
 3. **Schemes** — shared scheme `<App>Screenshots`, test action = this target alone. Out of every other scheme and test plan: CI and dev tests never run it.
 4. **Ignore** — `<App>Screenshots/Generated/` → `.gitignore`.
@@ -32,33 +29,35 @@ Present = `xcodebuild -list` shows scheme `<App>Screenshots`.
 
 ## Launch
 
-- One simulator for every shot: session default, else latest standard iPhone (not Pro Max, not mini).
-- `xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3`. Light, dark only if a criterion says so.
-- App scheme = `run`, else the app scheme of the project in `root`.
-- Replay + no scheme in the base → skip every `before`, **Warning** `base without screenshot target`.
+None: `wa shots run` builds, boots its own simulators, runs. Never clone, boot, build or delete yourself.
 
 ## Shoot
 
-**Replay**:
+**Replay** — you write the test, `wa` runs it:
 
-1. **Write** `{out}/ShotsTests.swift` — `final class ShotsTests: ShotCase`, one `@MainActor func test<Id><State>()` per state or sequence:
-   - `XCUIApplication()`, `launch()`. Launch arguments / environment only if the app already reads them.
-   - Navigate from code: accessibility ids, else static labels. `waitForExistence` before each tap and before the shot.
-   - System alert → `addUIInterruptionMonitor`, allow.
-   - `snap("<id>-<state>")`. Crop → `snap("<id>-<state>", of: <element>)`: accessibility id, else label or hierarchy. Not found → skipped.
-   - Behavior → one method, `snap("<id>-<n>", of: …)` after each step.
-   - Re-shoot → file present: reuse, change nothing.
-2. **Copy** it into `<App>Screenshots/Generated/` of each side.
-3. **Build** both sides in parallel (`&`, `wait`): `xcodebuild build-for-testing -scheme <App>Screenshots -destination 'platform=iOS Simulator,id=<udid>' -derivedDataPath <tmp>/dd-<side> -skipPackagePluginValidation` + **build → Xcode cache**. Base build failed → retry once, else `before` failed.
-4. **Run** after, then before, never together. Each: `xcrun simctl uninstall <udid> <bundle id>` (from the built app's `Info.plist`), then `xcodebuild test-without-building` same flags, `-resultBundlePath <tmp>/<side>.xcresult -parallel-testing-enabled NO`. Re-shoot → `-only-testing:<App>Screenshots/ShotsTests/<method>` per **Only** id.
-5. **Fix** — after-side method failed: read its failure (`xcrun xcresulttool get test-results tests --path …`) and its `tree` attachment, fix that method, rebuild after, re-run it alone. ≤ 2 rounds, then skipped. File changed → rebuild before. Before-side failure = state absent before: no fix.
-6. **Extract** — `xcrun xcresulttool export attachments --path <xcresult> --output-path <tmp>/<side>/`. `manifest.json` maps each snap to its file → move to `{out}/<snap>-<side>.png`.
+1. **Write** `{out}/ShotsTests.swift` — `final class ShotsTests: ShotCase`, one `@MainActor func test<Id>()` per state or sequence:
+   - Reach it through the wiki's navigation (`{wiki}/screenshots/ios/`, **Navigation**): `launch()`, `open<Screen>` / `run<Flow>`. Missing → add it under `screens/` (`flows/`) of the wiki, never inline.
+   - Ids, else static labels, every query ending in `.firstMatch`. `waitForExistence` before each tap and the shot. No `sleep` past 1 s.
+   - `snap("<id>")`. Crop → `snap("<id>", of: <element>)`. Behavior → `snap("<id>-<n>")` after each step.
+2. **Run** — `${CLAUDE_PLUGIN_ROOT}/scripts/wa shots run <key> {out}/ShotsTests.swift`, `--before` when a shot is `before/after`. Exit 3 → `wa shots wait <key>`, again until 0 or 1. Each call ≤ 3 min: never background, never poll.
+3. **Read** — `📸` lines = the PNGs (`<snap>-after.png`, `<snap>-before.png`). `❌ <test>: <why> · tree: <file>` → read that tree, fix the test or the nav file, `wa shots run … --only <test>`. Two fixes max per test, then that shot skipped.
+4. `❌ before` → those before shots skipped, never fixed.
 
-**Drive**: build per **wa-implementer** step 3 (`-skipPackagePluginValidation`), XcodeBuildMCP, same launch, taps and data on each side. UI tree first, accessibility ids before coordinates. Crop → full shot cut to the element's UI-tree bounds: `sips -c <h> <w> --cropOffset <y> <x>`.
+**Drive**: XcodeBuildMCP, same launch, taps and data on each side. UI tree first, ids before coordinates. Crop → `sips -c <h> <w> --cropOffset <y> <x>` on the element's bounds.
+
+## Navigation
+
+`{wiki}/screenshots/ios/`, kept between closes. Index = `{wiki}/screenshots.md`.
+
+- `Common.swift` — launch, log in, alerts, `tapFirst`, crops.
+- `screens/<Screen>.swift` — `extension ShotCase { func open<Screen>(_ app:) -> XCUIElement }`: launched app → that screen, its root returned. Glossary name.
+- `flows/<Flow>.swift` — `run<Flow>(_ app:, snap:)`: glossary flow, steps built on `open…`.
+- Path changed by the task → `tapFirst(app, [new, old])`: both sides pass. Path no side uses → drop it.
+- `wa shots run` copies it to each side and saves the after side's changes back when green. Another close's edit kept aside as `<file>.<key>.swift`: merge it next run. New screen or flow → index line: name, file, traps.
 
 ## Rules
 
 - Target = the project's. `/wa-update` offers `ShotCase.swift` diffs, never rewrites.
-- `Generated/` holds files only during a run: removed after, whatever happened. Never committed.
+- `Generated/` only during a run, removed after, never committed.
 - Never add launch arguments, hooks, ids or fixtures to the app for a shot.
 - `replay: on` + scheme missing → drive instead, **Warning** `→ next: /wa-setup pr`.

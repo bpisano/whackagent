@@ -1,0 +1,1354 @@
+#!/usr/bin/env python3
+"""whackagent tool: every mechanical step of a command, run by the model, never by the user.
+
+The model pilots (skills), `wa` does the plumbing and holds the gates: a step that would ship something
+wrong refuses, says why and what to run next. Each verb prints what the user must see, then one
+`WA-JSON: {…}` line when the model needs data. Runs from anywhere in the repo or one of its worktrees.
+
+  wa autopilot open [id|slug|range|sprint …]    batch, places, waves, skipped tasks with their reason
+  wa take <key>… [--wave N]                     state coding, branch, worktree (seeded), lock, coder brief
+  wa check [--key K] [folder]                   build, tests, lint, archtest: ✅/❌ each, error lines only;
+                                                tests in a worktree run on its own simulator `wa-<key>`
+  wa done <key>                                 gate: check green; delivers the coder's receipt (stdin),
+                                                drops the task's simulator
+  wa publish <key> --title T --body-file F      draft PR, body checked by check-pr first
+  wa finish                                     test branch + batch report
+  wa feedback open "<id> <notes>" | take <key> | done <key> | publish <key> --title T --body-file F
+  wa close open "<refs>" | take <key> [--stash] | reviewed <key> … | finalize <key> --wiki <page>… |
+           finalize <key> --wiki-none "<reason>" | publish <key> … | sprint … | finish
+  wa plan set|step|clear <key> …                plan-<key>.json for the TUI
+  wa fixup <key> [files…]                       changed files → `fixup!` of the step that last touched each
+  wa shots drop <key>                           PR shot simulators deleted
+  wa shots nav pull <key> <kind> <Generated>… | push <key>   (wa shots run's own steps)
+  wa shots run <key> <ShotsTests.swift> [--before] [--only <method,…>]   iOS shots end to end (built, run, PNGs)
+  wa shots wait <key>                           its result; still running after ~2 min → exit 3, wait again
+                                                wiki navigation → each side's Generated/Nav | changes → wiki
+  wa doctor <key>                               task's git health: known cases fixed, else exit 4 `🔧 repair` + facts
+  wa ids                                        files store: writes each task's missing `id:` (run after creating one)
+  wa clean                                      settled worktrees, DerivedData, `wa-*` simulators
+  wa say [--no-next] <file>                     a final output: check-voice --user, then printed
+
+Gates: `done` and `close finalize` need a green check; `close finalize` needs a fresh review with no open
+finding (wa-flow) and a wiki answer; `publish` needs a green check-pr (wa-round). Exit 0 ok · 1 stop · 2 usage.
+"""
+import json
+import os
+import re
+import subprocess
+import hashlib
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FLOW = os.path.join(HERE, "wa-flow")
+BUILD = os.path.join(HERE, "wa-build")
+PLAN = os.path.join(HERE, "wa-plan")
+CLEAN = os.path.join(HERE, "wa-clean")
+VOICE = os.path.join(HERE, "voice-check")
+sys.path.insert(0, HERE)
+import wa_config  # noqa: E402
+
+YOUNG = 5  # fewer tracked source files → every convention module in full in the brief
+SIM = "wa-"
+
+
+def sh(*args, cwd=None, stdin=None, env=None, timeout=None):
+    if args[:2] == ("xcrun", "simctl") and timeout is None:  # a stuck CoreSimulator never hangs a command
+        timeout = SIMCTL_TIMEOUT
+    try:
+        return subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"timed out after {timeout}s")
+
+
+SIMCTL_TIMEOUT = 60  # s: simctl list / delete / clone answer in seconds when the service is healthy
+
+
+def git(cwd, *args):
+    out = sh("git", *args, cwd=cwd)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def main_root(cwd=None):
+    """The main checkout: wa-flow and the run state live there, never in a worktree."""
+    common = git(cwd or os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        sys.exit("wa: not in a git repo")
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else git(cwd or os.getcwd(), "rev-parse", "--show-toplevel")
+
+
+def common_dir(cwd):
+    return git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+
+
+def flow(root, *args, stdin=None, show=True):
+    """One wa-flow phase: its lines printed, (exit code, its WA-JSON)."""
+    done = sh(FLOW, *args, cwd=root, stdin=stdin)
+    data = None
+    for line in done.stdout.splitlines():
+        if line.startswith("WA-JSON: "):
+            data = json.loads(line[len("WA-JSON: "):])
+        elif show:
+            print(line)
+    if done.returncode != 0 and done.stderr.strip():
+        print(done.stderr.strip()[-800:])
+    return done.returncode, data
+
+
+def js(data):
+    print("WA-JSON: " + json.dumps(data, ensure_ascii=False))
+
+
+def cfg_text(root):
+    try:
+        return open(os.path.join(root, ".whackagent", "config.md")).read()
+    except OSError:
+        return ""
+
+
+def cfg(root, section, key, default=""):
+    return wa_config.config_value(cfg_text(root), section, key, default)
+
+
+def run_state(root, name):
+    try:
+        return json.load(open(os.path.join(common_dir(root), "whackagent", f"{name}.json")))
+    except (OSError, ValueError):
+        return {}
+
+
+# ---------------------------------------------------------------- brief
+
+
+def section(text, heading):
+    m = re.search(rf"^## {re.escape(heading)}\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    body = (m.group(1) if m else "").strip()
+    return "" if body.startswith("<!--") else body
+
+
+def conventions(root, folder):
+    """Every module in full on a young project, else one line per module + the glossary in full."""
+    if not folder or not os.path.isdir(folder):
+        return ["Conventions: none."]
+    files = git(root, "ls-files").splitlines()
+    source = [f for f in files if not f.startswith((".whackagent/", "tests/", "test/")) and "." in os.path.basename(f)
+              and not os.path.basename(f).startswith(".")]
+    modules = sorted(f for f in os.listdir(folder) if f.endswith(".md"))
+    if len(source) < YOUNG:
+        out = ["Conventions (young project: all of them, follow every rule):"]
+        for name in modules:
+            out += ["", f"--- {name} ---", open(os.path.join(folder, name)).read().strip()]
+        return out
+    out = [f"Conventions: {folder}. Read every module whose subject your change touches, before you change code."]
+    for name in modules:
+        if name == "glossary.md":
+            continue
+        lines = open(os.path.join(folder, name)).read().splitlines()
+        title = next((l.lstrip("# ").strip() for l in lines if l.startswith("# ")), name)
+        gist = next((l.lstrip("> ").strip() for l in lines if l.startswith(">")), "")
+        out.append(f"- {name}: {title}" + (f" · {gist}" if gist else ""))
+    glossary = os.path.join(folder, "glossary.md")
+    if os.path.exists(glossary):
+        out += ["", "Glossary (these words in code and text):", open(glossary).read().strip()]
+    return out
+
+
+WIKI_INDEX_MAX = 6000  # chars, ~1.5k tokens: every later turn reads it again
+
+
+def brief(root, task, folder):
+    """What the coder agent gets: the flow payload, where the conventions and the wiki are, the tool's verbs.
+    It reads them itself, like a person new to the repo."""
+    wiki = os.path.join(root, cfg(root, "paths", "wiki", ".whackagent/wiki"))
+    out = [task.get("payload", "")]
+    out += [""] + conventions(root, folder)
+    path = task.get("task_file")
+    if path and os.path.exists(path):  # one read less: the task file is here
+        out += ["", f"Task file ({path}):", "", open(path).read().strip()]
+    index = os.path.join(wiki, "index.md")
+    if os.path.exists(index):
+        text = open(index).read().strip()
+        cut = len(text) > WIKI_INDEX_MAX
+        out += ["", f"Wiki index ({index}{', cut: read the rest' if cut else ''}):", "", text[:WIKI_INDEX_MAX].rstrip(),
+                "", "Read the pages the task's `wiki:` field links and the ones its subject touches before you change code."]
+    elif os.path.isdir(wiki):
+        out += ["", f"Wiki: {wiki}. Read the pages the task's subject touches before you change code."]
+    wa, key, folder = os.path.join(HERE, "wa"), task["key"], task.get("dir") or root
+    out += ["", "How to code it:",
+            "- Read the modules and wiki pages your change touches, then the code around it.",
+            f"- Plan ≤ 8 steps, one line each as a reviewer reads them: `{wa} plan set {key} \"<step>\" …`.",
+            "- Each step: code matching the surrounding style, files where the architecture module puts them; "
+            f"`git -C {folder} commit` (`<prefix>: <what this step does>`, never the task title, per git → Commits), "
+            f"then `{wa} plan step {key} <i>`. "
+            "No build between steps.",
+            f"- All steps in → checks once: `{wa} check --key {key} {folder}`, Bash timeout 600000. Red → fix it, "
+            f"`{wa} fixup {key}`, checks again: a fix (config, resolved packages too) is never a commit of its own. "
+            "Never build, test or lint any other way.",
+            "- Lint error = build error, never silenced. Every user-facing string in every localization file. "
+            "Code the task replaces → deleted.",
+            "- Before the receipt: each acceptance criterion, how the code meets it. A product choice the task "
+            "leaves open → blocked, with the question and your recommendation."]
+    if task_size(task.get("task_file")) == "large":  # README → Care by size
+        out.append("- Large task: before coding, check the plan against the architecture module: layer and folder of "
+                   "every new file, each layer boundary a step crosses named in it.")
+    return "\n".join(out)
+
+
+def cmd_autopilot(root, args):
+    if not args or args[0] != "open":
+        return usage()
+    code, data = flow(root, "autopilot", "prepare", root, *args[1:])
+    if data is not None:  # coder model: env (bench) > config `autopilot.coder_model` > sonnet
+        data["coder_model"] = os.environ.get("WA_CODER_MODEL") or cfg(root, "autopilot", "coder_model", "") or "opus"
+        keys = [t["key"] for t in data.get("tasks", []) if t.get("key")]
+        if code == 0 and len(keys) == 1:  # nothing to plan in waves: taken now, one call less
+            took, taken = take(root, keys)
+            data["taken"] = (taken or {}).get("tasks", [])
+            code = code or took
+        js(data)
+    return code
+
+
+def cmd_take(root, args):
+    if not [a for a in args if a != "--wave"]:
+        return usage()
+    code, data = take(root, args)
+    if data is None:
+        return code or 1
+    js(data)
+    return code
+
+
+def take(root, args):
+    """`wa-flow autopilot take`, each taken task with its brief: (exit code, its data)."""
+    wave = []
+    if "--wave" in args:
+        i = args.index("--wave")
+        wave, args = ["--wave", args[i + 1]], args[:i] + args[i + 2:]
+    code, data = flow(root, "autopilot", "take", root, *args, *wave)
+    if data is None:
+        return code or 1, None
+    folder = run_state(root, "flow").get("conventions") or os.path.join(root, ".whackagent", "conventions")
+    files = {k: r.get("task_file") for k, r in run_state(root, "flow").get("tasks", {}).items()}
+    for task in data.get("tasks", []):
+        task["task_file"] = files.get(task["key"])
+        if task.get("outcome") == "taken":
+            task["brief"] = brief(root, task, folder)
+        task.pop("payload", None)
+    return code, data
+
+
+# ---------------------------------------------------------------- check
+
+
+def apple(folder):
+    import glob
+    return bool(glob.glob(os.path.join(folder, "*.xcodeproj")) or glob.glob(os.path.join(folder, "*.xcworkspace"))
+                or glob.glob(os.path.join(folder, "*", "*.xcodeproj")))
+
+
+def simulators():
+    out = sh("xcrun", "simctl", "list", "devices", "-j")
+    try:
+        return [dict(d, runtime=r) for r, devices in json.loads(out.stdout).get("devices", {}).items() for d in devices]
+    except ValueError:
+        return []
+
+
+def own_simulator(key, command):
+    """The task's simulator `wa-<key>`, cloned from the one the test command names (else the newest iPhone)."""
+    devices = simulators()
+    mine = next((d for d in devices if d.get("name") == SIM + key), None)
+    if mine:
+        return mine["udid"]
+    named = re.search(r"name=([^,'\"]+)", command or "")
+    base = next((d for d in devices if named and d.get("name") == named.group(1).strip() and d.get("isAvailable")), None)
+    if not base:
+        phones = [d for d in devices if d.get("name", "").startswith("iPhone") and d.get("isAvailable")]
+        plain = lambda d: (re.fullmatch(r"iPhone \d+ Pro", d["name"]) is None, re.fullmatch(r"iPhone \d+", d["name"]) is None)
+        phones.sort(key=plain)  # a plain Pro first: never a Max, a fold or a mini in a PR
+        base = phones[0] if phones else None
+    if not base:
+        return None
+    if base.get("state") == "Booted" and base.get("deviceTypeIdentifier"):  # in use: a fresh one, never shut it down
+        made = sh("xcrun", "simctl", "create", SIM + key, base["deviceTypeIdentifier"], base["runtime"], timeout=300)
+        return made.stdout.strip() or None
+    clone = sh("xcrun", "simctl", "clone", base["udid"], SIM + key, timeout=300)
+    return clone.stdout.strip() or None
+
+
+def on_simulator(command, udid):
+    """The test command's destination moved onto the task's own simulator."""
+    if not command:
+        return command
+    return re.sub(r"(platform=[^,'\"]*Simulator),(name|id)=[^,'\"]+", rf"\1,id={udid}", command)
+
+
+def fork_of(folder, base):
+    """Newest common ancestor of HEAD and the base, local or origin: a local base behind origin (or ahead,
+    unpushed) never drags others' commits into the task's diff."""
+    name = base.removeprefix("origin/")
+    refs = [r for r in (name, f"origin/{name}") if git(folder, "rev-parse", "-q", "--verify", r + "^{commit}")]
+    return git(folder, "merge-base", "HEAD", *refs) if refs else ""
+
+
+def changed(folder, base):
+    point = fork_of(folder, base) or base
+    files = git(folder, "diff", "--name-only", point).splitlines() + git(folder, "ls-files", "--others", "--exclude-standard").splitlines()
+    return [f for f in dict.fromkeys(files) if os.path.exists(os.path.join(folder, f))]
+
+
+def fingerprint(folder):
+    """The working tree's exact content (tracked, changed, untracked) as one tree id: a copy of the
+    index keeps its stat cache, so only changed files are hashed."""
+    git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
+    if not git_dir:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        index = os.path.join(tmp, "index")
+        if os.path.exists(os.path.join(git_dir, "index")):
+            shutil.copy(os.path.join(git_dir, "index"), index)
+        env = {**os.environ, "GIT_INDEX_FILE": index}
+        if sh("git", "add", "-A", cwd=folder, env=env).returncode != 0:
+            return None
+        return sh("git", "write-tree", cwd=folder, env=env).stdout.strip() or None
+
+
+def green_file(folder):
+    git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
+    return os.path.join(git_dir, "whackagent", "green.json") if git_dir else None
+
+
+def check(root, folder, key, kinds=("build", "test", "lint", "archtest")):
+    """✅/❌ per kind that can run; error lines on red. Returns True when all ran green. A kind
+    already green on this exact tree (same command) is not run again: `wa check` then `wa done`
+    or `wa close finalize` on unchanged code builds once."""
+    linked = os.path.realpath(folder) != os.path.realpath(root)
+    ok, shown = True, []
+    before = fingerprint(folder)
+    path = green_file(folder)
+    try:
+        green = json.load(open(path)) if path else {}
+    except (OSError, ValueError):
+        green = {}
+    ran = {}
+    for kind in kinds:
+        command = {"build": cfg(root, "build", "command"), "test": cfg(root, "build", "test_command"),
+                   "lint": cfg(root, "lint", "fix_command") or cfg(root, "lint", "command"),
+                   "archtest": cfg(root, "archtest", "command")}[kind]
+        stamp = f"{before}:{command}"
+        if before and green.get(kind) == stamp:
+            shown.append(f"✅ {kind} · unchanged since green")
+            continue
+        extra = []
+        if kind == "lint":
+            files = changed(folder, cfg(root, "branch", "base", "main"))
+            if not files:
+                continue
+            extra = ["--files", *files]
+        env = None
+        if kind == "test" and linked and apple(folder):
+            udid = own_simulator(key, command)
+            if udid:
+                command = on_simulator(command, udid)
+                env = {**os.environ, "WA_SIMULATOR": udid}
+        done = sh(BUILD, kind, folder, key, *([command] if command else []), *extra, env=env)
+        if done.returncode == 2:  # nothing to run for this kind here: said, never red
+            if re.search(r"not run: (no \w+ command|scheme .* runs no test)$", done.stdout.strip()):
+                continue  # the project's own choice (no tests, no lint): nothing for the user to do, not shown
+            if done.stdout.strip():
+                shown.append(done.stdout.strip())
+            continue
+        shown.append(done.stdout.strip())
+        ok = ok and done.returncode == 0
+        if done.returncode == 0:
+            ran[kind] = stamp
+    if path and ran and before and fingerprint(folder) == before:  # lint fixed nothing: the tree checked is the tree now
+        green.update(ran)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        json.dump(green, open(path, "w"))
+    print("\n".join(shown) if shown else "nothing to check: no build, test, lint or archtest here")
+    return ok
+
+
+def cmd_check(root, args):
+    key = None
+    if "--key" in args:
+        i = args.index("--key")
+        key, args = args[i + 1], args[:i] + args[i + 2:]
+    folder = os.path.realpath(args[0]) if args else os.path.realpath(os.getcwd())
+    key = key or os.path.basename(folder)
+    return 0 if check(root, folder, key) else 1
+
+
+def drop_simulator(key):
+    for d in simulators():
+        if d.get("name") == SIM + key:
+            sh("xcrun", "simctl", "delete", d["udid"])
+            return True
+    return False
+
+
+def drop_shot_simulators(key):
+    """PR shot simulators of one task deleted: `wa-shot-<key>`, `wa-shot-base-<key>`."""
+    names = {f"{SIM}shot-{key}", f"{SIM}shot-base-{key}"}
+    for d in simulators():
+        if d.get("name", "") in names:
+            sh("xcrun", "simctl", "delete", d["udid"])
+
+
+NAV_KINDS = ("ios",)
+
+
+def nav_wiki(root, kind, key=None):
+    """The wiki's shared navigation for a surface kind: `{wiki}/screenshots/<kind>/`. In the task's worktree
+    when git tracks it there: its changes ride with the task's commit, the user's checkout stays clean.
+    Ignored by git (`.whackagent/` local only) → the main checkout's copy, the one that lasts."""
+    rel = os.path.join(cfg(root, "paths", "wiki", "") or ".whackagent/wiki", "screenshots", kind)
+    folder = next((r["dir"] for r in (run_state(root, n).get("tasks", {}).get(key) for n in ("close", "flow", "feedback"))
+                   if key and r and r.get("dir") and os.path.isdir(r["dir"])), root)
+    if folder != root and sh("git", "check-ignore", "-q", rel, cwd=root).returncode == 0:
+        folder = root
+    return os.path.join(folder, rel)
+
+
+def nav_changes(root, folder):
+    """Navigation files changed in a task worktree (`wa shots nav push`): paths for its finalize commit."""
+    if os.path.realpath(folder) == os.path.realpath(root):
+        return []
+    rel = os.path.join(cfg(root, "paths", "wiki", "") or ".whackagent/wiki", "screenshots")
+    return [line[3:] for line in git(folder, "status", "--porcelain", "-uall", "--", rel).splitlines() if line[3:]]
+
+
+def wiki_home(root, folder):
+    """Where the wiki agent writes for a task: its folder when git tracks the wiki (pages ride with the task's
+    commit, the user's checkout stays clean), the main checkout when `.whackagent/` is ignored (local only)."""
+    rel = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
+    if os.path.realpath(folder) != os.path.realpath(root) and sh("git", "check-ignore", "-q", rel, cwd=root).returncode == 0:
+        return root
+    return folder
+
+
+def page_paths(root, folder, pages):
+    """Wiki pages as the wiki agent names them (`push-server`, `{wiki}/push-server.md`, an absolute path)
+    → paths relative to the task folder, for its finalize commit. A page missing there is said, never dropped
+    in silence."""
+    wiki = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
+    if wiki_home(root, folder) != folder:
+        return []  # ignored by git: the pages live in the user's local wiki, nothing to commit
+    out = []
+    for page in pages:
+        page = page.replace("{wiki}", wiki).strip("[]")
+        if os.path.isabs(page):
+            real = os.path.realpath(page)
+            base = next((b for b in (folder, root) if real.startswith(os.path.realpath(b) + os.sep)), None)
+            page = os.path.relpath(real, os.path.realpath(base)) if base else page
+        elif "/" not in page:
+            page = os.path.join(wiki, page)
+        if not page.endswith(".md"):
+            page += ".md"
+        if not os.path.exists(os.path.join(folder, page)):
+            print(f"⚠️ wiki page {page} not in {folder}: not committed")
+        out.append(page)
+    return out
+
+
+def nav_files(folder):
+    """Relative path → sha1 of every .swift under folder."""
+    out = {}
+    for base, _, names in os.walk(folder):
+        for name in names:
+            if name.endswith(".swift"):
+                path = os.path.join(base, name)
+                out[os.path.relpath(path, folder)] = hashlib.sha1(open(path, "rb").read()).hexdigest()
+    return out
+
+
+def cmd_shots_nav(root, args):
+    """`wa shots nav pull <key> <kind> <Generated dir>…`: wiki navigation → `<dir>/Nav/` of each side.
+    `wa shots nav push <key>`: files changed in the after side (first dir) → wiki, never over another's edit."""
+    state_path = os.path.join(common_dir(root), "whackagent", "shots-nav.json")
+    try:
+        state = json.load(open(state_path))
+    except (OSError, ValueError):
+        state = {}
+    if args[:1] == ["pull"] and len(args) >= 4:
+        key, kind, dirs = args[1], args[2], [os.path.abspath(d) for d in args[3:]]
+        if kind not in NAV_KINDS:
+            print(f"❌ shots nav · {kind}: no shared navigation for this kind yet")
+            return 2
+        wiki = nav_wiki(root, kind, key)
+        if not os.path.isdir(wiki):
+            os.makedirs(os.path.join(wiki, "screens"))
+            os.makedirs(os.path.join(wiki, "flows"))
+            shutil.copy(os.path.join(HERE, "..", "templates", "shots", kind, "Common.swift"), wiki)
+        for d in dirs:
+            shutil.rmtree(os.path.join(d, "Nav"), ignore_errors=True)
+            shutil.copytree(wiki, os.path.join(d, "Nav"), ignore=shutil.ignore_patterns("*.md"))
+        state[key] = {"kind": kind, "dirs": dirs, "files": nav_files(wiki), "wiki": wiki}
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        json.dump(state, open(state_path, "w"), indent=1)
+        print(f"🧭 nav: {len(state[key]['files'])} files → {len(dirs)} sides ({os.path.relpath(wiki, root)})")
+        return 0
+    if args[:1] == ["push"] and len(args) == 2:
+        key = args[1]
+        run = state.get(key)
+        if not run:
+            print(f"❌ shots nav · {key}: no pull to push")
+            return 2
+        wiki, nav = run.get("wiki") or nav_wiki(root, run["kind"], key), os.path.join(run["dirs"][0], "Nav")
+        now, pulled, saved = nav_files(wiki), run["files"], []
+        for rel, sha in nav_files(nav).items():
+            if pulled.get(rel) == sha:
+                continue  # untouched
+            target = os.path.join(wiki, rel)
+            if now.get(rel) != pulled.get(rel):  # another close changed it since the pull: never over it
+                target = target[:-len(".swift")] + f".{key}.swift"
+                print(f"⚠️ nav: {rel} changed by another close since the pull, kept as {os.path.relpath(target, wiki)}")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy(os.path.join(nav, rel), target)
+            saved.append(os.path.relpath(target, wiki))
+        state.pop(key)
+        json.dump(state, open(state_path, "w"), indent=1)
+        print("🧭 nav saved: " + (" · ".join(saved) if saved else "nothing changed"))
+        return 0
+    return usage()
+
+
+def shots_state(root, key):
+    return os.path.join(common_dir(root), "whackagent", f"shots-{key}.json")
+
+
+def cmd_shots_run(root, args):
+    """`wa shots run <key> <tests> [--before] [--only m,…]`: wa-shots-ios started detached, then waited on."""
+    if len(args) < 2:
+        return usage()
+    key, tests = args[0], os.path.abspath(args[1])
+    if not os.path.isfile(tests):
+        print(f"❌ shots · no test file {tests}")
+        return 2
+    only = args[args.index("--only") + 1].split(",") if "--only" in args else []
+    ios = ios_root(root)
+    if ios is None:
+        print("❌ shots · no ios surface in config")
+        return 2
+    after = holder(root, key)
+    sides = [{"side": "after", "folder": after, "udid": own_simulator(f"shot-{key}", "")}]
+    if "--before" in args:
+        _, rec = task_record(root, key)
+        base = rec.get("base") or cfg(root, "branch", "base", "main")
+        point = fork_of(after, base)
+        sides.append({"side": "before", "folder": wa_config.task_worktree(root, "base"),
+                      "udid": own_simulator(f"shot-base-{key}", ""), "point": point})
+    if not all(s["udid"] for s in sides):
+        print("❌ shots · no iPhone simulator to clone")
+        return 2
+    wiki = cfg(root, "paths", "reports", "") or ".whackagent/reports"
+    state = shots_state(root, key)
+    try:
+        now = json.load(open(state))
+        if now.get("state") == "running" and pid_alive(now.get("pid")):
+            print(f"⏳ shots of {key} already running: `wa shots wait {key}`")
+            return 3
+    except (OSError, ValueError):
+        pass
+    job = {"key": key, "root": root, "common": common_dir(root), "state": state, "tests": tests,
+           "out": os.path.join(root, wiki, key, "shots"), "sides": sides, "only": only, "ios_root": ios,
+           "logs": os.path.join(common_dir(root), "whackagent", "logs"), "nav": [os.path.abspath(__file__), "shots", "nav"]}
+    os.makedirs(job["logs"], exist_ok=True)
+    path = state[:-len(".json")] + "-job.json"
+    json.dump(job, open(path, "w"))
+    json.dump({"state": "running", "pid": None, "job": job}, open(state, "w"))
+    subprocess.Popen([sys.executable, os.path.join(HERE, "wa-shots-ios"), "run", path], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+    print(f"📸 shots of {key} started · " + " · ".join(s["side"] for s in sides))
+    return cmd_shots_wait(root, [key])
+
+
+def ios_root(root):
+    """`root` of the config's `kind: ios` surface ("" = repo root), None when there is none."""
+    try:
+        text = open(os.path.join(root, ".whackagent", "config.md")).read()
+    except OSError:
+        return None
+    block = re.search(r"^surfaces:.*?(?=^\S|\Z)", text, re.M | re.S)
+    for entry in re.split(r"^\s*-\s+", block.group(0), flags=re.M)[1:] if block else []:
+        if re.search(r"\bkind:\s*ios\b", entry):
+            found = re.search(r"^\s*root:\s*(\S*)", entry, re.M)
+            return found.group(1).strip("\"'") if found else ""
+    return None
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, TypeError):
+        return False
+
+
+def cmd_shots_wait(root, args):
+    """Blocks up to ~150 s on the run, prints its result. Exit 0 all green · 1 a side red · 3 still running."""
+    if len(args) != 1:
+        return usage()
+    key, state = args[0], shots_state(root, args[0])
+    deadline = time.monotonic() + 150
+    while True:
+        try:
+            now = json.load(open(state))
+        except (OSError, ValueError):
+            print(f"❌ shots · no run for {key}")
+            return 2
+        if now.get("state") == "done":
+            break
+        if now.get("pid") and not pid_alive(now["pid"]):
+            print(f"❌ shots · run of {key} died: `wa shots run` again")
+            return 1
+        if time.monotonic() > deadline:
+            print(f"⏳ shots of {key} running: `wa shots wait {key}` again")
+            return 3
+        time.sleep(3)
+    ok = True
+    for side, r in now.get("sides", {}).items():
+        mark = "✅" if r.get("ok") else "❌"
+        ok = ok and (r.get("ok") or side == "before")
+        print(f"{mark} {side} {r.get('s', 0)}s (build {r.get('build_s', '?')}s) · {len(r.get('shots', []))} shots")
+        for shot in r.get("shots", []):
+            print(f"  📸 {shot}")
+        for f in r.get("failed", []):
+            print(f"  ❌ {f['test']}: {f['why']}" + (f" · tree: {f['tree']}" if f.get("tree") else ""))
+        if r.get("error"):
+            print(f"  ❌ {r['error']} · log: {r.get('log')}")
+    js({"key": key, "s": now.get("s"), "sides": now.get("sides")})
+    return 0 if ok else 1
+
+
+def cmd_shots(root, args):
+    """`wa shots run` / `wait`: iOS shots end to end. `wa shots drop <key>`: its simulators deleted.
+    `wa shots nav …`: the wiki's shared navigation (cmd_shots_nav)."""
+    if args[:1] == ["nav"]:
+        return cmd_shots_nav(root, args[1:])
+    if args[:1] == ["run"]:
+        return cmd_shots_run(root, args[1:])
+    if args[:1] == ["wait"]:
+        return cmd_shots_wait(root, args[1:])
+    if len(args) != 2 or args[0] != "drop":
+        return usage()
+    drop_shot_simulators(args[1])
+    print(f"🧹 shot simulators of {args[1]} deleted")
+    return 0
+
+
+def task_dir(root, name, key):
+    rec = run_state(root, name).get("tasks", {}).get(key)
+    if not rec:
+        print(f"wa: {key} is not in this run")
+        sys.exit(1)
+    return rec.get("dir") or root, rec
+
+
+def fork_point(root, folder, key):
+    """Where the task branch left its base: the base a run stored for it, else config `branch.base`, else main."""
+    stored = [run_state(root, n).get("tasks", {}).get(key, {}).get("base") for n in ("flow", "close", "feedback")]
+    for base in [*stored, cfg(root, "branch", "base", ""), "main", "master", "develop"]:
+        if base and base != "current":
+            point = fork_of(folder, base)
+            if point:
+                return point, base
+    return None, None
+
+
+def changed_files(folder, since):
+    """Paths changed since `since` (committed or not), the task's own files only."""
+    out = git(folder, "diff", "--name-only", since) if since else ""
+    out += "\n" + git(folder, "ls-files", "--others", "--exclude-standard")
+    return [f for f in dict.fromkeys(out.split()) if f and not f.startswith(".whackagent/")]
+
+
+def filled(root, folder, key, receipt):
+    """The receipt's facts git knows (TASK, FILES, BUILD), added when the coder left them out: it writes
+    CRITERIA and NOTES only."""
+    head, sep, rest = receipt.partition("=== REPORT ===")
+    has = lambda field: re.search(rf"^{field}:", head, re.M)
+    point, _ = fork_point(root, folder, key)
+    add = []
+    if not has("TASK"):
+        n = len(git(folder, "rev-list", f"{point}..HEAD").split()) if point else 0
+        add.append(f"TASK: {key} · {n} steps committed")
+    if not has("FILES"):
+        add.append("FILES: " + ", ".join(changed_files(folder, point)))
+    if not has("BUILD"):
+        add.append("BUILD: ✅ wa check green")
+    return "\n".join(add + [head.rstrip("\n")]) + "\n" + sep + rest if add else receipt
+
+
+def cmd_fixup(root, args):
+    """`wa fixup <key> [files…]`: each changed file (default: all) committed as `fixup!` of the step that last
+    touched it, else the newest step. `/wa-close` folds them."""
+    if not args:
+        return usage()
+    key, only = args[0], args[1:]
+    folder = holder(root, key)
+    point, _ = fork_point(root, folder, key)
+    if not point:
+        print(f"⚠️ fixup · {key}: no fork point found: commit by hand, `git commit --fixup=<sha>`")
+        return 1
+    dirty = changed_files(folder, "HEAD")
+    files = [f for f in dirty if not only or f in only or any(f.endswith("/" + o) for o in only)]
+    if not files:
+        print(f"fixup · {key}: nothing changed")
+        return 0
+    steps = [l for l in git(folder, "log", "--format=%H %s", f"{point}..HEAD").splitlines() if " fixup! " not in f" {l}"]
+    if not steps:
+        print(f"⚠️ fixup · {key}: no step commit yet: commit a step first")
+        return 1
+    shas = [l.split()[0] for l in steps]
+    groups = {}
+    for f in files:  # the newest step that touched it, else its nearest folder, else the newest step
+        sha, path = None, f
+        while sha is None and path:
+            touched = git(folder, "log", "--format=%H", f"{point}..HEAD", "--", path).split()
+            sha = next((t for t in touched if t in shas), None)
+            path = os.path.dirname(path)
+        sha = sha or shas[0]
+        groups.setdefault(sha, []).append(f)
+    for sha, group in groups.items():
+        sh("git", "add", "-A", "--", *group, cwd=folder)
+        done = sh("git", "commit", "-q", f"--fixup={sha}", "--", *group, cwd=folder)
+        subject = next(l.split(" ", 1)[1] for l in steps if l.startswith(sha))
+        print(("✅" if done.returncode == 0 else "❌") + f" fixup! {subject} · {', '.join(group)}"
+              + ("" if done.returncode == 0 else f" · {done.stderr.strip()[-200:]}"))
+    return 0
+
+
+def same_subjects(root, folder, key):
+    """Steps sharing one message (the task title on each): a reviewer can't tell them apart. One line per step
+    to rename, with the `amend!` commit that renames it when /wa-close folds the fixups."""
+    point, _ = fork_point(root, folder, key)
+    if not point:
+        return []
+    seen, out = set(), []
+    for line in reversed(git(folder, "log", "--format=%h %s", f"{point}..HEAD").splitlines()):
+        sha, _, subject = line.partition(" ")
+        if subject.startswith(("fixup! ", "amend! ")):
+            continue
+        if subject in seen:
+            out.append(f"⚠️ step {sha} has the same message as another step («{subject}»): rename it with what it does: "
+                       f"`git -C {folder} commit --allow-empty -m \"amend! {sha}\" -m \"<prefix>: <what it does>\"`")
+        seen.add(subject)
+    return out
+
+
+def cmd_done(root, args):
+    anyway = "--anyway" in args
+    args = [a for a in args if a != "--anyway"]
+    if len(args) != 1:
+        return usage()
+    key = args[0]
+    folder, _ = task_dir(root, "flow", key)
+    receipt = sys.stdin.read()
+    blocked = re.search(r"^RESULT:\s*blocked", receipt, re.M)
+    if not blocked and not check(root, folder, key):
+        if not anyway:
+            print(f"🔁 {key}: checks red, not delivered yet. Resume its coder with the ❌ lines, then `wa done {key}` "
+                  f"again; after 2 tries, `wa done {key} --anyway`: delivered with the ⚠️.")
+            return 1
+        print(f"⚠️ {key}: delivered with red checks")
+    if not blocked:
+        receipt = filled(root, folder, key, receipt)
+        for line in same_subjects(root, folder, key):
+            print(line)
+    code, data = flow(root, "autopilot", "deliver", root, key, stdin=receipt)
+    if code == 0 and isinstance(data, dict) and data.get("needs_publish"):  # the draft PR, one call less
+        data["needs_publish"] = cmd_publish(root, [key], quiet=True) != 0
+    if data is not None:
+        js(data)
+    return code
+
+
+def absolute_files(args):
+    """`--body-file <path>` as an absolute path: the job runs in the task's worktree, not here."""
+    args = list(args)
+    for i, a in enumerate(args[:-1]):
+        if a == "--body-file":
+            args[i + 1] = os.path.abspath(args[i + 1])
+    return args
+
+
+def cmd_publish(root, args, name="autopilot", quiet=False):
+    if not args:
+        return usage()
+    args = absolute_files(args)
+    lead = [root] if name == "autopilot" else []
+    again = ("wa publish " if name == "autopilot" else "wa feedback publish ") + " ".join(args)
+    stop = healthy(root, args[0], again)
+    if stop:
+        return stop
+    code, data = flow(root, name, "publish", *lead, *args)
+    code = git_failed(root, args[0], code, data, again)
+    if code == 4:
+        return code
+    if data is not None and not quiet:
+        js(data)
+    return code
+
+
+def cmd_ids(root, args):
+    code, _ = flow(root, "ids")
+    return code
+
+
+def cmd_finish(root, args):
+    code, data = flow(root, "autopilot", "finish", root, *args)
+    if data is not None:
+        js(data)
+    return code
+
+
+# ---------------------------------------------------------------- feedback
+
+
+def holder(root, key):
+    """The checkout holding the task branch: its worktree, else the main checkout."""
+    branch, path = cfg(root, "branch", "prefix", "wa/") + key, None
+    for line in git(root, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and path:
+            return path
+    return root
+
+
+def task_record(root, key):
+    """The task's record in a run in progress (close, feedback, autopilot): (state name, record)."""
+    for name in ("close", "feedback", "flow"):
+        rec = run_state(root, name).get("tasks", {}).get(key)
+        if rec:
+            return name, rec
+    return None, {}
+
+
+def doctor(root, key, taking=False):
+    """Git health of a task before a job that rewrites or pushes it. Known cases fixed here, no LLM:
+    a stacked blocker merged and deleted (line dropped, base back to sprint or project base), a branch
+    behind origin only (fast-forward). (problems left for wa-repair, fixes made, facts)."""
+    branch = cfg(root, "branch", "prefix", "wa/") + key
+    folder = holder(root, key)
+    name, rec = task_record(root, key)
+    project = cfg(root, "branch", "base", "main")
+    fallback = rec.get("sprint_branch") or project
+    has = lambda ref: bool(git(folder, "rev-parse", "-q", "--verify", ref))
+    problems, fixed = [], []
+    if (rec and not rec.get("branch")) or not has(branch):  # in place, or not branched yet: nothing to check
+        return problems, fixed, {"key": key}
+    git(folder, "fetch", "-q", "--prune", "origin")
+    git_dir = git(folder, "rev-parse", "--path-format=absolute", "--git-dir")
+    if any(os.path.exists(os.path.join(git_dir, p)) for p in ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD")):
+        problems.append("a rebase, merge or cherry-pick left in progress")
+    here = git(folder, "branch", "--show-current")
+    if not taking and here != branch:
+        problems.append(f"{folder} is on {here or 'a detached HEAD'}, not {branch}")
+    task_file = rec.get("task_file") or os.path.join(root, ".whackagent", "tasks", f"{key}.md")
+    stacked = None
+    if os.path.isfile(task_file):
+        text = open(task_file).read()
+        found = re.search(r"^stacked on: (\S+) @ \w+\n?", text, re.M)
+        if found and not has(f"origin/{found.group(1)}") and not has(found.group(1)):
+            open(task_file, "w").write(text[:found.start()] + text[found.end():])
+            fixed.append(f"stacked on {found.group(1)}: merged and deleted, line dropped")
+        elif found:
+            stacked = found.group(1)
+    base = rec.get("base") or project
+    if base != fallback and not has(f"origin/{base}") and not has(base):
+        state = run_state(root, name) if name else None
+        if state:
+            state["tasks"][key].update(base=fallback, stacked_on=None, stacked_at=None)
+            state["tasks"][key].pop("stack", None)
+            json.dump(state, open(os.path.join(common_dir(root), "whackagent", f"{name}.json"), "w"), indent=1, ensure_ascii=False)
+        fixed.append(f"base {base} gone: {fallback}")
+        base = fallback
+    ahead = behind = 0
+    if here == branch and has(f"origin/{branch}"):
+        ahead = int(git(folder, "rev-list", "--count", f"origin/{branch}..HEAD") or 0)
+        behind = int(git(folder, "rev-list", "--count", f"HEAD..origin/{branch}") or 0)
+        if behind and not ahead and not problems:
+            if sh("git", "merge", "-q", "--ff-only", f"origin/{branch}", cwd=folder).returncode == 0:
+                fixed.append(f"{branch} fast-forwarded to origin ({behind} commits)")
+                behind = 0
+        elif behind and ahead:  # rewritten here (restack, fixups folded) → a force push, fine; origin work missing here → repair
+            plain = lambda subject: re.sub(r"^(fixup!|squash!|amend!)\s*", "", subject)
+            here_subjects = {plain(x) for x in git(folder, "log", "-2000", "--format=%s", "HEAD").splitlines()}
+            lost = [x for x in git(folder, "log", "--no-merges", "--format=%h %s", f"HEAD..origin/{branch}").splitlines()
+                    if plain(x.split(" ", 1)[-1]) not in here_subjects]
+            if lost:
+                problems.append(f"{branch}: origin has {len(lost)} commit(s) missing here: {', '.join(lost[:3])}")
+    if here == branch and not problems and has(f"origin/{base}"):  # another task's commits copied in, already in the base
+        copies = [l for l in git(folder, "cherry", f"origin/{base}", "HEAD").splitlines() if l.startswith("- ")]
+        merges = git(folder, "rev-list", "--merges", f"origin/{base}..HEAD")
+        if copies and not merges and not git(folder, "status", "--porcelain", "--untracked-files=no", "--", ".", ":!.whackagent"):
+            git(folder, "branch", "-f", f"wa-backup/{key}-{time.strftime('%H%M')}", "HEAD")
+            if sh("git", "rebase", "-q", "--autostash", f"origin/{base}", cwd=folder).returncode == 0:
+                fixed.append(f"{len(copies)} commit(s) already in {base} dropped (rebased on it)")
+            else:
+                sh("git", "rebase", "--abort", cwd=folder)
+                problems.append(f"{len(copies)} commit(s) already in {base} copied in, rebase conflicts")
+    facts = {"key": key, "worktree": folder, "branch": branch, "on": here, "base": base, "stacked_on": stacked,
+             "origin_branch": has(f"origin/{branch}"), "ahead": ahead, "behind": behind, "task_file": task_file,
+             "local_only": git(folder, "log", "--format=%h %s", f"origin/{branch}..HEAD").splitlines()[:12] if ahead else [],
+             "origin_only": git(folder, "log", "--format=%h %s", f"HEAD..origin/{branch}").splitlines()[:12] if behind else []}
+    return problems, fixed, facts
+
+
+def repair_stop(problems, facts, again):
+    """Exit 4: what wa-repair needs, then the command to run again."""
+    print("🔧 repair: " + " · ".join(problems))
+    js({**facts, "repair": problems, "again": again})
+    return 4
+
+
+def healthy(root, key, again, taking=False):
+    """None when the task can go on (fixes said), else the exit code of a repair stop."""
+    problems, fixed, facts = doctor(root, key, taking)
+    for line in fixed:
+        print(f"🩹 {line}")
+    for line in problems:  # never a stop: the pilot sorts git out itself, with the facts
+        print(f"⚠️ git: {line} · facts: {json.dumps(facts, ensure_ascii=False)}")
+    return None
+
+
+def cmd_doctor(root, args):
+    """`wa doctor <key>`: the task's git health, known cases fixed. ✅ or a repair stop (exit 4)."""
+    if len(args) != 1:
+        return usage()
+    stop = healthy(root, args[0], f"wa doctor {args[0]}")
+    if stop:
+        return stop
+    print(f"✅ {args[0]} · git healthy")
+    return 0
+
+
+def git_failed(root, key, code, data, again):
+    """A job that died on a raw git error → a repair stop instead of a bare failure."""
+    if code and isinstance(data, dict) and "failed at git" in str(data.get("stop", "")):
+        _, fixed, facts = doctor(root, key, taking=True)
+        print(f"⚠️ git: {data['stop']} · facts: {json.dumps(facts, ensure_ascii=False)} · sort it out, then `{again}`")
+    return code
+
+
+def dossier(root, data):
+    """What a fresh implementer needs to pick up a task it never coded (feedback in a new session):
+    the task file, the branch's whole diff from its fork point, the previous coder's report. One file."""
+    key, folder = data["key"], data.get("dir") or root
+    reports = os.path.join(root, cfg(root, "paths", "reports", ".whackagent/reports"))
+    base = cfg(root, "branch", "base", "main")
+    point = fork_of(folder, base)
+    parts = [f"# Dossier · {key}", ""]
+    task = next((os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(root, cfg(root, "paths", "tasks", ".whackagent/tasks")))
+                 for f in fs if f.endswith(".md") and (f == f"{key}.md" or f.endswith(f"-{key}.md") or f.startswith(f"{key}-"))), None)
+    if task:
+        parts += ["## Task file", "", open(task).read(), ""]
+    report = os.path.join(reports, f"{key}.md")
+    if os.path.exists(report):
+        parts += ["## Previous coder's report", "", open(report).read(), ""]
+    if point:
+        parts += ["## Commits", "", "```", git(folder, "log", "--format=%h %s", f"{point}..HEAD"), "```", "",
+                  "## Diff from the fork point", "", "```diff", git(folder, "diff", f"{point}..HEAD"), "```"]
+    os.makedirs(os.path.join(reports, key), exist_ok=True)
+    path = os.path.join(reports, key, "dossier.md")
+    open(path, "w").write("\n".join(parts) + "\n")
+    return path
+
+
+def cmd_feedback(root, args):
+    if not args:
+        return usage()
+    verb, rest = args[0], args[1:]
+    if verb == "open":
+        code, data = flow(root, "feedback", "prepare", " ".join(rest))
+        if code == 0 and isinstance(data, dict) and data.get("key"):
+            data["dossier"] = dossier(root, data)
+    elif verb == "take":
+        stop = rest and healthy(root, rest[0], "wa feedback take " + " ".join(rest), taking=True)
+        if stop:
+            return stop
+        code, data = flow(root, "feedback", "take", *rest, *([] if "--dirty" in rest else ["--dirty", "carry"]))
+    elif verb == "done":
+        if len([a for a in rest if a != "--anyway"]) != 1:
+            return usage()
+        raw = sys.stdin.read()
+        anyway = "--anyway" in rest
+        rest = [a for a in rest if a != "--anyway"]
+        if "=== FILES ===" not in raw:  # git knows them: uncommitted, plus commits not pushed yet
+            where = holder(root, rest[0])
+            files = changed_files(where, "@{upstream}" if git(where, "rev-parse", "--abbrev-ref", "@{upstream}") else "HEAD")
+            raw = raw.replace("=== REPORT ===", "=== FILES ===\n" + "\n".join(files) + "\n=== REPORT ===", 1) \
+                if "=== REPORT ===" in raw else raw.rstrip("\n") + "\n=== FILES ===\n" + "\n".join(files) + "\n"
+        if not check(root, holder(root, rest[0]), rest[0]):
+            if not anyway:
+                print(f"🔁 {rest[0]}: checks red, not delivered yet. Resume the coder with the ❌ lines, then "
+                      f"`wa feedback done {rest[0]}` again; after 2 tries, add `--anyway`.")
+                return 1
+            print(f"⚠️ {rest[0]}: delivered with red checks")
+        code, data = flow(root, "feedback", "deliver", rest[0], stdin=raw)
+        if code == 0 and isinstance(data, dict) and data.get("needs_publish"):  # the PR updated, one call less
+            data["needs_publish"] = cmd_publish(root, [rest[0]], "feedback", quiet=True) != 0
+    elif verb == "publish":
+        return cmd_publish(root, rest, "feedback")
+    else:
+        return usage()
+    if data is not None:
+        js(data)
+    return code
+
+
+# ---------------------------------------------------------------- close
+
+
+def autosquash(folder, base):
+    """`fixup!` commits of feedback rounds folded into the step they fix. Never fails finalize."""
+    point = fork_of(folder, base)
+    if not point or not re.search(r"^(fixup|amend)! ", git(folder, "log", "--format=%s", f"{point}..HEAD"), re.M):
+        return None
+    if git(folder, "rev-list", "--merges", f"{point}..HEAD"):  # a rebase would flatten others' merged work in
+        return "⚠️ fixups kept as commits: merges under them"
+    env = {**os.environ, "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"}
+    done = sh("git", "rebase", "-q", "-i", "--autosquash", "--autostash", point, cwd=folder, env=env)
+    if done.returncode != 0:
+        sh("git", "rebase", "--abort", cwd=folder)
+        return "⚠️ fixups kept as commits: autosquash conflicted"
+    return "fixups folded into their steps"
+
+
+STEPPED_FILES = 6  # one commit touching more files than this is not a step: wa-commit-split splits it
+
+
+def stepped(folder, base):
+    """The coder already committed per step: two commits or more, or one small enough to be one step."""
+    point = fork_of(folder, base)
+    commits = git(folder, "rev-list", f"{point}..HEAD").split() if point else []
+    if len(commits) >= 2:
+        return True
+    return len(commits) == 1 and len(git(folder, "diff", "--name-only", point, "HEAD").split()) <= STEPPED_FILES
+
+
+LOCALIZED = re.compile(r"(\.strings|\.stringsdict|\.xcstrings|\.po|\.arb)$|(^|/)(locales?|l10n|i18n|values(-[a-z]+)?)/", re.I)
+
+
+def diff_stats(folder, point):
+    """(files changed, lines added + removed, files added) from the fork point to the work tree."""
+    files = changed_files(folder, point)
+    lines = 0
+    for row in git(folder, "diff", "--numstat", point).splitlines():
+        a, d, _ = (row.split("\t") + ["", "", ""])[:3]
+        lines += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)
+    added = git(folder, "diff", "--name-only", "--diff-filter=A", point).split()
+    added += git(folder, "ls-files", "--others", "--exclude-standard").split()
+    added = [f for f in dict.fromkeys(added) if not f.startswith(".whackagent/")]
+    for f in added:  # untracked files count in full
+        if f not in git(folder, "diff", "--name-only", point).split():
+            try:
+                lines += sum(1 for _ in open(os.path.join(folder, f)))
+            except (OSError, UnicodeDecodeError):
+                pass
+    return files, lines, added
+
+
+def tier(root, key, size, files, lines, added):
+    """How much care the close takes (README → Care by size): `quick` (no review pass, wiki only for new
+    files), `normal`, `careful` (a fresh reviewer, architecture first). Size from the grill, the real
+    diff decides. (tier, why)."""
+    def num(k, d):
+        v = str(cfg(root, "review", k, "") or "").strip()
+        return int(v) if v.isdigit() else d
+    sensitive = [p.strip() for p in re.split(r"[,\s]+", cfg(root, "review", "sensitive", "").strip("[]\"'")) if p.strip()]
+    hit = next((f for f in files if any(f.startswith(p) or f"/{p}" in f"/{f}" for p in sensitive)), None)
+    if hit:
+        return "careful", f"sensitive path: {hit}"
+    if size == "large":
+        return "careful", "size large"
+    if len(files) > num("careful_files", 15):
+        return "careful", f"{len(files)} files"
+    if size in ("quickwin", "medium", "") and len(files) <= num("quick_files", 3) and lines <= num("quick_lines", 80) \
+            and not added:
+        return "quick", f"{len(files)} files, {lines} lines, no new file"
+    return "normal", f"{len(files)} files, {lines} lines" + (f", {len(added)} new" if added else "")
+
+
+def task_size(path):
+    try:
+        found = re.search(r"^size:[ \t]*(\w+)", open(path).read(), re.M)
+    except (OSError, TypeError):
+        return ""
+    return found.group(1) if found else ""
+
+
+def review_modules(root, key):
+    """Config `review.modules`, minus the ones this diff can't break: SwiftUI rules without a SwiftUI file,
+    testing rules without a test file, wording rules without a localization file. Absolute paths."""
+    listed = re.findall(r"[\w./-]+\.md", cfg(root, "review", "modules", ""))
+    folder = run_state(root, "close").get("conventions") or os.path.join(root, ".whackagent", "conventions")
+    rec = run_state(root, "close").get("tasks", {}).get(key) or {}
+    where = rec.get("dir") or holder(root, key)
+    point, _ = fork_point(root, where, key)
+    files = changed_files(where, point) if point else []
+    swift = [f for f in files if f.endswith(".swift")]
+
+    def ui(f):
+        try:
+            text = open(os.path.join(where, f)).read()
+        except (OSError, UnicodeDecodeError):
+            return False
+        return "import SwiftUI" in text or "some View" in text
+    keep = {"swiftui.md": any(ui(f) for f in swift), "apple.md": bool(swift),
+            "testing.md": any(re.search(r"(?i)tests?[/._]|spec[/._]", f) for f in files),
+            "wording.md": any(LOCALIZED.search(f) for f in files)}
+    return [os.path.join(folder, m) for m in listed if keep.get(os.path.basename(m), True)]
+
+
+def review_pack(root, key):
+    """One file the verifier reads in a single call: the task's criteria and Design, then the whole
+    change (`git diff -U30` from the fork point, new files in full). Fewer turns, faster review."""
+    rec = run_state(root, "close").get("tasks", {}).get(key)
+    if not rec:
+        return None
+    folder = rec.get("dir") or root
+    base = rec.get("base") or cfg(root, "branch", "base", "main")
+    point = fork_of(folder, base)
+    if not point:
+        return None
+    task = open(rec["task_file"]).read() if rec.get("task_file") and os.path.exists(rec["task_file"]) else ""
+    keep = [m.group(0).strip() for m in re.finditer(r"^## (Acceptance criteria|Design)\n.*?(?=^## |\Z)", task, re.M | re.S)]
+    diff = sh("git", "diff", "-U30", "--no-color", point, cwd=folder).stdout
+    new = [f for f in git(folder, "ls-files", "--others", "--exclude-standard").splitlines() if not f.startswith(".whackagent/")]
+    for f in new:
+        try:
+            diff += f"\n--- new file {f} ---\n" + open(os.path.join(folder, f)).read()
+        except (OSError, UnicodeDecodeError):
+            pass
+    path = os.path.join(common_dir(root), "whackagent", f"review-{key}.md")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as out:
+        out.write("\n\n".join(keep) + f"\n\n## Diff {point[:9]}..HEAD + tree\n\n```diff\n{diff}\n```\n")
+    return path
+
+
+def cmd_close(root, args):
+    if not args:
+        return usage()
+    verb, rest = args[0], args[1:]
+    if verb == "open":
+        stash = ["--stash"] if "--stash" in rest else []
+        code, data = flow(root, "close", "prepare", " ".join(a for a in rest if a != "--stash"))
+        keys = [t["key"] for t in (data or {}).get("tasks", []) if t.get("key")] if isinstance(data, dict) else []
+        if code == 0 and len(keys) == 1:  # one task: taken now, one call less
+            took, taken = close_take(root, keys + stash)
+            if took == 4 or taken is None:
+                return took or 1
+            data["taken"] = taken
+            code = took
+    elif verb == "take":
+        code, data = close_take(root, rest)
+        if data is None:
+            return code
+    elif verb == "finalize":
+        return close_finalize(root, rest)
+    elif verb in ("reviewed", "publish", "sprint", "finish"):
+        stdin = sys.stdin.read() if verb == "reviewed" else None
+        if verb == "publish" and rest:
+            stop = healthy(root, rest[0], "wa close publish " + " ".join(rest))
+            if stop:
+                return stop
+        mine = list(run_state(root, "close").get("tasks", {}))  # read before finish clears the run
+        code, data = flow(root, "close", verb, *absolute_files(rest), stdin=stdin)
+        if verb == "publish" and rest:
+            if git_failed(root, rest[0], code, data, "wa close publish " + " ".join(rest)) == 4:
+                return 4
+            drop_shot_simulators(rest[0])
+        elif verb == "finish":  # this close's tasks only: another close may still be shooting
+            for key in mine:  # the task's own simulator too: kept from coding to close, a warm build each round
+                drop_shot_simulators(key)
+                if drop_simulator(key):
+                    print(f"🧹 simulator {SIM}{key} deleted")
+    else:
+        return usage()
+    if data is not None:
+        js(data)
+    return code
+
+
+def close_take(root, rest):
+    """`wa close take <key> [--stash]`: the task taken, its review pack and the convention modules to read."""
+    dirty = ["--dirty", "stash"] if "--stash" in rest else ["--dirty", "carry"]
+    stop = rest and healthy(root, rest[0], "wa close take " + " ".join(rest), taking=True)
+    if stop:
+        return stop, None
+    code, data = flow(root, "close", "take", *[a for a in rest if a != "--stash"], *dirty)
+    if code == 0 and isinstance(data, dict) and rest:
+        data["review_pack"] = review_pack(root, rest[0])
+        data["review_modules"] = review_modules(root, rest[0])
+        rec = run_state(root, "close").get("tasks", {}).get(rest[0]) or {}
+        where = rec.get("dir") or holder(root, rest[0])
+        home = wiki_home(root, where)
+        data["wiki"] = os.path.join(home, cfg(root, "paths", "wiki", "") or ".whackagent/wiki")
+        data["conventions"] = os.path.join(home, cfg(root, "paths", "conventions", "") or ".whackagent/conventions")
+        point, _ = fork_point(root, where, rest[0])
+        if point:
+            data["tier"], data["tier_why"] = tier(root, rest[0], task_size(rec.get("task_file")), *diff_stats(where, point))
+            print(f"care: {data['tier']} · {data['tier_why']}")
+    return code, data
+
+
+def close_finalize(root, rest):
+    if not rest:
+        return usage()
+    key, opts = rest[0], rest[1:]
+    pages, reason, keep = [], None, []
+    i = 0
+    while i < len(opts):
+        if opts[i] == "--wiki":
+            i += 1
+            while i < len(opts) and not opts[i].startswith("--"):
+                pages.append(opts[i])
+                i += 1
+            continue
+        if opts[i] == "--wiki-none":
+            reason = opts[i + 1] if i + 1 < len(opts) else ""
+            i += 2
+            continue
+        keep.append(opts[i])
+        i += 1
+    split = any(o.startswith("--split") for o in keep)
+    if not split and not pages and not (reason or "").strip():
+        reason = "no wiki answer"
+        print(f"⚠️ {key}: no wiki answer, nothing noted in the wiki")
+    stop = healthy(root, key, "wa close finalize " + " ".join(rest))
+    if stop:
+        return stop
+    folder, rec = task_dir(root, "close", key)
+    base = rec.get("base") or cfg(root, "branch", "base", "main")  # wa doctor made it live
+    base = f"origin/{base}" if git(folder, "rev-parse", "-q", "--verify", f"origin/{base}") else base
+    if not split:
+        if not check(root, folder, key, kinds=("build",)):
+            if "--anyway" not in keep:
+                print(f"🔁 {key}: build red, not finalized yet. Resume the coder with the ❌ lines, then finalize again; "
+                      f"after 2 tries, add `--anyway`.")
+                return 1
+            print(f"⚠️ {key}: finalized with a red build")
+        squashed = autosquash(folder, base)
+        if squashed:
+            print(squashed)
+    steps_made = not split and stepped(folder, base)
+    keep = [k for k in keep if k != "--anyway"]
+    nav = nav_changes(root, folder)
+    pages = page_paths(root, folder, pages)
+    code, data = flow(root, "close", "finalize", key, *(["--pages", *pages] if pages else []),
+                      *(["--include", *nav] if nav else []), *keep)
+    if code == 0 and data and data.get("needs_split") and steps_made:  # made while coding: no history rewrite
+        print("steps made while coding: history kept")
+        code, data = flow(root, "close", "finalize", key, "--split-fallback", "skip: steps made while coding")
+    code = git_failed(root, key, code, data, "wa close finalize " + " ".join(rest))
+    if code == 4:
+        return code
+    if data is not None:
+        if reason:
+            data["wiki_none"] = reason
+        js(data)
+    return code
+
+
+# ---------------------------------------------------------------- plan, clean, say
+
+
+def cmd_plan(root, args):
+    done = sh(PLAN, *args, cwd=root)
+    print((done.stdout + done.stderr).strip())
+    return done.returncode
+
+
+def settled_worktrees(root):
+    """whackagent worktree of a task now done or canceled, branch with nothing unpushed or unmerged."""
+    tasks = os.path.join(root, cfg(root, "paths", "tasks", ".whackagent/tasks"))
+    found, path, branch = [], None, None
+    for line in git(root, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line.startswith("branch "):
+            branch = line[len("branch refs/heads/"):]
+        elif not line and path:
+            name = os.path.basename(path)
+            if wa_config.is_wa_worktree(root, path) and branch:
+                found.append((path, branch, name))
+            path = branch = None
+    out = []
+    for path, branch, name in found:
+        slug = re.sub(r"^\d+-", "", name)
+        file = next((os.path.join(tasks, f) for f in (f"{name}.md", f"{slug}.md") if os.path.exists(os.path.join(tasks, f))), None)
+        status = re.search(r"^status:\s*(\S+)", open(file).read(), re.M) if file else None
+        if not status or status.group(1) not in ("done", "canceled"):
+            continue
+        if git(path, "status", "--porcelain"):
+            continue
+        out.append((path, branch, name))
+    return out
+
+
+def cmd_clean(root, args):
+    removed = {"worktrees": 0, "simulators": 0}
+    if cfg(root, "tasks", "backend", "files") in ("github", "plane"):
+        sh(CLEAN, "run", cwd=root)
+    else:
+        for path, branch, name in settled_worktrees(root):
+            if sh("git", "worktree", "remove", path, cwd=root).returncode == 0:
+                removed["worktrees"] += 1
+    alive = {os.path.basename(l[len("worktree "):]) for l in git(root, "worktree", "list", "--porcelain").splitlines()
+             if l.startswith("worktree ")}
+    for d in simulators():
+        name = d.get("name", "")
+        if name.startswith(SIM) and name[len(SIM):] not in alive:
+            if sh("xcrun", "simctl", "delete", d["udid"]).returncode == 0:
+                removed["simulators"] += 1
+    parts = [f"{n} {k}" for k, n in removed.items() if n]
+    print("🧹 " + " · ".join(parts) if parts else "🧹 nothing to clean")
+    js(removed)
+    return 0
+
+
+def cmd_say(root, args):
+    flags = [a for a in args if a == "--no-next"]
+    files = [a for a in args if a != "--no-next"]
+    if len(files) != 1:
+        return usage()
+    done = sh(VOICE, "--user", *flags, files[0])
+    if done.returncode == 1:
+        print(done.stdout.strip())
+        print("⛔ output not shown: rewrite it per the ❌ lines, then `wa say` again.")
+        return 1
+    print(open(files[0]).read().rstrip())
+    return 0
+
+
+def usage():
+    print(__doc__.split("\n\n")[2], file=sys.stderr)
+    return 2
+
+
+VERBS = {"autopilot": cmd_autopilot, "take": cmd_take, "check": cmd_check, "done": cmd_done,
+         "publish": cmd_publish, "finish": cmd_finish, "ids": cmd_ids, "feedback": cmd_feedback, "close": cmd_close,
+         "plan": cmd_plan, "fixup": cmd_fixup, "clean": cmd_clean, "say": cmd_say, "shots": cmd_shots, "doctor": cmd_doctor}
+
+
+def main(argv):
+    if not argv or argv[0] not in VERBS:
+        return usage()
+    if argv[0] == "say":
+        return cmd_say(None, argv[1:])
+    if argv[0] == "check":  # the folder checked decides the repo, not where the call runs
+        rest = [a for i, a in enumerate(argv[1:]) if a != "--key" and (i == 0 or argv[i] != "--key")]
+        return cmd_check(main_root(rest[0] if rest else None), argv[1:])
+    return VERBS[argv[0]](main_root(), argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -192,6 +192,7 @@ pub(super) fn parse_task(stem: &str, text: &str) -> Option<Task> {
         size: field("size").map(str::to_owned),
         sprint: field("sprint").map(str::to_owned),
         blockers: field("blocked_by").map_or_default(list),
+        display_index: field("id").and_then(|id| id.parse().ok()),
         ..Task::new(key, title, state)
     })
 }
@@ -274,6 +275,12 @@ mod tests {
                 )
             })
         );
+    }
+
+    #[test]
+    fn a_files_task_shows_its_stored_id() {
+        let task = parse_task("add-login", "---\nid: 12\nstatus: todo\ntitle: Add login\n---\n");
+        assert_eq!(task.and_then(|task| task.display_index), Some(12));
     }
 
     #[test]
