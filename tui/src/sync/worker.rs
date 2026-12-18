@@ -48,7 +48,7 @@ mod tests {
     use crate::{
         domain::{Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState},
         sources::{
-            LinksSource, PluginRoots, RunError, Runner, SystemRunner,
+            LinksSource, PluginRoots, RunError, Runner, SystemRunner, WorkspaceJournal,
             testing::{self, AllAlive, FakeRunner, GitRepo},
         },
         sync::{Cache, Ttls},
@@ -181,6 +181,7 @@ mod tests {
                 }),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
+                journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls,
             };
@@ -345,6 +346,7 @@ mod tests {
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
+                journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls,
             };
@@ -581,6 +583,7 @@ mod tests {
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),
+            journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
         };
@@ -608,6 +611,8 @@ mod tests {
                 state: crate::domain::PrState::Open,
                 url: "u30".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..crate::domain::Task::new(
                 TaskKey::Number(TaskId(10)),
@@ -682,6 +687,7 @@ mod tests {
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
             links: LinksSource::in_home(fixture.home.path()),
+            journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
         };

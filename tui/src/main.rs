@@ -25,17 +25,24 @@ use ratatui::{
     layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request},
+    actions::{
+        self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request, WorkspaceLauncher,
+    },
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
-    domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents},
+    domain::{
+        HiddenSessions, JobId, Machine, Project, Reversible, SessionTarget, Tabs, TaskKey,
+        ThreadEvents,
+    },
     hidden_sessions::HiddenSessionsFile,
     hyperlinks,
     preferences::Preferences,
     render,
     saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
+    sources::{
+        LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner, WorkspaceJournal,
+    },
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
     thread_events::ThreadEventsFile,
@@ -68,7 +75,10 @@ fn main() -> Result<()> {
                 .with_thread_events(saved_thread_events(&thread_events)?);
             let (sender, inbox) = mpsc::channel();
             let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
-            let actions = Actions::new(Arc::new(SystemRunner), plugins.clone());
+            let journal = WorkspaceJournal::in_home(&home);
+            let launcher = WorkspaceLauncher::new(journal.clone());
+            let actions =
+                Actions::new(Arc::new(SystemRunner), plugins.clone()).with_launcher(launcher);
             let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
             let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
@@ -84,6 +94,7 @@ fn main() -> Result<()> {
                 preferences: &preferences,
                 hidden: &hidden,
                 thread_events: &thread_events,
+                journal: &journal,
                 actions: &actions,
                 installer: &installer,
                 linker: &linker,
@@ -172,6 +183,7 @@ fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: links_source(home),
+        journal: WorkspaceJournal::in_home(home),
         machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }
@@ -215,6 +227,7 @@ struct LoopIo<'a> {
     preferences: &'a Preferences,
     hidden: &'a HiddenSessionsFile,
     thread_events: &'a ThreadEventsFile,
+    journal: &'a WorkspaceJournal,
     actions: &'a Actions,
     installer: &'a ReleaseInstaller,
     linker: &'a JobLinker,
@@ -234,13 +247,12 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
     let LoopIo {
         worker,
         inbox,
-        preferences,
-        hidden,
         thread_events,
         actions,
         installer,
         linker,
         outbox,
+        ..
     } = io;
     let width = terminal.size().context("reading the terminal size")?.width;
     update(&mut app, Msg::Resize(width));
@@ -286,12 +298,15 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                 match update(&mut app, msg) {
                     Flow::Continue => {}
                     Flow::Refresh => worker.refresh(),
-                    Flow::SaveTabs => save_tabs(&mut app, preferences),
-                    Flow::SaveHidden => save_hidden(&mut app, hidden),
-                    Flow::SaveThreadEvents => save_thread_events(&mut app, thread_events),
+                    flow @ (Flow::SaveTabs
+                    | Flow::SaveHidden
+                    | Flow::SaveThreadEvents
+                    | Flow::Journal(_)) => persist(&mut app, &flow, io),
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
-                    Flow::Open(target) => open(&mut app, target, thread_events, linker, outbox),
+                    Flow::Open(target) => {
+                        open(&mut app, target, thread_events, actions, linker, outbox);
+                    }
                     Flow::Attach(job) => {
                         let size = conversation_size(terminal, &app)?;
                         match actions::attach(&job, size) {
@@ -312,12 +327,12 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                             session.point(event, area)
                         });
                     }
-                    Flow::Act(request) => act(actions, request, (*outbox).clone()),
+                    flow @ (Flow::Act(_) | Flow::Acts(_)) => act_all(actions, &app, flow, outbox),
                     Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
                     Flow::Detach => detach(&mut app, &mut conversation),
                     Flow::DetachThen(request) => {
                         detach(&mut app, &mut conversation);
-                        act(actions, request, (*outbox).clone());
+                        act(actions, &app, request, (*outbox).clone());
                     }
                 }
             }
@@ -373,25 +388,34 @@ fn open(
     app: &mut App,
     target: SessionTarget,
     thread_events: &ThreadEventsFile,
+    actions: &Actions,
     linker: &JobLinker,
     outbox: &Sender<Msg>,
 ) {
     if app.take_seen_thread_events() {
         save_thread_events(app, thread_events);
     }
-    start(app, target, linker, outbox);
+    let launcher = actions.launcher().seeing(app.busy_jobs());
+    start(app, target, launcher, linker, outbox);
 }
 
 /// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
 /// for its session to start. The job comes back as [`Msg::Attached`], a failure as
 /// [`Msg::OpenFailed`]. A job just started for a task is then linked to it: Claude writes its
 /// session file a moment after `claude --bg` returns.
-fn start(app: &App, target: SessionTarget, linker: &JobLinker, outbox: &Sender<Msg>) {
+fn start(
+    app: &App,
+    target: SessionTarget,
+    launcher: WorkspaceLauncher,
+    linker: &JobLinker,
+    outbox: &Sender<Msg>,
+) {
     let job_link = job_link(app, &target);
+    let tasks: Vec<TaskKey> = app.conversation_task().cloned().into_iter().collect();
     let (linker, outbox) = (linker.clone(), outbox.clone());
     thread::spawn(move || {
         // The inbox only closes once the user quits: nobody is left to tell.
-        let job = match actions::background_job(&target, &SystemRunner) {
+        let job = match actions::background_job(&target, &tasks, &launcher, &SystemRunner) {
             Ok(Some(job)) => job,
             Ok(None) => return,
             Err(error) => {
@@ -435,18 +459,35 @@ fn job_link(
     })
 }
 
-/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
-/// a board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
-/// update, the job it started.
-fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
-    let actions = actions.clone();
+/// Runs each request of `flow`, an [`Flow::Act`] or [`Flow::Acts`], on its own thread.
+fn act_all(actions: &Actions, app: &App, flow: Flow, outbox: &Sender<Msg>) {
+    let requests = match flow {
+        Flow::Act(request) => vec![request],
+        Flow::Acts(requests) => requests,
+        _ => Vec::new(),
+    };
+    for request in requests {
+        act(actions, app, request, outbox.clone());
+    }
+}
+
+/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message,
+/// the answer for tasks the screen shows changed ahead of it too; a board change asks for a fresh
+/// fetch, failed or not: what ran before the failure stays; an update, the job it started.
+fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
+    let actions = actions.seeing(app.busy_jobs());
     thread::spawn(move || {
         let ran = actions.run(&request);
         let started = (request.action == Action::Update).then(|| Msg::UpdateStarted {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
-        let failure = ran.err().map(|error| match &request.action {
+        let settled = request.action.shown_ahead().map(|tasks| Msg::Settled {
+            root: request.root.clone(),
+            tasks,
+            failure: ran.as_ref().err().map(ToString::to_string),
+        });
+        let failure = ran.err().filter(|_| settled.is_none()).map(|error| match &request.action {
             Action::Next(step) => Msg::StepFailed {
                 root: request.root.clone(),
                 step: step.clone(),
@@ -455,7 +496,7 @@ fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
             _ => Msg::ActionFailed(error.to_string()),
         });
         let refresh = request.action.changes_board().then_some(Msg::Refresh);
-        for msg in started.into_iter().chain(failure).chain(refresh) {
+        for msg in started.into_iter().chain(settled).chain(failure).chain(refresh) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }
@@ -523,6 +564,17 @@ fn draw(
         .context("printing the links")
 }
 
+/// Writes to disk what `flow` says `app` changed, nothing for a flow that changed nothing.
+fn persist(app: &mut App, flow: &Flow, io: &LoopIo) {
+    match flow {
+        Flow::SaveTabs => save_tabs(app, io.preferences),
+        Flow::SaveHidden => save_hidden(app, io.hidden),
+        Flow::SaveThreadEvents => save_thread_events(app, io.thread_events),
+        Flow::Journal(action) => journal(app, io.journal, action),
+        _ => {}
+    }
+}
+
 /// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
 fn save_tabs(app: &mut App, preferences: &Preferences) {
     if let Err(error) = preferences.save(&app.tabs()) {
@@ -539,6 +591,17 @@ fn save_hidden(app: &mut App, file: &HiddenSessionsFile) {
         update(
             app,
             Msg::ActionFailed(format!("agents masqués non enregistrés : {error}")),
+        );
+    }
+}
+
+/// Writes the lines telling `action`, already shown: a failure takes it back and shows as a
+/// notice, the TUI keeps running.
+fn journal(app: &mut App, journal: &WorkspaceJournal, action: &Reversible) {
+    if let Err(error) = journal.record(action) {
+        update(
+            app,
+            Msg::JournalFailed(action.clone(), format!("journal des workspaces : {error}")),
         );
     }
 }

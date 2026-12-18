@@ -3,9 +3,11 @@
 use std::path::Path;
 
 use super::lines::Lines;
-use crate::sources::{is_item, link_end, link_target};
+use crate::{
+    domain::TaskState,
+    sources::{is_item, link_end, link_target},
+};
 
-const CANCELED: &str = "## Canceled";
 const SPRINT_MARK: &str = "·";
 
 /// `text` with the line of the task file `stem` ending with `· sprint`, after its link, in
@@ -32,17 +34,23 @@ pub(super) fn with_sprint(text: &str, stem: &str, sprint: &str) -> Option<String
     Some(lines.text())
 }
 
-/// `text` with the line of the task file `stem` moved to the top of `## Canceled`, the
-/// section added last when missing. None without that line.
-pub(super) fn with_canceled(text: &str, stem: &str) -> Option<String> {
+/// `text` with the line of the task file `stem` moved to the top of the section of `state`,
+/// `## Canceled` for a canceled task, the section added last when missing. None without that
+/// line.
+pub(super) fn with_state(text: &str, stem: &str, state: TaskState) -> Option<String> {
+    let section = heading(state);
     let mut lines = Lines::of(text);
     let index = line_of(&lines, stem)?;
     let line = lines.remove(index);
     let blank = |index: usize| lines.get(index).is_some_and(|line| line.trim().is_empty());
-    if index > 0 && blank(index - 1) && blank(index) {
-        lines.remove(index);
+    if index > 0 && blank(index - 1) {
+        if blank(index) {
+            lines.remove(index);
+        } else if index == lines.len() {
+            lines.remove(index - 1);
+        }
     }
-    if let Some(heading) = lines.heading(CANCELED) {
+    if let Some(heading) = lines.heading(section) {
         match lines.first_item(heading) {
             Some(first) => lines.insert(first, [line]),
             None => lines.append_to_section(heading, line),
@@ -51,10 +59,24 @@ pub(super) fn with_canceled(text: &str, stem: &str) -> Option<String> {
         let end = lines.len();
         lines.insert(
             end,
-            [String::new(), CANCELED.to_owned(), String::new(), line],
+            [String::new(), section.to_owned(), String::new(), line],
         );
     }
     Some(lines.text())
+}
+
+/// The backlog section of the tasks in `state`.
+const fn heading(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Draft => "## Draft",
+        TaskState::Grilling => "## Grilling",
+        TaskState::Todo => "## Todo",
+        TaskState::Coding => "## Coding",
+        TaskState::ToTest => "## To test",
+        TaskState::ToClose => "## To close",
+        TaskState::Done => "## Done",
+        TaskState::Canceled => "## Canceled",
+    }
 }
 
 /// The index of the list item linking the task file `stem`: commented examples left out.
@@ -120,7 +142,7 @@ mod tests {
     #[test]
     fn a_canceled_line_tops_its_section() {
         assert_eq!(
-            with_canceled(BACKLOG, "add-apple-login"),
+            with_state(BACKLOG, "add-apple-login", TaskState::Canceled),
             Some(
                 "# Backlog\n\n## Todo\n\n<!-- - [Add login](tasks/add-login.md) -->\n- [Add login](tasks/add-login.md)\n\n## Done\n\n## Canceled\n\n- [Add Apple login](tasks/add-apple-login.md) · Login\n- [Old](tasks/old.md)\n"
                     .to_owned()
@@ -131,9 +153,10 @@ mod tests {
     #[test]
     fn a_canceled_line_fills_an_empty_section() {
         assert_eq!(
-            with_canceled(
+            with_state(
                 "## Todo\n\n- [Add login](tasks/add-login.md)\n\n## Canceled\n",
-                "add-login"
+                "add-login",
+                TaskState::Canceled
             ),
             Some("## Todo\n\n## Canceled\n\n- [Add login](tasks/add-login.md)\n".to_owned())
         );
@@ -142,14 +165,25 @@ mod tests {
     #[test]
     fn a_missing_canceled_section_is_added_last() {
         assert_eq!(
-            with_canceled("## Todo\n\n- [Add login](tasks/add-login.md)\n- [Old](tasks/old.md)\n", "add-login"),
+            with_state("## Todo\n\n- [Add login](tasks/add-login.md)\n- [Old](tasks/old.md)\n", "add-login", TaskState::Canceled),
             Some("## Todo\n\n- [Old](tasks/old.md)\n\n## Canceled\n\n- [Add login](tasks/add-login.md)\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_restored_line_tops_the_section_of_its_state() {
+        assert_eq!(
+            with_state(BACKLOG, "old", TaskState::Todo),
+            Some(
+                "# Backlog\n\n## Todo\n\n<!-- - [Add login](tasks/add-login.md) -->\n- [Old](tasks/old.md)\n- [Add Apple login](tasks/add-apple-login.md) · Login\n- [Add login](tasks/add-login.md)\n\n## Done\n\n## Canceled\n"
+                    .to_owned()
+            )
         );
     }
 
     #[test]
     fn a_task_off_the_backlog_has_no_line() {
         assert_eq!(with_sprint(BACKLOG, "logout", "Login"), None);
-        assert_eq!(with_canceled(BACKLOG, "login"), None);
+        assert_eq!(with_state(BACKLOG, "login", TaskState::Canceled), None);
     }
 }

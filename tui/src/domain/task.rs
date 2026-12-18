@@ -94,6 +94,9 @@ pub struct Task {
     /// Its `id:`, set once by `wa ids`: what a `files` project shows it by.
     #[serde(default)]
     pub display_index: Option<usize>,
+    /// Changed here ahead of its board, which hasn't answered yet: it spins.
+    #[serde(skip)]
+    pub pending: bool,
 }
 
 impl Task {
@@ -116,6 +119,7 @@ impl Task {
             target: None,
             plan: None,
             display_index: None,
+            pending: false,
         }
     }
 
