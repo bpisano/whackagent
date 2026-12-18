@@ -27,6 +27,10 @@ use crate::{
 };
 
 const NO_SESSION_KNOWN: &str = "Aucune session connue";
+/// Said when `espace` would pick a workspace beside tasks.
+const TASKS_ONLY: &str = "sélection : tâches seulement";
+/// Said when `espace` would pick a task beside workspaces.
+const WORKSPACES_ONLY: &str = "sélection : workspaces seulement";
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,8 +303,14 @@ pub enum Msg {
     Workspaces(Workspaces),
     /// Archive these workspaces, and empty the inbox's selection.
     ArchiveWorkspaces(Vec<WorkspaceId>),
-    /// Add this workspace to the inbox's selection, or take it out.
+    /// Add this workspace to the inbox's selection, or take it out. None while tasks are
+    /// picked: a notice says so.
     ToggleWorkspaceSelection(WorkspaceId),
+    /// Pick this task of the project at this root, or take it out. None while workspaces are
+    /// picked: a notice says so.
+    ToggleTaskSelection(PathBuf, TaskKey),
+    /// Empty every pick: workspaces, and tasks of every project.
+    ClearPicks,
     /// Empty the inbox's selection.
     ClearWorkspaceSelection,
     /// Give the keys to the inbox, its cursor on this workspace.
@@ -841,6 +851,20 @@ impl App {
         self.installing
     }
 
+    /// How many tasks are picked, every project counted.
+    #[must_use]
+    pub fn picked_tasks(&self) -> usize {
+        self.selections.values().map(Selection::len).sum()
+    }
+
+    /// Whether the task `key` of the project at `root` is picked.
+    #[must_use]
+    pub fn is_picked(&self, root: &Path, key: &TaskKey) -> bool {
+        self.selections
+            .get(root)
+            .is_some_and(|selection| selection.contains(key))
+    }
+
     /// The tasks picked in the open project, none when nothing is.
     #[must_use]
     pub fn selection(&self) -> Option<&Selection> {
@@ -1191,7 +1215,13 @@ impl App {
         Flow::Archive(ids)
     }
 
+    /// Picks the workspace `id` or takes it out, unless tasks are picked: the first pick sets
+    /// what the others can be.
     fn toggle_workspace_selection(&mut self, id: WorkspaceId) {
+        if !self.selections.is_empty() {
+            self.notice = Some(TASKS_ONLY.to_owned());
+            return;
+        }
         if !self.picked_workspaces.remove(&id) {
             self.picked_workspaces.insert(id);
         }
@@ -1584,6 +1614,29 @@ impl App {
         }
     }
 
+    /// Picks the live task `key` of the project at `root` or takes it out, unless workspaces
+    /// are picked.
+    fn toggle_task_selection(&mut self, root: PathBuf, key: TaskKey) {
+        if !self.picked_workspaces.is_empty() {
+            self.notice = Some(WORKSPACES_ONLY.to_owned());
+            return;
+        }
+        let live = self
+            .projects()
+            .iter()
+            .filter(|project| project.root() == root)
+            .flat_map(|project| &project.tasks)
+            .any(|task| task.key == key && task.state.is_live());
+        if !live {
+            return;
+        }
+        let selection = self.selections.entry(root.clone()).or_default();
+        selection.toggle(key);
+        if selection.is_empty() {
+            self.selections.remove(&root);
+        }
+    }
+
     fn clear_selection(&mut self) {
         if let Some(open) = &self.open {
             self.selections.remove(open);
@@ -1895,6 +1948,11 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
         Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
         Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
+        Msg::ToggleTaskSelection(root, key) => app.toggle_task_selection(root, key),
+        Msg::ClearPicks => {
+            app.picked_workspaces.clear();
+            app.selections.clear();
+        }
         Msg::FocusWorkspace(id) => app.focus_workspace(id),
         Msg::OpenSession(id) => return app.open_session(&id),
         Msg::OpenSessionOn(id, key) => return app.open_session_on(&id, key),

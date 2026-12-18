@@ -126,12 +126,15 @@ impl<'a> Footer<'a> {
         })
     }
 
-    /// How many workspaces are picked while the inbox has the keys, else how many tasks,
-    /// none when nothing is.
+    /// How many workspaces or tasks are picked while the inbox has the keys, else how many
+    /// tasks of the open project, none when nothing is.
     fn picked_count(&self) -> Option<usize> {
         let workspaces = self.app.picked_workspaces().len();
+        let tasks = self.app.picked_tasks();
         if self.on_panel() && workspaces > 0 {
             Some(workspaces)
+        } else if self.on_panel() && tasks > 0 {
+            Some(tasks)
         } else {
             self.app.selection().map(Selection::len)
         }

@@ -127,8 +127,12 @@ impl<'a> Inbox<'a> {
             KeyCode::Enter => under
                 .and_then(|listed| listed.session)
                 .map(|session| Msg::OpenSession(session.id.clone())),
-            KeyCode::Char(' ') => id.cloned().map(Msg::ToggleWorkspaceSelection),
+            KeyCode::Char(' ') => cursor.map(|row| match row {
+                PanelRow::Workspace(id) => Msg::ToggleWorkspaceSelection(id.clone()),
+                PanelRow::Task(root, key) => Msg::ToggleTaskSelection(root.clone(), key.clone()),
+            }),
             KeyCode::Esc if !picked.is_empty() => Some(Msg::ClearWorkspaceSelection),
+            KeyCode::Esc if self.app.picked_tasks() > 0 => Some(Msg::ClearPicks),
             KeyCode::Char('x') if id.is_some() && !picked.is_empty() => {
                 Some(Msg::ArchiveWorkspaces(picked.iter().cloned().collect()))
             }
@@ -167,6 +171,17 @@ impl<'a> Inbox<'a> {
         }
     }
 
+    /// How `task` of `listed` stands out while tasks are picked.
+    fn task_emphasis(self, listed: &InboxWorkspace, task: &Task) -> Emphasis {
+        if self.app.picked_tasks() == 0 {
+            Emphasis::Plain
+        } else if self.app.is_picked(listed.project.root(), &task.key) {
+            Emphasis::Marked
+        } else {
+            Emphasis::Muted
+        }
+    }
+
     fn render_entry(self, entry: &Entry, selected: bool, area: Rect, buf: &mut Buffer) {
         let frame = self.app.frame();
         match entry {
@@ -176,8 +191,10 @@ impl<'a> Inbox<'a> {
                     .with_emphasis(self.emphasis(&listed.workspace.id))
                     .render(area, buf);
             }
-            Entry::Task(_, task) => {
-                render_task(task, frame, selected, indented(area, DETAIL_INDENT), buf);
+            Entry::Task(listed, task) => {
+                let emphasis = self.task_emphasis(listed, task);
+                let row = TaskRow { task, selected, emphasis };
+                row.render(frame, indented(area, DETAIL_INDENT), buf);
             }
             Entry::Step {
                 task,
@@ -310,24 +327,35 @@ fn steps(task: &Task, level: ThreadLevel) -> Vec<Entry<'_>> {
         .collect()
 }
 
-/// `○ #201 title`, dim once closed, `✓` or `✗` then, marked under the cursor.
-fn render_task(task: &Task, frame: usize, selected: bool, area: Rect, buf: &mut Buffer) {
-    let (icon, tone) = match task.state {
-        TaskState::Done => (state_badge::FINISHED, Tone::Dim),
-        TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
-        _ => (state_badge::of_task(task, frame), Tone::Normal),
-    };
-    let reference = task.reference();
-    let row = Row::new(icon, &task.title)
-        .flush()
-        .tight()
-        .with_title_tone(tone);
-    let row = match &reference {
-        Some(reference) => row.with_reference(reference),
-        None => row,
-    };
-    let row = if selected { row.selected() } else { row };
-    Widget::render(row, area, buf);
+/// A task under its workspace: whether the cursor stands on it, how it stands out among picks.
+struct TaskRow<'a> {
+    task: &'a Task,
+    selected: bool,
+    emphasis: Emphasis,
+}
+
+impl TaskRow<'_> {
+    /// `○ #201 title`, dim once closed, `✓` or `✗` then.
+    fn render(self, frame: usize, area: Rect, buf: &mut Buffer) {
+        let task = self.task;
+        let (icon, tone) = match task.state {
+            TaskState::Done => (state_badge::FINISHED, Tone::Dim),
+            TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
+            _ => (state_badge::of_task(task, frame), Tone::Normal),
+        };
+        let reference = task.reference();
+        let row = Row::new(icon, &task.title)
+            .flush()
+            .tight()
+            .with_title_tone(tone)
+            .with_emphasis(self.emphasis);
+        let row = match &reference {
+            Some(reference) => row.with_reference(reference),
+            None => row,
+        };
+        let row = if self.selected { row.selected() } else { row };
+        Widget::render(row, area, buf);
+    }
 }
 
 fn indented(area: Rect, cells: u16) -> Rect {
@@ -686,6 +714,36 @@ mod tests {
             press(&app, KeyCode::Char('x')),
             PanelKey::Taken(Some(Msg::ArchiveWorkspaces(vec![id("W15"), id("W16")])))
         );
+    }
+
+    /// Presses `code` in the inbox of `app` and applies what it asks.
+    fn apply(app: &mut App, code: KeyCode) {
+        if let PanelKey::Taken(Some(msg)) = press(app, code) {
+            update(app, msg);
+        }
+    }
+
+    #[test]
+    fn a_workspace_is_never_picked_beside_a_task() {
+        let mut app = autopilot();
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        update(&mut app, Msg::SelectPanel(task_row(42)));
+        apply(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.picked_tasks(), 1);
+        assert_eq!(app.panel_cursor(), Some(&task_row(42)), "espace never moves");
+        update(&mut app, Msg::SelectPanel(PanelRow::Workspace(id("W15"))));
+        apply(&mut app, KeyCode::Char(' '));
+        assert!(app.picked_workspaces().is_empty());
+        assert_eq!(app.notice(), Some("sélection : tâches seulement"));
+        assert_eq!(app.panel_cursor(), Some(&PanelRow::Workspace(id("W15"))));
+        apply(&mut app, KeyCode::Esc);
+        assert_eq!(app.picked_tasks(), 0);
+        apply(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.picked_workspaces().len(), 1);
+        update(&mut app, Msg::SelectPanel(task_row(42)));
+        apply(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.picked_tasks(), 0);
+        assert_eq!(app.notice(), Some("sélection : workspaces seulement"));
     }
 
     #[test]
