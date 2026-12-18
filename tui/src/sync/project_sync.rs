@@ -92,7 +92,8 @@ pub(super) struct ProjectSync {
     /// The plugin folder its board script is taken from, none when no folder holds it.
     plugin_root: Option<PathBuf>,
     branches: Option<TaskBranches>,
-    config_failed: bool,
+    /// Why its config can't be used, none once it can.
+    config_trouble: Option<SyncTrouble>,
     local_error: Option<SourceError>,
     /// Why the last board fetch of this run failed, none once one answers.
     board_trouble: Option<SyncTrouble>,
@@ -115,7 +116,11 @@ impl ProjectSync {
         git: &Git,
         cached: Option<(Project, Merge)>,
     ) -> Self {
-        let config_failed = config.is_err();
+        let config_trouble = match &config {
+            Err(ConfigError::Backend(_)) => Some(SyncTrouble::BackendUnsupported),
+            Err(ConfigError::Read { .. }) => Some(SyncTrouble::ConfigUnreadable),
+            Ok(_) => None,
+        };
         let config = config.ok().flatten();
         let versions = config.as_ref().map(|config| PluginVersions {
             stamp: config.version.clone(),
@@ -148,7 +153,7 @@ impl ProjectSync {
             local: config.map(|config| {
                 let copies = match config.backend {
                     Backend::Files => Copies::Everywhere,
-                    Backend::Github | Backend::Plane => Copies::OwnBranch,
+                    Backend::Github => Copies::OwnBranch,
                 };
                 FilesSource::new(config.tasks, config.branch_prefix, copies)
             }),
@@ -162,7 +167,7 @@ impl ProjectSync {
             machine: None,
             versions,
             plugin_root,
-            config_failed,
+            config_trouble,
             local_error: None,
             board_trouble: None,
             pull_requests_trouble: None,
@@ -212,7 +217,7 @@ impl ProjectSync {
 
     /// Whether its config couldn't be read when it was tracked.
     pub(super) const fn config_failed(&self) -> bool {
-        self.config_failed
+        self.config_trouble.is_some()
     }
 
     /// Re-reads the version its config is stamped with: `/wa-update` moves it. A config that
@@ -295,7 +300,7 @@ impl ProjectSync {
             self.plugin_missing().then_some(SyncTrouble::PluginMissing),
             self.board_trouble,
             self.pull_requests_trouble,
-            self.config_failed.then_some(SyncTrouble::ConfigUnreadable),
+            self.config_trouble,
             self.local_error
                 .is_some()
                 .then_some(SyncTrouble::TasksUnreadable),
@@ -352,7 +357,7 @@ impl ProjectSync {
             let shows_plan = match project.backend {
                 // A files task keeps no lock, so no mark: its state says a round codes it.
                 Backend::Files => task.state == TaskState::Coding,
-                Backend::Github | Backend::Plane => {
+                Backend::Github => {
                     task.mark.as_ref().is_some_and(Mark::shows_plan)
                 }
             };

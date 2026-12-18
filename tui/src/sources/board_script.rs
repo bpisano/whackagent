@@ -13,8 +13,6 @@ use crate::domain::{Backend, Holder, Lock, LockPhase, Task, TaskId, TaskKey, Tas
 const LISTED_STATES: &str = "draft,grilling,todo,coding,to-test,to-close,done";
 /// Board script of a GitHub Project.
 pub(super) const GITHUB: &str = "github-board";
-/// Board script of a Plane project.
-pub(super) const PLANE: &str = "plane-board";
 
 /// One ticket of `<backend>-board list`.
 #[derive(Debug, Deserialize)]
@@ -62,7 +60,7 @@ impl Ticket {
     }
 }
 
-/// A plugin board script (`scripts/github-board`, `scripts/plane-board`): both print the same list.
+/// A plugin board script: `scripts/github-board`.
 #[derive(Clone)]
 pub(crate) struct BoardScript {
     runner: Arc<dyn Runner>,
@@ -87,7 +85,6 @@ impl BoardScript {
         let name = match backend {
             Backend::Files => return None,
             Backend::Github => GITHUB,
-            Backend::Plane => PLANE,
         };
         Some(Self::new(runner, plugin_root, name))
     }
@@ -224,12 +221,12 @@ mod tests {
     #[test]
     fn asks_the_script_for_live_states_in_the_project() -> anyhow::Result<()> {
         let runner = Arc::new(FakeRunner::answering("[]"));
-        let script = BoardScript::new(runner.clone(), Path::new("/plugin"), "plane-board");
+        let script = BoardScript::new(runner.clone(), Path::new("/plugin"), GITHUB);
         script.list(&Checkouts::sample())?;
         assert_eq!(
             runner.calls(),
             vec![format!(
-                "/plugin/scripts/plane-board list --state {LISTED_STATES} --owners @ /repo"
+                "/plugin/scripts/github-board list --state {LISTED_STATES} --owners @ /repo"
             )]
         );
         Ok(())
@@ -258,12 +255,12 @@ mod tests {
     #[test]
     fn sets_a_sprint_in_the_project() -> anyhow::Result<()> {
         let runner = Arc::new(FakeRunner::answering("{}"));
-        let script = BoardScript::of(runner.clone(), Path::new("/plugin"), Backend::Plane)
-            .ok_or_else(|| anyhow::anyhow!("a Plane project has a script"))?;
+        let script = BoardScript::of(runner.clone(), Path::new("/plugin"), Backend::Github)
+            .ok_or_else(|| anyhow::anyhow!("a GitHub project has a script"))?;
         script.set_sprint(TaskId(12), "Login", Path::new("/repo"))?;
         assert_eq!(
             runner.calls(),
-            ["/plugin/scripts/plane-board set-field 12 sprint Login @ /repo"]
+            ["/plugin/scripts/github-board set-field 12 sprint Login @ /repo"]
         );
         Ok(())
     }

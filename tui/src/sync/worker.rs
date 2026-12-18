@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plane_project_lists_its_tasks_like_a_github_one() -> anyhow::Result<()> {
+    fn a_plane_project_says_its_backend_is_unsupported() -> anyhow::Result<()> {
         let fixture = Fixture::new("plane")?;
         let runner = Arc::new(fixture.runner(Arc::new(Mutex::new(Ok(board_json("to-test"))))));
         let (sender, inbox) = mpsc::channel();
@@ -586,13 +586,15 @@ mod tests {
         };
         let _worker = Worker::spawn(config, sender)?;
         wait_for(&inbox, |projects| {
-            state_of(projects) == Some(TaskState::ToTest)
+            projects
+                .iter()
+                .any(|project| project.trouble == Some(SyncTrouble::BackendUnsupported))
         })?;
         assert!(
             runner
                 .calls()
                 .iter()
-                .any(|call| call.starts_with("/plugin/scripts/plane-board list"))
+                .all(|call| !call.contains("-board list"))
         );
         Ok(())
     }

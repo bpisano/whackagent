@@ -15,7 +15,7 @@ use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
     domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
     sources::{
-        Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
+        Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed,
         ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
         SourceError, TaskSource, Watch, github_stamp, is_plan_file, is_plan_folder, plan_folder,
     },
@@ -622,7 +622,6 @@ fn remote_for(
     match backend {
         Backend::Files => None,
         Backend::Github => Some(Arc::new(GithubSource::new(runner, plugin_root))),
-        Backend::Plane => Some(Arc::new(PlaneSource::new(runner, plugin_root))),
     }
 }
 
@@ -782,7 +781,7 @@ mod tests {
         repo.write_task()?;
         let (mut collector, inbox) = repo.collector()?;
         let sync = project(&collector, &repo)?;
-        assert_eq!(sync.project.trouble, Some(SyncTrouble::ConfigUnreadable));
+        assert_eq!(sync.project.trouble, Some(SyncTrouble::BackendUnsupported));
         assert!(sync.remote.is_none());
         repo.write_config("github")?;
         collector.handle(Event::Refresh);
