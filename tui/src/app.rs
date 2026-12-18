@@ -10,9 +10,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 
 mod field;
 mod release;
+mod search;
 
 pub use field::{Field, Purpose};
 pub use release::ReleaseMsg;
+pub use search::Search;
 
 use crate::{
     actions::{Action, Request},
