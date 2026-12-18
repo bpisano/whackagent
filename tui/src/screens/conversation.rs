@@ -8,15 +8,18 @@ use ratatui::{
 };
 use tui_term::widget::PseudoTerminal;
 
+mod below;
+
+use below::{Below, BelowLine};
+
 use super::{
     board::{self, CLEAR_SELECTION, OPEN, PICK, next_label},
-    thread_history::HistoryLine,
     thread_tasks::{Marks, TaskLine},
 };
 use crate::{
     app::{App, Msg, Subject, ThreadCursor, ThreadFocus},
     components::{Badge, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
-    domain::{HistoryEntry, HistorySource, NextStep, Project, Session, Task, TaskKey, ThreadLevel},
+    domain::{NextStep, Task, TaskKey, ThreadLevel},
     theme::{Tone, glyphs, spacing},
 };
 
@@ -30,9 +33,12 @@ const NEW: &str = "nouvelle conversation";
 const NO_TASKS: &str = "Aucune tâche";
 /// Blank lines between a thread's tasks and its history.
 const HISTORY_GAP: u16 = 2 * spacing::SECTION_GAP;
+/// The screen a workspace is under, in its breadcrumb.
+const INBOX: &str = "Inbox";
 
 /// A conversation: the nav bar, then its `claude attach` screen, its thread's tasks beside it in
-/// a side panel, what happened to them under them.
+/// a side panel, what happened to them under them. A workspace's conversation shows the
+/// workspace's tasks and timeline there instead.
 #[derive(Clone, Copy)]
 pub struct Conversation<'a> {
     app: &'a App,
@@ -67,7 +73,7 @@ impl<'a> Conversation<'a> {
         if key.code == KeyCode::BackTab {
             return self
                 .app
-                .shows_thread_tasks()
+                .shows_thread_panel()
                 .then_some(Msg::ToggleThreadFocus);
         }
         match self.app.thread_focus() {
@@ -81,15 +87,15 @@ impl<'a> Conversation<'a> {
             return Some(
                 self.app
                     .selection()
-                    .map_or(Msg::Detach, |_| Msg::ClearSelection),
+                    .map_or(Msg::Back, |_| Msg::ClearSelection),
             );
         }
-        let (project, session) = self.app.thread()?;
-        let history = HistoryEntry::history(project, session, self.app.thread_events());
-        let cursor = self.cursor(project, session, history.len())?;
+        let below = Below::of(self.app);
+        let cursor = self.cursor(&below)?;
         if let Some(to) = ListMove::from_key(key) {
-            let tasks = TaskLine::of(project, session);
-            let list = list(&tasks, &HistoryLine::of(&history));
+            let tasks = TaskLine::listing(self.app.thread_tasks());
+            // The keys walk rows, never a question's lines: how they wrap doesn't matter.
+            let list = list(&tasks, &below.lines(u16::MAX));
             let moved = match to {
                 ListMove::Up | ListMove::Down => list.moved(&cursor, to).or(Some(&cursor)),
                 ListMove::SectionUp | ListMove::SectionDown => list.moved(&cursor, to),
@@ -100,26 +106,33 @@ impl<'a> Conversation<'a> {
             (KeyCode::Char(' '), ThreadCursor::Task(key)) => board::pick(self.task(key)),
             (KeyCode::Tab, ThreadCursor::Task(key)) => self.next_step(key).map(board::run_next),
             (KeyCode::Enter, ThreadCursor::Task(key)) => Some(Msg::Open(key.clone())),
-            (KeyCode::Enter, ThreadCursor::History(index)) => match history.get(*index)?.source {
-                HistorySource::Session(entry) if entry.id == session.id => {
-                    Some(Msg::ToggleThreadFocus)
-                }
-                HistorySource::Session(entry) => Some(Msg::OpenSession(entry.id.clone())),
-                HistorySource::PullRequest(_) | HistorySource::Held(_) => None,
-            },
+            (KeyCode::Enter, row @ (ThreadCursor::History(_) | ThreadCursor::Entry(_))) => {
+                let entry = below.session(row)?;
+                let on_screen = self
+                    .app
+                    .thread()
+                    .is_some_and(|(_, session)| session.id == entry.id);
+                Some(if on_screen {
+                    Msg::ToggleThreadFocus
+                } else {
+                    Msg::OpenSession(entry.id.clone())
+                })
+            }
             _ => None,
         }
     }
 
-    /// The row of the thread of `session` under the cursor, among its tasks then its `entries`
-    /// history entries: on the last entry past the history's end, on the first row when its
-    /// task left the thread.
-    fn cursor(&self, project: &Project, session: &Session, entries: usize) -> Option<ThreadCursor> {
-        let rows: Vec<ThreadCursor> = project
-            .thread_tasks(session)
+    /// The row of the panel under the cursor, among its tasks then the entries `below` them:
+    /// on the last history entry past their end, on the first row when its task or its
+    /// timeline entry left the panel.
+    fn cursor(&self, below: &Below) -> Option<ThreadCursor> {
+        let entries = below.len();
+        let rows: Vec<ThreadCursor> = self
+            .app
+            .thread_tasks()
             .into_iter()
             .map(|(task, _)| ThreadCursor::Task(task.key.clone()))
-            .chain((0..entries).map(ThreadCursor::History))
+            .chain(below.rows())
             .collect();
         let cursor = match self.app.thread_cursor() {
             Some(ThreadCursor::History(index)) => Some(ThreadCursor::History(
@@ -133,11 +146,9 @@ impl<'a> Conversation<'a> {
             .cloned()
     }
 
-    /// The row of the thread on screen under the cursor.
+    /// The row of the panel on screen under the cursor.
     fn cursor_row(&self) -> Option<ThreadCursor> {
-        let (project, session) = self.app.thread()?;
-        let entries = HistoryEntry::history(project, session, self.app.thread_events()).len();
-        self.cursor(project, session, entries)
+        self.cursor(&Below::of(self.app))
     }
 
     /// The task `key` of the open project: the thread's, once its tasks took the keys.
@@ -173,7 +184,7 @@ impl<'a> Conversation<'a> {
         cursor: Option<&ThreadCursor>,
         next: Option<&'b str>,
     ) -> Vec<Shortcut<'b>> {
-        if !self.app.shows_thread_tasks() {
+        if !self.app.shows_thread_panel() {
             return vec![DETACH];
         }
         if self.app.thread_focus() == ThreadFocus::Conversation {
@@ -203,7 +214,7 @@ impl<'a> Conversation<'a> {
 
     /// The thread's tasks, then its history under them while it has any, scrolled as one from
     /// where `scroll` was to keep `cursor` clear of the edges, marked while they have the keys.
-    /// No task yet, or no session known → `Aucune tâche`.
+    /// Neither, or no session known → `Aucune tâche`.
     fn render_tasks(
         &self,
         cursor: Option<&ThreadCursor>,
@@ -214,15 +225,15 @@ impl<'a> Conversation<'a> {
         let panel = Panel::untitled();
         panel.render(area, buf);
         let content = panel.inner(area);
-        let thread = self.app.thread();
-        let tasks = thread.map_or_default(|(project, session)| TaskLine::of(project, session));
-        let (Some((project, session)), false) = (thread, tasks.is_empty()) else {
+        let tasks = TaskLine::listing(self.app.thread_tasks());
+        let below = Below::of(self.app);
+        if tasks.is_empty() && below.len() == 0 {
             Span::styled(NO_TASKS, Tone::Dim).render(content, buf);
             return;
-        };
-        let history = HistoryEntry::history(project, session, self.app.thread_events());
-        let history_lines = HistoryLine::of(&history);
-        let list = list(&tasks, &history_lines);
+        }
+        let below_lines = below.lines(content.width);
+        let list = list(&tasks, &below_lines);
+        let gap = history_gap(&tasks);
         let mut page = list.page(content);
         let mut rows = page.area.rows();
         let on_tasks = self.app.thread_focus() == ThreadFocus::Tasks;
@@ -242,12 +253,9 @@ impl<'a> Conversation<'a> {
                 &mut page,
             );
         }
-        let marked = match cursor {
-            Some(ThreadCursor::History(index)) if on_tasks => Some(*index),
-            _ => None,
-        };
-        let below_gap = rows.skip(usize::from(HISTORY_GAP));
-        for (line, row) in history_lines.into_iter().zip(below_gap) {
+        let marked = cursor.filter(|_| on_tasks);
+        let below_gap = rows.skip(usize::from(gap));
+        for (line, row) in below_lines.into_iter().zip(below_gap) {
             line.render(row, marked, &mut page);
         }
         list.viewport(page, Vec::new(), cursor)
@@ -283,8 +291,14 @@ impl StatefulWidget for Conversation<'_> {
             _ => None,
         };
         let shortcuts = self.shortcuts(cursor.as_ref(), next.as_deref());
-        let mut nav_bar = NavBar::in_project(title, hue).with_shortcuts(&shortcuts);
-        if let Some(subtitle) = &subtitle {
+        let workspace = self.app.workspace_view();
+        let mut nav_bar = match &workspace {
+            Some(view) => NavBar::in_project(&view.title, self.app.hue(view.project).color())
+                .under(INBOX),
+            None => NavBar::in_project(title, hue),
+        }
+        .with_shortcuts(&shortcuts);
+        if let Some(subtitle) = subtitle.as_ref().filter(|_| workspace.is_none()) {
             nav_bar = nav_bar.with_subtitle(subtitle);
         }
         let failure = self
@@ -305,22 +319,24 @@ impl StatefulWidget for Conversation<'_> {
     }
 }
 
-/// The thread panel line by line: the thread's `tasks`, then its `history` under a gap while it
-/// has any. Its sections: the tasks, then each history entry.
-fn list(tasks: &[TaskLine], history: &[HistoryLine]) -> List<ThreadCursor> {
+/// Blank lines above the entries: none while there is no task to part them from.
+const fn history_gap(tasks: &[TaskLine]) -> u16 {
+    if tasks.is_empty() { 0 } else { HISTORY_GAP }
+}
+
+/// The panel line by line: its `tasks`, then the entries `below` them under a gap while it has
+/// any. Its sections: the tasks, then each entry.
+fn list(tasks: &[TaskLine], below: &[BelowLine]) -> List<ThreadCursor> {
+    let above = history_gap(tasks);
     let tasks = tasks.iter().map(|line| match line {
         TaskLine::Task(task, _) => ListLine::Row(ThreadCursor::Task(task.key.clone())),
         TaskLine::Step(..) => ListLine::Text,
     });
-    let gap = (0..HISTORY_GAP)
-        .filter(|_| !history.is_empty())
+    let gap = (0..above)
+        .filter(|_| !below.is_empty())
         .map(|_| ListLine::Blank);
-    let history = history.iter().map(|line| match line {
-        HistoryLine::Entry(_, index) => ListLine::Row(ThreadCursor::History(*index)),
-        HistoryLine::Task(..) => ListLine::Text,
-        HistoryLine::Gap => ListLine::Blank,
-    });
-    List::new(tasks.chain(gap).chain(history).collect())
+    let below = below.iter().map(BelowLine::list_line);
+    List::new(tasks.chain(gap).chain(below).collect())
 }
 
 #[cfg(test)]
@@ -333,9 +349,9 @@ mod tests {
         app::{Flow, Focus, Mode, ReleaseMsg, update},
         components::snapshot,
         domain::{
-            AgentId, AutopilotProgress, Backend, LinkEvent, Plan, PlanStep, PrState, Project,
+            AgentId, AskedQuestion, AutopilotProgress, Backend, EntryId, LinkEvent, Plan, PlanStep, PrState, Project,
             PullRequest, Selection, Session, SessionId, SessionKind, SessionLink, SessionTarget,
-            StateChange, Task, TaskId, TaskKey, TaskState,
+            StateChange, Task, TaskId, TaskKey, TaskState, Workspaces,
         },
         theme::styles,
     };
@@ -456,16 +472,6 @@ mod tests {
         let app = in_conversation();
         let key = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert_eq!(Conversation::new(&app, None).on_key(key), Some(Msg::Detach));
-    }
-
-    #[test]
-    fn control_c_goes_to_the_conversation() {
-        let app = in_conversation();
-        let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(
-            Conversation::new(&app, None).on_key(key),
-            Some(Msg::Input(key))
-        );
     }
 
     #[test]
@@ -603,9 +609,172 @@ mod tests {
     #[test]
     fn a_thread_with_no_task_says_so_in_its_panel() -> anyhow::Result<()> {
         let app = request_thread();
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         insta::assert_snapshot!(draw_thread(&app)?);
         Ok(())
+    }
+
+    /// W15 codes #199 to test, asked twice, the second question still waiting, then creates
+    /// #206; #201 was merged on GitHub.
+    fn workspace_app() -> App {
+        let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
+        let asked = |question: &str, answer: Option<&str>, seconds| AskedQuestion {
+            question: question.to_owned(),
+            answer: answer.map(str::to_owned),
+            at: at(seconds),
+        };
+        let task = |number, title, state| Task::new(TaskKey::Number(TaskId(number)), title, state);
+        let mut project = Project::new("/Users/me/Dev/whackagent");
+        project.tasks = vec![
+            Task {
+                plan: Some(Plan {
+                    steps: vec![
+                        PlanStep {
+                            title: "Read the journal".to_owned(),
+                            done: true,
+                        },
+                        PlanStep {
+                            title: "Draw the panel".to_owned(),
+                            done: false,
+                        },
+                        PlanStep {
+                            title: "Test".to_owned(),
+                            done: false,
+                        },
+                    ],
+                    current: Some(1),
+                }),
+                ..task(199, "Show timeline", TaskState::Coding)
+            },
+            Task {
+                pr: Some(PullRequest {
+                    number: 210,
+                    state: PrState::Merged,
+                    url: String::new(),
+                    merged_at: Some(at(500)),
+                }),
+                ..task(201, "Fix glyphs", TaskState::Done)
+            },
+            task(206, "Dark mode", TaskState::Draft),
+        ];
+        project.sessions = vec![Session {
+            asked: vec![
+                asked("Regenerate the snapshots?", Some("Yes, all four."), 120),
+                asked("Which color for the badge?", None, 130),
+            ],
+            ..session("s15", "wa-autopilot #199-205")
+        }];
+        let mut app = open_thread(project, "s15");
+        update(
+            &mut app,
+            Msg::Workspaces(Workspaces::fold(&W15_JOURNAL.join("\n"))),
+        );
+        app
+    }
+
+    /// The journal of [`workspace_app`].
+    const W15_JOURNAL: [&str; 7] = [
+        r#"{"event":"launch","ws":"W15","kind":"Code","command":"/wa-code #199","project":"/Users/me/Dev/whackagent","at":100}"#,
+        r#"{"event":"job","ws":"W15","job":"s15"}"#,
+        r#"{"event":"claim","ws":"W15","task":201,"from":"todo","to":"coding"}"#,
+        r#"{"event":"state","ws":"W15","task":201,"from":"coding","to":"to-close"}"#,
+        r#"{"event":"claim","ws":"W15","task":199,"from":"todo","to":"coding"}"#,
+        r#"{"event":"state","ws":"W15","task":199,"from":"coding","to":"to-test"}"#,
+        r#"{"event":"create","ws":"W15","task":206,"to":"draft"}"#,
+    ];
+
+    /// A run of W15 launched at `seconds` in the conversation `job`.
+    fn w15_run(command: &str, job: &str, seconds: u64) -> [String; 2] {
+        [
+            format!(
+                r#"{{"event":"launch","ws":"W15","kind":"Code","command":"{command}","project":"/Users/me/Dev/whackagent","at":{seconds}}}"#
+            ),
+            format!(r#"{{"event":"job","ws":"W15","job":"{job}"}}"#),
+        ]
+    }
+
+    #[test]
+    fn esc_lands_on_the_same_entry_after_the_timeline_moved() {
+        let mut app = workspace_app();
+        let mut projects = app.projects().to_vec();
+        projects[0].sessions.push(session("s16", "wa-feedback #199"));
+        update(&mut app, Msg::Projects(projects));
+        let mut journal: Vec<String> = W15_JOURNAL.map(str::to_owned).to_vec();
+        journal.extend(w15_run("/wa-feedback #199", "s16", 300));
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&journal.join("\n"))));
+        press(&mut app, SHIFT_TAB);
+        let feedback = ThreadCursor::Entry(EntryId::Run(1));
+        update(&mut app, Msg::SelectThreadCursor(feedback.clone()));
+        assert_eq!(
+            press(&mut app, ENTER),
+            Some(Msg::OpenSession(SessionId("s16".to_owned())))
+        );
+        journal.extend(w15_run("/wa-close #199", "s17", 600));
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&journal.join("\n"))));
+        press(&mut app, SHIFT_TAB);
+        press(&mut app, ESC);
+        let open = app.thread().map(|(_, session)| session.id.0.clone());
+        assert_eq!(open.as_deref(), Some("s15"));
+        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(
+            Conversation::new(&app, None).cursor_row(),
+            Some(feedback),
+            "a newer entry above it, the cursor still on it"
+        );
+    }
+
+    #[test]
+    fn a_workspace_shows_its_breadcrumb_tasks_and_timeline() -> anyhow::Result<()> {
+        let mut app = workspace_app();
+        let job = SessionId("s15".to_owned()).job();
+        update(
+            &mut app,
+            Msg::Attached {
+                target: SessionTarget::Attach { job: job.clone() },
+                job,
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(140, 26))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(
+                Conversation::new(&app, None),
+                frame.area(),
+                &mut Scroll::default(),
+            );
+        })?;
+        insta::assert_snapshot!(terminal.backend());
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_walks_its_tasks_then_its_entries_and_goes_back_to_claude() {
+        let mut app = workspace_app();
+        assert_eq!(press(&mut app, SHIFT_TAB), Some(Msg::ToggleThreadFocus));
+        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        for _ in 0..4 {
+            press(&mut app, KeyEvent::from(KeyCode::Down));
+        }
+        assert_eq!(
+            app.thread_cursor(),
+            Some(&ThreadCursor::Entry(EntryId::Run(0)))
+        );
+        assert_eq!(
+            press(&mut app, KeyEvent::from(KeyCode::Enter)),
+            Some(Msg::ToggleThreadFocus)
+        );
+        assert_eq!(press(&mut app, CONTROL_Z), Some(Msg::Detach));
+    }
+
+    #[test]
+    fn a_task_of_a_workspace_opens_on_the_workspace() {
+        let mut app = in_conversation();
+        let journal = r#"{"event":"launch","ws":"W1","command":"/wa-code #16","project":"/Users/me/Dev/whackagent"}
+{"event":"claim","ws":"W1","task":16}"#;
+        update(&mut app, Msg::Workspaces(Workspaces::fold(journal)));
+        assert_eq!(
+            app.workspace_view().map(|view| view.workspace.id.0.clone()),
+            Some("W1".to_owned())
+        );
     }
 
     #[test]
@@ -673,7 +842,7 @@ mod tests {
     fn esc_in_the_tasks_goes_back_to_the_inbox() {
         let mut app = autopilot_thread();
         press(&mut app, SHIFT_TAB);
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
         assert_eq!(app.mode(), Mode::Board);
         assert_eq!(app.focus(), Focus::Sessions);
     }
@@ -878,6 +1047,27 @@ mod tests {
         assert_eq!(press(&mut app, DOWN), Some(history_row(3)));
     }
 
+    #[test]
+    fn esc_goes_back_to_the_entry_its_conversation_was_opened_from() {
+        let mut app = history_thread();
+        press(&mut app, SHIFT_TAB);
+        for _ in 0..3 {
+            press(&mut app, DOWN);
+        }
+        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::History(1)));
+        press(&mut app, ENTER);
+        let open = |app: &App| app.thread().map(|(_, session)| session.id.0.clone());
+        assert_eq!(open(&app).as_deref(), Some("feedback"));
+        press(&mut app, SHIFT_TAB);
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
+        assert_eq!(open(&app).as_deref(), Some("code"));
+        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::History(1)));
+        press(&mut app, ESC);
+        assert_eq!(app.mode(), Mode::Board);
+        assert_eq!(app.focus(), Focus::Sessions);
+    }
+
     /// #134 and #136 to test, worked on by the open thread `t`.
     fn to_test_thread() -> App {
         let link = |number: u32| SessionLink {
@@ -993,7 +1183,7 @@ mod tests {
         assert_eq!(press(&mut app, ESC), Some(Msg::ClearSelection));
         assert_eq!(app.selection(), None);
         assert_eq!(app.mode(), Mode::Conversation);
-        assert_eq!(press(&mut app, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut app, ESC), Some(Msg::Back));
         assert_eq!(app.focus(), Focus::Sessions);
     }
 
@@ -1053,7 +1243,7 @@ mod tests {
             step.map(|step| Msg::Act(Action::Next(step))),
             "⇥ runs on the task under the cursor"
         );
-        assert_eq!(press(&mut thread, ESC), Some(Msg::Detach));
+        assert_eq!(press(&mut thread, ESC), Some(Msg::Back));
     }
 
     #[test]

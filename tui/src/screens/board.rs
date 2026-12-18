@@ -79,7 +79,7 @@ impl<'a> Board<'a> {
             KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
-            KeyCode::Char('0') => self.top_session(),
+            KeyCode::Char('0') => self.top_workspace(),
             KeyCode::Right | KeyCode::Char('l') => self
                 .app
                 .shows_sessions_panel()
@@ -134,7 +134,7 @@ impl<'a> Board<'a> {
             KeyCode::Char(')') => Some(Msg::MoveTab(Side::Right)),
             KeyCode::Char('(') => Some(Msg::MoveTab(Side::Left)),
             KeyCode::Char(digit @ '1'..='9') => tab_index(digit).map(Msg::OpenTab),
-            KeyCode::Char('0') => self.top_session(),
+            KeyCode::Char('0') => self.top_workspace(),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Esc => {
                 Some(Msg::Focus(self.app.focus_below()))
             }
@@ -159,14 +159,14 @@ impl<'a> Board<'a> {
             .map(|_| Msg::Release(ReleaseMsg::Install))
     }
 
-    /// `0`: the keys to the inbox, its cursor on its top thread. Nothing while the inbox hides
-    /// or lists no thread.
-    fn top_session(&self) -> Option<Msg> {
+    /// `0`: the keys to the inbox, its cursor on its top workspace. Nothing while the inbox
+    /// hides or lists none.
+    fn top_workspace(&self) -> Option<Msg> {
         self.app
             .shows_sessions_panel()
-            .then(|| Inbox::new(self.app).top_session())
+            .then(|| Inbox::new(self.app).top_workspace())
             .flatten()
-            .map(|id| Msg::FocusSession(id.clone()))
+            .map(Msg::FocusWorkspace)
     }
 
     /// The task under the cursor, none on the done section.
