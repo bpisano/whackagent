@@ -97,6 +97,8 @@ pub enum BoardRow {
 pub enum PanelRow {
     /// A workspace.
     Workspace(WorkspaceId),
+    /// A task under its workspace, of the project at this root.
+    Task(PathBuf, TaskKey),
 }
 
 /// Where the open project's update stands, once asked here.
@@ -305,6 +307,8 @@ pub enum Msg {
     FocusWorkspace(WorkspaceId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
+    /// Go to this session, the keys on the task `key` of its panel.
+    OpenSessionOn(SessionId, TaskKey),
     /// Give the keys of the thread on screen to its tasks, or back to its conversation.
     ToggleThreadFocus,
     /// Put the cursor of the thread's tasks on this row.
@@ -1316,6 +1320,18 @@ impl App {
         Flow::Open(target)
     }
 
+    /// Opens the conversation of the session `id`, the keys on the task `key` of its panel once
+    /// it lists it.
+    fn open_session_on(&mut self, id: &SessionId, key: TaskKey) -> Flow {
+        let flow = self.open_session(id);
+        let listed = self.thread_tasks().iter().any(|(task, _)| task.key == key);
+        if self.mode == Mode::Conversation && listed {
+            self.toggle_thread_focus();
+            self.thread_cursor = Some(ThreadCursor::Task(key));
+        }
+        flow
+    }
+
     /// Goes back one view: the open project's picks emptied first, else the conversation on
     /// screen left for the one it was opened from, its keys and cursor as they were, else for
     /// the board. A new request left unsent goes to the board, its job stopped.
@@ -1881,6 +1897,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
         Msg::FocusWorkspace(id) => app.focus_workspace(id),
         Msg::OpenSession(id) => return app.open_session(&id),
+        Msg::OpenSessionOn(id, key) => return app.open_session_on(&id, key),
         Msg::ToggleThreadFocus => app.toggle_thread_focus(),
         Msg::SelectThreadCursor(row) => app.thread_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),

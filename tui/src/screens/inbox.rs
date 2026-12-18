@@ -44,7 +44,7 @@ const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
 enum Entry<'a> {
     Gap,
     Workspace(&'a InboxWorkspace<'a>),
-    Task(&'a Task),
+    Task(&'a InboxWorkspace<'a>, &'a Task),
     /// A step of the plan of a task coded, weighing as much as its workspace's `level`, the
     /// `last` one closing its tree guide.
     Step {
@@ -89,7 +89,7 @@ impl<'a> Inbox<'a> {
     }
 
     /// What the inbox does with `key` while it has the focus. `x` archives the picked
-    /// workspaces, else the one under the cursor.
+    /// workspaces, else the one under the cursor. `↵` on a task opens its workspace on it.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> PanelKey {
         let workspaces = self.app.inbox();
@@ -109,6 +109,16 @@ impl<'a> Inbox<'a> {
         let under = workspaces
             .iter()
             .find(|listed| cursor == Some(&panel_row(listed)));
+        if let (KeyCode::Enter, Some(PanelRow::Task(root, key))) = (key.code, cursor) {
+            let session = workspaces
+                .iter()
+                .filter(|listed| listed.project.root() == root)
+                .find(|listed| listed.tasks.iter().any(|task| task.key == *key))
+                .and_then(|listed| listed.session);
+            return PanelKey::Taken(
+                session.map(|session| Msg::OpenSessionOn(session.id.clone(), key.clone())),
+            );
+        }
         let id = under.map(|listed| &listed.workspace.id);
         let picked = self.app.picked_workspaces();
         let msg = match key.code {
@@ -166,7 +176,9 @@ impl<'a> Inbox<'a> {
                     .with_emphasis(self.emphasis(&listed.workspace.id))
                     .render(area, buf);
             }
-            Entry::Task(task) => render_task(task, frame, indented(area, DETAIL_INDENT), buf),
+            Entry::Task(_, task) => {
+                render_task(task, frame, selected, indented(area, DETAIL_INDENT), buf);
+            }
             Entry::Step {
                 task,
                 step,
@@ -267,7 +279,7 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
             InboxGroup::Waiting => ThreadLevel::Idle,
         };
         for task in &listed.tasks {
-            entries.push(Entry::Task(task));
+            entries.push(Entry::Task(listed, task));
             entries.extend(steps(task, level));
             if asked == Some(&task.key) {
                 entries.extend(question(QUESTION_INDENT));
@@ -298,8 +310,8 @@ fn steps(task: &Task, level: ThreadLevel) -> Vec<Entry<'_>> {
         .collect()
 }
 
-/// `○ #201 title`, dim once closed, `✓` or `✗` then.
-fn render_task(task: &Task, frame: usize, area: Rect, buf: &mut Buffer) {
+/// `○ #201 title`, dim once closed, `✓` or `✗` then, marked under the cursor.
+fn render_task(task: &Task, frame: usize, selected: bool, area: Rect, buf: &mut Buffer) {
     let (icon, tone) = match task.state {
         TaskState::Done => (state_badge::FINISHED, Tone::Dim),
         TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
@@ -314,6 +326,7 @@ fn render_task(task: &Task, frame: usize, area: Rect, buf: &mut Buffer) {
         Some(reference) => row.with_reference(reference),
         None => row,
     };
+    let row = if selected { row.selected() } else { row };
     Widget::render(row, area, buf);
 }
 
@@ -382,10 +395,14 @@ fn list(entries: &[Entry]) -> List<PanelRow> {
     )
 }
 
-/// The row the cursor stands on at `entry`: a workspace's title.
+/// The row the cursor stands on at `entry`: a workspace's title, or a task under it.
 fn row(entry: &Entry) -> Option<PanelRow> {
     match entry {
         Entry::Workspace(listed) => Some(panel_row(listed)),
+        Entry::Task(listed, task) => Some(PanelRow::Task(
+            listed.project.root().to_path_buf(),
+            task.key.clone(),
+        )),
         _ => None,
     }
 }
@@ -398,7 +415,8 @@ fn panel_row(listed: &InboxWorkspace) -> PanelRow {
 mod tests {
     use super::*;
     use crate::{
-        app::{Flow, update},
+        app::{Flow, Mode, ThreadCursor, ThreadFocus, update},
+        screens::ActiveScreen,
         domain::{
             Mark, Plan, Project, Session, SessionId, SessionStatus, TaskId, TaskKey, Workspaces,
         },
@@ -597,17 +615,55 @@ mod tests {
         );
     }
 
+    fn task_row(number: u32) -> PanelRow {
+        PanelRow::Task(
+            "/Users/me/Dev/whackagent".into(),
+            TaskKey::Number(TaskId(number)),
+        )
+    }
+
     #[test]
-    fn the_cursor_goes_from_workspace_to_workspace() {
+    fn the_cursor_walks_the_tasks_and_braces_jump_workspace_to_workspace() {
         let app = autopilot();
         assert_eq!(
             press(&app, KeyCode::Down),
+            PanelKey::Taken(Some(Msg::SelectPanel(task_row(42))))
+        );
+        assert_eq!(
+            press(&app, KeyCode::Char('}')),
             PanelKey::Taken(Some(Msg::SelectPanel(PanelRow::Workspace(id("W15")))))
         );
         assert_eq!(
             press(&app, KeyCode::Up),
             PanelKey::Taken(Some(Msg::Focus(Focus::Projects)))
         );
+    }
+
+    #[test]
+    fn esc_from_a_task_opened_in_the_inbox_puts_the_cursor_back_on_it() {
+        let mut app = autopilot();
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        update(&mut app, Msg::SelectPanel(task_row(201)));
+        let PanelKey::Taken(Some(open)) = press(&app, KeyCode::Enter) else {
+            panic!("↵ opens the workspace of #201");
+        };
+        assert_eq!(
+            open,
+            Msg::OpenSessionOn(SessionId("auto".to_owned()), TaskKey::Number(TaskId(201)))
+        );
+        update(&mut app, open);
+        assert_eq!(app.mode(), Mode::Conversation);
+        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(
+            app.thread_cursor(),
+            Some(&ThreadCursor::Task(TaskKey::Number(TaskId(201))))
+        );
+        let esc = ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(esc, Some(Msg::Back));
+        update(&mut app, Msg::Back);
+        assert_eq!(app.mode(), Mode::Board);
+        assert_eq!(app.focus(), Focus::Sessions);
+        assert_eq!(app.panel_cursor(), Some(&task_row(201)));
     }
 
     #[test]
