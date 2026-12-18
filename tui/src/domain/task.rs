@@ -91,7 +91,7 @@ pub struct Task {
     /// The plan of its coding round, while its lock is held here or interrupted.
     #[serde(default)]
     pub plan: Option<Plan>,
-    /// Its position in the backlog, from 1: what a `files` project shows it by.
+    /// Its `id:`, set once by `wa ids`: what a `files` project shows it by.
     #[serde(default)]
     pub display_index: Option<usize>,
 }

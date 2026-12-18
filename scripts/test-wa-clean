@@ -9,6 +9,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 TMP=$(cd "$(mktemp -d)" && pwd -P)
+export WA_HOME="$TMP/wa-home"
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 err() { echo "❌ $1"; fail=1; }
@@ -146,7 +147,7 @@ has try-maplibre || err "user branch deleted"
 has wa/118-wt && err "removed worktree's branch kept"
 [ -e "$WT/121-dirty/wip.txt" ] || err "dirty worktree removed"
 has wa/121-dirty || err "dirty worktree's branch deleted"
-echo "$list" | grep -q "^.wa-worktrees/121-dirty | merged, has uncommitted changes" || err "dirty worktree: not listed ($list)"
+echo "$list" | grep -q "^worktree 121-dirty | merged, has uncommitted changes" || err "dirty worktree: not listed ($list)"
 [ "$fail" = 0 ] && echo "✅ clean worktree removed, dirty kept"
 
 [ -d "$R/.claude/worktrees/foo" ] || err ".claude/worktrees removed"
@@ -190,7 +191,7 @@ chmod 755 "$TMP/dd/App-locked/ro"
 [ -d "$TMP/dd/App-locked" ] || err "locked DerivedData: test setup deleted it"
 python3 -c 'import json,sys; assert "Xcode cache App-locked not deleted" in json.load(open(sys.argv[1]))["error"]' "$report" \
   || err "locked DerivedData: not logged"
-kept | grep -q "^.wa-worktrees/split-119-ui | canceled, has uncommitted changes" || err "split worktree: wrong reason ($(kept))"
+kept | grep -q "^worktree split-119-ui | canceled, has uncommitted changes" || err "split worktree: wrong reason ($(kept))"
 third=$(cd "$R" && "$S/wa-clean" shown)
 python3 -c 'import json,sys; assert json.loads(sys.argv[1])["removed"] is None' "$third" || err "locked DerivedData: counted ($third)"
 [ "$fail" = 0 ] && echo "✅ failed delete not counted, kept reason follows the task state"

@@ -10,7 +10,7 @@ const MERGE_LABEL: &str = "merger";
 pub enum Launch {
     /// `/wa-task`: grill this draft.
     Grill(TaskKey),
-    /// `/wa-code`: code this task.
+    /// `/wa-autopilot`: code this task.
     Code(TaskKey),
     /// `/wa-autopilot`: code these tasks, one after the other.
     Autopilot(Vec<TaskKey>),
@@ -44,7 +44,7 @@ impl fmt::Display for Launch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Grill(task) => write!(f, "/wa-task {task}"),
-            Self::Code(task) => write!(f, "/wa-code {task}"),
+            Self::Code(task) => write!(f, "/wa-autopilot {task}"),
             Self::Autopilot(tasks) => write!(f, "/wa-autopilot {}", joined(tasks)),
             Self::Close(tasks) => write!(f, "/wa-close {}", joined(tasks)),
         }
@@ -256,7 +256,7 @@ mod tests {
         let step = NextStep::of(&[task(12, TaskState::Todo)]);
         assert_eq!(
             step.as_ref().map(commands),
-            Some(vec!["/wa-code #12".to_owned()])
+            Some(vec!["/wa-autopilot #12".to_owned()])
         );
         assert_eq!(step.and_then(|step| step.label()), Some("coder"));
     }
@@ -393,7 +393,7 @@ mod tests {
         let step = NextStep::of(&tasks);
         assert_eq!(
             step.map(|step| commands(&step)),
-            Some(vec!["/wa-code #12".to_owned()])
+            Some(vec!["/wa-autopilot #12".to_owned()])
         );
     }
 

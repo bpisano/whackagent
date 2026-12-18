@@ -11,7 +11,8 @@ Plugin of skills (`skills/`), agents (`agents/`), shared rules (`reference/`). E
   - `components.md` — every shape shown to the user
   - `tasks.md` — config, paths, states, ids, sprints, blockers
   - `git.md` — commits, branches, test branch, stacking
-  - `pr-flow.md` — when tasks land through PRs, rounds, `files` reconcile
+  - `runner.md` — how a skill drives `wa-run`: live progress, ask, resume
+  - `pr-flow.md` — when tasks go through PRs, rounds, `files` reconcile
   - `round.md` — `wa-round` jobs and output lines
   - `store-files.md` / `store-github.md` — task operations per backend
 - `reference/` is read at runtime: rules for running a skill only. Rules for writing one → here.
@@ -51,6 +52,7 @@ Read: voice, components, tasks, store      ← reference/ files this skill needs
 
 - `Read:` names files in `${CLAUDE_PLUGIN_ROOT}/reference/`. `store` = `store-<tasks.backend>.md`.
 - No other sections. No "why" for humans: that goes in `README.md`.
+- Every agent: `model:` in its frontmatter, and every spawn names it (`one \`wa-x\` (model sonnet)`). Never inherited from the pilot.
 
 **Agent template**: frontmatter, `# <name>`, 1–2 lines, `## Inputs`, `## Steps`, named blocks (cited from a step), `## Never`, `## Return`.
 
@@ -100,7 +102,12 @@ A change to what's stored in a user project → a migration, same commit.
 ## Apply
 ```
 
-- A skill hitting an old format → `→ next: /wa-update`, stop. Never alias it.
+- A skill hitting an old format → **Question** `/wa-update now?`, yes runs it. Never alias it.
+
+## Never blocking
+
+- Checks are deterministic, never a dead end: a red check hands the pilot facts and a way on; the end-of-turn hook (`scripts/wa-stop`) sends what is missing back to Claude, twice at most.
+- No skill, agent or script message ends on "stop, run X yourself". Worst case: one **Question**, recommended way first, the pilot does it on yes.
 - Delete a migration once no project can still need it, never before.
 
 ## Release

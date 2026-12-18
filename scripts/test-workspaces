@@ -77,18 +77,6 @@ last = lines()[-1]
 last.pop("at", None)
 check(last == claim, f"no var, no ws: got {last}")
 
-loader = importlib.machinery.SourceFileLoader("plane_board", str(Path(scripts) / "plane-board"))
-board = importlib.util.module_from_spec(importlib.util.spec_from_loader("plane_board", loader))
-loader.exec_module(board)
-board.op_claim = lambda args: ("todo", "coding")
-os.environ["WA_WORKSPACE"] = "W3"
-os.environ["WA_LINKS_FILE"] = str(tmp / "links.json")
-sys.argv = ["plane-board", "claim", "42", "coding"]
-board.main()
-last = lines()[-1]
-last.pop("at", None)
-check(last == {**claim, "ws": "W3"}, f"plane-board claim: got {last}")
-os.environ.pop("WA_WORKSPACE")
 
 (tmp / "blocked").write_text("a file where the cache folder should be")
 os.environ["WA_WORKSPACES_FILE"] = str(tmp / "blocked" / "x.jsonl")

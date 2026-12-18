@@ -22,11 +22,11 @@ Read: voice, components, tasks, git, pr-flow, pr, phrasing, lint, archtest, buil
 5. **Task** — title `Update whackagent to <installed>`, type `refactor`, no sprint, size `quickwin`. Criteria: one per row, last `config holds whackagent_version: <installed>`.
    - `files` → key = slug of the title (**tasks → Ids**), file written in step 6.
    - `board` → `create`, `set-state <n> todo` (setup op, **store → Helper**), `claim <n> coding` (**store → Locks**), `develop` on `branch.base`.
-6. **Worktree** at `../.wa-worktrees/<key>` on the task branch: `round take --worktree` (**round → Jobs**). Every later step runs there.
+6. **Worktree** at `~/.whackagent/worktrees/<repo>/<key>` on the task branch: `round take --worktree` (**round → Jobs**). Every later step runs there.
    - `files` → create the task there (**store**), state `coding`: the main checkout stays clean.
 7. **Plan** — echo the rows as one **Plan**, migrations first, then sync, stamp last. No `ok?`: the PR is the review.
 8. **Apply** in plan order: migration → its `## Apply` (own branch or commit there → as it says), sync row → its **Sync** step.
-   - Failure → stop, rows after it untouched. Task stays `coding`, lock held: say so.
+   - Failure → fix that row, run it again. Still red → **Question**, rows after it untouched, lock held.
 9. **Stamp** — `whackagent_version: <installed>` at the top of `.whackagent/config.md`, under the header comment. Key there → value replaced, the one value this skill changes.
 10. **Deliver** — `## Implementation`: the rows, each ✅ / skipped. State `to-close`. Commit (**git → Commits**), task file included. `files` PR flow: moved to the main checkout, never committed (**pr-flow → Files**).
     - PR flow → push, PR per **pr-flow → Rounds** then `round publish --ready` (**round → Jobs**). Body (**pr**): what changes for the team, each copied module and moved section named.
@@ -76,6 +76,6 @@ Project vs this plugin version. Runs after migrations: they read keys sync would
 ## Next
 
 - PR open → `→ next: review the PR, merge`.
-- `files`, landed or left → `→ next: /wa-close <id>`.
-- Up to date → `→ next: /wa-board`.
+- `files`, merged or left → `→ next: /wa-close <id>`.
+- Up to date → `→ next: /wa-autopilot`.
 - Failure → fix, re-run `/wa-update`.
