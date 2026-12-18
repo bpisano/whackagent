@@ -13,12 +13,17 @@ mod below;
 use below::{Below, BelowLine};
 
 use super::{
-    board::{self, CLEAR_SELECTION, OPEN, PICK, next_label},
+    board::{
+        self, BROWSE_SHORTCUTS, CLEAR_SELECTION, OPEN, PICK, SEARCH_SHORTCUTS, TYPE_AGAIN,
+        next_label,
+    },
+    prompt::Prompt,
+    search,
     thread_tasks::{Marks, TaskLine},
 };
 use crate::{
-    app::{App, Msg, Subject, ThreadCursor, ThreadFocus},
-    components::{Badge, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
+    app::{App, Msg, Search, Subject, ThreadCursor, ThreadFocus},
+    components::{Badge, Found, List, ListLine, ListMove, NavBar, Panel, Scroll, Shortcut},
     domain::{NextStep, Task, TaskKey, ThreadLevel},
     theme::{Tone, glyphs, spacing},
 };
@@ -146,8 +151,19 @@ impl<'a> Conversation<'a> {
             .cloned()
     }
 
+    /// The rows of the panel in reading order, its tasks then the entries under them, each
+    /// with whether `search` finds it.
+    pub(super) fn search_rows(&self, search: &Search) -> Vec<(ThreadCursor, bool)> {
+        self.app
+            .thread_tasks()
+            .into_iter()
+            .map(|(task, _)| (ThreadCursor::Task(task.key.clone()), search.finds_task(task)))
+            .chain(Below::of(self.app).search_rows(search))
+            .collect()
+    }
+
     /// The row of the panel on screen under the cursor.
-    fn cursor_row(&self) -> Option<ThreadCursor> {
+    pub(super) fn cursor_row(&self) -> Option<ThreadCursor> {
         self.cursor(&Below::of(self.app))
     }
 
@@ -189,6 +205,14 @@ impl<'a> Conversation<'a> {
         }
         if self.app.thread_focus() == ThreadFocus::Conversation {
             return vec![TO_TASKS, DETACH];
+        }
+        match self.app.search() {
+            Some(search) if !search.is_browsing() => return SEARCH_SHORTCUTS.to_vec(),
+            Some(_) => {
+                let walk = BROWSE_SHORTCUTS.into_iter();
+                return walk.chain([OPEN, TYPE_AGAIN, DETACH]).collect();
+            }
+            None => {}
         }
         let leave = if self.app.selection().is_some() {
             CLEAR_SELECTION
@@ -260,6 +284,9 @@ impl<'a> Conversation<'a> {
         }
         list.viewport(page, Vec::new(), cursor)
             .show(content, buf, scroll);
+        if let Some(search) = self.app.search().filter(|search| !search.query().is_empty()) {
+            Found::new(search.query()).render(content, buf);
+        }
     }
 
     fn layout(area: Rect) -> [Rect; 3] {
@@ -315,7 +342,19 @@ impl StatefulWidget for Conversation<'_> {
         if let Some(terminal) = self.terminal {
             PseudoTerminal::new(terminal).render(terminal_area, buf);
         }
+        // The panel's own toolbar: the terminal keeps its size while a search shows.
+        let prompt = self.app.search().map(|search| Prompt::Search {
+            search,
+            found: search::found(self.app, search),
+        });
+        let [tasks_area, bar] = match &prompt {
+            Some(_) => Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(tasks_area),
+            None => [tasks_area, Rect::default()],
+        };
         self.render_tasks(cursor.as_ref(), tasks_area, buf, scroll);
+        if let Some(prompt) = &prompt {
+            prompt.render(bar, buf);
+        }
     }
 }
 
@@ -745,6 +784,33 @@ mod tests {
             );
         })?;
         insta::assert_snapshot!(terminal.backend());
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_in_a_workspace_walks_its_panel_tasks_then_entries() -> anyhow::Result<()> {
+        let mut app = workspace_app();
+        press(&mut app, SHIFT_TAB);
+        let typed = ['/', 't', 'i', 'm', 'e', 'l', 'i', 'n', 'e'].map(KeyCode::Char);
+        for code in typed.into_iter().chain([KeyCode::Enter]) {
+            let screen = crate::screens::ActiveScreen::new(&app);
+            if let Some(msg) = screen.on_key(KeyEvent::from(code)) {
+                update(&mut app, msg);
+            }
+        }
+        let task_199 = ThreadCursor::Task(TaskKey::Number(TaskId(199)));
+        assert_eq!(app.thread_cursor(), Some(&task_199));
+        let next = crate::screens::ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Char('n')));
+        if let Some(msg) = next {
+            update(&mut app, msg);
+        }
+        assert_eq!(app.thread_cursor(), Some(&ThreadCursor::Entry(EntryId::Run(0))));
+        let mut terminal = Terminal::new(TestBackend::new(140, 26))?;
+        terminal.draw(|frame| {
+            frame.render_stateful_widget(Conversation::new(&app, None), frame.area(), &mut Scroll::default());
+        })?;
+        let bottom: String = (0..140).map(|x| terminal.backend().buffer()[(x, 25)].symbol()).collect();
+        assert!(bottom.contains("Search : timeline   2 résultats"), "{bottom}");
         Ok(())
     }
 

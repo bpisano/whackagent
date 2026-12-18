@@ -74,16 +74,18 @@ const MERGE_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new(glyphs::ENTER, "merger"),
     Shortcut::new("esc", "annuler"),
 ];
-const SEARCH_SHORTCUTS: [Shortcut; 2] = [
+/// `↵` and `esc` while typing a search's query.
+pub(in crate::screens) const SEARCH_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new(glyphs::ENTER, "parcourir"),
     Shortcut::new("esc", "effacer"),
 ];
-const BROWSE_SHORTCUTS: [Shortcut; 2] = [
+/// `n` and `b` while walking a search's matches.
+pub(in crate::screens) const BROWSE_SHORTCUTS: [Shortcut; 2] = [
     Shortcut::new("n", "suivant"),
     Shortcut::new("b", "précédent"),
 ];
 /// `esc` while walking a search's matches: back to typing its query.
-const TYPE_AGAIN: Shortcut = Shortcut::new("esc", "search");
+pub(in crate::screens) const TYPE_AGAIN: Shortcut = Shortcut::new("esc", "search");
 const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 
 /// Bottom of the board: the open text field over its keys, else the hint bar, after how many
