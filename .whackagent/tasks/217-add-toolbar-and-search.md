@@ -1,6 +1,6 @@
 ---
 issue: 217
-status: todo
+status: to-test
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -36,8 +36,26 @@ created: 2026-12-13
 
 ## Implementation
 
+stacked on: wa/216-add-navigation-history @ f6e335f7
+- Files: `scripts/board-hook`, `scripts/github-board`, `scripts/test-board-hook`, `scripts/test-github-board`, `scripts/test-wa-clean`, `scripts/test-wa-flow`, `scripts/test-workspaces`, `scripts/wa-flow`, `scripts/workspaces.py`, `tui/examples/demo.rs`, `tui/src/actions.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/set_aside.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/app/field.rs`, `tui/src/app/search.rs`, `tui/src/components.rs`, `tui/src/components/found.rs`, `tui/src/components/muted.rs`, `tui/src/components/nav_bar.rs`, `tui/src/components/row.rs`, `tui/src/components/wrap.rs`, `tui/src/domain.rs`, `tui/src/domain/next_step.rs`, `tui/src/domain/project.rs`, `tui/src/domain/pull_request.rs`, `tui/src/domain/session.rs`, `tui/src/domain/thread_history.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/inbox.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain/workspaces/view.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/domain_components/task_row.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/board/task_list.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/conversation/below.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/thread_row.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/screens/prompt.rs`, `tui/src/screens/search.rs`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_merge_confirm_starts_the_rest_and_asks_in_the_toolbar.snap`, `tui/src/screens/snapshots/whackagent__screens__conversation__tests__a_workspace_shows_its_breadcrumb_tasks_and_timeline.snap`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__groups_go_two_blank_lines_apart_without_a_label.snap.new`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__the_newest_action_comes_first_with_the_question_under_its_task.snap.new`, `tui/src/screens/snapshots/whackagent__screens__search__tests__slash_opens_the_search_with_no_count_until_a_query_finds_rows.snap`, `tui/src/screens/thread_tasks.rs`, `tui/src/screens/workspace_timeline.rs`, `tui/src/sources.rs`, `tui/src/sources/pull_requests.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sources/transcript/asked.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/merge.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/src/theme/styles.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
+- Build: ✅ wa check green
+- Mixed step (launch + merge): ⇥ launches at once, asks only before the merges (NextStep::only_merges); old multi-line confirm deleted. Product choice made per proto.
+- New line named Prompt (screens/prompt.rs): components::Toolbar is the hint bar. Glossary rows Toolbar / Hint bar worth adding.
+- PullRequest gained head and base from gh pr list.
+- Search scope: visible board rows then inbox; archived workspaces join as last group while a query is typed.
+- / not in the default hint bar nor help legend.
+- Two fixups landed on commits outside this task's range (fixup! feat: workspace view 3fa6ed4c, fixup! feat: navigation history 748e9c17).
+
 ## Review
 
 ## Verification
+
+- ⇥ on task with PR to merge → toolbar "? Merger PR #… <branch> → main", ? pulses, rest dim; esc → nothing merged. Snapshot + tests in screens/board.rs.
+- / → "Search :" no count; tim → "2 résultats", matches yellow underlined. Render snapshot + style checks in screens/search.rs.
+- ↵ → first match on board; n n → into the inbox; b back.
+- esc while browsing → typing again, query kept; esc again clears and closes.
+- / ↑ → last query back (session only, no duplicates).
+- ↵ on a workspace while searching → conversation opens, search closed.
+- cargo test: red only on pre-existing base failures (sync::worker date test, 2 #214 inbox snapshots).
 
 ## Feedback
