@@ -71,8 +71,8 @@ const FIELD_SHORTCUTS: [Shortcut; 2] = [
 ];
 const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 
-/// Bottom of the board: the open text field over its keys, else the toolbar, after how many
-/// tasks are picked.
+/// Bottom of the board: the open text field over its keys, else the toolbar, after why the last
+/// action failed, else how many tasks are picked.
 pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
@@ -184,9 +184,10 @@ impl Widget for Footer<'_> {
             let shortcuts = self.shortcuts(next.as_deref());
             let picked = self.picked_count().map(picked);
             let toolbar = Toolbar::new(&shortcuts).with_pinned(HELP);
-            let toolbar = match &picked {
-                Some(picked) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
-                None => toolbar,
+            let toolbar = match (self.app.notice(), &picked) {
+                (Some(notice), _) => toolbar.with_status(Badge::new(notice, Tone::Danger)),
+                (None, Some(picked)) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
+                (None, None) => toolbar,
             };
             toolbar.render(area, buf);
             return;

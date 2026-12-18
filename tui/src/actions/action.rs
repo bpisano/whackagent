@@ -36,6 +36,21 @@ pub enum Action {
 }
 
 impl Action {
+    /// The tasks it changes that the screen already shows changed, waiting for its answer:
+    /// none for an action shown once done.
+    #[must_use]
+    pub fn shown_ahead(&self) -> Option<Vec<TaskKey>> {
+        match self {
+            Self::Cancel { tasks } => Some(tasks.clone()),
+            Self::Restore { tasks } => Some(tasks.iter().map(|(task, _)| task.clone()).collect()),
+            Self::SetSprint { .. }
+            | Self::Release { .. }
+            | Self::Next(_)
+            | Self::Update
+            | Self::Stop(_) => None,
+        }
+    }
+
     /// Whether it changes task states, which then need a fresh read.
     #[must_use]
     pub fn changes_board(&self) -> bool {

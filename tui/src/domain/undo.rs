@@ -19,20 +19,11 @@ pub struct TaskMove {
 /// An action the TUI can take back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reversible {
-    /// These tasks of the project at `root` canceled, each as it was before.
-    Cancel {
-        /// The project's main checkout.
-        root: PathBuf,
-        /// The tasks, each in the state it left.
-        tasks: Vec<Task>,
-    },
-    /// These canceled tasks of the project at `root` put back, each in the state it goes to.
-    Restore {
-        /// The project's main checkout.
-        root: PathBuf,
-        /// The tasks, each in the state it goes back to.
-        tasks: Vec<Task>,
-    },
+    /// These tasks canceled, each with its project's main checkout, as it was before.
+    Cancel(Vec<(PathBuf, Task)>),
+    /// These canceled tasks put back, each with its project's main checkout, in the state it
+    /// goes back to.
+    Restore(Vec<(PathBuf, Task)>),
     /// These workspaces archived.
     Archive(Vec<WorkspaceId>),
     /// These archived workspaces back in the inbox.
@@ -46,14 +37,8 @@ impl Reversible {
     #[must_use]
     pub fn inverse(&self) -> Self {
         match self {
-            Self::Cancel { root, tasks } => Self::Restore {
-                root: root.clone(),
-                tasks: tasks.clone(),
-            },
-            Self::Restore { root, tasks } => Self::Cancel {
-                root: root.clone(),
-                tasks: tasks.clone(),
-            },
+            Self::Cancel(tasks) => Self::Restore(tasks.clone()),
+            Self::Restore(tasks) => Self::Cancel(tasks.clone()),
             Self::Archive(ids) => Self::Unarchive(ids.clone()),
             Self::Unarchive(ids) => Self::Archive(ids.clone()),
             Self::Move(moves) => Self::Move(
@@ -122,14 +107,10 @@ mod tests {
     use crate::domain::{TaskId, TaskState};
 
     fn cancel_42() -> Reversible {
-        Reversible::Cancel {
-            root: PathBuf::from("/repo"),
-            tasks: vec![Task::new(
-                TaskKey::Number(TaskId(42)),
-                "Add login",
-                TaskState::Todo,
-            )],
-        }
+        Reversible::Cancel(vec![(
+            PathBuf::from("/repo"),
+            Task::new(TaskKey::Number(TaskId(42)), "Add login", TaskState::Todo),
+        )])
     }
 
     fn move_42() -> Reversible {

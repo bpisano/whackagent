@@ -89,7 +89,8 @@ impl<'a> Inbox<'a> {
     }
 
     /// What the inbox does with `key` while it has the focus. `x` archives the picked
-    /// workspaces, else the one under the cursor. `↵` on a task opens its workspace on it.
+    /// workspaces, else cancels the picked tasks, else acts on the cursor's: archives its
+    /// workspace, cancels its task. `↵` on a task opens its workspace on it.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> PanelKey {
         let workspaces = self.app.inbox();
@@ -136,7 +137,13 @@ impl<'a> Inbox<'a> {
             KeyCode::Char('x') if id.is_some() && !picked.is_empty() => {
                 Some(Msg::ArchiveWorkspaces(picked.iter().cloned().collect()))
             }
-            KeyCode::Char('x') => id.map(|id| Msg::ArchiveWorkspaces(vec![id.clone()])),
+            KeyCode::Char('x') if self.app.picked_tasks() > 0 => {
+                Some(Msg::Cancel(self.app.picked_task_keys()))
+            }
+            KeyCode::Char('x') => match cursor {
+                Some(PanelRow::Task(root, key)) => Some(Msg::Cancel(vec![(root.clone(), key.clone())])),
+                _ => id.map(|id| Msg::ArchiveWorkspaces(vec![id.clone()])),
+            },
             _ => return PanelKey::Passed,
         };
         PanelKey::Taken(msg)

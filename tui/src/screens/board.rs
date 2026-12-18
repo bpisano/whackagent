@@ -109,9 +109,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('s') => self
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
-            KeyCode::Char('x') => self
-                .changeable_targets()
-                .map(|tasks| Msg::Act(Action::Cancel { tasks })),
+            KeyCode::Char('x') => self.cancel(),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -203,6 +201,15 @@ impl<'a> Board<'a> {
         (!tasks.is_empty()).then_some(tasks)
     }
 
+    /// `x`: cancels [`Self::changeable_targets`].
+    fn cancel(&self) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let tasks = self.changeable_targets()?;
+        Some(Msg::Cancel(
+            tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
+        ))
+    }
+
     /// Releasing the cursor task's lock, only when it is orphan and the board has a script.
     fn release_purpose(&self) -> Option<Purpose> {
         let has_board = self
@@ -255,9 +262,6 @@ impl<'a> Board<'a> {
         {
             nav_bar = nav_bar
                 .with_notice(Badge::new(trouble.text(), Tone::Warning).with_symbol(glyphs::STALE));
-        }
-        if let Some(notice) = self.app.notice() {
-            nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
         }
         let progress = match (self.app.install_step(), self.app.progress()) {
             (Some(step), _) => Some(Progress::new(INSTALL_LABEL, step, INSTALL_STEPS)),
@@ -1095,7 +1099,7 @@ mod tests {
         );
         assert_eq!(
             press(&app, KeyCode::Char('x')),
-            Some(Msg::Act(Action::Cancel { tasks: vec![login] }))
+            Some(Msg::Cancel(vec![(std::path::PathBuf::from("/Users/me/Dev/notes"), login)]))
         );
     }
 

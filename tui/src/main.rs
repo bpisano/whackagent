@@ -328,6 +328,11 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                         });
                     }
                     Flow::Act(request) => act(actions, &app, request, (*outbox).clone()),
+                    Flow::Acts(requests) => {
+                        for request in requests {
+                            act(actions, &app, request, (*outbox).clone());
+                        }
+                    }
                     Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
                     Flow::Detach => detach(&mut app, &mut conversation),
                     Flow::DetachThen(request) => {
@@ -459,9 +464,9 @@ fn job_link(
     })
 }
 
-/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
-/// a board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
-/// update, the job it started.
+/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message,
+/// the answer for tasks the screen shows changed ahead of it too; a board change asks for a fresh
+/// fetch, failed or not: what ran before the failure stays; an update, the job it started.
 fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
     let actions = actions.seeing(app.busy_jobs());
     thread::spawn(move || {
@@ -470,7 +475,12 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
-        let failure = ran.err().map(|error| match &request.action {
+        let settled = request.action.shown_ahead().map(|tasks| Msg::Settled {
+            root: request.root.clone(),
+            tasks,
+            failure: ran.as_ref().err().map(ToString::to_string),
+        });
+        let failure = ran.err().filter(|_| settled.is_none()).map(|error| match &request.action {
             Action::Next(step) => Msg::StepFailed {
                 root: request.root.clone(),
                 step: step.clone(),
@@ -479,7 +489,7 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             _ => Msg::ActionFailed(error.to_string()),
         });
         let refresh = request.action.changes_board().then_some(Msg::Refresh);
-        for msg in started.into_iter().chain(failure).chain(refresh) {
+        for msg in started.into_iter().chain(settled).chain(failure).chain(refresh) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }

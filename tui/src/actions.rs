@@ -466,8 +466,10 @@ mod tests {
             let Some(msg) = ActiveScreen::new(app).on_key(key) else {
                 continue;
             };
-            if let Flow::Act(request) = update(app, msg) {
-                requests.push(request);
+            match update(app, msg) {
+                Flow::Act(request) => requests.push(request),
+                Flow::Acts(acts) => requests.extend(acts),
+                _ => {}
             }
         }
         requests

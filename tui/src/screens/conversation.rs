@@ -106,6 +106,7 @@ impl<'a> Conversation<'a> {
             (KeyCode::Char(' '), ThreadCursor::Task(key)) => board::pick(self.task(key)),
             (KeyCode::Tab, ThreadCursor::Task(key)) => self.next_step(key).map(board::run_next),
             (KeyCode::Enter, ThreadCursor::Task(key)) => Some(Msg::Open(key.clone())),
+            (KeyCode::Char('x'), ThreadCursor::Task(key)) => self.cancel(key),
             (KeyCode::Enter, row @ (ThreadCursor::History(_) | ThreadCursor::Entry(_))) => {
                 let entry = below.session(row)?;
                 let on_screen = self
@@ -149,6 +150,17 @@ impl<'a> Conversation<'a> {
     /// The row of the panel on screen under the cursor.
     fn cursor_row(&self) -> Option<ThreadCursor> {
         self.cursor(&Below::of(self.app))
+    }
+
+    /// `x`: cancels the picked tasks, else the task `key`.
+    fn cancel(&self, key: &TaskKey) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let picked = self.app.picked_task_keys();
+        Some(Msg::Cancel(if picked.is_empty() {
+            vec![(root.to_path_buf(), key.clone())]
+        } else {
+            picked
+        }))
     }
 
     /// The task `key` of the open project: the thread's, once its tasks took the keys.
@@ -305,7 +317,7 @@ impl StatefulWidget for Conversation<'_> {
             .app
             .attach_failed()
             .map(|code| format!("claude attach s'est arrêté (code {code})"));
-        if let Some(failure) = &failure {
+        if let Some(failure) = failure.as_deref().or_else(|| self.app.notice()) {
             nav_bar = nav_bar.with_notice(Badge::new(failure, Tone::Danger));
         } else if self.app.is_starting() {
             nav_bar = nav_bar.with_notice(Badge::new(STARTING, Tone::Dim));
