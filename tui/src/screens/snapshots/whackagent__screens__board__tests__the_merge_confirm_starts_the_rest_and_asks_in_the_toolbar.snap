@@ -1,0 +1,15 @@
+---
+source: src/screens/board.rs
+assertion_line: 1117
+expression: "snapshot(&app, 80, 10)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" weathr                                                                         "
+"                                                                                "
+"┌─ 1.9                                                                          "
+"│ 1   #194 Ajouter les badges de jours de visite                        PR #195"
+"│   ⠋  #219 Afficher la pluie heure par heure                                   "
+"                                                                                "
+"?  Merger PR #195  wa/194-ajouter-les-badges → main                             "
+"↵ merger   esc annuler                                                          "

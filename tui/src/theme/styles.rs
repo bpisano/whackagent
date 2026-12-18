@@ -12,6 +12,10 @@ pub const MUTED_ROW: Style = Style::new().fg(colors::DIM).remove_modifier(Modifi
 pub const MARKED_TITLE: Style = Style::new().add_modifier(Modifier::BOLD);
 /// Title of a plan step done: crossed out.
 pub const DONE_STEP: Style = Style::new().add_modifier(Modifier::CROSSED_OUT);
+/// Text a search found: yellow, underlined.
+pub const FOUND: Style = Style::new()
+    .fg(colors::FOUND)
+    .add_modifier(Modifier::UNDERLINED);
 /// Block caret of a text field.
 pub const CARET: Style = Style::new().fg(colors::BACKGROUND).bg(colors::FOREGROUND);
 /// Name of a sprint in its bracket.

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
-    style::Color,
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
@@ -40,6 +40,7 @@ pub struct Row<'a> {
     badges: &'a [Badge<'a>],
     link: Option<Link<'a>>,
     project: Option<(&'a str, Color)>,
+    tint: Option<Color>,
     guide: Option<&'a str>,
     selected: bool,
     emphasis: Emphasis,
@@ -62,6 +63,7 @@ impl<'a> Row<'a> {
             badges: &[],
             link: None,
             project: None,
+            tint: None,
             guide: None,
             selected: false,
             emphasis: Emphasis::Plain,
@@ -142,6 +144,15 @@ impl<'a> Row<'a> {
     pub const fn with_project(self, name: &'a str, hue: Color) -> Self {
         Self {
             project: Some((name, hue)),
+            ..self
+        }
+    }
+
+    /// Fills the background with `tint` from the reference, else the title, to the right end.
+    #[must_use]
+    pub const fn with_tint(self, tint: Color) -> Self {
+        Self {
+            tint: Some(tint),
             ..self
         }
     }
@@ -250,6 +261,17 @@ impl StatefulWidget for Row<'_> {
                 title.render(title_area, buf);
                 buf.set_style(area, styles::MUTED_ROW);
             }
+        }
+        if let Some(tint) = self.tint {
+            let reference = self.reference.map_or(0, |reference| {
+                width_of(&Line::from(reference)) + spacing::WORD_GAP
+            });
+            let [_, tinted] = Layout::horizontal([
+                Constraint::Length(lead_area.width.saturating_sub(reference)),
+                Constraint::Fill(1),
+            ])
+            .areas(area);
+            buf.set_style(tinted, Style::new().bg(tint));
         }
         if self.selected {
             buf.set_style(area, styles::SELECTED_ROW);

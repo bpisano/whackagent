@@ -14,13 +14,13 @@ trap 'rm -rf "$TMP"' EXIT
 fail=0
 err() { echo "❌ $1"; fail=1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-export WA_DERIVED_DATA="$TMP/dd" WA_LINKS_FILE="$TMP/links.json"
+export WA_DERIVED_DATA="$TMP/dd" WA_WORKSPACES_FILE="$TMP/workspaces.jsonl"
 unset CLAUDE_CODE_SESSION_ID
 
 # Scripts copied beside a fake board: states from $TMP/states.json, `list` slowed by $TMP/slow.
 S="$TMP/scripts"
 mkdir -p "$S" "$TMP/bin" "$TMP/prs"
-cp scripts/wa-clean scripts/board-hook scripts/session_links.py scripts/wa_config.py "$S/"
+cp scripts/wa-clean scripts/board-hook scripts/git_tools.py scripts/wa_config.py scripts/workspaces.py "$S/"
 cat > "$S/github-board" <<EOF
 #!/usr/bin/env bash
 [ "\$1" = list ] || exit 0
