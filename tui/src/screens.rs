@@ -341,6 +341,33 @@ mod tests {
     }
 
     #[test]
+    fn up_on_the_first_task_focuses_the_tabs_where_right_opens_the_next_project() {
+        let mut first = Project::new("/repo/whackagent");
+        first.tasks = vec![Task::new(
+            TaskKey::Number(TaskId(42)),
+            "Add workspaces",
+            TaskState::Todo,
+        )];
+        let mut app = App::new(vec![first, Project::new("/repo/weathr")]);
+        update(
+            &mut app,
+            Msg::Select(crate::app::BoardRow::Task(TaskKey::Number(TaskId(42)))),
+        );
+        let press = |app: &mut App, code: KeyCode| {
+            let msg = ActiveScreen::new(app).on_key(KeyEvent::from(code));
+            if let Some(msg) = msg.clone() {
+                update(app, msg);
+            }
+            msg
+        };
+        assert_eq!(press(&mut app, KeyCode::Up), Some(Msg::Focus(Focus::Projects)));
+        assert_eq!(app.focus(), Focus::Projects);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.open(), Some(1));
+        assert_eq!(press(&mut app, KeyCode::Down), Some(Msg::Focus(Focus::Board)));
+    }
+
+    #[test]
     fn control_c_quits_from_the_merge_confirm() {
         let mut project = Project::new("/repo");
         project.tasks = vec![Task {
