@@ -198,7 +198,7 @@ mod tests {
     fn an_empty_query_is_never_kept() {
         let mut past = Vec::new();
         assert!(!Search::default().browse(&mut past));
-        assert!(past.is_empty());
+        assert_eq!(past, Vec::<String>::new());
     }
 
     #[test]
