@@ -35,7 +35,9 @@ use whackagent::{
     render,
     saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
+    sources::{
+        LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner, WorkspaceJournal,
+    },
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
     thread_events::ThreadEventsFile,
@@ -53,6 +55,8 @@ const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(500);
 /// Where the board scripts and `scripts/board-hook` write the links, in tests.
 const LINKS_VAR: &str = "WA_LINKS_FILE";
+/// Where the board scripts and `scripts/board-hook` write the workspace journal, in tests.
+const JOURNAL_VAR: &str = "WA_WORKSPACES_FILE";
 const CLAUDE_HOME: &str = ".claude";
 
 fn main() -> Result<()> {
@@ -172,6 +176,7 @@ fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
         runner: Arc::new(SystemRunner),
         processes: Arc::new(SystemProcesses),
         links: links_source(home),
+        journal: journal(home),
         machine: Machine::new(&rustix::system::uname().nodename().to_string_lossy()),
         ttls: Ttls::default(),
     }
@@ -179,6 +184,10 @@ fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
 
 fn links_source(home: &Path) -> LinksSource {
     env::var_os(LINKS_VAR).map_or_else(|| LinksSource::in_home(home), LinksSource::new)
+}
+
+fn journal(home: &Path) -> WorkspaceJournal {
+    env::var_os(JOURNAL_VAR).map_or_else(|| WorkspaceJournal::in_home(home), WorkspaceJournal::new)
 }
 
 /// The tabs as the user left them; none from a file an older build wrote.

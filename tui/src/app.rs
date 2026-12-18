@@ -20,7 +20,7 @@ use crate::{
     domain::{
         Backend, BatchTaskState, HiddenSessions, JobId, Launch as SkillLaunch, Launched, Mark,
         NextStep, Project, Selection, Session, SessionId, SessionStatus, SessionTarget, StepNote,
-        Tabs, Task, TaskKey, ThreadEvents,
+        Tabs, Task, TaskKey, ThreadEvents, Workspaces,
     },
     theme::{ProjectHue, spacing},
 };
@@ -252,6 +252,8 @@ pub enum Msg {
     Quit,
     /// The projects as the sync sees them now: the cached snapshot first, then live data.
     Projects(Vec<Project>),
+    /// The workspaces as the journal tells them now.
+    Workspaces(Workspaces),
     /// Slow work in flight, none once it all landed.
     Progress(Option<SyncProgress>),
     /// News of the whackagent release newer than this TUI, or of its install.
@@ -418,6 +420,7 @@ pub enum Flow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
     projects: Option<Vec<Project>>,
+    workspaces: Workspaces,
     open: Option<PathBuf>,
     tab_order: Vec<PathBuf>,
     hues: BTreeMap<PathBuf, ProjectHue>,
@@ -471,6 +474,7 @@ impl App {
     pub const fn loading() -> Self {
         Self {
             projects: None,
+            workspaces: Workspaces::new(),
             open: None,
             tab_order: Vec::new(),
             hues: BTreeMap::new(),
@@ -547,6 +551,12 @@ impl App {
     #[must_use]
     pub fn projects(&self) -> &[Project] {
         self.projects.as_deref().unwrap_or_default()
+    }
+
+    /// The workspaces, none before the journal's first line.
+    #[must_use]
+    pub const fn workspaces(&self) -> &Workspaces {
+        &self.workspaces
     }
 
     /// Whether the sync has sent no project yet.
@@ -1066,6 +1076,14 @@ impl App {
             .projects()
             .get(next)
             .map(|project| project.root().to_path_buf());
+    }
+
+    fn open_tab(&mut self, index: usize) -> Flow {
+        let Some(project) = self.projects().get(index) else {
+            return Flow::Continue;
+        };
+        self.open = Some(project.root().to_path_buf());
+        Flow::SaveTabs
     }
 
     fn move_tab(&mut self, side: Side) {
@@ -1683,19 +1701,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::RefreshStarted => app.refresh_started(),
         Msg::Quit => return Flow::Quit,
         Msg::Projects(projects) => return app.set_projects(projects, Instant::now()),
+        Msg::Workspaces(workspaces) => app.workspaces = workspaces,
         Msg::Progress(progress) => app.progress_changed(progress),
         Msg::Release(msg) => return app.release_changed(msg),
         Msg::SwitchTab(side) => {
             app.switch_tab(side);
             return Flow::SaveTabs;
         }
-        Msg::OpenTab(index) => {
-            let Some(project) = app.projects().get(index) else {
-                return Flow::Continue;
-            };
-            app.open = Some(project.root().to_path_buf());
-            return Flow::SaveTabs;
-        }
+        Msg::OpenTab(index) => return app.open_tab(index),
         Msg::MoveTab(side) => {
             app.move_tab(side);
             return Flow::SaveTabs;

@@ -3,7 +3,10 @@
 # ~/.cache/whackagent/board/<owner>-<number>.stamp, a list writes none, a stamp that can't be
 # written leaves the claim a success. And links the Claude session: claim and release write a
 # row (a claim that moved the card with its states), outside Claude or on a taken claim none,
-# links that can't be written leave the claim a success. Hermetic: the ops faked, $HOME and $WA_LINKS_FILE in a temp folder.
+# links that can't be written leave the claim a success. And journals the workspace events: claim,
+# release, set-state and create write a line (`ws` from $WA_WORKSPACE), a taken claim none, a
+# journal that can't be written leaves the claim a success.
+# Hermetic: the ops faked, $HOME, $WA_LINKS_FILE and $WA_WORKSPACES_FILE in a temp folder.
 # Run before any commit touching scripts/github-board.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -29,6 +32,9 @@ board.op_release = lambda args: None
 links = tmp / "links.json"
 os.environ["WA_LINKS_FILE"] = str(links)
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+journal_file = tmp / "workspaces.jsonl"
+os.environ["WA_WORKSPACES_FILE"] = str(journal_file)
+os.environ.pop("WA_WORKSPACE", None)
 fail = False
 
 
@@ -100,6 +106,50 @@ check(rows()[-1] == ("s1", 42, "grilling", "create", None), "create links the se
 os.environ["WA_LINKS_FILE"] = str(blocked / "links.json")
 check(run(home, "claim", "14", "coding") == 0, "unwritable links leave the claim a success")
 
+
+def events():
+    return [json.loads(line) for line in journal_file.read_text().splitlines()] if journal_file.exists() else []
+
+
+def last_event(*keys):
+    return tuple(events()[-1].get(key) for key in keys)
+
+
+check(last_event("event", "task", "to") == ("claim", 14, None), "a claim keeping its state journals no states")
+
+os.environ["WA_WORKSPACE"] = "W3"
+board.op_claim = lambda args: ("todo", "coding")
+check(run(home, "claim", "42", "coding") == 0, "claim in a workspace succeeds")
+check(last_event("event", "ws", "task", "phase", "from", "to") == ("claim", "W3", 42, "coding", "todo", "coding"),
+      f"claim with WA_WORKSPACE: got {events()[-1]}")
+
+os.environ.pop("WA_WORKSPACE")
+run(home, "claim", "42", "coding")
+check(last_event("event", "task", "to") == ("claim", 42, "coding") and "ws" not in events()[-1],
+      f"claim without the var: got {events()[-1]}")
+
+count = len(events())
+board.op_claim = taken_claim
+run(home, "claim", "15", "coding")
+check(len(events()) == count, "taken claim journals nothing")
+
+board.op_release = lambda args: None
+board.op_set_state = lambda args: None
+board.op_cancel = lambda args: None
+run(home, "release", "42", "coding", "--reset-to", "todo")
+check(last_event("event", "task", "to") == ("release", 42, "todo"), f"release: got {events()[-1]}")
+run(home, "set-state", "42", "to-test")
+check(last_event("event", "task", "to") == ("state", 42, "to-test"), f"set-state: got {events()[-1]}")
+run(home, "cancel", "42", "--reason", "r")
+check(last_event("event", "task", "to") == ("state", 42, "canceled"), f"cancel: got {events()[-1]}")
+
+run(home, "create", "--title", "Add TUI inbox", "--summary", "s")
+check(last_event("event", "task", "to") == ("create", 42, "draft"), f"create: got {events()[-1]}")
+
+board.op_claim = lambda args: None
+os.environ["WA_WORKSPACES_FILE"] = str(blocked / "workspaces.jsonl")
+check(run(home, "claim", "14", "coding") == 0, "unwritable journal leaves the claim a success")
+
 # land: the grill's task file pushed on its branch in one call, then the card reconciled
 import subprocess
 g = lambda cwd, *a: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True).stdout.strip()
@@ -128,5 +178,5 @@ check(len(g(repo, "worktree", "list").splitlines()) == 1, "land leaves no worktr
 sys.exit(1 if fail else 0)
 EOF
 status=$?
-[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write, links the session on claim, release and create"
+[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write, links the session and journals workspace events"
 exit $status

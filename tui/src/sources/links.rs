@@ -152,6 +152,12 @@ impl LinksSource {
         Self::new(home.join(LINKS))
     }
 
+    /// The links file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Every link by main checkout, oldest first, each told how its session runs from
     /// `running`. None before the first claim.
     ///

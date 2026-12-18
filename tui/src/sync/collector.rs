@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -10,10 +10,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Board, Merge, SyncConfig, project_sync::ProjectSync};
+use super::{
+    Board, Merge, SyncConfig,
+    local_files::LocalFiles,
+    local_reads::{LocalReads, SessionsRead},
+    project_sync::ProjectSync,
+};
 use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
-    domain::{Backend, Project, PullRequest, Session, SessionLink, TaskKey},
+    domain::{
+        Backend, Project, PullRequest, Session, SessionLink, SessionStatus, TaskKey, Workspaces,
+    },
     sources::{
         Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, PlaneSource,
         ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
@@ -22,12 +29,17 @@ use crate::{
 };
 
 const GIT_FOLDER: &str = ".git";
+/// Where git keeps each worktree, inside `.git`.
+const WORKTREES: &str = "worktrees";
+/// What `git status` rewrites: re-reading on it would loop on the sync's own `git status`.
+const INDEX_FILES: [&str; 2] = ["index", "index.lock"];
+const WHACKAGENT_FOLDER: &str = ".whackagent";
 /// Quiet time after a board stamp before the board is fetched: one write touches it in a burst.
 const STAMP_DEBOUNCE: Duration = Duration::from_millis(300);
 /// Watched with what they hold: branch tips, loose and logged.
 const REF_FOLDERS: [&str; 2] = [".git/refs", ".git/logs/refs"];
 /// What moves when git writes a ref, inside `.git`: a push, a fetch, a commit, a `pack-refs`.
-const REF_PATHS: [&str; 4] = ["refs", "logs/refs", "packed-refs", "FETCH_HEAD"];
+const REF_PATHS: [&str; 5] = ["refs", "logs/refs", "packed-refs", "FETCH_HEAD", "HEAD"];
 
 /// What the sync thread waits on.
 #[derive(Debug)]
@@ -67,8 +79,10 @@ pub(super) struct Collector {
     progress: SyncProgress,
     /// Whether the user asked for a refresh the next round runs.
     refreshing: bool,
-    discovered_at: Option<Instant>,
-    sessions_at: Option<Instant>,
+    local_files: LocalFiles,
+    reads: LocalReads,
+    /// The workspaces last sent.
+    workspaces: Workspaces,
     release_checked_at: Option<Instant>,
     changed: bool,
 }
@@ -81,6 +95,12 @@ impl Collector {
         mut watch: Watch,
     ) -> Self {
         let stamps = watch_stamps(&mut watch, &config.cache.board_stamps());
+        let local_files = LocalFiles::new(
+            &config.claude_home,
+            config.journal.path(),
+            config.links.path(),
+        );
+        local_files.watch(&mut watch);
         Self {
             stamps,
             stamped: BTreeMap::new(),
@@ -105,8 +125,9 @@ impl Collector {
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
             refreshing: false,
-            discovered_at: None,
-            sessions_at: None,
+            local_files,
+            reads: LocalReads::new(),
+            workspaces: Workspaces::new(),
             release_checked_at: None,
             changed: false,
         }
@@ -116,12 +137,12 @@ impl Collector {
         if !self.load_snapshot() {
             return;
         }
-        let tick = self.tick();
         loop {
             self.round();
-            let wait = self.stamped.values().min().map_or(tick, |at| {
-                at.saturating_duration_since(Instant::now()).min(tick)
-            });
+            if self.changed && !self.publish() {
+                return;
+            }
+            let wait = self.next_round().saturating_duration_since(Instant::now());
             match inbox.recv_timeout(wait) {
                 Ok(event) => self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -129,10 +150,6 @@ impl Collector {
             }
             while let Ok(event) = inbox.try_recv() {
                 self.handle(event);
-            }
-            self.reread_touched();
-            if self.changed && !self.publish() {
-                return;
             }
         }
     }
@@ -158,8 +175,19 @@ impl Collector {
         self.out.send(Msg::Projects(snapshot.projects)).is_ok()
     }
 
-    fn tick(&self) -> Duration {
-        self.config.ttls.sessions.min(self.config.ttls.git)
+    /// When the next round has work without any event.
+    fn next_round(&self) -> Instant {
+        let ttls = self.config.ttls;
+        self.stamped
+            .values()
+            .copied()
+            .chain(
+                self.projects
+                    .values()
+                    .filter_map(|sync| sync.next_fetch(ttls)),
+            )
+            .chain(self.release_checked_at.map(|at| at + ttls.release))
+            .fold(self.reads.sessions_due(ttls.pull_requests), Instant::min)
     }
 
     fn round(&mut self) {
@@ -174,29 +202,15 @@ impl Collector {
                 sync.board.last = None;
             }
         }
-        if self.discovered_at.is_none_or(|at| at.elapsed() >= ttls.git) {
-            self.discovered_at = Some(Instant::now());
-            self.roots.clear();
-            self.installed = self.config.plugins.installed();
-            self.discover();
-            let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
-            for root in roots {
-                self.repoint(&root);
-                if let Some(sync) = self.projects.get_mut(&root) {
-                    sync.set_installed(self.installed.version_for(&root));
-                }
-                self.refresh_checkouts(&root);
-                self.reread(&root);
-            }
+        if self.reads.take_journal() {
+            self.read_journal();
         }
-        if self
-            .sessions_at
-            .is_none_or(|at| at.elapsed() >= ttls.sessions)
-        {
-            self.sessions_at = Some(Instant::now());
-            self.read_sessions();
-            self.read_links();
+        match self.reads.take_sessions(ttls.pull_requests) {
+            Some(SessionsRead::Everything) => self.rescan(),
+            Some(SessionsRead::Sessions) => self.look_again(),
+            None => {}
         }
+        self.reread_touched();
         if self
             .release_checked_at
             .is_none_or(|at| at.elapsed() >= ttls.release)
@@ -212,7 +226,61 @@ impl Collector {
         }
     }
 
-    fn discover(&mut self) {
+    /// Discovers every project and reads each one again.
+    fn rescan(&mut self) {
+        self.roots.clear();
+        self.installed = self.config.plugins.installed();
+        self.local_files.watch(&mut self.watch);
+        self.discover();
+        let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
+        for root in roots {
+            self.refresh_project(&root);
+        }
+        self.read_links();
+        // Each project was just read.
+        self.touched.clear();
+    }
+
+    /// Reads the sessions and their links again, tracking the projects they are new in.
+    fn look_again(&mut self) {
+        self.local_files.watch(&mut self.watch);
+        for root in self.discover() {
+            self.refresh_project(&root);
+        }
+        self.read_links();
+        // Catches a journal line the watcher missed.
+        self.read_journal();
+        // What a project shows also ages: a claim, a local state the board hasn't caught up on.
+        for sync in self.projects.values_mut() {
+            self.changed |= sync.rebuild(&self.sessions);
+        }
+    }
+
+    fn refresh_project(&mut self, root: &Path) {
+        self.repoint(root);
+        if let Some(sync) = self.projects.get_mut(root) {
+            sync.set_installed(self.installed.version_for(root));
+        }
+        self.refresh_checkouts(root);
+        self.reread(root);
+    }
+
+    /// Sends the workspaces when the journal tells of new ones.
+    fn read_journal(&mut self) {
+        // An unreadable journal keeps the workspaces last sent.
+        let Ok(workspaces) = self.config.journal.read() else {
+            return;
+        };
+        if workspaces == self.workspaces {
+            return;
+        }
+        self.workspaces.clone_from(&workspaces);
+        // The loop notices a closed UI at its next publish.
+        self.out.send(Msg::Workspaces(workspaces)).ok();
+    }
+
+    /// Tracks the projects of the sessions and of the recent transcripts: returns the new ones.
+    fn discover(&mut self) -> Vec<PathBuf> {
         self.read_sessions();
         let mut roots: Vec<PathBuf> = self
             .sessions
@@ -224,12 +292,15 @@ impl Collector {
             let (git, known) = (&self.git, &mut self.roots);
             roots.extend(recent.iter().map(|cwd| resolve_root(known, git, cwd)));
         }
+        let mut new = Vec::new();
         for root in roots {
             if !self.projects.contains_key(&root) {
                 let config = ProjectConfig::read(&root);
-                self.track(root, config);
+                self.track(root.clone(), config);
+                new.push(root);
             }
         }
+        new
     }
 
     fn track(&mut self, root: PathBuf, config: Result<Option<ProjectConfig>, ConfigError>) {
@@ -303,20 +374,28 @@ impl Collector {
             .filter(|worktree| self.git.unpushed(&worktree.path).unwrap_or(false))
             .filter_map(|worktree| worktree.branch.clone())
             .collect();
+        // Sees a task folder made after its checkout was read, and the config rewritten.
+        let worktrees = sync.checkouts.worktrees.iter();
+        for checkout in std::iter::once(root).chain(worktrees.map(|tree| tree.path.as_path())) {
+            self.watch
+                .add_shallow(&checkout.join(WHACKAGENT_FOLDER), root)
+                .ok();
+        }
         let mut folders: Vec<PathBuf> = sync
             .local
             .iter()
             .flat_map(|local| local.folders(&sync.checkouts).map(|(folder, _)| folder))
             .collect();
         folders.extend(REF_FOLDERS.map(|refs| root.join(refs)));
+        folders.push(root.join(GIT_FOLDER).join(WORKTREES));
         for folder in folders {
-            // An unwatchable folder still refreshes on its TTL.
+            // An unwatchable folder is still re-read after each `git fetch`.
             self.watch.add(&folder, root).ok();
         }
-        // Unwatchable, `packed-refs` and `FETCH_HEAD` are still re-read on the git TTL.
+        // Sees `packed-refs`, `FETCH_HEAD`, `HEAD` and the first worktree.
         self.watch.add_shallow(&root.join(GIT_FOLDER), root).ok();
         // A missing folder is watched once the shallow `.git` watch sees the first `wa-plan` write
-        // make it. Unwatchable, plans are still re-read on the git TTL.
+        // make it.
         self.watch.add_shallow(&plan_folder(root), root).ok();
     }
 
@@ -341,6 +420,14 @@ impl Collector {
         };
         if sessions == self.sessions {
             return;
+        }
+        // A session starting, stopping or going idle may have left work not pushed: nothing
+        // watched tells of an edited file.
+        let (before, after) = (activity(&self.sessions), activity(&sessions));
+        for (root, ..) in before.symmetric_difference(&after) {
+            if self.projects.contains_key(*root) {
+                self.touched.insert(root.to_path_buf(), true);
+            }
         }
         self.sessions = sessions;
         for sync in self.projects.values_mut() {
@@ -468,32 +555,14 @@ impl Collector {
             }
             Event::Files(Change::Paths(paths)) => {
                 for path in &paths {
-                    if let Some(stamp) = self.stamp_of(path) {
-                        self.board_stamped(&stamp);
-                        continue;
-                    }
-                    let (Some(root), Some(moved)) = (self.watch.project_of(path), moved(path))
-                    else {
-                        continue;
-                    };
-                    let root = root.to_path_buf();
-                    if is_plan_folder(path) {
-                        // The re-read below catches a plan written before the watch is up.
-                        self.watch.add_shallow(path, &root).ok();
-                    }
-                    *self.touched.entry(root).or_default() |= moved == Moved::Refs;
+                    self.path_changed(path);
                 }
             }
-            Event::Files(Change::Unknown) => {
-                for root in self.projects.keys() {
-                    self.touched.entry(root.clone()).or_default();
-                }
-            }
+            Event::Files(Change::Unknown) => self.reads.ask_everything(),
             Event::Refresh => {
                 self.refreshing = true;
                 self.retry_configs();
-                self.discovered_at = None;
-                self.sessions_at = None;
+                self.reads.ask_everything();
                 for sync in self.projects.values_mut() {
                     sync.board.last = None;
                     sync.pull_requests.last = None;
@@ -501,6 +570,36 @@ impl Collector {
                 }
             }
         }
+    }
+
+    /// Notes what the change of `path` asks the next round to read.
+    fn path_changed(&mut self, path: &Path) {
+        if let Some(stamp) = self.stamp_of(path) {
+            self.board_stamped(&stamp);
+            return;
+        }
+        if let Some(change) = self.local_files.change(path) {
+            self.reads.note(change);
+            return;
+        }
+        let (Some(root), Some(moved)) = (self.watch.project_of(path), moved(path)) else {
+            return;
+        };
+        let root = root.to_path_buf();
+        let Some(sync) = self.projects.get(&root) else {
+            return;
+        };
+        // A task folder just made is not watched yet.
+        let new_folder = sync.local.as_ref().is_some_and(|local| {
+            local
+                .folders(&sync.checkouts)
+                .any(|(folder, _)| folder == path)
+        });
+        if is_plan_folder(path) {
+            // The re-read catches a plan written before the watch is up.
+            self.watch.add_shallow(path, &root).ok();
+        }
+        *self.touched.entry(root).or_default() |= new_folder || moved == Moved::Refs;
     }
 
     /// The board stamp `path` is, none when it is no stamp.
@@ -588,10 +687,32 @@ fn moved(path: &Path) -> Option<Moved> {
         return Some(Moved::Plan);
     }
     let inside = parts.as_path();
+    if inside.starts_with(WORKTREES) {
+        let index = inside
+            .file_name()
+            .is_some_and(|name| INDEX_FILES.iter().any(|index| name == *index));
+        return (!index).then_some(Moved::Refs);
+    }
     REF_PATHS
         .iter()
         .any(|refs| inside.starts_with(refs))
         .then_some(Moved::Refs)
+}
+
+/// What tells whether each session works, the agents it runs left out.
+fn activity(sessions: &[Session]) -> BTreeSet<(&Path, &str, bool, bool)> {
+    sessions
+        .iter()
+        .filter(|session| session.parent.is_none())
+        .map(|session| {
+            (
+                session.project.as_path(),
+                session.id.0.as_str(),
+                session.status == SessionStatus::Idle,
+                session.ended,
+            )
+        })
+        .collect()
 }
 
 /// Watches the board stamps `folder`, created when missing: its canonical path, none when it can't
@@ -632,7 +753,7 @@ mod tests {
     use crate::{
         domain::{Machine, SyncTrouble, Task, TaskId},
         sources::{
-            LinksSource, PluginRoots,
+            LinksSource, PluginRoots, WorkspaceJournal,
             testing::{AllAlive, FakeRunner, plugin_folder},
         },
         sync::{Cache, Ttls},
@@ -726,6 +847,7 @@ mod tests {
                 runner,
                 processes: Arc::new(AllAlive),
                 links: LinksSource::in_home(self.home.path()),
+                journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls: Ttls::default(),
             };
@@ -813,7 +935,7 @@ mod tests {
         let (mut collector, inbox, _) = repo.collector_with(plugins, Arc::clone(&runner))?;
         assert_eq!(project(&collector, &repo)?.plugin_root(), Some(old.path()));
         repo.install_at(new.path())?;
-        collector.discovered_at = None;
+        collector.reads.ask_everything();
         collector.round();
         // The board, its pull requests and `git fetch`.
         for _ in 0..3 {
@@ -943,6 +1065,9 @@ mod tests {
             "/repo/.git/index",
             "/repo/.git/whackagent/plan-68-show-plan.json",
             "/repo/.git/whackagent",
+            "/repo/.git/HEAD",
+            "/repo/.git/worktrees/10-add-collection/locked",
+            "/repo/.git/worktrees/10-add-collection/index",
         ]
         .map(|path| moved(Path::new(path)))
         .into();
@@ -957,6 +1082,9 @@ mod tests {
                 None,
                 Some(Moved::Plan),
                 Some(Moved::Plan),
+                Some(Moved::Refs),
+                Some(Moved::Refs),
+                None,
             ]
         );
     }

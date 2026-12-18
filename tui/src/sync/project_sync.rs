@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use super::{Merge, trouble::trouble_of};
+use super::{Merge, Ttls, trouble::trouble_of};
 use crate::{
     domain::{
         Backend, Local, Machine, Mark, Plan, PluginVersions, Project, PullRequest, Session,
@@ -50,8 +50,13 @@ impl Fetch {
 
     /// Whether a new fetch should start: none running, and none since `ttl`.
     pub(super) fn is_due(&self, ttl: Duration) -> bool {
+        self.due_at(ttl).is_some_and(|at| at <= Instant::now())
+    }
+
+    /// When a new fetch should start, none while one runs.
+    fn due_at(&self, ttl: Duration) -> Option<Instant> {
         matches!(self.state, FetchState::Idle | FetchState::Failed)
-            && self.last.is_none_or(|last| last.elapsed() >= ttl)
+            .then(|| self.last.map_or_else(Instant::now, |last| last + ttl))
     }
 
     pub(super) fn start(&mut self) {
@@ -179,6 +184,20 @@ impl ProjectSync {
         };
         sync.board = sync.board_fetch();
         sync
+    }
+
+    /// When the next of its remote fetches is due, none while each one runs or has no source.
+    pub(super) fn next_fetch(&self, ttls: Ttls) -> Option<Instant> {
+        let board = self
+            .remote
+            .as_ref()
+            .and_then(|_| self.board.due_at(ttls.board));
+        let local = self.local.as_ref().and_then(|_| {
+            let fetch = self.git_fetch.due_at(ttls.board);
+            let pull_requests = self.pull_requests.due_at(ttls.pull_requests);
+            fetch.into_iter().chain(pull_requests).min()
+        });
+        board.into_iter().chain(local).min()
     }
 
     /// The plugin folder its board script is taken from.
