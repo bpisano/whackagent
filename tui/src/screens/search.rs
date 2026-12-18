@@ -8,14 +8,27 @@ use crate::{
     components::Edit,
 };
 
-/// What `key` asks of the search, none when it leaves the key to the screen. `/` opens it;
-/// while typing, it takes every key; while walking the matches, `n`, `b`, `/` and `esc`.
-pub(super) fn on_key(app: &App, key: KeyEvent) -> Option<Option<Msg>> {
+/// What the search does with a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SearchKey {
+    /// The search takes the key, asking for this message if any.
+    Taken(Option<Msg>),
+    /// The search leaves the key to the screen.
+    Passed,
+}
+
+/// What the search does with `key`. `/` opens it; while typing, it takes every key; while
+/// walking the matches, `n`, `b`, `/` and `esc`.
+pub(super) fn on_key(app: &App, key: KeyEvent) -> SearchKey {
     if app.field().is_some() || !searchable(app) {
-        return None;
+        return SearchKey::Passed;
     }
     let Some(search) = app.search() else {
-        return (key.code == KeyCode::Char('/')).then_some(Some(Msg::Search(SearchMsg::Open)));
+        return if key.code == KeyCode::Char('/') {
+            SearchKey::Taken(Some(Msg::Search(SearchMsg::Open)))
+        } else {
+            SearchKey::Passed
+        };
     };
     let msg = if search.is_browsing() {
         match key.code {
@@ -23,7 +36,7 @@ pub(super) fn on_key(app: &App, key: KeyEvent) -> Option<Option<Msg>> {
             KeyCode::Char('b') => next(app, search, true).map(SearchMsg::Focus),
             KeyCode::Char('/') => Some(SearchMsg::Open),
             KeyCode::Esc => Some(SearchMsg::TypeAgain),
-            _ => return None,
+            _ => return SearchKey::Passed,
         }
     } else {
         match key.code {
@@ -38,7 +51,7 @@ pub(super) fn on_key(app: &App, key: KeyEvent) -> Option<Option<Msg>> {
             _ => Edit::from_key(key).map(SearchMsg::Edit),
         }
     };
-    Some(msg.map(Msg::Search))
+    SearchKey::Taken(msg.map(Msg::Search))
 }
 
 /// How many rows on screen `search` finds.
@@ -70,10 +83,12 @@ fn scope(app: &App, search: &Search) -> Vec<(SearchHit, bool)> {
         .search_rows(search)
         .into_iter()
         .map(|(row, found)| (SearchHit::Board(row), found));
-    let inbox = app
-        .shows_sessions_panel()
-        .then(|| Inbox::new(app).search_rows(search))
-        .unwrap_or_default()
+    let inbox = if app.shows_sessions_panel() {
+        Inbox::new(app).search_rows(search)
+    } else {
+        Vec::new()
+    };
+    let inbox = inbox
         .into_iter()
         .map(|(row, found)| (SearchHit::Inbox(row), found));
     board.chain(inbox).collect()
@@ -139,7 +154,8 @@ mod tests {
         BoardRow::Task(TaskKey::Number(TaskId(number)))
     }
 
-    /// `/repo` with `tasks` on its board, and in the inbox W1, whose session speeds up timing.
+    /// `/repo` with `tasks` on its board, and in the inbox W1, whose background session speeds
+    /// up timing.
     fn searched(tasks: Vec<Task>) -> App {
         let mut project = Project::new("/repo");
         project.tasks = tasks;
@@ -147,6 +163,7 @@ mod tests {
             id: SessionId("s1".to_owned()),
             title: "Speed up timing".to_owned(),
             status: SessionStatus::Idle,
+            job: Some(SessionId("s1".to_owned()).job()),
             ..Session::sample()
         }];
         let mut app = App::new(vec![project]);
@@ -275,7 +292,7 @@ mod tests {
         let mut app = two_found();
         let archived = format!("{JOURNAL}\n{{\"event\":\"archive\",\"ws\":\"W1\"}}");
         update(&mut app, Msg::Workspaces(Workspaces::fold(&archived)));
-        assert!(app.inbox().is_empty());
+        assert_eq!(app.inbox(), Vec::new());
         press(&mut app, KeyCode::Char('/'));
         type_in(&mut app, "timing");
         assert_eq!(app.inbox().len(), 1);

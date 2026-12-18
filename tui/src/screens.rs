@@ -91,7 +91,7 @@ impl<'a> ActiveScreen<'a> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Some(Msg::Quit);
         }
-        if let Some(msg) = search::on_key(self.app, key) {
+        if let search::SearchKey::Taken(msg) = search::on_key(self.app, key) {
             return msg;
         }
         match self.app.mode() {
