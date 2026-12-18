@@ -879,15 +879,6 @@ def receipt_paths(text, folder):
     return paths
 
 
-def catalogs(rec):
-    """String catalogs the build synced in the task's worktree (wa-build): they ride with the task, so the
-    user's own Xcode build never leaves them modified in the main checkout."""
-    if rec.get("mode") != "worktree" or not os.path.isdir(rec.get("dir") or ""):
-        return []
-    changed = session_links.git(rec["dir"], "diff", "--name-only", "HEAD") or ""
-    return [f for f in changed.splitlines() if f.endswith(".xcstrings")]
-
-
 def fork_of(folder, base):
     """Newest common ancestor of HEAD and the base, local or origin: a local base behind origin (or ahead,
     unpushed) never drags others' commits into the task's files."""
@@ -944,7 +935,7 @@ def phase_deliver(args):
     write_section(cfg, rec, folder, "Implementation", "\n".join(implementation))
     write_section(cfg, rec, folder, "Verification", "\n".join(verification))
     set_state(cfg, rec, folder, "to-test", note="")
-    paths = list(dict.fromkeys(files + catalogs(rec)))
+    paths = list(dict.fromkeys(files))
     if cfg.board:  # the task file rides on the task branch: its push moves the card
         paths.append(task_rel(cfg, rec))
     elif not cfg.pr_flow:
@@ -1575,7 +1566,7 @@ def phase_close_finalize(args):
     if not cfg.pr_flow and early:
         rec["finalizing"] = True
         set_state(cfg, rec, home(cfg, rec), "done")
-    paths = list(dict.fromkeys(rec["files"] + rec.get("carried", []) + args.include + args.pages + catalogs(rec)
+    paths = list(dict.fromkeys(rec["files"] + rec.get("carried", []) + args.include + args.pages
                                + ([cfg.rel(os.path.join(cfg.conventions, "glossary.md"))] if args.glossary else [])))
     paths += [task_rel(cfg, rec)] + ([cfg.rel(cfg.backlog)] if not cfg.pr_flow else [])
     code, lines = round_job(*finalize_argv(cfg, rec, args, paths))
@@ -1991,7 +1982,7 @@ def phase_feedback_deliver(args):
     lines = []
     if cfg.pr_flow:
         argv = ["commit", rec["dir"], round_n(rec), "--title", rec["title"]] + (["--type", rec["type"]] if rec["type"] else [])
-        code, lines = round_job(*argv, "--", *dict.fromkeys(files + catalogs(rec)), task_rel(cfg, rec))  # repo-relative: right in the task worktree too
+        code, lines = round_job(*argv, "--", *dict.fromkeys(files), task_rel(cfg, rec))  # repo-relative: right in the task worktree too
         if code != 0:
             emit(*lines)
             return 1

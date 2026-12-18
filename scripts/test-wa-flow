@@ -781,12 +781,6 @@ git(_r, "checkout", "-q", "main"); git(_r, "reset", "-q", "--hard", "origin/main
 git(_r, "checkout", "-q", "-b", "wa/u"); (_r / "v").write_text("v"); git(_r, "add", "v"); git(_r, "commit", "-qm", "v")
 check(git(_r, "diff", "--name-only", _wf.fork_of(str(_r), "origin/main"), "HEAD") == "v", "fork point, local base ahead (unpushed): only the task's file")
 
-# string catalogs the build synced in a task worktree ride with the task's commit; never from the user's checkout
-(_r / "L.xcstrings").write_text("{}"); (_r / "s.swift").write_text("x"); git(_r, "add", "."); git(_r, "commit", "-qm", "cat")
-(_r / "L.xcstrings").write_text('{"a": 1}'); (_r / "s.swift").write_text("y")
-check(_wf.catalogs({"mode": "worktree", "dir": str(_r)}) == ["L.xcstrings"] and _wf.catalogs({"mode": "in-place", "dir": str(_r)}) == [],
-      "catalogs: a worktree's synced .xcstrings only, never in place")
-
 # a sprint named in words, as typed: its tasks, never "which task"
 _T = [types.SimpleNamespace(slug=f"x-{i}", title=f"X {i}", index=f"#{i}", status="todo", sprint="Rendu des mails") for i in (1, 2)]
 _T.append(types.SimpleNamespace(slug="y", title="Y", index="#3", status="todo", sprint=""))

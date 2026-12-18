@@ -19,10 +19,6 @@ Stdout green: `✅ build 42s`. Red: `❌ build 38s · 2 errors`, error lines ver
 `… <n> more in the log`), `log: <path>`. No error line (crash, linker) → the log's last lines.
 Exit 0 green · 1 red · 2 can't run (usage, no folder, nothing to run for the kind).
 
-Green build in a linked worktree → its string catalogs (`*.xcstrings`) are synced from the build's
-`.stringsdata` (`xcstringstool sync`), as Xcode does on build: the task commits them, so the user's own
-Xcode build never leaves them modified in the main checkout. `🌐 strings: <catalog> synced`.
-
 One build at a time per git dir (it shares one DerivedData): a run waits for the lock
 `<git-dir>/whackagent/build.lock`. Another builder in that folder takes it too:
   wa-build lock <folder> -- <command…>      runs the command under the lock, exits with its code
@@ -33,7 +29,6 @@ import fcntl
 import glob
 import json
 import os
-import plistlib
 import re
 import signal
 import subprocess
@@ -387,43 +382,6 @@ def report(kind, seconds, code, timed_out, log_path, warning):
     return 1
 
 
-def sync_catalogs(root, git_dir):
-    """Tracked `*.xcstrings` synced from the build's `.stringsdata`, each with the target whose sources
-    share its folder (deepest common root). A target missing a source's data → adds only, never drops a
-    string it could not see. Lines `🌐 strings: <path> synced`, empty when nothing changed."""
-    build = os.path.join(git_dir, DERIVED_DATA, "Build", "Intermediates.noindex")
-    catalogs = [os.path.join(root, f) for f in git(root, "ls-files", "*.xcstrings").splitlines()]
-    if not catalogs or not os.path.isdir(build):
-        return []
-    targets = {}
-    for data in glob.glob(os.path.join(build, "**", "Objects-normal", "*", "*.stringsdata"), recursive=True):
-        try:
-            raw = open(data, "rb").read()
-            source = (json.loads(raw) if raw[:1] == b"{" else plistlib.loads(raw)).get("source", "")
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            continue
-        if source.startswith(root + os.sep) and os.path.isfile(source):  # gone files: old data, never a key
-            targets.setdefault(data.split(os.sep + "Objects-normal" + os.sep)[0], {})[source] = data
-    lines = []
-    for catalog in catalogs:
-        owners = [(os.path.commonpath([os.path.dirname(f) for f in srcs]), srcs) for srcs in targets.values()]
-        owners = [(top, srcs) for top, srcs in owners if catalog.startswith(top + os.sep)]
-        if not owners:
-            continue
-        top, srcs = max(owners, key=lambda o: len(o[0]))
-        swift = {os.path.join(root, f) for f in git(root, "ls-files", "--", os.path.relpath(top, root)).splitlines()
-                 if f.endswith(".swift")}
-        argv = ["xcrun", "xcstringstool", "sync", catalog]
-        for data in sorted(set(srcs.values())):
-            argv += ["--stringsdata", data]
-        if swift - set(srcs):
-            argv.append("--skip-marking-strings-stale")
-        before = open(catalog, "rb").read()
-        if subprocess.run(argv, capture_output=True).returncode == 0 and open(catalog, "rb").read() != before:
-            lines.append(f"🌐 strings: {os.path.relpath(catalog, root)} synced")
-    return lines
-
-
 def usage():
     print("usage: wa-build <build|test|lint|archtest> <folder> <key> [command] [--files <file>…]",
           file=sys.stderr)
@@ -501,11 +459,7 @@ def main():
         with open(first, "w") as out:
             out.write(f"# {kind} {seconds}s exit {code} · {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
             out.write(open(log_path, errors="replace").read())
-    done = report(kind, seconds, code, timed_out, log_path, warning)
-    if done == 0 and kind == "build" and not command and git_dir != common:  # a worktree, never the user's checkout
-        for line in sync_catalogs(root, git_dir):
-            print(line)
-    return done
+    return report(kind, seconds, code, timed_out, log_path, warning)
 
 
 if __name__ == "__main__":
