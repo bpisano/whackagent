@@ -1,6 +1,6 @@
 ---
 source: src/screens/inbox.rs
-assertion_line: 622
+assertion_line: 649
 expression: backend
 ---
 "┆  Inbox                                    "
