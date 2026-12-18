@@ -1143,6 +1143,8 @@ def build_test_branch(cfg, state, delivered):
                                 "--claim", "none")
         if code == 0:
             return [f"branch: {rec['branch']}, you're on it"]
+        if lines and rec.get("dir") and f"busy at {os.path.realpath(rec['dir'])}" in lines[0]:
+            return [f"branch: {rec['branch']} · worktree {rec['dir']}"]  # its own worktree holds it: a fact, nothing to fix
         return [f"⚠️ {rec['branch']} not checked out: {lines[0].split(': ', 1)[-1] if lines else 'busy'} · "
                 f"git checkout {rec['branch']}"]
     one_sprint = len(sprints) == 1 and None not in sprints

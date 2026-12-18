@@ -56,7 +56,7 @@ Config `pr_screenshots.mode` not `off` → one `wa-screenshot` (model sonnet), b
 
 ## Wiki
 
-One `wa-wiki` (model sonnet), background, mode `close`: task folder (Take's `dir`, pages written there), `wiki`, `conventions`, `compress_wiki`, task file, diff range (`<base>..HEAD`), NOTES. `PAGES: none` + its reason → `--wiki-none`. `RESULT: question` → its **Question**, answer by `SendMessage`.
+One `wa-wiki` (model sonnet), background, mode `close`: Take's `dir`, Take's `wiki` and `conventions` (pages written there, never the config's paths), `compress_wiki`, task file, diff range (`<base>..HEAD`), NOTES. `PAGES: none` + its reason → `--wiki-none`. `RESULT: question` → its **Question**, answer by `SendMessage`.
 
 ## PR text
 

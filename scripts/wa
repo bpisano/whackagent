@@ -420,11 +420,22 @@ def nav_changes(root, folder):
     return [line[3:] for line in git(folder, "status", "--porcelain", "-uall", "--", rel).splitlines() if line[3:]]
 
 
+def wiki_home(root, folder):
+    """Where the wiki agent writes for a task: its folder when git tracks the wiki (pages ride with the task's
+    commit, the user's checkout stays clean), the main checkout when `.whackagent/` is ignored (local only)."""
+    rel = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
+    if os.path.realpath(folder) != os.path.realpath(root) and sh("git", "check-ignore", "-q", rel, cwd=root).returncode == 0:
+        return root
+    return folder
+
+
 def page_paths(root, folder, pages):
     """Wiki pages as the wiki agent names them (`push-server`, `{wiki}/push-server.md`, an absolute path)
     → paths relative to the task folder, for its finalize commit. A page missing there is said, never dropped
     in silence."""
     wiki = cfg(root, "paths", "wiki", "") or ".whackagent/wiki"
+    if wiki_home(root, folder) != folder:
+        return []  # ignored by git: the pages live in the user's local wiki, nothing to commit
     out = []
     for page in pages:
         page = page.replace("{wiki}", wiki).strip("[]")
@@ -1153,6 +1164,9 @@ def close_take(root, rest):
         data["review_modules"] = review_modules(root, rest[0])
         rec = run_state(root, "close").get("tasks", {}).get(rest[0]) or {}
         where = rec.get("dir") or holder(root, rest[0])
+        home = wiki_home(root, where)
+        data["wiki"] = os.path.join(home, cfg(root, "paths", "wiki", "") or ".whackagent/wiki")
+        data["conventions"] = os.path.join(home, cfg(root, "paths", "conventions", "") or ".whackagent/conventions")
         point, _ = fork_point(root, where, rest[0])
         if point:
             data["tier"], data["tier_why"] = tier(root, rest[0], task_size(rec.get("task_file")), *diff_stats(where, point))

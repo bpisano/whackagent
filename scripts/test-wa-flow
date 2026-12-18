@@ -585,6 +585,9 @@ check(code == 0 and data["needs_publish"] and "stop at" not in text, f"PR flow d
 body_file = tmp / "pr.md"
 body_file.write_text("A exists.\n\n## Changes\n- Add a\n- Add the a file\n\n## To test\n- [ ] Open a\n")
 wa(repo, "publish", str(repo), "add-a", "--title", "Add a", "--body-file", str(body_file))
+code, text, data = wa(repo, "finish", str(repo))
+check(f"branch: wa/add-a · worktree {wta}" in text and "⚠️" not in text and git(repo, "branch", "--show-current") == "main",
+      f"PR flow finish: the task's own worktree holds its branch, said as a fact: {text}")
 code, text, data = wf(repo, "feedback", "prepare", "add-a faster")
 wt = wts(repo) / "add-a"
 check(code == 0 and data["mode"] == "worktree" and not data["switch"] and data["dir"] == str(wt), f"feedback PR flow: in the task worktree: {text} {data}")

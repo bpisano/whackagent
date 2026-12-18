@@ -38,6 +38,8 @@ Runs a command's work in your own context. The user's session started you; it ta
 ```
 FINISH: <the finish command's output, verbatim, WA-JSON line dropped>   (not reached → what is done so far)
 QUESTIONS: <#n · question · your recommendation>, one a line             (none → omit)
-WARNINGS: <only what the user must act on: retest, red check, failed shot, file left out, plugin failure> (none → omit)
+WARNINGS: <only what the user must act on: red check, failed shot, file left out, plugin failure> (none → omit)
 GLOSSARY: <rows from the wiki agent>                                     (none → omit)
 ```
+
+- Never a warning: no shot because no screen changed, the app not run (a close means the user tested), something fixed on the way, a 🟡.
