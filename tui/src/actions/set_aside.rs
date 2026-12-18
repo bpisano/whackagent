@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::LaunchError;
 use crate::{
     domain::{HeldPr, StepNote, TaskKey},
     sources::{RunError, SourceError},
@@ -80,7 +81,7 @@ impl fmt::Display for SetAside {
 
 /// `PR #66 en conflit → /wa-close #64 · PR #67 empilée sur #66 → /wa-close #65`, then why
 /// `/wa-close` didn't start when it didn't.
-pub(super) fn listed(aside: &[SetAside], unlaunched: Option<&RunError>) -> String {
+pub(super) fn listed(aside: &[SetAside], unlaunched: Option<&LaunchError>) -> String {
     aside
         .iter()
         .map(ToString::to_string)
@@ -102,7 +103,7 @@ pub(super) fn close_reason(aside: &[SetAside]) -> String {
 
 /// What the user hears about the pull requests of `aside`, then why `/wa-close` didn't start
 /// when it didn't.
-pub(super) fn notes(aside: &[SetAside], unlaunched: Option<&RunError>) -> Vec<StepNote> {
+pub(super) fn notes(aside: &[SetAside], unlaunched: Option<&LaunchError>) -> Vec<StepNote> {
     aside
         .iter()
         .filter_map(|held| held.note(unlaunched.is_none()))
