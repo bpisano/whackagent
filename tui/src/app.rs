@@ -14,7 +14,7 @@ mod search;
 
 pub use field::{Field, Purpose};
 pub use release::ReleaseMsg;
-pub use search::Search;
+pub use search::{Search, SearchHit, SearchMsg};
 
 use crate::{
     actions::{Action, Request},
@@ -85,6 +85,13 @@ pub enum Side {
     Left,
     /// Toward the last tab, the next hue.
     Right,
+}
+
+/// What tells one screen from another: a search ends when it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Screen {
+    open: Option<PathBuf>,
+    conversation: Option<SubjectKey>,
 }
 
 /// A row the cursor of a board can stand on.
@@ -370,6 +377,8 @@ pub enum Msg {
     SubmitField,
     /// Run this action on the open project.
     Act(Action),
+    /// Changes the search.
+    Search(SearchMsg),
     /// An action failed: why, in the user's words.
     ActionFailed(String),
     /// The next `step` of the project at `root` failed: why, part by part.
@@ -492,6 +501,9 @@ pub struct App {
     new_release: Option<String>,
     installing: Option<usize>,
     install_failure: Option<String>,
+    search: Option<Search>,
+    /// The queries searched since launch, oldest first, each once.
+    searches: Vec<String>,
 }
 
 impl App {
@@ -546,6 +558,8 @@ impl App {
             new_release: None,
             installing: None,
             install_failure: None,
+            search: None,
+            searches: Vec::new(),
         }
     }
 
@@ -764,11 +778,24 @@ impl App {
         &self.picked_workspaces
     }
 
-    /// The workspaces the inbox lists, in order.
+    /// The workspaces the inbox lists, in order. While a search has a query, the archived ones
+    /// it finds follow.
     #[must_use]
     pub fn inbox(&self) -> Vec<InboxWorkspace<'_>> {
-        self.workspaces
-            .inbox(self.projects(), |session| self.is_dropped(session))
+        let is_dropped = |session: &Session| self.is_dropped(session);
+        let mut inbox = self.workspaces.inbox(self.projects(), is_dropped);
+        if let Some(search) = self.search.as_ref().filter(|search| !search.query().is_empty()) {
+            inbox.extend(
+                self.workspaces
+                    .archived(self.projects(), is_dropped)
+                    .into_iter()
+                    .filter(|listed| {
+                        search.finds(&listed.title)
+                            || listed.tasks.iter().any(|task| search.finds_task(task))
+                    }),
+            );
+        }
+        inbox
     }
 
     /// The sessions the user hid from the inbox: saved, restored at the next launch.
@@ -1668,6 +1695,14 @@ impl App {
         self.act(action)
     }
 
+    /// What tells the screen shown from another.
+    fn screen(&self) -> Screen {
+        Screen {
+            open: self.open.clone(),
+            conversation: self.conversation.clone(),
+        }
+    }
+
     /// Starts the sessions of `step` at once and asks before its merges, which have no undo.
     fn ask_merge(&mut self, step: NextStep) -> Flow {
         let flow = step
@@ -1912,8 +1947,18 @@ fn no_session_known(key: &TaskKey) -> String {
     format!("{NO_SESSION_KNOWN} · /wa-task release {task}")
 }
 
-/// Applies `msg` to `app`.
+/// Applies `msg` to `app`. Opening something, going back or switching project ends the
+/// search.
 pub fn update(app: &mut App, msg: Msg) -> Flow {
+    let before = app.screen();
+    let flow = apply(app, msg);
+    if app.screen() != before {
+        app.search = None;
+    }
+    flow
+}
+
+fn apply(app: &mut App, msg: Msg) -> Flow {
     match msg {
         Msg::ShowHelp => app.mode = Mode::Help,
         Msg::HideHelp | Msg::HideProjectDetails => app.mode = Mode::Board,
@@ -1997,6 +2042,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::CloseField => app.field = None,
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
+        Msg::Search(msg) => app.search_changed(msg),
         Msg::ActionFailed(why) => app.notice = Some(why),
         Msg::StepFailed { root, step, why } => return app.step_failed(&root, &step, why),
         Msg::UpdateStarted { root, job } => match job {

@@ -107,17 +107,17 @@ impl<'a> Footer<'a> {
 
     /// The same footer, ↵ updating whackagent when `on_update`: the cursor is on its row. No ↵
     /// while that update runs, ↵ replying while it asks.
-    pub(super) const fn on_update(self, on_update: bool) -> Self {
+    pub(super) fn on_update(self, on_update: bool) -> Self {
         Self { on_update, ..self }
     }
 
     /// The same footer, offering ⇥ to run `next`.
-    pub(super) const fn with_next(self, next: Option<&'a NextStep>) -> Self {
+    pub(super) fn with_next(self, next: Option<&'a NextStep>) -> Self {
         Self { next, ..self }
     }
 
     /// The same footer, offering `o` while `planned`: the cursor's task has a plan.
-    pub(super) const fn with_plan(self, planned: bool) -> Self {
+    pub(super) fn with_plan(self, planned: bool) -> Self {
         Self { planned, ..self }
     }
 

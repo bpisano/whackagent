@@ -1,4 +1,41 @@
-use crate::components::{Edit, TextInput};
+use super::{App, BoardRow, Focus, PanelRow, ThreadCursor};
+use crate::{
+    components::{Edit, TextInput},
+    domain::Task,
+};
+
+/// What happens to the search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchMsg {
+    /// `/`: a new search, or typing again the query kept.
+    Open,
+    /// Edits the query.
+    Edit(Edit),
+    /// `↑`: brings back the search before.
+    Older,
+    /// `↓`: brings back the search after.
+    Newer,
+    /// `↵`: keeps the query to walk its matches, the cursor on the first one when it found
+    /// any. An empty query closes the search.
+    Browse(Option<SearchHit>),
+    /// `n`, `b`: the cursor on this match.
+    Focus(SearchHit),
+    /// `esc` while walking the matches: back to typing the query.
+    TypeAgain,
+    /// `esc` while typing: clears the query and closes.
+    Close,
+}
+
+/// A row a search found, in the list that shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchHit {
+    /// A row of the board.
+    Board(BoardRow),
+    /// A row of the inbox.
+    Inbox(PanelRow),
+    /// A row of the conversation's panel.
+    Panel(ThreadCursor),
+}
 
 /// A search open over the screen: the query being typed, or kept while its matches are walked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +70,12 @@ impl Search {
     pub fn finds(&self, text: &str) -> bool {
         let query = self.query().to_lowercase();
         !query.is_empty() && text.to_lowercase().contains(&query)
+    }
+
+    /// Whether the reference or the title of `task` holds the query: `#42 Add timeline`.
+    #[must_use]
+    pub fn finds_task(&self, task: &Task) -> bool {
+        self.finds(&format!("{} {}", task.key, task.title))
     }
 
     pub(super) fn edit(&mut self, edit: Edit) {
@@ -70,6 +113,58 @@ impl Search {
     /// Back to typing the query, kept.
     pub(super) const fn type_again(&mut self) {
         self.browsing = false;
+    }
+}
+
+impl App {
+    /// The search open over the screen, none while there is none.
+    #[must_use]
+    pub const fn search(&self) -> Option<&Search> {
+        self.search.as_ref()
+    }
+
+    pub(super) fn search_changed(&mut self, msg: SearchMsg) {
+        if msg == SearchMsg::Open {
+            match &mut self.search {
+                Some(search) => search.type_again(),
+                None => self.search = Some(Search::default()),
+            }
+            return;
+        }
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        match msg {
+            SearchMsg::Open => {}
+            SearchMsg::Edit(edit) => search.edit(edit),
+            SearchMsg::Older => search.recall(&self.searches, true),
+            SearchMsg::Newer => search.recall(&self.searches, false),
+            SearchMsg::Browse(hit) => {
+                if !search.browse(&mut self.searches) {
+                    self.search = None;
+                } else if let Some(hit) = hit {
+                    self.focus_hit(hit);
+                }
+            }
+            SearchMsg::Focus(hit) => self.focus_hit(hit),
+            SearchMsg::TypeAgain => search.type_again(),
+            SearchMsg::Close => self.search = None,
+        }
+    }
+
+    /// The cursor on `hit`, the keys to its list.
+    fn focus_hit(&mut self, hit: SearchHit) {
+        match hit {
+            SearchHit::Board(row) => {
+                self.move_focus(Focus::Board);
+                self.select(row);
+            }
+            SearchHit::Inbox(row) => {
+                self.move_focus(Focus::Sessions);
+                self.panel_cursor = Some(row);
+            }
+            SearchHit::Panel(row) => self.thread_cursor = Some(row),
+        }
     }
 }
 
