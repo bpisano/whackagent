@@ -16,8 +16,11 @@ use super::board::NEW_CONVERSATION;
 use crate::{
     app::{App, Focus, Msg, PanelRow},
     components::{Emphasis, EmptyState, List, ListLine, ListMove, Panel, Row, Scroll},
-    domain::{InboxWorkspace, Task, TaskState, WorkspaceId},
-    domain_components::state_badge,
+    domain::{InboxGroup, InboxWorkspace, PlanStep, Task, TaskState, ThreadLevel, WorkspaceId},
+    domain_components::{
+        plan_step::{self, PlanStepRow, Stage},
+        state_badge,
+    },
     theme::{Tone, colors, glyphs, spacing},
 };
 
@@ -26,6 +29,8 @@ const EMPTY: EmptyState = EmptyState::new("Inbox vide.").with_next(NEW_CONVERSAT
 const LOADING: EmptyState = EmptyState::new("Chargement de l'inbox…");
 /// Where what a workspace holds starts: under its title, past its icon.
 const DETAIL_INDENT: u16 = 1 + spacing::ICON_GAP;
+/// Where a step of a task's plan starts: its tree guide under the task's reference.
+const STEP_INDENT: u16 = DETAIL_INDENT + 1 + spacing::WORD_GAP;
 /// Where a task's question starts: under the task's reference.
 const QUESTION_INDENT: u16 = DETAIL_INDENT + 1 + spacing::WORD_GAP;
 /// Lines of a question shown before it is cut.
@@ -33,13 +38,22 @@ const QUESTION_LINES: usize = 3;
 /// Lines the empty inbox takes: its reason, a gap, its key.
 const EMPTY_HEIGHT: u16 = 2 + spacing::SECTION_GAP;
 
-/// One line of the inbox: a workspace's title, a task it holds, a line of its question, or a
-/// blank line.
+/// One line of the inbox: a workspace's title, a task it holds, a step of the task's plan, a
+/// line of its question, or a blank line.
 #[derive(Debug, Clone)]
 enum Entry<'a> {
     Gap,
     Workspace(&'a InboxWorkspace<'a>),
     Task(&'a Task),
+    /// A step of the plan of a task coded, weighing as much as its workspace's `level`, the
+    /// `last` one closing its tree guide.
+    Step {
+        task: &'a Task,
+        step: &'a PlanStep,
+        stage: Stage,
+        last: bool,
+        level: ThreadLevel,
+    },
     /// A line of a question, `indent` cells in.
     Question {
         indent: u16,
@@ -153,6 +167,22 @@ impl<'a> Inbox<'a> {
                     .render(area, buf);
             }
             Entry::Task(task) => render_task(task, frame, indented(area, DETAIL_INDENT), buf),
+            Entry::Step {
+                task,
+                step,
+                stage,
+                last,
+                level,
+            } => {
+                let guide = if *last {
+                    glyphs::TREE_LAST
+                } else {
+                    glyphs::TREE_BRANCH
+                };
+                PlanStepRow::new(step, *stage, plan_step::marker(task, frame), guide)
+                    .at(*level)
+                    .render(indented(area, STEP_INDENT), buf);
+            }
             Entry::Question { indent, text } => Line::from(vec![
                 Span::styled(glyphs::QUOTE, Tone::Faint),
                 Span::raw(" "),
@@ -231,14 +261,41 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
         if asked.is_none() {
             entries.extend(question(DETAIL_INDENT));
         }
+        let level = match group {
+            InboxGroup::Action => ThreadLevel::Attention,
+            InboxGroup::Running => ThreadLevel::Running,
+            InboxGroup::Waiting => ThreadLevel::Idle,
+        };
         for task in &listed.tasks {
             entries.push(Entry::Task(task));
+            entries.extend(steps(task, level));
             if asked == Some(&task.key) {
                 entries.extend(question(QUESTION_INDENT));
             }
         }
     }
     entries
+}
+
+/// The steps left in the plan of `task` while a round codes it: the running one, then those
+/// after it.
+fn steps(task: &Task, level: ThreadLevel) -> Vec<Entry<'_>> {
+    let Some(plan) = &task.plan else {
+        return Vec::new();
+    };
+    let shown: Vec<_> = plan_step::shown_steps(plan, false).collect();
+    let last = shown.len().saturating_sub(1);
+    shown
+        .into_iter()
+        .enumerate()
+        .map(|(index, (step, stage))| Entry::Step {
+            task,
+            step,
+            stage,
+            last: index == last,
+            level,
+        })
+        .collect()
 }
 
 /// `○ #201 title`, dim once closed, `✓` or `✗` then.
@@ -342,7 +399,9 @@ mod tests {
     use super::*;
     use crate::{
         app::{Flow, update},
-        domain::{Mark, Project, Session, SessionId, SessionStatus, TaskId, TaskKey, Workspaces},
+        domain::{
+            Mark, Plan, Project, Session, SessionId, SessionStatus, TaskId, TaskKey, Workspaces,
+        },
     };
     use ratatui::{Terminal, backend::TestBackend, buffer::Cell, crossterm::event::KeyModifiers};
 
@@ -462,6 +521,37 @@ mod tests {
             Some(colors::FAINT)
         );
         assert!(!text.contains("W15") && !text.contains("W16"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_coded_alone_shows_its_plan_from_the_running_step() -> anyhow::Result<()> {
+        let journal = r#"{"event":"launch","ws":"W1","kind":"Code","command":"/wa-autopilot #42","project":"/Users/me/Dev/whackagent"}
+{"event":"claim","ws":"W1","task":42}"#;
+        let step = |title: &str, done: bool| PlanStep {
+            title: title.to_owned(),
+            done,
+        };
+        let coded = Task {
+            plan: Some(Plan {
+                steps: vec![
+                    step("Read the journal", true),
+                    step("Show the plan", false),
+                    step("Test it", false),
+                ],
+                current: Some(1),
+            }),
+            ..task(42, "Add plan progress", TaskState::Coding)
+        };
+        let backend = draw(&app(vec![coded], Vec::new(), journal), 8)?;
+        let text = text(&backend);
+        let line_of = |part: &str| text.lines().find(|line| line.contains(part)).unwrap_or("");
+        assert!(!text.contains("Read the journal"));
+        assert!(text.find("#42") < text.find("Show the plan"));
+        assert!(text.find("Show the plan") < text.find("Test it"));
+        assert!(line_of("Show the plan").contains(glyphs::TREE_BRANCH));
+        assert!(line_of("Show the plan").contains(glyphs::PLAN_CURRENT));
+        assert!(line_of("Test it").contains(glyphs::TREE_LAST));
         Ok(())
     }
 
