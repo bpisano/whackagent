@@ -1,0 +1,21 @@
+---
+source: src/screens/inbox.rs
+assertion_line: 555
+expression: backend
+---
+"┆  Inbox                                    "
+"┆                                           "
+"┆  ●  /wa-code #42              whackagent  "
+"┆     ● #42 Add workspace registry          "
+"┆                                           "
+"┆  ?  wa-autopilot #199-201     whackagent  "
+"┆     ? #201 Land lost inbox fixes          "
+"┆       ▎ The 4 board snapshots moved.      "
+"┆       ▎ Regenerate them, or open the      "
+"┆       ▎ diffs first?                      "
+"┆     ⠋ #199 Cut TUI CPU usage              "
+"┆                                           "
+"┆                                           "
+"┆                                           "
+"┆                                           "
+"┆                                           "
