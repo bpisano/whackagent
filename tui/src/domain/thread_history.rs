@@ -376,6 +376,8 @@ mod tests {
             state: PrState::Merged,
             url: "https://github.com/acme/app/pull/61".to_owned(),
             merged_at: Some(at(9)),
+            head: String::new(),
+            base: String::new(),
         });
         project.links.push(moved(
             134,
@@ -403,6 +405,8 @@ mod tests {
             state: PrState::Merged,
             url: String::new(),
             merged_at: Some(at(9)),
+            head: String::new(),
+            base: String::new(),
         });
         project
             .sessions

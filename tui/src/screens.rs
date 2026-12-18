@@ -376,6 +376,8 @@ mod tests {
                 state: crate::domain::PrState::Open,
                 url: String::new(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(TaskKey::Number(TaskId(41)), "Merge me", TaskState::ToClose)
         }];

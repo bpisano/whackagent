@@ -356,6 +356,8 @@ mod tests {
             state: PrState::Merged,
             url: String::new(),
             merged_at: Some(at(90)),
+            head: String::new(),
+            base: String::new(),
         });
         let projects = [merged];
         let view = workspaces.view(&id("W1"), &projects).context("no view")?;

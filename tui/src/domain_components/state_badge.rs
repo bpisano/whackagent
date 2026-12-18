@@ -103,6 +103,8 @@ mod tests {
                 state: PrState::Open,
                 url: "u31".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(10)),
@@ -121,6 +123,8 @@ mod tests {
                 state: PrState::Merged,
                 url: "u31".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(10)),

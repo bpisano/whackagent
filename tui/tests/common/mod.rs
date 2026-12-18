@@ -31,6 +31,8 @@ fn pr(task: Task, number: u32, state: PrState) -> Task {
             state,
             url: format!("https://github.com/acme/weathr/pull/{number}"),
             merged_at: None,
+            head: String::new(),
+            base: String::new(),
         }),
         ..task
     }

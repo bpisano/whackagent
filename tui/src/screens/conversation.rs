@@ -652,6 +652,8 @@ mod tests {
                     state: PrState::Merged,
                     url: String::new(),
                     merged_at: Some(at(500)),
+                    head: String::new(),
+                    base: String::new(),
                 }),
                 ..task(201, "Fix glyphs", TaskState::Done)
             },
@@ -894,6 +896,8 @@ mod tests {
                     state: PrState::Merged,
                     url: "https://github.com/acme/app/pull/61".to_owned(),
                     merged_at: Some(UNIX_EPOCH + Duration::from_mins(10)),
+                    head: String::new(),
+                    base: String::new(),
                 }),
                 ..Task::new(
                     TaskKey::Number(TaskId(135)),
@@ -1257,6 +1261,8 @@ mod tests {
                 state: PrState::Open,
                 url: "https://github.com/acme/app/pull/57".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..project.tasks[1].clone()
         };
