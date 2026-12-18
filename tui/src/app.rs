@@ -21,7 +21,7 @@ use crate::{
         Backend, BatchTaskState, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
         Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
         SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents, Urgency, WorkspaceId,
-        Workspaces,
+        WorkspaceView, Workspaces,
     },
     theme::{ProjectHue, spacing},
 };
@@ -884,24 +884,56 @@ impl App {
         })
     }
 
-    /// The tasks the thread on screen works on: none before its session is known.
+    /// The workspace of the conversation on screen: the one its session runs in, else the one
+    /// holding the task it was opened on. None for a conversation of no workspace.
+    #[must_use]
+    pub fn workspace_view(&self) -> Option<WorkspaceView<'_>> {
+        if self.mode != Mode::Conversation {
+            return None;
+        }
+        let of_session = match &self.thread {
+            Some(ThreadSession::Job(job)) => self
+                .workspaces
+                .workspace_of_job(job)
+                .map(|id| self.workspaces.resolve(id)),
+            _ => self
+                .thread()
+                .and_then(|(_, session)| self.workspaces.of_session(session)),
+        };
+        let id = of_session.or_else(|| match &self.conversation {
+            Some(SubjectKey::Task(key)) => {
+                self.workspaces.holder(self.open_project()?.root(), key)
+            }
+            _ => None,
+        })?;
+        self.workspaces.view(id, self.projects())
+    }
+
+    /// The tasks of the panel on screen: its workspace's, else those its thread works on, none
+    /// before its session is known.
     #[must_use]
     pub fn thread_tasks(&self) -> Vec<(&Task, Option<BatchTaskState>)> {
+        if let Some(view) = self.workspace_view() {
+            return view.tasks.into_iter().map(|task| (task, None)).collect();
+        }
         self.thread()
             .map_or_default(|(project, session)| project.thread_tasks(session))
     }
 
-    /// Whether the thread on screen lists tasks in its panel, its history under them: the
-    /// panel is empty without any.
+    /// Whether the panel of the conversation on screen lists something: a thread's tasks, its
+    /// history under them, or a workspace's tasks and timeline.
     #[must_use]
-    pub fn shows_thread_tasks(&self) -> bool {
-        !self.thread_tasks().is_empty()
+    pub fn shows_thread_panel(&self) -> bool {
+        match self.workspace_view() {
+            Some(view) => !view.tasks.is_empty() || !view.entries.is_empty(),
+            None => !self.thread_tasks().is_empty(),
+        }
     }
 
     /// Where the keys go in the thread on screen: never its panel while it is empty.
     #[must_use]
     pub fn thread_focus(&self) -> ThreadFocus {
-        if self.shows_thread_tasks() {
+        if self.shows_thread_panel() {
             self.thread_focus
         } else {
             ThreadFocus::Conversation
@@ -1380,17 +1412,21 @@ impl App {
         self.drop_unsent(request).map_or(Flow::Continue, Flow::Act)
     }
 
-    /// Gives the keys of the thread on screen to its tasks while they show, the cursor on the
-    /// first one and the thread's project open for the board's keys, else to Claude. Picks
-    /// left on the board outside the thread are dropped: the panel neither shows nor runs them.
+    /// Gives the keys of the thread on screen to its panel while it shows something, the cursor
+    /// on its first row and its project open for the board's keys, else to Claude. Picks left
+    /// on the board outside the panel are dropped: the panel neither shows nor runs them.
     fn toggle_thread_focus(&mut self) {
-        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_tasks() {
-            let Some((project, session)) = self.thread() else {
+        if self.thread_focus() == ThreadFocus::Conversation && self.shows_thread_panel() {
+            let Some(project) = self
+                .workspace_view()
+                .map(|view| view.project)
+                .or_else(|| self.thread().map(|(project, _)| project))
+            else {
                 return;
             };
             let root = project.root().to_path_buf();
-            let tasks: Vec<TaskKey> = project
-                .thread_tasks(session)
+            let tasks: Vec<TaskKey> = self
+                .thread_tasks()
                 .into_iter()
                 .map(|(task, _)| task.key.clone())
                 .collect();
@@ -1400,7 +1436,11 @@ impl App {
                     self.selections.remove(&root);
                 }
             }
-            self.thread_cursor = tasks.first().cloned().map(ThreadCursor::Task);
+            self.thread_cursor = Some(
+                tasks
+                    .first()
+                    .map_or(ThreadCursor::History(0), |key| ThreadCursor::Task(key.clone())),
+            );
             self.open = Some(root);
             self.thread_focus = ThreadFocus::Tasks;
         } else {
@@ -1499,6 +1539,15 @@ impl App {
         };
         self.enter_conversation(&target, SubjectKey::Task(task));
         Flow::Open(target)
+    }
+
+    /// Keeps the exit `code` of a failed `claude attach` on screen, the job of the task it was
+    /// opened on forgotten.
+    fn attach_ended(&mut self, code: u32) {
+        if let Some(SubjectKey::Task(key)) = &self.conversation {
+            self.jobs.remove(key);
+        }
+        self.attach_failed = Some(code);
     }
 
     /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
@@ -1760,12 +1809,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
             return Flow::Paste(text);
         }
         Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
-        Msg::AttachFailed(code) => {
-            if let Some(SubjectKey::Task(key)) = &app.conversation {
-                app.jobs.remove(key);
-            }
-            app.attach_failed = Some(code);
-        }
+        Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
@@ -2686,7 +2730,7 @@ mod tests {
             app.conversation().map(|(_, subject)| subject),
             Some(Subject::New)
         );
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         update(&mut app, Msg::ToggleThreadFocus);
         assert_eq!(app.thread_focus(), ThreadFocus::Conversation);
         let new = started("new");
@@ -2722,7 +2766,7 @@ mod tests {
             app.conversation(),
             Some((_, Subject::Task(task))) if task.key == task_14()
         ));
-        assert!(!app.shows_thread_tasks());
+        assert!(!app.shows_thread_panel());
         let new = started("new");
         let sync = synced(&app, std::slice::from_ref(&new), vec![created_14("new")]);
         update(&mut app, sync);

@@ -1,7 +1,10 @@
 //! One line of the workspace journal, as the board scripts, `scripts/board-hook` and the TUI
 //! write it.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +91,16 @@ impl JournalTask {
             Self::Slug(slug) => TaskKey::Slug(slug),
         }
     }
+}
+
+/// When `line` was written, none when it doesn't say.
+pub(super) fn stamp(line: &str) -> Option<SystemTime> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        at: u64,
+    }
+    let stamp: Stamp = serde_json::from_str(line).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(stamp.at))
 }
 
 /// The event of `line`, none for a torn, blank or unknown one: it is skipped, never fails the
