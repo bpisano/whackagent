@@ -23,7 +23,7 @@ Read: voice, components, tasks, store
    - `sprint` → named only, assigned per **tasks → Sprints**.
    - blockers → named only (`after Apple login`) → **tasks → Blockers**.
 5. **Create** per **store → create**:
-   - `files` → template, `status: draft`, `created` = today, raw idea in `note:`. Backlog line bottom of Draft.
+   - `files` → template, `status: draft`, `created` = today, raw idea in `note:`. Backlog line bottom of Draft. Then `${CLAUDE_PLUGIN_ROOT}/scripts/wa ids`: its number.
    - `board` → `create … --note "<raw idea>"`, then `depend` if blockers named. No branch, no task file.
 6. **Echo** the new tasks as a **Task list**.
 
@@ -34,8 +34,8 @@ Read: voice, components, tasks, store
 - Never take a lock or create a branch.
 - Never write `## Context / Decisions` or `## Acceptance criteria`.
 - Never set `todo`.
-- Never reorder: draft lands bottom. `/wa-task` with no arg reorders.
+- Never reorder: draft goes to the bottom. `/wa-task` with no arg reorders.
 
 ## Next
 
-- `→ next: /wa-task <id>` to grill it, or `/wa-board`.
+- `→ next: /wa-task <id>` to grill it.

@@ -156,5 +156,17 @@ url=$(git -C "$TMP/super-wt/Commons" remote get-url origin)
 [ "$url" = "$SUB" ] || err "submodule: remote is '$url', want the .gitmodules url"
 [ "$fail" = 0 ] && echo "✅ seed checks out submodules from the main checkout, remote kept"
 
+# Swift packages: no wa DerivedData in the main checkout → Xcode's own DerivedData of this repo, never another's.
+FAKE="$TMP/home"; XDD="$FAKE/Library/Developer/Xcode/DerivedData"
+mkdir -p "$XDD/App-mine/SourcePackages/checkouts/GRDB" "$XDD/Other-x/SourcePackages/checkouts/Else"
+plutil -create xml1 "$XDD/App-mine/info.plist"; plutil -insert WorkspacePath -string "$SUPER/App.xcodeproj" "$XDD/App-mine/info.plist"
+plutil -create xml1 "$XDD/Other-x/info.plist"; plutil -insert WorkspacePath -string "$TMP/elsewhere/App.xcodeproj" "$XDD/Other-x/info.plist"
+git -C "$SUPER" worktree add -q "$TMP/super-wt2" -b wt2
+out=$(HOME="$FAKE" "$SEED" seed "$TMP/super-wt2" 2>&1)
+DD="$(git -C "$TMP/super-wt2" rev-parse --path-format=absolute --git-dir)/whackagent/DerivedData/SourcePackages/checkouts"
+[ -d "$DD/GRDB" ] && [ ! -d "$DD/Else" ] && echo "$out" | grep -q "seeded SourcePackages from Xcode" \
+  || err "packages: not seeded from this repo's Xcode DerivedData ($out)"
+[ "$fail" = 0 ] && echo "✅ seed takes the Swift packages from the user's Xcode build of this repo"
+
 [ "$fail" = 0 ] && echo "✅ wa-worktree-seed"
 exit "$fail"

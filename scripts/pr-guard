@@ -97,6 +97,8 @@ def main():
     if not top or not (Path(top) / ".whackagent" / "config.md").exists():
         return
     verb, words = gh_args(command)
+    if "--help" in words or "-h" in words:
+        return
     inline = flag(words, "--body", "-b")
     body = flag(words, "--body-file", "-F")
     if inline is not None:
@@ -148,4 +150,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:  # a guard bug never blocks: the call goes through
+        pass
