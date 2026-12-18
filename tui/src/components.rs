@@ -3,6 +3,7 @@
 mod badge;
 mod dialog;
 mod empty_state;
+mod found;
 mod link;
 mod list;
 mod nav_bar;
@@ -22,6 +23,7 @@ mod wrap;
 pub use badge::Badge;
 pub use dialog::Dialog;
 pub use empty_state::EmptyState;
+pub use found::Found;
 pub use link::{Link, PlacedLink};
 pub use list::{List, ListLine, ListMove};
 pub use nav_bar::NavBar;
