@@ -1,12 +1,7 @@
 ---
 issue: 212
-status: to-test
+status: to-close
 wiki: [[scripts-and-hooks]], [[tui]]
-created: 2026-12-13
----
-026-12-13
----
-kspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
 ---
 
@@ -55,6 +50,14 @@ created: 2026-12-13
 - `cargo fmt --check` reports diffs only in untouched files (thread_events.rs, sessions.rs).
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed · tui/src/domain/workspaces.rs:200 — [correctness] a task of another project with the same number joins the workspace
+✅ fixed · scripts/github-board:775 — [correctness] state given by land never journaled
+✅ fixed · scripts/test-workspaces:1 — [correctness] not executable
+
+diff: 21c3cb18cec3
 
 ## Verification
 
