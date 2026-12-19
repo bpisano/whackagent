@@ -79,7 +79,7 @@ pub struct Task {
     /// Its board lock.
     #[serde(default)]
     pub lock: Option<Lock>,
-    /// Its worktree has commits not pushed or changes not committed.
+    /// Its branch has commits not pushed.
     #[serde(default)]
     pub unpushed: bool,
     /// What its row shows beside its state, computed from this machine's sessions.
@@ -94,6 +94,9 @@ pub struct Task {
     /// Its `id:`, set once by `wa ids`: what a `files` project shows it by.
     #[serde(default)]
     pub display_index: Option<usize>,
+    /// Changed here ahead of its board, which hasn't answered yet: it spins.
+    #[serde(skip)]
+    pub pending: bool,
 }
 
 impl Task {
@@ -116,6 +119,7 @@ impl Task {
             target: None,
             plan: None,
             display_index: None,
+            pending: false,
         }
     }
 
@@ -128,8 +132,8 @@ impl Task {
         }
     }
 
-    /// What its number column shows: `3`, its backlog position on a `files` project, else
-    /// `#12`, its number. None for a task file the backlog doesn't link.
+    /// What its number column shows: `3`, its `id:` on a `files` project, else `#12`, its
+    /// number. None for a `files` task not numbered yet.
     #[must_use]
     pub fn reference(&self) -> Option<String> {
         self.display_index

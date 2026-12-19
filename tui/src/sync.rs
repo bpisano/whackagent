@@ -10,8 +10,11 @@ mod local_files;
 mod local_reads;
 mod merge;
 mod project_sync;
+mod roots;
 mod trouble;
+mod unpushed;
 mod worker;
+mod worktree_list;
 
 pub use cache::{Cache, CacheError, Snapshot};
 pub use config::{SyncConfig, Ttls};

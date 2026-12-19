@@ -135,6 +135,13 @@ impl Merge {
         self.board = Some(board);
     }
 
+    /// Takes the board answering the same as last time, at `fetched_at`.
+    pub fn board_unchanged(&mut self, fetched_at: SystemTime) {
+        if let Some(board) = &mut self.board {
+            board.fetched_at = fetched_at;
+        }
+    }
+
     /// The tasks to show at `now` from the board, the `local` task files and the `prs` of their
     /// branches: live ones, then the ones done within the last week. Without a board, the task
     /// files alone.
@@ -382,6 +389,8 @@ mod tests {
                 state,
                 url: "u30".to_owned(),
                 merged_at: merged_at.map(at),
+                head: String::new(),
+                base: String::new(),
             },
         )]
     }

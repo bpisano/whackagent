@@ -2,9 +2,10 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
-use super::{Checkouts, Listed, SourceError, TaskSource};
+use super::{Checkouts, Listed, SourceError, TaskSource, file_cache::FileCache};
 use crate::domain::{Task, TaskId, TaskKey, TaskState};
 
 pub(super) const TASK_EXTENSION: &str = "md";
@@ -32,11 +33,13 @@ enum Standing {
 
 /// Task files, read in the main checkout and every worktree: the copy on the task's own branch
 /// wins, else the main checkout's, else the newest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct FilesSource {
     tasks: PathBuf,
     prefix: String,
     copies: Copies,
+    /// What each task file held when last read.
+    read: Arc<Mutex<FileCache<Option<Listed>>>>,
 }
 
 impl FilesSource {
@@ -48,6 +51,7 @@ impl FilesSource {
             tasks: tasks.into(),
             prefix: prefix.into(),
             copies,
+            read: Arc::default(),
         }
     }
 
@@ -96,6 +100,7 @@ impl FilesSource {
         &self,
         checkouts: &Checkouts,
     ) -> Result<Vec<(Standing, Listed, PathBuf)>, SourceError> {
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
         let mut copies = Vec::new();
         for (index, (folder, branch)) in self.folders(checkouts).enumerate() {
             let files = match task_files(&folder) {
@@ -108,9 +113,14 @@ impl FilesSource {
                     });
                 }
             };
+            let counts = self.copies == Copies::Everywhere
+                || branch.is_some_and(|branch| branch.starts_with(&self.prefix));
+            if !counts {
+                continue;
+            }
             for path in files {
-                let mut listed = match read_task(&path) {
-                    Ok(Some(listed)) => listed,
+                let mut listed = match read.get(&path, read_task) {
+                    Ok(Some(listed)) => listed.clone(),
                     Ok(None) => continue,
                     // A worktree removed between listing and reading takes its files with it.
                     Err(SourceError::Read { source, .. })
@@ -133,6 +143,7 @@ impl FilesSource {
                 copies.push((standing, listed, path));
             }
         }
+        read.sweep();
         Ok(copies)
     }
 }
@@ -284,6 +295,12 @@ mod tests {
     }
 
     #[test]
+    fn a_files_task_without_id_shows_no_number() {
+        let task = parse_task("add-login", "---\nstatus: todo\ntitle: Add login\n---\n");
+        assert_eq!(task.and_then(|task| task.reference()), None);
+    }
+
+    #[test]
     fn a_task_without_issue_goes_by_its_slug() {
         let task = parse_task(
             "add-login",
@@ -313,6 +330,32 @@ mod tests {
     #[test]
     fn an_unknown_status_is_no_task() {
         assert_eq!(parse_task("x", "---\nstatus: review\n---\n"), None);
+    }
+
+    #[test]
+    fn an_unchanged_task_file_is_read_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        write(&dir.path().join("tasks"), "10-x.md", TASK)?;
+        let source = FilesSource::new("tasks", "wa/", Copies::Everywhere);
+        let checkouts = Checkouts::main_only(dir.path().to_path_buf());
+        let parses = || {
+            source
+                .read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .parses()
+        };
+        let first = source.list(&checkouts)?;
+        assert_eq!(source.list(&checkouts)?, first);
+        assert_eq!(parses(), 1);
+        write(
+            &dir.path().join("tasks"),
+            "10-x.md",
+            "---\nissue: 10\nstatus: to-test\n---\n",
+        )?;
+        assert_eq!(source.list(&checkouts)?[0].task.state, TaskState::ToTest);
+        assert_eq!(parses(), 2);
+        Ok(())
     }
 
     #[test]

@@ -11,18 +11,15 @@ pub enum Backend {
     Files,
     /// A GitHub Project board.
     Github,
-    /// A Plane project.
-    Plane,
 }
 
 impl Backend {
-    /// Its name in the config: `files`, `github`, `plane`.
+    /// Its name in the config: `files`, `github`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Files => "files",
             Self::Github => "github",
-            Self::Plane => "plane",
         }
     }
 
@@ -31,12 +28,12 @@ impl Backend {
     pub const fn has_board(self) -> bool {
         match self {
             Self::Files => false,
-            Self::Github | Self::Plane => true,
+            Self::Github => true,
         }
     }
 }
 
-/// A `tasks.backend` value whackagent doesn't know.
+/// A `tasks.backend` value whackagent doesn't support: unknown, or `plane`, gone from the plugin.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown task backend {0:?}")]
 pub struct UnknownBackend(pub String);
@@ -48,7 +45,6 @@ impl FromStr for Backend {
         match name {
             "files" => Ok(Self::Files),
             "github" => Ok(Self::Github),
-            "plane" => Ok(Self::Plane),
             other => Err(UnknownBackend(other.to_owned())),
         }
     }

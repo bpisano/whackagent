@@ -25,7 +25,6 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import session_links
 import workspaces
 
 STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
@@ -476,7 +475,6 @@ def op_create(args):
         set_sprint(config, number, args.sprint)
     if args.type:
         set_type(config, number, args.type)
-    link_session(number, "grilling", "create")
     journal(number, "create", "grilling", None, "draft")
     emit({"number": number, "url": issue["html_url"], "state": "draft"})
 
@@ -563,6 +561,8 @@ def op_release(args):
 def op_set_state(args):
     config = load()
     set_state_raw(config, find(config, args.number, with_owners=False), args.state)
+    if args.reopen:
+        rest("PATCH", f"repos/{config['repo']}/issues/{args.number}", {"state": "open"})
     emit({"number": args.number, "state": args.state})
 
 
@@ -1200,6 +1200,7 @@ def parser():
     s = sub.add_parser("set-state")
     s.add_argument("number", type=int)
     s.add_argument("state", choices=STATES)
+    s.add_argument("--reopen", action="store_true", help="issue reopened: a cancel undone")
     s.set_defaults(func=op_set_state)
 
     s = sub.add_parser("cancel", help="Canceled column, claims dropped, issue closed not planned")
@@ -1311,14 +1312,6 @@ def stamp_board(op):
         pass
 
 
-def link_session(number, phase, event, moved=None):
-    """Links the calling Claude session to the task it locked, released or created, for the TUI.
-    Best effort, like the stamp."""
-    error = session_links.record(number, phase, event, moved)
-    if error:
-        note(f"github-board: {error}")
-
-
 def journal(number, event, phase=None, before=None, after=None):
     """Writes a task event in the workspace journal. Best effort, like the stamp."""
     error = workspaces.record(event, number, phase, before, after)
@@ -1336,8 +1329,6 @@ def main():
             moved = args.func(args)
         if args.op in WRITES:
             stamp_board(args.op)
-        if args.op in ("claim", "release"):
-            link_session(args.number, args.phase, args.op, moved)
         # reconcile: scripts/board-hook journals the changes it prints.
         if args.op == "claim":
             journal(args.number, "claim", args.phase, *(moved or (None, None)))

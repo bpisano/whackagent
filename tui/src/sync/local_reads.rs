@@ -10,8 +10,10 @@ const SESSIONS_GAP: Duration = Duration::from_secs(1);
 pub(super) enum SessionsRead {
     /// Every project is discovered and read again, sessions first.
     Everything,
-    /// The sessions, their links and the projects they are new in.
+    /// The sessions and the projects they are new in.
     Sessions,
+    /// The sessions, with what no watched file tells.
+    Sweep,
 }
 
 /// Which local sources the next round reads, as the changes seen since the last one ask.
@@ -19,9 +21,10 @@ pub(super) enum SessionsRead {
 pub(super) struct LocalReads {
     everything: bool,
     journal: bool,
-    /// Whether a session file, a transcript or the links changed since the last read.
+    /// Whether a session file or a transcript changed since the last read.
     sessions_moved: bool,
     sessions_at: Option<Instant>,
+    swept_at: Option<Instant>,
 }
 
 impl LocalReads {
@@ -32,6 +35,7 @@ impl LocalReads {
             journal: true,
             sessions_moved: false,
             sessions_at: None,
+            swept_at: None,
         }
     }
 
@@ -55,29 +59,39 @@ impl LocalReads {
         std::mem::take(&mut self.journal)
     }
 
-    /// What to read of the sessions now, none before it is due. `sweep` is the longest they go
-    /// unread: a killed process writes no file.
+    /// What to read of the sessions now, none before it is due. `sweep` is the longest time
+    /// between two sweeps: a killed process writes no file.
     pub(super) fn take_sessions(&mut self, sweep: Duration) -> Option<SessionsRead> {
+        let now = Instant::now();
         let read = if std::mem::take(&mut self.everything) {
             SessionsRead::Everything
-        } else if self.sessions_due(sweep) <= Instant::now() {
+        } else if self.sweep_due(sweep) <= now {
+            SessionsRead::Sweep
+        } else if self.sessions_due(sweep) <= now {
             SessionsRead::Sessions
         } else {
             return None;
         };
         self.sessions_moved = false;
-        self.sessions_at = Some(Instant::now());
+        self.sessions_at = Some(now);
+        if read != SessionsRead::Sessions {
+            self.swept_at = Some(now);
+        }
         Some(read)
     }
 
     /// When the sessions are read again without being asked for everything.
     pub(super) fn sessions_due(&self, sweep: Duration) -> Instant {
-        let wait = if self.sessions_moved {
-            SESSIONS_GAP
-        } else {
-            sweep
-        };
-        self.sessions_at.map_or_else(Instant::now, |at| at + wait)
+        let moved = self
+            .sessions_at
+            .filter(|_| self.sessions_moved)
+            .map(|at| at + SESSIONS_GAP);
+        let swept = self.sweep_due(sweep);
+        moved.map_or(swept, |moved| moved.min(swept))
+    }
+
+    fn sweep_due(&self, sweep: Duration) -> Instant {
+        self.swept_at.map_or_else(Instant::now, |at| at + sweep)
     }
 }
 
@@ -106,12 +120,17 @@ mod tests {
     }
 
     #[test]
-    fn quiet_sessions_are_read_at_the_sweep() {
+    fn the_sweep_comes_even_when_sessions_write_without_pause() {
         let mut reads = LocalReads::new();
         reads.take_sessions(Duration::ZERO);
-        assert_eq!(
-            reads.take_sessions(Duration::ZERO),
-            Some(SessionsRead::Sessions)
-        );
+        for moved in [false, true] {
+            if moved {
+                reads.note(LocalChange::Sessions);
+            }
+            assert_eq!(
+                reads.take_sessions(Duration::ZERO),
+                Some(SessionsRead::Sweep)
+            );
+        }
     }
 }

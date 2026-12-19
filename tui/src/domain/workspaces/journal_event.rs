@@ -1,18 +1,21 @@
 //! One line of the workspace journal, as the board scripts, `scripts/board-hook` and the TUI
 //! write it.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::WorkspaceId;
-use crate::domain::{SessionId, SessionKind, TaskId, TaskKey, TaskState};
+use crate::domain::{JobId, SessionId, SessionKind, TaskId, TaskKey, TaskState};
 
 /// What a line tells. Keys no variant names, `at` among them, are ignored: the order of the file
 /// is the order of the events.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
-pub(super) enum JournalEvent {
+pub(crate) enum JournalEvent {
     /// The TUI ran a command in a workspace, new or not.
     Launch {
         ws: WorkspaceId,
@@ -21,14 +24,23 @@ pub(super) enum JournalEvent {
         /// Empty for a request in the user's words.
         #[serde(default)]
         command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
         project: PathBuf,
     },
+    /// The background job the TUI got for a workspace's session, which names that session.
+    Job { ws: WorkspaceId, job: JobId },
+    /// The user reopened the conversation of the workspace `from`, absorbed into `ws`.
+    Resume { ws: WorkspaceId, from: WorkspaceId },
     /// The TUI moved a task.
     Move {
         task: JournalTask,
-        from: WorkspaceId,
-        to: WorkspaceId,
+        /// None for a task no workspace held.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<WorkspaceId>,
+        /// None to take it out of any workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<WorkspaceId>,
     },
     Archive {
         ws: WorkspaceId,
@@ -48,8 +60,8 @@ pub(super) enum JournalEvent {
 }
 
 /// What the board scripts and hook did to a task.
-#[derive(Debug, Deserialize)]
-pub(super) struct TaskEvent {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct TaskEvent {
     /// None outside any workspace.
     pub(super) ws: Option<WorkspaceId>,
     pub(super) task: JournalTask,
@@ -58,11 +70,20 @@ pub(super) struct TaskEvent {
 }
 
 /// A task as a line names it: its number, else the slug of a `files` task.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub(super) enum JournalTask {
+pub(crate) enum JournalTask {
     Number(u32),
     Slug(String),
+}
+
+impl From<&TaskKey> for JournalTask {
+    fn from(key: &TaskKey) -> Self {
+        match key {
+            TaskKey::Number(id) => Self::Number(id.0),
+            TaskKey::Slug(slug) => Self::Slug(slug.clone()),
+        }
+    }
 }
 
 impl JournalTask {
@@ -72,6 +93,16 @@ impl JournalTask {
             Self::Slug(slug) => TaskKey::Slug(slug),
         }
     }
+}
+
+/// When `line` was written, none when it doesn't say.
+pub(super) fn stamp(line: &str) -> Option<SystemTime> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        at: u64,
+    }
+    let stamp: Stamp = serde_json::from_str(line).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(stamp.at))
 }
 
 /// The event of `line`, none for a torn, blank or unknown one: it is skipped, never fails the

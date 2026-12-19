@@ -45,28 +45,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "matcher": "clear",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/board-hook\" clear-start",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "matcher": "clear",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/board-hook\" clear-end",
-            "timeout": 10
-          }
-        ]
       }
     ],
     "Stop": [

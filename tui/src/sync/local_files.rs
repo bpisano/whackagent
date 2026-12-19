@@ -15,40 +15,35 @@ const INSTALLS: &str = "installed_plugins.json";
 pub(super) enum LocalChange {
     /// The workspace journal.
     Journal,
-    /// Claude's session files and transcripts, and the links of sessions to tasks.
+    /// Claude's session files and transcripts.
     Sessions,
     /// The list of installed plugins.
     Installs,
 }
 
-/// The files outside every repo the sync watches: the journal, the links and Claude's own.
+/// The files outside every repo the sync watches: the journal and Claude's own.
 #[derive(Debug)]
 pub(super) struct LocalFiles {
     claude_home: PathBuf,
     journal: PathBuf,
-    links: PathBuf,
 }
 
 impl LocalFiles {
-    /// Claude's files under `claude_home`, the `journal` and the `links`, their folders created
-    /// when missing so that their first write is seen.
-    pub(super) fn new(claude_home: &Path, journal: &Path, links: &Path) -> Self {
+    /// Claude's files under `claude_home` and the `journal`, its folder created when missing so
+    /// that its first write is seen.
+    pub(super) fn new(claude_home: &Path, journal: &Path) -> Self {
         Self {
             claude_home: claude_home
                 .canonicalize()
                 .unwrap_or_else(|_| claude_home.to_path_buf()),
             journal: canonical_file(journal),
-            links: canonical_file(links),
         }
     }
 
     /// Watches each folder not watched yet: one Claude has not made is watched at a later call.
     /// An unwatchable one is still read on the pull requests' interval.
     pub(super) fn watch(&self, watch: &mut Watch) {
-        for folder in [&self.journal, &self.links]
-            .into_iter()
-            .filter_map(|file| file.parent())
-        {
+        if let Some(folder) = self.journal.parent() {
             watch.add_shallow(folder, folder).ok();
         }
         let sessions = self.claude_home.join(SESSIONS);
@@ -63,8 +58,7 @@ impl LocalFiles {
     pub(super) fn change(&self, path: &Path) -> Option<LocalChange> {
         if path == self.journal {
             Some(LocalChange::Journal)
-        } else if path == self.links
-            || path.starts_with(self.claude_home.join(SESSIONS))
+        } else if path.starts_with(self.claude_home.join(SESSIONS))
             || path.starts_with(self.claude_home.join(TRANSCRIPTS))
         {
             Some(LocalChange::Sessions)
@@ -98,14 +92,9 @@ mod tests {
         let claude = root.join(".claude");
         fs::create_dir_all(&claude)?;
         let cache = root.join(".cache/whackagent");
-        let files = LocalFiles::new(
-            &claude,
-            &cache.join("workspaces.jsonl"),
-            &cache.join("links.json"),
-        );
+        let files = LocalFiles::new(&claude, &cache.join("workspaces.jsonl"));
         let changes = [
             cache.join("workspaces.jsonl"),
-            cache.join("links.json"),
             cache.join("snapshot.json"),
             claude.join("sessions/1.json"),
             claude.join("projects/-repo/s1.jsonl"),
@@ -116,7 +105,6 @@ mod tests {
             changes,
             [
                 Some(LocalChange::Journal),
-                Some(LocalChange::Sessions),
                 None,
                 Some(LocalChange::Sessions),
                 Some(LocalChange::Sessions),
