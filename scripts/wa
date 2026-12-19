@@ -707,7 +707,8 @@ def cmd_fixup(root, args):
     if not files:
         print(f"fixup · {key}: nothing changed")
         return 0
-    steps = [l for l in git(folder, "log", "--format=%H %s", f"{point}..HEAD").splitlines() if " fixup! " not in f" {l}"]
+    own = ["--first-parent", "--no-merges"]  # the task's own steps: never what a merge of its base brought in
+    steps = [l for l in git(folder, "log", *own, "--format=%H %s", f"{point}..HEAD").splitlines() if " fixup! " not in f" {l}"]
     if not steps:
         print(f"⚠️ fixup · {key}: no step commit yet: commit a step first")
         return 1
@@ -716,7 +717,7 @@ def cmd_fixup(root, args):
     for f in files:  # the newest step that touched it, else its nearest folder, else the newest step
         sha, path = None, f
         while sha is None and path:
-            touched = git(folder, "log", "--format=%H", f"{point}..HEAD", "--", path).split()
+            touched = git(folder, "log", *own, "--format=%H", f"{point}..HEAD", "--", path).split()
             sha = next((t for t in touched if t in shas), None)
             path = os.path.dirname(path)
         sha = sha or shas[0]
@@ -737,7 +738,7 @@ def same_subjects(root, folder, key):
     if not point:
         return []
     seen, out = set(), []
-    for line in reversed(git(folder, "log", "--format=%h %s", f"{point}..HEAD").splitlines()):
+    for line in reversed(git(folder, "log", "--first-parent", "--no-merges", "--format=%h %s", f"{point}..HEAD").splitlines()):
         sha, _, subject = line.partition(" ")
         if subject.startswith(("fixup! ", "amend! ")):
             continue

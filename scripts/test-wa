@@ -225,6 +225,26 @@ assert out and "merges" in out, out
 assert subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
 PYEOF2
 
+# fixup after the base was merged into the task branch: never a step the merge brought in
+python3 - "$WA" <<'PYEOF6' && ok "fixup: base merged in → the task's own step, never the base's" || ko "fixup took a base commit"
+import contextlib, importlib.machinery, importlib.util, io, os, subprocess, sys, tempfile
+l = importlib.machinery.SourceFileLoader("wa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa", l)); l.exec_module(m)
+d = tempfile.mkdtemp()
+g = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True, text=True).stdout.strip()
+g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+os.makedirs(f"{d}/ui/snaps"); open(f"{d}/ui/a", "w").write("1"); g("add", "-A"); g("commit", "-qm", "base")
+base = g("rev-parse", "HEAD")
+g("checkout", "-qb", "task"); open(f"{d}/ui/inbox", "w").write("1"); g("add", "-A"); g("commit", "-qm", "feat: inbox")
+g("checkout", "-q", "main"); open(f"{d}/ui/snaps/s1", "w").write("1"); g("add", "-A"); g("commit", "-qm", "refactor: base work")
+g("checkout", "-q", "task"); g("merge", "-q", "--no-edit", "main")
+m.fork_point = lambda root, folder, key: (base, "main")
+m.holder = lambda root, key: d
+open(f"{d}/ui/snaps/s2", "w").write("x")
+with contextlib.redirect_stdout(io.StringIO()):
+    m.cmd_fixup(d, ["k"])
+assert g("log", "-1", "--format=%s") == "fixup! feat: inbox", g("log", "-1", "--format=%s")
+PYEOF6
+
 # steps: two sharing a message → said with the amend! that renames it, folded at close;
 # a fix in a new file → fixup of the step that made its folder
 python3 - "$WA" <<'PYEOF5' && ok "steps: same message said and renamed at fold; new file's fix → its folder's step" || ko "steps naming / fixup folder"
