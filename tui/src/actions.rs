@@ -7,6 +7,7 @@
 
 mod action;
 mod background;
+mod board_queue;
 mod install_release;
 mod open_session;
 mod set_aside;
@@ -15,6 +16,7 @@ mod terminal_tab;
 mod workspace_launcher;
 
 pub use action::Action;
+pub use board_queue::{Answer, BoardQueue};
 pub use install_release::{INSTALL_STEPS, InstallError, InstallStep, ReleaseInstaller};
 pub use open_session::{OpenError, attach, background_job};
 pub use set_aside::SetAside;
@@ -29,7 +31,9 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, JobId, Launch, NextStep, TaskId, TaskKey},
+    domain::{
+        Backend, ChangeId, JobId, JournalEvent, Launch, NextStep, TaskId, TaskKey, TaskState,
+    },
     sources::{
         BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, JournalError, PluginRoots,
         PrBranches, ProjectConfig, PullRequests, RunError, Runner, SourceError,
@@ -60,6 +64,15 @@ pub struct Request {
     pub backend: Backend,
     /// What to do.
     pub action: Action,
+}
+
+/// A request changing tasks the screen already shows changed: its answer settles `id` only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The change it belongs to.
+    pub id: ChangeId,
+    /// What to run.
+    pub request: Request,
 }
 
 /// An action that didn't go through.
@@ -158,6 +171,16 @@ impl Actions {
     /// when pull requests were left unmerged, [`ActionError::TaskFiles`] naming the task files
     /// left as they were, [`ActionError::Run`] when another command fails.
     pub fn run(&self, request: &Request) -> Result<Option<JobId>, ActionError> {
+        let ran = self.carry_out(request);
+        // The change went through or not whatever the journal says: best effort, as for the
+        // board scripts.
+        self.launcher
+            .note(journaled(request, ran.is_ok()))
+            .ok();
+        ran
+    }
+
+    fn carry_out(&self, request: &Request) -> Result<Option<JobId>, ActionError> {
         let root = request.root.as_path();
         let job = match &request.action {
             Action::SetSprint { tasks, sprint } => {
@@ -399,6 +422,28 @@ fn live_base(
     Ok(base)
 }
 
+/// The journal lines telling how `request` ended, `went_through` or not: the new task states of
+/// a project without a board script, which journals its own, and a task not put back.
+fn journaled(request: &Request, went_through: bool) -> Vec<JournalEvent> {
+    let root = request.root.as_path();
+    let has_board = request.backend.has_board();
+    match &request.action {
+        Action::Restore { tasks } if !went_through => tasks
+            .iter()
+            .map(|(task, _)| JournalEvent::restore_refused(root, task))
+            .collect(),
+        Action::Restore { tasks } if !has_board => tasks
+            .iter()
+            .map(|(task, state)| JournalEvent::put_in(root, task, *state))
+            .collect(),
+        Action::Cancel { tasks } if went_through && !has_board => tasks
+            .iter()
+            .map(|task| JournalEvent::put_in(root, task, TaskState::Canceled))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The numbers of `tasks`: the only ones a board script knows.
 fn numbers(tasks: &[TaskKey]) -> impl Iterator<Item = TaskId> + '_ {
     tasks.iter().filter_map(|task| match task {
@@ -466,7 +511,9 @@ mod tests {
             };
             match update(app, msg) {
                 Flow::Act(request) => requests.push(request),
-                Flow::Acts(acts) => requests.extend(acts),
+                Flow::Acts(changes) => {
+                    requests.extend(changes.into_iter().map(|change| change.request));
+                }
                 _ => {}
             }
         }
@@ -1188,6 +1235,48 @@ mod tests {
             read(&dir, ".whackagent/BACKLOG.md")?,
             "## Todo\n\n## Canceled\n\n- [add-logout](tasks/add-logout.md)\n- [add-login](tasks/add-login.md)\n"
         );
+        Ok(())
+    }
+
+    /// The journal in `folder`, and the actions telling it what they change.
+    fn journaling(folder: &Path, runner: FakeRunner) -> (PathBuf, Actions) {
+        let path = folder.join("workspaces.jsonl");
+        let launcher = WorkspaceLauncher::new(crate::sources::WorkspaceJournal::new(&path));
+        let actions = Actions::new(Arc::new(runner), fixed_plugin()).with_launcher(launcher);
+        (path, actions)
+    }
+
+    #[test]
+    fn a_task_file_canceled_here_is_told_to_the_journal() -> anyhow::Result<()> {
+        let (dir, mut app) = notes()?;
+        let (journal, actions) = journaling(dir.path(), FakeRunner::answering("2026-12-07\n"));
+        for request in press(&mut app, &[KeyCode::Char('x')]) {
+            actions.run(&request)?;
+        }
+        let told = std::fs::read_to_string(journal)?;
+        assert!(told.contains(r#""event":"state""#), "{told}");
+        assert!(told.contains(r#""task":"add-login""#), "{told}");
+        assert!(told.contains(r#""to":"canceled""#), "{told}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_the_board_refuses_to_put_back_is_told_to_the_journal() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let offline = || RunError::Failed {
+            program: PathBuf::from("github-board"),
+            stderr: "offline".to_owned(),
+        };
+        let (journal, actions) = journaling(dir.path(), FakeRunner::failing(offline));
+        let restore = Request {
+            root: PathBuf::from("/repo/weathr"),
+            backend: Backend::Github,
+            action: Action::Restore {
+                tasks: vec![(TaskKey::Number(TaskId(12)), TaskState::Todo)],
+            },
+        };
+        assert!(actions.run(&restore).is_err());
+        assert!(std::fs::read_to_string(journal)?.contains(r#""event":"restore-refused""#));
         Ok(())
     }
 

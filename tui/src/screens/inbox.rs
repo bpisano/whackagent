@@ -382,7 +382,7 @@ impl TaskRow<'_> {
     fn render(self, frame: usize, area: Rect, buf: &mut Buffer) {
         let task = self.task;
         let (icon, tone) = match task.state {
-            _ if task.pending => (state_badge::pending(frame), Tone::Dim),
+            _ if task.pending.is_some() => (state_badge::pending(frame), Tone::Dim),
             TaskState::Done => (state_badge::FINISHED, Tone::Dim),
             TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
             _ => (state_badge::of_task(task, frame), Tone::Normal),

@@ -152,7 +152,8 @@ impl Workspaces {
     }
 
     /// The workspaces of `project` that leave to the archive: every task done or canceled,
-    /// every session idle. A task the project doesn't list keeps its workspace.
+    /// every session idle. A canceled task is one the journal tells canceled, the project listing
+    /// none, and not being put back. Any other task the project doesn't list keeps its workspace.
     pub(crate) fn finished(&self, project: &Project) -> Vec<WorkspaceId> {
         self.iter()
             .filter(|workspace| {
@@ -161,15 +162,28 @@ impl Workspaces {
                     && workspace.project == project.root()
             })
             .filter(|workspace| {
-                let tasks = tasks_of(workspace, project);
-                tasks.len() == workspace.tasks.len()
-                    && tasks.iter().all(|task| Urgency::of_task(task).is_none())
+                workspace
+                    .tasks
+                    .iter()
+                    .all(|task| self.is_closed(task, project))
                     && self
                         .sessions_of(workspace, project)
                         .all(|session| session.status == SessionStatus::Idle)
             })
             .map(|workspace| workspace.id.clone())
             .collect()
+    }
+
+    /// Whether the task `key` of `project` is done or canceled, and stays so.
+    fn is_closed(&self, key: &TaskKey, project: &Project) -> bool {
+        let task = (project.root().to_path_buf(), key.clone());
+        if self.restoring.contains(&task) {
+            return false;
+        }
+        match project.tasks.iter().find(|task| task.key == *key) {
+            Some(listed) => Urgency::of_task(listed).is_none(),
+            None => self.canceled.contains(&task),
+        }
     }
 
     /// The sessions of `project` that are `workspace`'s, their agents included.
@@ -306,6 +320,44 @@ mod tests {
     fn a_task_the_project_does_not_list_keeps_its_workspace() {
         let workspaces = Workspaces::fold(JOURNAL);
         assert_eq!(workspaces.finished(&Project::new("/repo")), []);
+    }
+
+    /// Whether W1, at rest, leaves to the archive once `lines` follow its journal, #7 listed no
+    /// more.
+    fn leaves_after(lines: &[&str]) -> bool {
+        let journal = [&[JOURNAL], lines].concat().join("\n");
+        let mut project = project(TaskState::Todo, SessionStatus::Idle);
+        project.tasks.clear();
+        !Workspaces::fold(&journal).finished(&project).is_empty()
+    }
+
+    const CANCELED: &str = r#"{"event":"state","task":7,"to":"canceled","project":"/repo"}"#;
+    const BACK_TO_DO: &str = r#"{"event":"state","task":7,"to":"todo","project":"/repo"}"#;
+    const RESTORING: &str = r#"{"event":"restoring","task":7,"project":"/repo"}"#;
+
+    #[test]
+    fn a_canceled_task_the_project_lists_no_more_lets_its_workspace_go() {
+        assert!(leaves_after(&[CANCELED]));
+        assert!(!leaves_after(&[CANCELED, BACK_TO_DO]));
+        let twin = r#"{"event":"state","task":7,"to":"canceled","project":"/other"}"#;
+        assert!(!leaves_after(&[twin]));
+    }
+
+    #[test]
+    fn a_task_being_put_back_keeps_its_workspace_until_it_is() {
+        assert!(!leaves_after(&[CANCELED, RESTORING]));
+        assert!(!leaves_after(&[RESTORING, CANCELED]), "`u` before the cancel landed");
+        assert!(leaves_after(&[RESTORING, CANCELED, BACK_TO_DO, CANCELED]));
+        let refused = r#"{"event":"restore-refused","task":7,"project":"/repo"}"#;
+        assert!(leaves_after(&[CANCELED, RESTORING, refused]));
+    }
+
+    #[test]
+    fn a_task_asked_back_takes_its_workspace_out_of_the_archive() {
+        let archive = r#"{"event":"archive","ws":"W1"}"#;
+        let journal = [JOURNAL, CANCELED, archive, RESTORING].join("\n");
+        let workspaces = Workspaces::fold(&journal);
+        assert!(workspaces.iter().all(|workspace| !workspace.archived));
     }
 
     #[test]

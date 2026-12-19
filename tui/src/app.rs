@@ -17,12 +17,12 @@ pub use release::ReleaseMsg;
 pub use search::{Search, SearchHit, SearchMsg};
 
 use crate::{
-    actions::{Action, Request},
+    actions::{Action, Change, Request},
     components::Edit,
     domain::{
-        Backend, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
+        Backend, ChangeId, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
         PendingTask, Project, Reversible, Selection, Session, SessionId, SessionStatus,
-        SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoStack, Urgency, WorkspaceId,
+        SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoId, UndoStack, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
     },
     theme::{ProjectHue, spacing},
@@ -427,9 +427,11 @@ pub enum Msg {
     Undo,
     /// Run again the last action undone.
     Redo,
-    /// The board answered for these tasks of the project at `root`, changed on screen ahead
-    /// of it: why it refused, none when it agreed.
+    /// The board answered the change `change` for these tasks of the project at `root`, changed
+    /// on screen ahead of it: why it refused, none when it agreed.
     Settled {
+        /// The change it answers, no other one of the same tasks.
+        change: ChangeId,
         /// The project's main checkout.
         root: PathBuf,
         /// The tasks changed.
@@ -511,14 +513,55 @@ pub enum Flow {
     /// Close the conversation's `claude attach`, then run this action away from the UI thread,
     /// then draw.
     DetachThen(Request),
-    /// Run these actions away from the UI thread, each on its own, then draw.
-    Acts(Vec<Request>),
+    /// Run these changes away from the UI thread, those of one project in order, then draw. The
+    /// journal is told first of the tasks asked back.
+    Acts(Vec<Change>),
     /// Run this action away from the UI thread, then draw.
     Act(Request),
     /// Install the release with this tag away from the UI thread, then draw.
     Install(String),
     /// Restore the terminal and start the TUI again, on the release just installed.
     Relaunch,
+}
+
+/// A reversible action sent to the boards, until they answered for each of its tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InFlight {
+    action: Reversible,
+    /// The action of the undo stack it runs, or takes back when `undoing`.
+    entry: UndoId,
+    undoing: bool,
+    waiting: BTreeSet<(PathBuf, TaskKey)>,
+    /// The tasks refused so far, by why.
+    refused: Vec<(String, Vec<TaskKey>)>,
+}
+
+impl InFlight {
+    /// The state it puts the task `key` of the project at `root` in.
+    fn state_of(&self, root: &Path, key: &TaskKey) -> Option<TaskState> {
+        let (tasks, canceled) = self.action.changed_tasks()?;
+        tasks
+            .iter()
+            .find(|(changed_in, task)| changed_in == root && task.key == *key)
+            .map(|(_, task)| if canceled { TaskState::Canceled } else { task.state })
+    }
+
+    /// Adds the task `key`, refused for `why`.
+    fn refuse(&mut self, key: &TaskKey, why: String) {
+        match self.refused.iter_mut().find(|(said, _)| *said == why) {
+            Some((_, tasks)) => tasks.push(key.clone()),
+            None => self.refused.push((why, vec![key.clone()])),
+        }
+    }
+
+    /// The tasks refused so far, each with why: `#12 #13 : gh injoignable`.
+    fn refusals(&self) -> String {
+        let said = self.refused.iter().map(|(why, tasks)| {
+            let refs: Vec<String> = tasks.iter().map(ToString::to_string).collect();
+            format!("{} : {why}", refs.join(" "))
+        });
+        said.collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// Everything the TUI shows, owned in one place.
@@ -560,7 +603,9 @@ pub struct App {
     pending: BTreeMap<(PathBuf, TaskKey), PendingTask>,
     move_dialog: Option<MoveDialog>,
     /// The reversible actions sent to the boards, waiting for their answer.
-    in_flight: Vec<Reversible>,
+    in_flight: BTreeMap<ChangeId, InFlight>,
+    /// How many changes were sent to the boards.
+    changes: u64,
     undo: UndoStack,
     new_release: Option<String>,
     installing: Option<usize>,
@@ -618,7 +663,8 @@ impl App {
             launched: BTreeMap::new(),
             pending: BTreeMap::new(),
             move_dialog: None,
-            in_flight: Vec::new(),
+            in_flight: BTreeMap::new(),
+            changes: 0,
             undo: UndoStack::default(),
             new_release: None,
             installing: None,
@@ -724,7 +770,7 @@ impl App {
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
             return self.workspace_tasks().iter().any(|task| {
-                task.is_in_progress() || task.pending || task.mark == Some(Mark::Asking)
+                task.is_in_progress() || task.pending.is_some() || task.mark == Some(Mark::Asking)
             });
         }
         matches!(self.launch, Launch::Syncing(_))
@@ -1315,9 +1361,7 @@ impl App {
         if ids.is_empty() {
             return Flow::Continue;
         }
-        let archive = Reversible::Archive(ids);
-        self.undo.record(archive.clone());
-        self.apply(archive, Instant::now())
+        self.run(Reversible::Archive(ids))
     }
 
     /// Gives `tasks`, each of the project at its root, to the workspace `to`, or to none, on
@@ -1336,9 +1380,7 @@ impl App {
         if moves.is_empty() {
             return Flow::Continue;
         }
-        let action = Reversible::Move(moves);
-        self.undo.record(action.clone());
-        self.apply(action, Instant::now())
+        self.run(Reversible::Move(moves))
     }
 
     /// Opens the dialog asking where to move `tasks`: the workspaces of their project the inbox
@@ -1839,18 +1881,21 @@ impl App {
     }
 
     /// Cancels the live tasks among `tasks`, each of the project at its root, on screen at once,
-    /// kept for `u`, and empties the picks.
+    /// kept for `u`, and empties the picks. One just launched is kept as it was before its
+    /// launch, which no longer shows.
     fn cancel(&mut self, tasks: &[(PathBuf, TaskKey)]) -> Flow {
         let live: Vec<(PathBuf, Task)> = tasks
             .iter()
             .filter_map(|(root, key)| {
-                let task = self
+                let shown = self
                     .projects()
                     .iter()
                     .find(|project| project.root() == root)?
                     .tasks
                     .iter()
                     .find(|task| task.key == *key && task.state.is_live())?;
+                let launched = self.launched.get(&(root.clone(), key.clone()));
+                let task = launched.map_or(shown, |launched| &launched.real);
                 Some((root.clone(), task.clone()))
             })
             .collect();
@@ -1859,9 +1904,13 @@ impl App {
         if live.is_empty() {
             return Flow::Continue;
         }
-        let cancel = Reversible::Cancel(live);
-        self.undo.record(cancel.clone());
-        self.apply(cancel, Instant::now())
+        self.run(Reversible::Cancel(live))
+    }
+
+    /// Does `action` now, kept for `u`.
+    fn run(&mut self, action: Reversible) -> Flow {
+        let entry = self.undo.record(action.clone());
+        self.apply(action, entry, false, Instant::now())
     }
 
     /// Takes back the last reversible action, or runs again the last one undone when `redo`:
@@ -1872,28 +1921,27 @@ impl App {
         } else {
             (self.undo.undo(), NOTHING_TO_UNDO)
         };
-        let Some(action) = action else {
+        let Some((entry, action)) = action else {
             self.notice = Some(nothing.to_owned());
             return Flow::Continue;
         };
         self.notice = None;
-        self.apply(action, Instant::now())
+        self.apply(action, entry, !redo, Instant::now())
     }
 
     /// Shows `action` done from `now` on, and hands what tells it to the boards to the event
-    /// loop.
-    fn apply(&mut self, action: Reversible, now: Instant) -> Flow {
-        let (tasks, canceled) = match &action {
-            Reversible::Cancel(tasks) => (tasks, true),
-            Reversible::Restore(tasks) => (tasks, false),
-            Reversible::Archive(_) | Reversible::Unarchive(_) | Reversible::Move(_) => {
-                self.workspaces.ahead(action.journal());
-                self.picked_workspaces
-                    .retain(|id| self.workspaces.get(id).is_some_and(|found| !found.archived));
-                return Flow::Journal(action);
-            }
+    /// loop, task by task. It runs the action `entry` of the undo stack, or takes it back when
+    /// `undoing`.
+    fn apply(&mut self, action: Reversible, entry: UndoId, undoing: bool, now: Instant) -> Flow {
+        self.workspaces.ahead(action.journal());
+        let Some((tasks, canceled)) = action.changed_tasks() else {
+            self.picked_workspaces
+                .retain(|id| self.workspaces.get(id).is_some_and(|found| !found.archived));
+            return Flow::Journal(action);
         };
-        let mut requests: Vec<Request> = Vec::new();
+        let id = ChangeId(self.changes);
+        self.changes += 1;
+        let mut changes: Vec<Change> = Vec::new();
         for (root, task) in tasks {
             let state = if canceled {
                 TaskState::Canceled
@@ -1902,6 +1950,7 @@ impl App {
             };
             let key = (root.clone(), task.key.clone());
             let earlier = self.pending.remove(&key);
+            let launched = self.launched.remove(&key);
             let Some(project) = self
                 .projects
                 .iter_mut()
@@ -1911,84 +1960,97 @@ impl App {
                 continue;
             };
             let listed = project.tasks.iter().position(|shown| shown.key == task.key);
-            let pending = match (earlier, listed) {
-                // The board holds the earlier change, or soon will.
-                (Some(earlier), _) => {
-                    let real = Task {
-                        pending: false,
-                        ..earlier.shown()
-                    };
-                    PendingTask::new(real, earlier.listed, state, now)
-                }
-                (None, Some(index)) => {
-                    PendingTask::new(project.tasks[index].clone(), true, state, now)
-                }
-                (None, None) => PendingTask::new(task.clone(), false, state, now),
+            let (real, was_listed) = match (earlier, launched, listed) {
+                // The board holds the earlier change.
+                (Some(earlier), _, _) if earlier.settled => (earlier.shown(), earlier.listed),
+                // It may refuse it: its answer tells.
+                (Some(earlier), _, _) => (earlier.real, earlier.listed),
+                (None, Some(launched), Some(_)) => (launched.real, true),
+                (None, _, Some(index)) => (project.tasks[index].clone(), true),
+                (None, _, None) => (task.clone(), false),
             };
+            let pending = PendingTask::new(id, real, was_listed, state, now);
             match listed {
                 Some(index) => project.tasks[index] = pending.shown(),
                 None => project.tasks.push(pending.shown()),
             }
             self.pending.insert(key, pending);
-            let index = requests
-                .iter()
-                .position(|request| request.root == *root)
-                .unwrap_or_else(|| {
-                    requests.push(Request {
-                        root: root.clone(),
-                        backend: project.backend,
-                        action: if canceled {
-                            Action::Cancel { tasks: Vec::new() }
-                        } else {
-                            Action::Restore { tasks: Vec::new() }
-                        },
-                    });
-                    requests.len() - 1
-                });
-            match &mut requests[index].action {
-                Action::Cancel { tasks } => tasks.push(task.key.clone()),
-                Action::Restore { tasks } => tasks.push((task.key.clone(), state)),
-                _ => {}
-            }
+            let action = if canceled {
+                Action::Cancel {
+                    tasks: vec![task.key.clone()],
+                }
+            } else {
+                Action::Restore {
+                    tasks: vec![(task.key.clone(), state)],
+                }
+            };
+            changes.push(Change {
+                id,
+                request: Request {
+                    root: root.clone(),
+                    backend: project.backend,
+                    action,
+                },
+            });
         }
-        self.in_flight.push(action);
-        Flow::Acts(requests)
+        let waiting = tasks
+            .iter()
+            .map(|(root, task)| (root.clone(), task.key.clone()))
+            .filter(|task| self.pending.contains_key(task))
+            .collect();
+        let in_flight = InFlight {
+            entry,
+            undoing,
+            waiting,
+            refused: Vec::new(),
+            action,
+        };
+        self.in_flight.insert(id, in_flight);
+        Flow::Acts(changes)
     }
 
-    /// Takes the board's answer for `tasks` of the project at `root`: they spin no more; a
-    /// refusal puts them back as the sync last showed them, takes the action off the undo
-    /// stack, and says why.
-    fn settled(&mut self, root: &Path, tasks: &[TaskKey], failure: Option<String>) {
-        let ours = |action: &Reversible| match action {
-            Reversible::Cancel(changed) | Reversible::Restore(changed) => changed
-                .iter()
-                .any(|(changed_in, task)| changed_in == root && tasks.contains(&task.key)),
-            Reversible::Archive(_) | Reversible::Unarchive(_) | Reversible::Move(_) => false,
-        };
-        let action = self
-            .in_flight
-            .iter()
-            .position(ours)
-            .map(|index| self.in_flight.remove(index));
-        let Some(why) = failure else {
-            for key in tasks {
-                let shown = self.pending.get_mut(&(root.to_path_buf(), key.clone()));
-                if let Some(pending) = shown {
+    /// Takes the board's answer to `change` for `tasks` of the project at `root`: they spin no
+    /// more; a refusal puts them back as the sync last showed them, takes them alone off the
+    /// undo stack, and says why. A task changed again since keeps showing that newer change.
+    fn settled(
+        &mut self,
+        change: ChangeId,
+        root: &Path,
+        tasks: &[TaskKey],
+        failure: Option<&str>,
+    ) {
+        for key in tasks {
+            let task = (root.to_path_buf(), key.clone());
+            let pending = self.pending.get_mut(&task);
+            let is_last = pending.as_ref().is_some_and(|pending| pending.change == change);
+            let Some(in_flight) = self.in_flight.get_mut(&change) else {
+                continue;
+            };
+            in_flight.waiting.remove(&task);
+            let Some(why) = failure else {
+                let Some(pending) = pending else {
+                    continue;
+                };
+                if is_last {
                     pending.settled = true;
                     let shown = pending.shown();
                     self.show(root, shown);
+                } else if let Some(state) = in_flight.state_of(root, key) {
+                    // Where a refusal of the newer change puts it back.
+                    pending.real.state = state;
                 }
+                continue;
+            };
+            in_flight.refuse(key, why.to_owned());
+            self.notice = Some(in_flight.refusals());
+            self.undo
+                .refused(in_flight.entry, in_flight.undoing, root, key);
+            if is_last {
+                self.put_back(root, key);
             }
-            return;
-        };
-        for key in tasks {
-            self.put_back(root, key);
         }
-        if let Some(action) = action {
-            self.undo.failed(&action);
-        }
-        let refs: Vec<String> = tasks.iter().map(ToString::to_string).collect();
-        self.notice = Some(format!("{} : {why}", refs.join(" ")));
+        self.in_flight
+            .retain(|_, in_flight| !in_flight.waiting.is_empty());
     }
 
     /// Puts the task `key` of the project at `root`, changed ahead of its board, back as the
@@ -2287,10 +2349,11 @@ impl App {
             Msg::Undo => return self.undo(false),
             Msg::Redo => return self.undo(true),
             Msg::Settled {
+                change,
                 root,
                 tasks,
                 failure,
-            } => self.settled(&root, &tasks, failure),
+            } => self.settled(change, &root, &tasks, failure.as_deref()),
             _ => {}
         }
         Flow::Continue
@@ -3985,11 +4048,13 @@ mod tests {
 
     /// The state #42 shows in, and whether it spins.
     fn state_42(app: &App) -> Option<(TaskState, bool)> {
-        shown_42(app).map(|task| (task.state, task.pending))
+        shown_42(app).map(|task| (task.state, task.pending.is_some()))
     }
 
-    fn settled_42(failure: Option<&str>) -> Msg {
+    /// The board's answer to the change number `change` of #42, counted from 0.
+    fn settled_42(change: u64, failure: Option<&str>) -> Msg {
         Msg::Settled {
+            change: ChangeId(change),
             root: PathBuf::from("/repo/weathr"),
             tasks: vec![task_42()],
             failure: failure.map(str::to_owned),
@@ -4006,11 +4071,14 @@ mod tests {
         (app, flow)
     }
 
-    fn told(action: Action) -> Flow {
-        Flow::Acts(vec![Request {
-            root: PathBuf::from("/repo/weathr"),
-            backend: Backend::Github,
-            action,
+    fn told(change: u64, action: Action) -> Flow {
+        Flow::Acts(vec![Change {
+            id: ChangeId(change),
+            request: Request {
+                root: PathBuf::from("/repo/weathr"),
+                backend: Backend::Github,
+                action,
+            },
         }])
     }
 
@@ -4019,7 +4087,7 @@ mod tests {
         let (app, flow) = canceled_42();
         assert_eq!(state_42(&app), Some((TaskState::Canceled, true)));
         assert!(app.is_animating());
-        assert_eq!(flow, told(Action::Cancel { tasks: vec![task_42()] }));
+        assert_eq!(flow, told(0, Action::Cancel { tasks: vec![task_42()] }));
     }
 
     #[test]
@@ -4032,7 +4100,7 @@ mod tests {
     #[test]
     fn a_cancel_the_board_agrees_to_says_nothing_and_stops_spinning() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(0, None));
         assert_eq!(state_42(&app), Some((TaskState::Canceled, false)));
         assert_eq!(app.notice(), None);
         // A board lists no canceled task.
@@ -4045,7 +4113,7 @@ mod tests {
     #[test]
     fn a_cancel_the_board_refuses_puts_the_task_back_and_says_why() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(Some("gh injoignable")));
+        update(&mut app, settled_42(0, Some("gh injoignable")));
         assert_eq!(state_42(&app), Some((TaskState::Todo, false)));
         assert_eq!(app.notice(), Some("#42 : gh injoignable"));
         assert_eq!(update(&mut app, Msg::Undo), Flow::Continue);
@@ -4055,7 +4123,7 @@ mod tests {
     #[test]
     fn u_puts_a_canceled_task_back_and_r_cancels_it_again() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(0, None));
         let mut synced = weathr_42();
         synced[0].tasks.clear();
         update(&mut app, Msg::Projects(synced));
@@ -4064,17 +4132,20 @@ mod tests {
         assert_eq!(state_42(&app), Some((TaskState::Todo, true)));
         assert_eq!(
             flow,
-            told(Action::Restore {
-                tasks: vec![(task_42(), TaskState::Todo)]
-            })
+            told(
+                1,
+                Action::Restore {
+                    tasks: vec![(task_42(), TaskState::Todo)]
+                }
+            )
         );
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(1, None));
         update(&mut app, Msg::Projects(weathr_42()));
         assert_eq!(state_42(&app), Some((TaskState::Todo, false)));
 
         let flow = update(&mut app, Msg::Redo);
         assert_eq!(state_42(&app), Some((TaskState::Canceled, true)));
-        assert_eq!(flow, told(Action::Cancel { tasks: vec![task_42()] }));
+        assert_eq!(flow, told(2, Action::Cancel { tasks: vec![task_42()] }));
         assert_eq!(update(&mut app, Msg::Redo), Flow::Continue);
         assert_eq!(app.notice(), Some(NOTHING_TO_REDO));
     }
@@ -4082,11 +4153,105 @@ mod tests {
     #[test]
     fn an_undo_the_board_refuses_can_be_tried_again() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(0, None));
         update(&mut app, Msg::Undo);
-        update(&mut app, settled_42(Some("gh injoignable")));
+        update(&mut app, settled_42(1, Some("gh injoignable")));
         assert_eq!(state_42(&app).map(|(state, _)| state), Some(TaskState::Canceled));
         assert_ne!(update(&mut app, Msg::Undo), Flow::Continue);
+    }
+
+    #[test]
+    fn the_answer_to_a_cancel_leaves_the_undo_after_it_spinning() {
+        let (mut app, _) = canceled_42();
+        update(&mut app, Msg::Undo);
+        update(&mut app, settled_42(0, None));
+        assert_eq!(state_42(&app), Some((TaskState::Todo, true)));
+        update(&mut app, settled_42(1, Some("gh injoignable")));
+        assert_eq!(
+            state_42(&app).map(|(state, _)| state),
+            Some(TaskState::Canceled),
+            "the board canceled it and refused to put it back"
+        );
+    }
+
+    #[test]
+    fn a_cancel_refused_after_its_undo_leaves_the_task_as_it_really_is() {
+        let (mut app, _) = canceled_42();
+        update(&mut app, Msg::Undo);
+        update(&mut app, settled_42(0, Some("gh injoignable")));
+        assert_eq!(state_42(&app), Some((TaskState::Todo, true)));
+        update(&mut app, settled_42(1, Some("gh injoignable")));
+        assert_eq!(state_42(&app), Some((TaskState::Todo, false)));
+        assert_eq!(update(&mut app, Msg::Redo), Flow::Continue);
+        assert_eq!(app.notice(), Some(NOTHING_TO_REDO));
+    }
+
+    #[test]
+    fn each_canceled_task_settles_on_its_own_and_only_the_refused_one_goes_back() {
+        let key = |number| TaskKey::Number(TaskId(number));
+        let root = PathBuf::from("/repo/weathr");
+        let mut projects = weathr_42();
+        projects[0]
+            .tasks
+            .push(Task::new(key(43), "Add logout", TaskState::ToTest));
+        let mut app = App::new(projects);
+        let picked = vec![(root.clone(), key(42)), (root.clone(), key(43))];
+        let Flow::Acts(changes) = update(&mut app, Msg::Cancel(picked)) else {
+            panic!("a cancel goes to the board");
+        };
+        assert_eq!(changes.len(), 2);
+        update(&mut app, settled_42(0, None));
+        let shown = |app: &App, number| {
+            let tasks = &app.projects()[0].tasks;
+            let task = tasks.iter().find(|task| task.key == key(number));
+            task.map(|task| (task.state, task.pending.is_some()))
+        };
+        assert_eq!(shown(&app, 42), Some((TaskState::Canceled, false)));
+        assert_eq!(shown(&app, 43), Some((TaskState::Canceled, true)));
+        update(
+            &mut app,
+            Msg::Settled {
+                change: ChangeId(0),
+                root,
+                tasks: vec![key(43)],
+                failure: Some("gh injoignable".to_owned()),
+            },
+        );
+        assert_eq!(shown(&app, 42), Some((TaskState::Canceled, false)));
+        assert_eq!(shown(&app, 43), Some((TaskState::ToTest, false)));
+        assert_eq!(app.notice(), Some("#43 : gh injoignable"));
+        update(&mut app, Msg::Undo);
+        assert_eq!(shown(&app, 42), Some((TaskState::Todo, true)));
+        assert_eq!(shown(&app, 43), Some((TaskState::ToTest, false)));
+    }
+
+    #[test]
+    fn a_task_canceled_just_after_its_launch_goes_back_to_what_it_was() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        let root = PathBuf::from("/repo/weathr");
+        let key = TaskKey::Number(TaskId(12));
+        update(&mut app, Msg::Cancel(vec![(root, key)]));
+        // Its launch expires without drawing it again.
+        app.end_launches(|_, _| true);
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Canceled));
+        update(&mut app, Msg::Undo);
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Todo));
+        assert!(!shown(&app).is_some_and(Task::is_in_progress));
+        Ok(())
+    }
+
+    #[test]
+    fn undoing_a_cancel_takes_its_workspace_out_of_the_archive() {
+        let mut app = weathr_42_in_w16();
+        update(
+            &mut app,
+            Msg::Cancel(vec![(PathBuf::from("/repo/weathr"), task_42())]),
+        );
+        app.workspaces
+            .ahead(Reversible::Archive(vec![WorkspaceId("W16".to_owned())]).journal());
+        assert!(app.inbox().iter().all(|listed| listed.workspace.id.0 != "W16"));
+        update(&mut app, Msg::Undo);
+        assert!(app.inbox().iter().any(|listed| listed.workspace.id.0 == "W16"));
     }
 
     /// Weathr on GitHub with #42 to do in the workspace W16, and W17 beside it.

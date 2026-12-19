@@ -101,8 +101,12 @@ pub struct Workspace {
 /// Every workspace, as the journal tells it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Workspaces {
-    workspaces: BTreeMap<WorkspaceId, Workspace>,
+    by_id: BTreeMap<WorkspaceId, Workspace>,
     jobs: BTreeMap<JobId, WorkspaceId>,
+    /// The tasks last put in canceled, each with its project: no board lists them.
+    canceled: BTreeSet<(PathBuf, TaskKey)>,
+    /// The canceled tasks asked to be put back, until they are.
+    restoring: BTreeSet<(PathBuf, TaskKey)>,
 }
 
 impl Workspaces {
@@ -121,12 +125,12 @@ impl Workspaces {
     /// The workspace `id` itself, archived or absorbed ones included.
     #[must_use]
     pub fn get(&self, id: &WorkspaceId) -> Option<&Workspace> {
-        self.workspaces.get(id)
+        self.by_id.get(id)
     }
 
     /// Every workspace, in id order.
     pub fn iter(&self) -> impl Iterator<Item = &Workspace> {
-        self.workspaces.values()
+        self.by_id.values()
     }
 
     /// The one workspace holding the task `task` of `project`: two projects can number a task
@@ -186,10 +190,16 @@ impl Workspaces {
                 };
                 self.launch(ws, project, run);
             }
-            JournalEvent::Create(event) => self.advance(event, true),
+            JournalEvent::Create(event) => {
+                self.note_state(&event);
+                self.advance(event, true);
+            }
             JournalEvent::Claim(event)
             | JournalEvent::Release(event)
-            | JournalEvent::State(event) => self.advance(event, false),
+            | JournalEvent::State(event) => {
+                self.note_state(&event);
+                self.advance(event, false);
+            }
             JournalEvent::Job { ws, job } => self.run_by(ws, job),
             JournalEvent::Resume { ws, from } => self.resume(&ws, from, at),
             JournalEvent::Move { task, from, to } => {
@@ -198,12 +208,44 @@ impl Workspaces {
             JournalEvent::Archive { ws } => self.set_archived(&ws, true),
             JournalEvent::Unarchive { ws } => self.set_archived(&ws, false),
             JournalEvent::Absorb { ws, into } => self.absorb(&ws, &into),
+            JournalEvent::Restoring { task, project } => {
+                let task = task.key();
+                if let Some(holder) = self.holder(&project, &task).cloned() {
+                    self.set_archived(&holder, false);
+                }
+                self.restoring.insert((project, task));
+            }
+            JournalEvent::RestoreRefused { task, project } => {
+                self.restoring.remove(&(project, task.key()));
+            }
+        }
+    }
+
+    /// Keeps whether the task of `event` is canceled, in a workspace or not. A cancel landing
+    /// after the task was asked back is the one being undone: only another state ends that.
+    fn note_state(&mut self, event: &TaskEvent) {
+        let Some(to) = event.to else {
+            return;
+        };
+        let launched_in = || {
+            let id = self.resolve(event.ws.as_ref()?);
+            self.get(id).map(|workspace| workspace.project.clone())
+        };
+        let Some(project) = event.project.clone().or_else(launched_in) else {
+            return;
+        };
+        let task = (project, event.task.clone().key());
+        if to == TaskState::Canceled {
+            self.canceled.insert(task);
+        } else {
+            self.canceled.remove(&task);
+            self.restoring.remove(&task);
         }
     }
 
     fn launch(&mut self, id: WorkspaceId, project: PathBuf, run: TimelineEntry) {
         let workspace = self
-            .workspaces
+            .by_id
             .entry(id.clone())
             .or_insert_with(|| Workspace {
                 id,
@@ -225,7 +267,7 @@ impl Workspaces {
     /// The job `job` runs the conversation of the latest run of the workspace `id`.
     fn run_by(&mut self, id: WorkspaceId, job: JobId) {
         if let Some(run) = self
-            .workspaces
+            .by_id
             .get_mut(&id)
             .and_then(|workspace| workspace.timeline.last_mut())
         {
@@ -265,7 +307,7 @@ impl Workspaces {
         id: &WorkspaceId,
         task: TaskKey,
     ) -> Option<&mut TimelineTask> {
-        let run = self.workspaces.get_mut(id)?.timeline.last_mut()?;
+        let run = self.by_id.get_mut(id)?.timeline.last_mut()?;
         let index = run
             .tasks
             .iter()
@@ -283,10 +325,10 @@ impl Workspaces {
 
     /// Gives `task` from the workspace `from` to `to`, or to none.
     fn move_task(&mut self, task: TaskKey, from: Option<&WorkspaceId>, to: Option<&WorkspaceId>) {
-        if to.is_some_and(|to| !self.workspaces.contains_key(to)) {
+        if to.is_some_and(|to| !self.by_id.contains_key(to)) {
             return;
         }
-        if let Some(workspace) = from.and_then(|from| self.workspaces.get_mut(from)) {
+        if let Some(workspace) = from.and_then(|from| self.by_id.get_mut(from)) {
             workspace.tasks.retain(|held| *held != task);
         }
         if let Some(to) = to {
@@ -300,7 +342,7 @@ impl Workspaces {
         let Some(kind) = self.get(&from).map(|workspace| workspace.kind) else {
             return;
         };
-        let Some(workspace) = self.workspaces.get_mut(id) else {
+        let Some(workspace) = self.by_id.get_mut(id) else {
             return;
         };
         let already = workspace
@@ -326,7 +368,7 @@ impl Workspaces {
         let Some(project) = self.get(id).map(|workspace| workspace.project.clone()) else {
             return;
         };
-        for workspace in self.workspaces.values_mut() {
+        for workspace in self.by_id.values_mut() {
             if workspace.id == *id {
                 if !workspace.tasks.contains(task) {
                     workspace.tasks.push(task.clone());
@@ -338,17 +380,17 @@ impl Workspaces {
     }
 
     fn set_archived(&mut self, id: &WorkspaceId, archived: bool) {
-        if let Some(workspace) = self.workspaces.get_mut(id) {
+        if let Some(workspace) = self.by_id.get_mut(id) {
             workspace.archived = archived;
         }
     }
 
     /// Only an `absorb` line does this: whether a workspace is idle is not in the journal.
     fn absorb(&mut self, id: &WorkspaceId, into: &WorkspaceId) {
-        if id == into || !self.workspaces.contains_key(into) {
+        if id == into || !self.by_id.contains_key(into) {
             return;
         }
-        let Some(workspace) = self.workspaces.get_mut(id) else {
+        let Some(workspace) = self.by_id.get_mut(id) else {
             return;
         };
         workspace.archived = true;

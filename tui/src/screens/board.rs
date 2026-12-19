@@ -975,6 +975,34 @@ mod tests {
     }
 
     #[test]
+    fn a_canceled_task_spins_in_its_place_until_its_board_answers() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        let root = std::path::PathBuf::from("/Users/me/Dev/weathr");
+        let line_of = |app: &App, text: &str| -> anyhow::Result<Option<(u16, String)>> {
+            let (buffer, _) = draw(app, 100, 30)?;
+            let line = |y: u16| -> String { (0..100).map(|x| buffer[(x, y)].symbol()).collect() };
+            Ok((0..30).map(|y| (y, line(y))).find(|(_, line)| line.contains(text)))
+        };
+        let before = line_of(&app, "#232")?.map(|(y, _)| y);
+        let canceled = vec![(root.clone(), TaskKey::Number(TaskId(232)))];
+        update(&mut app, Msg::Cancel(canceled));
+        let (y, line) = line_of(&app, "#232")?.unwrap_or_default();
+        assert_eq!(Some(y), before);
+        assert!(line.contains(glyphs::spinner(app.frame())), "{line}");
+        update(
+            &mut app,
+            Msg::Settled {
+                change: crate::domain::ChangeId(0),
+                root,
+                tasks: vec![TaskKey::Number(TaskId(232))],
+                failure: None,
+            },
+        );
+        assert_eq!(line_of(&app, "#232")?, None, "folded with the done tasks");
+        Ok(())
+    }
+
+    #[test]
     fn space_picks_the_row_without_moving_the_cursor() {
         let mut app = weathr_then_quiet();
         press_all(&mut app, &[KeyCode::Char(' ')]);

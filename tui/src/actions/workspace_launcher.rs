@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use super::background;
 use crate::{
-    domain::{JobId, TaskKey, WorkspaceId},
+    domain::{JobId, JournalEvent, TaskKey, WorkspaceId},
     sources::{JournalError, RunError, WorkspaceJournal},
 };
 
@@ -85,6 +85,14 @@ impl WorkspaceLauncher {
         let new_job = background::job_of(&printed);
         journal.write(|workspaces| (workspaces.reopened(job, new_job.as_ref()), ()))?;
         Ok(printed)
+    }
+
+    /// Writes `events` about a change of task states already made, or refused.
+    pub(super) fn note(&self, events: Vec<JournalEvent>) -> Result<(), JournalError> {
+        match &self.journal {
+            Some(journal) if !events.is_empty() => journal.write(|_| (events, ())),
+            _ => Ok(()),
+        }
     }
 
     /// Notes that the conversation running as `job` was reopened.

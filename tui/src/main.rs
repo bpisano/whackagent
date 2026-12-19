@@ -27,7 +27,8 @@ use ratatui::{
 };
 use whackagent::{
     actions::{
-        self, Action, Actions, ReleaseInstaller, Request, WorkspaceLauncher,
+        self, Action, Actions, Answer, BoardQueue, Change, ReleaseInstaller, Request,
+        WorkspaceLauncher,
     },
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
@@ -68,6 +69,8 @@ fn main() -> Result<()> {
             let launcher = WorkspaceLauncher::new(journal.clone());
             let actions =
                 Actions::new(Arc::new(SystemRunner), plugins.clone()).with_launcher(launcher);
+            let answers = sender.clone();
+            let boards = BoardQueue::new(move |answer| tell_answer(answer, &answers));
             let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
             let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
@@ -81,6 +84,7 @@ fn main() -> Result<()> {
                 preferences: &preferences,
                 journal: &journal,
                 actions: &actions,
+                boards: &boards,
                 installer: &installer,
                 outbox: &sender,
             };
@@ -228,6 +232,8 @@ struct LoopIo<'a> {
     preferences: &'a Preferences,
     journal: &'a WorkspaceJournal,
     actions: &'a Actions,
+    /// Where the changes of task states wait for their turn.
+    boards: &'a BoardQueue,
     installer: &'a ReleaseInstaller,
     /// Back into the inbox: what the action threads report.
     outbox: &'a Sender<Msg>,
@@ -385,7 +391,8 @@ fn apply(
                 let area = conversation_area(terminal, app)?;
                 drive(app, conversation, |session| session.point(event, area));
             }
-            flow @ (Flow::Act(_) | Flow::Acts(_)) => act_all(actions, app, flow, outbox),
+            Flow::Act(request) => act(actions, app, request, (*outbox).clone()),
+            Flow::Acts(changes) => change(app, changes, io),
             Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
             Flow::Detach => detach(app, conversation),
             Flow::DetachThen(request) => {
@@ -456,21 +463,42 @@ fn start(app: &App, target: SessionTarget, launcher: WorkspaceLauncher, outbox: 
     });
 }
 
-/// Runs each request of `flow`, an [`Flow::Act`] or [`Flow::Acts`], on its own thread.
-fn act_all(actions: &Actions, app: &App, flow: Flow, outbox: &Sender<Msg>) {
-    let requests = match flow {
-        Flow::Act(request) => vec![request],
-        Flow::Acts(requests) => requests,
-        _ => Vec::new(),
-    };
-    for request in requests {
-        act(actions, app, request, outbox.clone());
+/// Hands `changes` to the boards, the journal told first of the tasks asked back: the sync must
+/// not archive their workspaces meanwhile. A journal that refuses shows as a notice, the changes
+/// still go.
+fn change(app: &mut App, changes: Vec<Change>, io: &LoopIo) {
+    let actions = io.actions.seeing(app.busy_jobs());
+    for change in changes {
+        if let Action::Restore { tasks } = &change.request.action {
+            let tasks: Vec<TaskKey> = tasks.iter().map(|(task, _)| task.clone()).collect();
+            if let Err(error) = io.journal.restoring(&change.request.root, &tasks) {
+                let why = format!("journal des workspaces : {error}");
+                update(app, Msg::ActionFailed(why));
+            }
+        }
+        io.boards.push(actions.clone(), change);
     }
 }
 
-/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message,
-/// the answer for tasks the screen shows changed ahead of it too; a board change asks for a fresh
-/// fetch, failed or not: what ran before the failure stays; an update, the job it started.
+/// Reports how a change of task states ended, then asks for a fresh fetch once the last one
+/// waiting ended, failed or not: what ran before the failure stays.
+fn tell_answer(answer: Answer, outbox: &Sender<Msg>) {
+    let Change { id, request } = answer.change;
+    let settled = Msg::Settled {
+        change: id,
+        root: request.root,
+        tasks: request.action.shown_ahead().unwrap_or_default(),
+        failure: answer.failure,
+    };
+    for msg in [Some(settled), answer.last.then_some(Msg::Refresh)].into_iter().flatten() {
+        // The inbox only closes once the user quits: nobody is left to tell.
+        outbox.send(msg).ok();
+    }
+}
+
+/// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message; a
+/// board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
+/// update, the job it started.
 fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
     let actions = actions.seeing(app.busy_jobs());
     thread::spawn(move || {
@@ -479,12 +507,7 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
-        let settled = request.action.shown_ahead().map(|tasks| Msg::Settled {
-            root: request.root.clone(),
-            tasks,
-            failure: ran.as_ref().err().map(ToString::to_string),
-        });
-        let failure = ran.err().filter(|_| settled.is_none()).map(|error| match &request.action {
+        let failure = ran.err().map(|error| match &request.action {
             Action::Next(step) => Msg::StepFailed {
                 root: request.root.clone(),
                 step: step.clone(),
@@ -493,7 +516,7 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             _ => Msg::ActionFailed(error.to_string()),
         });
         let refresh = request.action.changes_board().then_some(Msg::Refresh);
-        for msg in started.into_iter().chain(settled).chain(failure).chain(refresh) {
+        for msg in started.into_iter().chain(failure).chain(refresh) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }
