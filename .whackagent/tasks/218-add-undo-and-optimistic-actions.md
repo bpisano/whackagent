@@ -1,6 +1,6 @@
 ---
 issue: 218
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -29,7 +29,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/216-add-navigation-history @ f6e335f7
+stacked on: wa/216-add-navigation-history @ 277e53d2
+
 - Files: `scripts/board-hook`, `scripts/github-board`, `scripts/test-board-hook`, `scripts/test-github-board`, `scripts/test-wa-clean`, `scripts/test-wa-flow`, `scripts/test-workspaces`, `scripts/wa-flow`, `scripts/workspaces.py`, `tui/examples/demo.rs`, `tui/src/actions.rs`, `tui/src/actions/action.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/set_aside.rs`, `tui/src/actions/task_files.rs`, `tui/src/actions/task_files/backlog.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/app/field.rs`, `tui/src/components.rs`, `tui/src/components/nav_bar.rs`, `tui/src/components/row.rs`, `tui/src/components/wrap.rs`, `tui/src/domain.rs`, `tui/src/domain/pending_task.rs`, `tui/src/domain/session.rs`, `tui/src/domain/task.rs`, `tui/src/domain/undo.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/inbox.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain/workspaces/view.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/conversation/below.rs`, `tui/src/screens/help.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/thread_row.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/screens/move_tasks.rs`, `tui/src/screens/snapshots/whackagent__screens__board__tests__a_newer_release_shows_its_offer_and_shift_u_installs_it.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__no_newer_release_shows_no_offer_and_shift_u_does_nothing.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_install_shows_its_step_in_place_of_the_sync.snap`, `tui/src/screens/snapshots/whackagent__screens__conversation__tests__a_workspace_shows_its_breadcrumb_tasks_and_timeline.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__closes_up_its_sections_when_the_screen_is_short.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__moves_the_fewest_sections_under_the_states_when_shorter.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__shows_the_states_left_and_every_key_right.snap`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__groups_go_two_blank_lines_apart_without_a_label.snap.new`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__the_newest_action_comes_first_with_the_question_under_its_task.snap.new`, `tui/src/screens/snapshots/whackagent__screens__move_tasks__tests__lists_the_workspaces_of_the_project_then_none.snap`, `tui/src/screens/thread_tasks.rs`, `tui/src/screens/workspace_timeline.rs`, `tui/src/sources.rs`, `tui/src/sources/board_script.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sources/transcript/asked.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`, `tui/tests/snapshots/render__help_shows_the_legend_over_the_board.snap`, `tui/tests/snapshots/render__unreachable_project_offers_a_retry.snap`
 - Build: ✅ wa check green
 - Keys moved: refresh r → ctrl+r, install u → U (u/r taken by undo/redo).
@@ -43,6 +44,18 @@ stacked on: wa/216-add-navigation-history @ f6e335f7
 - Misplaced fixup 22512f1c targets the 214→215 merge commit; belongs with step 6.
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed in #219 · tui/src/main.rs:476 — [correctness] x then u raced on the board
+✅ fixed in #219 · tui/src/app.rs:1325 — [correctness] m on tasks of two projects mixed their numbers
+✅ fixed in #219 · tui/src/app.rs:1983 — [correctness] several cancels settled as one
+✅ fixed in #219 · tui/src/app.rs:1842 — [correctness] canceling a launched task recorded its optimistic state
+✅ fixed in #219 · tui/src/app.rs:1868 — [correctness] undo left the workspace archived
+✅ fixed in #219 · tui/src/screens/board/sections.rs:86 — [correctness] canceled task's spinner not visible on the board
+✅ fixed in #219 · tui/src/screens/conversation.rs:168 — [correctness] x canceled picks of another project
+
+diff: 06ada5c009c1
 
 ## Verification
 
