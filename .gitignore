@@ -35,3 +35,7 @@ Package.resolved
 tui/target/
 tui-legacy/
 .whackagent/reports/
+
+# insta snapshots a red test leaves behind
+*.snap.new
+*.pending-snap
