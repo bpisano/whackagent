@@ -3,14 +3,14 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::Deserialize;
 
-use self::file_cache::FileCache;
 use super::{
     Processes,
+    file_cache::FileCache,
     transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{
@@ -18,11 +18,11 @@ use crate::domain::{
     command_name,
 };
 
-mod file_cache;
-
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
 /// How long an ended session stays listed.
 const ENDED_KEPT: Duration = Duration::from_hours(7 * 24);
+/// How long the ended sessions are kept as listed while no live one ends.
+const ENDED_READ_EVERY: Duration = Duration::from_secs(10);
 const TRANSCRIPT: &str = ".jsonl";
 const AGENT_TRANSCRIPT: &str = "agent-";
 const AGENT_META: &str = ".meta.json";
@@ -134,6 +134,8 @@ pub struct SessionsSource {
     processes: Arc<dyn Processes>,
     scans: HashMap<PathBuf, TranscriptScan>,
     ended: HashMap<PathBuf, EndedTranscript>,
+    /// When the ended sessions were last listed, and which ones were live then.
+    ended_listed: Option<(Instant, HashSet<SessionId>)>,
     files: FileCache<Option<SessionFile>>,
     metas: FileCache<Option<AgentMeta>>,
     tails: FileCache<TailFacts>,
@@ -149,6 +151,7 @@ impl SessionsSource {
             processes,
             scans: HashMap::new(),
             ended: HashMap::new(),
+            ended_listed: None,
             files: FileCache::default(),
             metas: FileCache::default(),
             tails: FileCache::default(),
@@ -275,9 +278,30 @@ impl SessionsSource {
         live: &HashSet<SessionId>,
         now: SystemTime,
     ) -> Result<Vec<Session>, SessionError> {
+        let fresh = self
+            .ended_listed
+            .as_ref()
+            .is_some_and(|(at, then)| at.elapsed() < ENDED_READ_EVERY && then == live);
+        if !fresh {
+            self.read_ended(live, now)?;
+            self.ended_listed = Some((Instant::now(), live.clone()));
+        }
+        Ok(self
+            .ended
+            .values()
+            .filter_map(|ended| ended.session.clone())
+            .collect())
+    }
+
+    /// Reads the transcripts [`Self::ended`] lists.
+    fn read_ended(
+        &mut self,
+        live: &HashSet<SessionId>,
+        now: SystemTime,
+    ) -> Result<(), SessionError> {
         let Some(folders) = paths_ending(&self.claude_home.join("projects"), "")? else {
             self.ended.clear();
-            return Ok(Vec::new());
+            return Ok(());
         };
         let mut read = HashMap::new();
         for folder in folders.iter().filter(|folder| folder.is_dir()) {
@@ -313,11 +337,7 @@ impl SessionsSource {
             }
         }
         self.ended = read;
-        Ok(self
-            .ended
-            .values()
-            .filter_map(|ended| ended.session.clone())
-            .collect())
+        Ok(())
     }
 
     /// Files parsed since this source was made: a scan with nothing changed adds none.

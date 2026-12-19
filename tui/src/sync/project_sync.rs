@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use super::{Merge, trouble::trouble_of};
+use super::{Merge, trouble::trouble_of, unpushed::Unpushed, worktree_list::WorktreeList};
 use crate::{
     domain::{
         Backend, Local, Machine, Mark, Plan, PluginVersions, Project, PullRequest, Session,
@@ -85,6 +85,9 @@ pub(super) struct ProjectSync {
     pub(super) workspaces: Workspaces,
     /// Branches whose worktree has work not pushed.
     pub(super) unpushed: Vec<String>,
+    worktree_list: WorktreeList,
+    /// What `git` last said of each worktree.
+    worktrees_read: Unpushed,
     /// This machine, as claims name it.
     pub(super) machine: Option<Machine>,
     /// The whackagent version it is on and the one installed, none without a config.
@@ -102,6 +105,8 @@ pub(super) struct ProjectSync {
     listed: Option<Vec<Listed>>,
     prs: Vec<(TaskKey, PullRequest)>,
     plans: BTreeMap<TaskKey, Plan>,
+    /// Whether its tasks changed since the last [`Self::take_tasks_changed`].
+    tasks_changed: bool,
 }
 
 impl ProjectSync {
@@ -164,6 +169,8 @@ impl ProjectSync {
             merge,
             workspaces: Workspaces::default(),
             unpushed: Vec::new(),
+            worktree_list: WorktreeList::default(),
+            worktrees_read: Unpushed::default(),
             machine: None,
             versions,
             plugin_root,
@@ -174,6 +181,7 @@ impl ProjectSync {
             listed: None,
             prs,
             plans: BTreeMap::new(),
+            tasks_changed: false,
         };
         sync.board = sync.board_fetch();
         sync
@@ -229,6 +237,35 @@ impl ProjectSync {
         if let Ok(Some(config)) = ProjectConfig::read(self.project.root()) {
             versions.stamp = config.version;
         }
+    }
+
+    /// Re-reads, through `git`, its checkouts. Outside git, the main checkout alone holds the task
+    /// files.
+    pub(super) fn read_checkouts(&mut self, git: &Git) {
+        if let Some(checkouts) = self.worktree_list.changed(git, &self.checkouts.root) {
+            self.checkouts = checkouts;
+        }
+    }
+
+    /// Re-reads, through `git`, which task branches have work not pushed in their worktree. A
+    /// worktree on no task branch shows no mark: it isn't read.
+    pub(super) fn read_unpushed(&mut self, git: &Git) {
+        let prefix = self.local.as_ref().map(FilesSource::prefix);
+        let tasks = &self.project.tasks;
+        let of_a_task = self.checkouts.worktrees.iter().filter(|worktree| {
+            worktree.branch.as_ref().is_some_and(|branch| {
+                prefix.is_some_and(|prefix| branch.starts_with(prefix))
+                    || tasks.iter().any(|task| task.branch.as_ref() == Some(branch))
+            })
+        });
+        self.unpushed =
+            self.worktrees_read
+                .branches(git, &self.checkouts.root, of_a_task, Instant::now());
+    }
+
+    /// Has every worktree read again at the next [`Self::read_unpushed`].
+    pub(super) fn forget_unpushed(&mut self) {
+        self.worktrees_read.forget();
     }
 
     /// Re-reads the plans `wa-plan` writes for its tasks.
@@ -376,8 +413,14 @@ impl ProjectSync {
         }
         project.trouble = self.trouble();
         let changed = project != self.project;
+        self.tasks_changed |= changed && project.tasks != self.project.tasks;
         self.project = project;
         changed
+    }
+
+    /// Whether its tasks changed since the last call.
+    pub(super) const fn take_tasks_changed(&mut self) -> bool {
+        std::mem::replace(&mut self.tasks_changed, false)
     }
 }
 

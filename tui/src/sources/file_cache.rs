@@ -6,7 +6,7 @@ use std::{
 };
 
 /// What tells a file changed without reading it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     modified: Option<SystemTime>,
     len: u64,
@@ -21,7 +21,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 /// What each file held when last parsed: a file is parsed again only once its stamp changes.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(super) struct FileCache<T> {
     entries: HashMap<PathBuf, (Option<Stamp>, T)>,
     seen: HashSet<PathBuf>,

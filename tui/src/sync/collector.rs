@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Board, Merge, SyncConfig, project_sync::ProjectSync};
+use super::{Board, Merge, SyncConfig, project_sync::ProjectSync, roots::Roots};
 use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
     domain::{Backend, Project, PullRequest, Session, TaskKey, Workspaces},
@@ -24,10 +24,14 @@ use crate::{
 const GIT_FOLDER: &str = ".git";
 /// Quiet time after a board stamp before the board is fetched: one write touches it in a burst.
 const STAMP_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Shortest time between two snapshots of unchanged tasks: an agent at work changes its session
+/// every few seconds.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
 /// Watched with what they hold: branch tips, loose and logged.
 const REF_FOLDERS: [&str; 2] = [".git/refs", ".git/logs/refs"];
-/// What moves when git writes a ref, inside `.git`: a push, a fetch, a commit, a `pack-refs`.
-const REF_PATHS: [&str; 4] = ["refs", "logs/refs", "packed-refs", "FETCH_HEAD"];
+/// What moves when git writes a ref, inside `.git`: a push, a fetch, a commit, a `pack-refs`. Not
+/// `FETCH_HEAD`: a fetch that brings nothing writes it too.
+const REF_PATHS: [&str; 3] = ["refs", "logs/refs", "packed-refs"];
 
 /// What the sync thread waits on.
 #[derive(Debug)]
@@ -53,7 +57,7 @@ pub(super) struct Collector {
     releases: Releases,
     /// The whackagent installs, read again at each discovery.
     installed: InstalledPlugin,
-    roots: HashMap<PathBuf, PathBuf>,
+    roots: Roots,
     projects: BTreeMap<PathBuf, ProjectSync>,
     cached: HashMap<PathBuf, (Project, Merge)>,
     sessions: Vec<Session>,
@@ -72,6 +76,9 @@ pub(super) struct Collector {
     sessions_at: Option<Instant>,
     release_checked_at: Option<Instant>,
     changed: bool,
+    saved_at: Option<Instant>,
+    /// Whether the projects changed since the last snapshot.
+    unsaved: bool,
 }
 
 impl Collector {
@@ -98,7 +105,7 @@ impl Collector {
             out,
             events,
             watch,
-            roots: HashMap::new(),
+            roots: Roots::default(),
             projects: BTreeMap::new(),
             cached: HashMap::new(),
             sessions: Vec::new(),
@@ -110,6 +117,8 @@ impl Collector {
             sessions_at: None,
             release_checked_at: None,
             changed: false,
+            saved_at: None,
+            unsaved: false,
         }
     }
 
@@ -134,6 +143,8 @@ impl Collector {
                 self.handle(event);
             }
             self.reread_touched();
+            self.unsaved |= self.changed;
+            self.save_snapshot();
             if self.changed && !self.publish() {
                 return;
             }
@@ -179,7 +190,7 @@ impl Collector {
         }
         if self.discovered_at.is_none_or(|at| at.elapsed() >= ttls.git) {
             self.discovered_at = Some(Instant::now());
-            self.roots.clear();
+            self.roots.retry_failed();
             self.installed = self.config.plugins.installed();
             self.discover();
             let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
@@ -225,7 +236,7 @@ impl Collector {
         // A transcripts folder that can't be listed leaves the projects found from sessions.
         if let Ok(recent) = self.finder.recent() {
             let (git, known) = (&self.git, &mut self.roots);
-            roots.extend(recent.iter().map(|cwd| resolve_root(known, git, cwd)));
+            roots.extend(recent.iter().map(|cwd| known.of(git, cwd)));
         }
         for root in roots {
             if !self.projects.contains_key(&root) {
@@ -290,22 +301,11 @@ impl Collector {
     }
 
     fn refresh_checkouts(&mut self, root: &Path) {
-        let checkouts = self.git.checkouts(root);
         let Some(sync) = self.projects.get_mut(root) else {
             return;
         };
-        // Outside git, the main checkout alone holds the task files.
-        if let Ok(checkouts) = checkouts {
-            sync.checkouts = checkouts;
-        }
-        sync.unpushed = sync
-            .checkouts
-            .worktrees
-            .iter()
-            // A worktree git can't read shows no mark: its work is unknown, not unpushed.
-            .filter(|worktree| self.git.unpushed(&worktree.path).unwrap_or(false))
-            .filter_map(|worktree| worktree.branch.clone())
-            .collect();
+        sync.read_checkouts(&self.git);
+        sync.read_unpushed(&self.git);
         let mut folders: Vec<PathBuf> = sync
             .local
             .iter()
@@ -316,7 +316,7 @@ impl Collector {
             // An unwatchable folder still refreshes on its TTL.
             self.watch.add(&folder, root).ok();
         }
-        // Unwatchable, `packed-refs` and `FETCH_HEAD` are still re-read on the git TTL.
+        // Unwatchable, `packed-refs` is still re-read on the git TTL.
         self.watch.add_shallow(&root.join(GIT_FOLDER), root).ok();
         // A missing folder is watched once the shallow `.git` watch sees the first `wa-plan` write
         // make it. Unwatchable, plans are still re-read on the git TTL.
@@ -337,7 +337,7 @@ impl Collector {
         let (git, roots) = (&self.git, &mut self.roots);
         let listed = self
             .sessions_source
-            .list(|cwd| resolve_root(roots, git, cwd));
+            .list(|cwd| roots.of(git, cwd));
         // Unreadable session files keep the sessions last seen.
         let Ok(sessions) = listed else {
             return;
@@ -509,6 +509,7 @@ impl Collector {
                     sync.board.last = None;
                     sync.pull_requests.last = None;
                     sync.git_fetch.last = None;
+                    sync.forget_unpushed();
                 }
             }
         }
@@ -558,9 +559,35 @@ impl Collector {
         }
     }
 
-    /// Sends the projects and saves them as the snapshot. False when the UI is gone.
+    /// Sends the projects. False when the UI is gone.
     fn publish(&mut self) -> bool {
         self.changed = false;
+        let projects: Vec<Project> = self
+            .projects
+            .values()
+            .map(|sync| sync.project.clone())
+            .collect();
+        self.out.send(Msg::Projects(projects)).is_ok()
+    }
+
+    /// Saves the projects as the snapshot when they changed: at once when tasks did, a restart
+    /// must find them, every [`SNAPSHOT_EVERY`] at most otherwise.
+    fn save_snapshot(&mut self) {
+        if !self.unsaved {
+            return;
+        }
+        let mut tasks_changed = false;
+        for sync in self.projects.values_mut() {
+            tasks_changed |= sync.take_tasks_changed();
+        }
+        let recent = self
+            .saved_at
+            .is_some_and(|at| at.elapsed() < SNAPSHOT_EVERY);
+        if recent && !tasks_changed {
+            return;
+        }
+        self.saved_at = Some(Instant::now());
+        self.unsaved = false;
         let projects: Vec<Project> = self
             .projects
             .values()
@@ -574,7 +601,6 @@ impl Collector {
         // A snapshot that can't be written only costs the next launch its head start and the
         // local states the board doesn't show yet.
         self.config.cache.save(&projects, &merges).ok();
-        self.out.send(Msg::Projects(projects)).is_ok()
     }
 }
 
@@ -612,15 +638,6 @@ fn watch_stamps(watch: &mut Watch, folder: &Path) -> Option<PathBuf> {
     let folder = folder.canonicalize().ok()?;
     watch.add_shallow(&folder, &folder).ok()?;
     Some(folder)
-}
-
-/// The main checkout of the repo `cwd` is in, asked to `git` once per discovery; `cwd` itself
-/// outside git.
-fn resolve_root(roots: &mut HashMap<PathBuf, PathBuf>, git: &Git, cwd: &Path) -> PathBuf {
-    roots
-        .entry(cwd.to_path_buf())
-        .or_insert_with(|| git.root_of(cwd).unwrap_or_else(|_| cwd.to_path_buf()))
-        .clone()
 }
 
 /// The board source `backend` asks for, through the scripts of the plugin at `plugin_root`; none
@@ -996,7 +1013,7 @@ mod tests {
                 Some(Moved::Files),
                 Some(Moved::Refs),
                 Some(Moved::Refs),
-                Some(Moved::Refs),
+                None,
                 Some(Moved::Refs),
                 None,
                 Some(Moved::Plan),

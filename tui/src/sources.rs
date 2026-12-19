@@ -6,6 +6,7 @@ mod backlog;
 mod board_script;
 mod board_stamp;
 mod branches;
+mod file_cache;
 mod files;
 mod git;
 mod github;

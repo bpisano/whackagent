@@ -92,6 +92,7 @@ fn big_app() -> App {
     }
 
     let mut app = common::proto_app();
+    update(&mut app, Msg::Workspaces(common::workspaces(&projects)));
     update(&mut app, Msg::Projects(projects));
     update(&mut app, Msg::Resize(SIZE.width));
     app
