@@ -29,6 +29,7 @@ printf '\n## Design\n\n- `Todo.due: date | None`, in todo.py\n' >> "$P/.whackage
 (cd "$P" && git init -q -b main && git add -A && git commit -qm Fixture)
 
 out=$(cd "$P" && "$WA" autopilot open $K); has "$out" "1 task" "autopilot open: batch"
+has "$out" '"language": "en"' "autopilot open: the user's language for the pilot"
 WT=$(PYTHONPATH="$ROOT/scripts" python3 -c "import wa_config,sys; print(wa_config.worktrees_dir(sys.argv[1]))" "$P")/$K
 [ -d "$WT" ] && ok "open: one task taken in the same call, worktree made" || ko "open one task: no worktree: $out"
 brief=$(echo "$out" | sed -n 's/^WA-JSON: //p' | python3 -c 'import json,sys; print(json.load(sys.stdin)["taken"][0].get("brief",""))')
