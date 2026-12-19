@@ -611,6 +611,9 @@ def claim(kind, root, args, ticket):
     result = board(kind, root, "claim", args.n, "coding", *(["--keep-state"] if args.claim == "keep-state" else []))
     if result.returncode == 3:
         holder = json.loads(result.stdout or "{}")
+        me = board(kind, root, "whoami")
+        if me.returncode == 0 and holder.get("agent") and json.loads(me.stdout or "{}").get("agent") == holder["agent"]:
+            return  # our own lock, left by a run that stopped: taken again, never skipped
         raise Skipped(f"🔒 {holder.get('agent', '?')} {age(holder.get('since'))}")
     if result.returncode == 4:
         raise Skipped(f"state {ticket.get('state') or ticket.get('column')}")

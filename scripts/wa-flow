@@ -1327,13 +1327,17 @@ def take_branch(cfg, rec, dirty=None, claim=None):
         shown = re.search(r"\(base: (\S+?)\)", lines[0])
         rec["base"] = shown.group(1) if shown else rec["base"]
         found = re.search(r"stacked on (\S+) @ (\w+)", lines[0])
+        where = home(cfg, rec)  # the task's own copy: never the user's checkout when it codes in a worktree
+        own = os.path.exists(os.path.join(where, task_rel(cfg, rec)))
         if found:
-            write_section(cfg, rec, cfg.root, "Implementation", "\n".join(
-                [f"stacked on: {found.group(1)} @ {found.group(2)}"] + [l for l in section(
-                    open(rec["task_file"]).read(), "Implementation").splitlines() if not l.startswith("stacked on:")]))
+            if own:
+                write_section(cfg, rec, where, "Implementation", "\n".join(
+                    [f"stacked on: {found.group(1)} @ {found.group(2)}"] + [l for l in section(
+                        open(os.path.join(where, task_rel(cfg, rec))).read(), "Implementation").splitlines()
+                        if not l.startswith("stacked on:")]))
             rec["stacked_on"] = found.group(1)
-        elif "unstacked" in lines[0]:
-            drop_stacked(cfg, rec, cfg.root)
+        elif "unstacked" in lines[0] and own:
+            drop_stacked(cfg, rec, where)
     return code, lines
 
 
