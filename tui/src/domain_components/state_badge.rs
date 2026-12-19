@@ -32,6 +32,11 @@ pub(crate) const fn pending(frame: usize) -> Badge<'static> {
     Badge::new(glyphs::spinner(frame), Tone::Faint)
 }
 
+/// The dots of a conversation at work at animation `frame`: unlike the `?`, it never pulses.
+pub(crate) const fn thinking(frame: usize) -> Badge<'static> {
+    Badge::new(glyphs::thinking(frame), Tone::Running)
+}
+
 /// The `?` of a session waiting for an answer at animation `frame`, pulsing so the eye catches it.
 pub(crate) const fn question(frame: usize) -> Badge<'static> {
     Badge::new(
@@ -65,8 +70,8 @@ pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
     state
 }
 
-/// The glyph of `state` alone, no session or pull request around it: a task's moves in its
-/// thread's history. Work in progress doesn't spin there, and done shows.
+/// The glyph of `state` alone, no session or pull request around it: a task's moves in a
+/// timeline. Work in progress doesn't spin there, and done shows.
 pub(crate) const fn of_state(state: TaskState) -> Badge<'static> {
     match state {
         TaskState::Draft => IDEA,
