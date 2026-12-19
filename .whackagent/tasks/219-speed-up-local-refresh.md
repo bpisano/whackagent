@@ -1,6 +1,6 @@
 ---
 issue: 219
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -27,7 +27,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/212-add-workspace-journal @ 0fe2461b
+stacked on: wa/212-add-workspace-journal @ 0000b652
+
 
 - Files: `tui/src/app.rs`, `tui/src/domain/workspaces.rs`, `tui/src/main.rs`, `tui/src/sources/links.rs`, `tui/src/sources/projects.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/local_files.rs`, `tui/src/sync/local_reads.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`
 - Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
@@ -42,6 +43,13 @@ stacked on: wa/212-add-workspace-journal @ 0fe2461b
 - Files (round 1): `.gitignore`, `tui/src/sources/git.rs`
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed · tui/src/sync/collector.rs:270 — [correctness] sweep missed task files while git fetch hangs
+✅ fixed · tui/src/sync/collector.rs:247 — [correctness] failed git roots never asked again
+
+diff: fb6c80ad83d7
 
 ## Verification
 
