@@ -1,6 +1,6 @@
 ---
 issue: 229
-status: to-test
+status: to-close
 wiki: [[tui]], [[scripts-and-hooks]]
 created: 2026-12-18
 ---
@@ -43,4 +43,12 @@ created: 2026-12-18
 - One-task autopilot plan progress in inbox: plan tree under the task row (on #214), test a_task_coded_alone_shows_its_plan_from_the_running_step.
 - Files board shows id: only, no backlog fallback; test a_files_task_without_id_shows_no_number.
 - tasks.backend: plane → one line "backend non supporté"; test a_plane_project_says_its_backend_is_unsupported.
+
+## Review
+
+validation · 2026-12-19
+
+🟡 templates/config.md:47 — [correctness] template still offers plane → drop it on v2
+
+diff: c9ffdc538773
 
