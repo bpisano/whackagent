@@ -27,7 +27,7 @@ Plugin scripts in `scripts/`, run by skills and Claude Code hooks.
 - Writers:
   - `github-board` on create, claim, release, state change. `files-board` has no such verb: its changes reach journal through hook.
   - `wa-flow` on each state change it makes (`wa take`, `done`, close…).
-  - `scripts/board-hook` (PostToolUse): edit of `{tasks}` file whose `status:` changed → `state` (or `create`); `git push`, `gh pr merge|close` → reconcile, its moves journaled too.
-  - TUI: `launch` (id, kind, command, project), `job` (names session once started), `resume`, `move`, `archive`, `unarchive`, `absorb`.
+  - `scripts/board-hook` (PostToolUse): edit of `{tasks}` file whose `status:` changed → `state` (or `create`); `git push`, `gh pr merge|close` → reconcile, its moves journaled too. `/clear` (SessionStart) → `job` line: new session id stays in its workspace.
+  - TUI: `launch` (id, kind, command, project), `job` (names session once started), `resume`, `move`, `archive`, `unarchive`, `absorb`, `restoring` / `restore-refused` (undo of a cancel asked, then refused), `state` for `files` tasks it cancels or puts back.
 - Failed write never fails board action: caller reports error text.
-- Fold rules (Rust, `domain/workspaces.rs`): one task = one workspace; state event in same command run extends its timeline entry; only `launch` opens an entry. Same file, same result.
+- Fold rules (Rust, `domain/workspaces.rs`): one task = one workspace; event of another project than the workspace's skipped; state event in same command run extends its timeline entry; only `launch` opens an entry. Same file, same result.

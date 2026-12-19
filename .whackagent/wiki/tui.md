@@ -66,6 +66,8 @@ One back stack of views. `esc` pops it, clearing selection first. Cursor kept pe
 Local actions (cancel, archive, move, next step, answer) show at once, spinner on task until real call (board script, `gh`) settles. Call fails → reverted, error in hint bar.
 
 - `u` undo, `r` redo: one in-memory stack for TUI (`domain/undo.rs`): cancel, archive, move, state change. Undo = inverse journal event + board call.
-- Undoing auto-archive needs exception, else sync archives it again.
+- Undoing a cancel also unarchives the workspace; sync leaves it there while restore is pending.
+- Board changes of one project run one after the other; each task settles alone.
+- Picks of several projects: `m`, `⇥`, `s` refuse, `sélection : un seul projet à la fois`.
 - `m` → move dialog (`screens/move_tasks.rs`): picked tasks, else cursor task, to a workspace or out of any.
 - Only external events lag: GitHub merge shows at next `gh` poll.
