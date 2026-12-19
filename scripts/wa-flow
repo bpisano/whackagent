@@ -3,7 +3,7 @@
 
 The plumbing of a skill, run without the model: batch, places, states, task file sections, commits,
 test branch, batch report. The model keeps the judgment: briefs, waves, code, report prose.
-Reuses wa_config, wa-round, wa-plan, files-board, voice-check. Stdlib only.
+Reuses wa_config, wa-round, wa-plan, files-board, voice-check, workspaces (journal). Stdlib only.
 
   wa-flow read <file>[=<section>,…]…
   wa-flow autopilot prepare <repo> [id|slug|range|sprint …]
@@ -44,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import session_links
 import wa_config
+import workspaces
 
 
 def load(name):
@@ -427,7 +428,9 @@ def set_state(cfg, rec, folder, state, note=None):
     only, the card follows at the next push (store-github → Reconcile).
     `note`: set `note: <note>`; "blocked" goes in front of the user's note; "" drops it again."""
     path = path_obj(os.path.join(folder, task_rel(cfg, rec)))
+    before = BOARD.field(path.read_text(), "status")
     BOARD.set_status(path, state)
+    journal(cfg, rec, before, state)
     if note is not None:
         text = path.read_text()
         head = frontmatter(text)
@@ -446,6 +449,17 @@ def set_state(cfg, rec, folder, state, note=None):
         path.write_text(f"---\n{head}---\n{rest}")
     if folder == cfg.root and not cfg.board:  # a worktree's backlog stays as is: sibling task branches would conflict on it
         BOARD.move_line(SimpleNamespace(backlog=path_obj(cfg.backlog)), path, state)
+
+
+def journal(cfg, rec, before, after):
+    """The state change in the workspace journal, `ws` = $WA_WORKSPACE (scripts/workspaces.py): the
+    TUI's timeline. Best effort: the state is written, an error only goes to stderr."""
+    if before == after:
+        return
+    task = int(rec["number"]) if rec.get("number") else session_links.task_key(Path(task_rel(cfg, rec)).stem)
+    error = workspaces.record("state", task, before=before or None, after=after, checkout=cfg.root)
+    if error:
+        print(f"wa-flow: {error}", file=sys.stderr)
 
 
 def path_obj(path):

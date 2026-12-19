@@ -4,18 +4,19 @@
 # (one row, side by side, taken or failed claim, old rows), /clear (TUI links too, state rows
 # stay), scripts/files-board follows PRs for `files` with a GitHub origin (merged, closed, no-op),
 # link-pr writes `pr:`, a claim's card move, a failed reconcile's done changes, and an Edit / Write
-# of a task file links its state change (github, files, new) or the touch (unchanged).
-# Hermetic: temp repos, `gh` faked, $WA_LINKS_FILE in a temp folder. Run before any commit
+# of a task file links its state change (github, files, new) or the touch (unchanged). State
+# changes also land in the workspace journal, a touch doesn't.
+# Hermetic: temp repos, `gh` faked, $WA_LINKS_FILE and $WA_WORKSPACES_FILE in a temp folder. Run before any commit
 # touching scripts/board-hook, scripts/files-board, scripts/wa_config.py or scripts/session_links.py.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 HOOK="$PWD/scripts/board-hook"
 SCRIPTS="$PWD/scripts"
-unset CLAUDE_CODE_SESSION_ID
+unset CLAUDE_CODE_SESSION_ID WA_WORKSPACE
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-export WA_LINKS_FILE="$TMP/cache/links.json"
+export WA_LINKS_FILE="$TMP/cache/links.json" WA_WORKSPACES_FILE="$TMP/cache/workspaces.jsonl"
 fail=0
 err() { echo "❌ $1"; fail=1; }
 
@@ -54,7 +55,11 @@ links() {
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(" ".join(str(r.get(k)) for k in sys.argv[2:]) for r in d["links"]))' \
     "$WA_LINKS_FILE" "$@"
 }
-reset() { rm -f "$WA_LINKS_FILE"; }
+journal() {
+  python3 -c 'import json,sys; print("\n".join(" ".join(str(json.loads(l).get(k)) for k in sys.argv[2:]) for l in open(sys.argv[1])))' \
+    "$WA_WORKSPACES_FILE" "$@"
+}
+reset() { rm -f "$WA_LINKS_FILE" "$WA_WORKSPACES_FILE"; }
 # seed <at>: one claim of #14 by the parent session, written at <at>
 seed() {
   python3 - "$WA_LINKS_FILE" "$REPO" "$WT" "$1" <<'EOF'
@@ -244,6 +249,8 @@ grep -qxF -- '- [Merged one](tasks/merged-one.md) · Login' "$FILES/.whackagent/
 [ "$(status_of "$FILES" swept-one)" = to-test ] || err "targeted merge: other task moved"
 got=$(links session_id project task from to event | tail -n 1)
 [ "$got" = "s1 $FILES merged-one to-close done state" ] || err "merged: state row '$got'"
+got=$(journal event project task from to ws | tail -n 1)
+[ "$got" = "state $FILES merged-one to-close done None" ] || err "merged: journal line '$got'"
 [ "$fail" = 0 ] && echo "✅ files: PR merged → done, linked to the merging session"
 
 # Closed unmerged: back to todo, `pr:` dropped.
@@ -300,6 +307,7 @@ post_in "$FILES" "git push origin wa/partial-one wa/lost-one"
 grep -q "no pull request 99" "$FILES/.git/whackagent/reconcile.log" 2>/dev/null || err "partial: failure not logged"
 got=$(links task from to event)
 [ "$got" = "partial-one to-close done state" ] || err "partial: got '$got'"
+[ "$(journal event task from to)" = "state partial-one to-close done" ] || err "partial: journal '$(journal event task from to)'"
 rm "$FILES/.whackagent/tasks/lost-one.md" "$FILES/.whackagent/tasks/partial-one.md"
 [ "$fail" = 0 ] && echo "✅ files: failed reconcile still links its done moves"
 "$HOOK" sweep "$FILES" </dev/null
@@ -351,6 +359,13 @@ got=$(links session_id agent_id project task from to event phase cwd)
 [ "$got" = "s1 agent-30 $GH 30 coding to-test state coding $GH_WT" ] || err "github edit: got '$got'"
 [ "$fail" = 0 ] && echo "✅ github: task file edit in a worktree links its state change"
 
+# The same edit in a workspace: journaled with its id.
+reset
+WA_WORKSPACE=W3 AGENT=agent-30 file_tool "$GH_WT" Edit "$GH_WT/.whackagent/tasks/30-add-login.md" '{}' "status: coding" "status: to-test"
+got=$(journal event ws task from to project)
+[ "$got" = "state W3 30 coding to-test $GH" ] || err "workspace edit: got '$got'"
+[ "$fail" = 0 ] && echo "✅ edit in a workspace: state journaled with its ws"
+
 # Claude's original file wins over reading the edit back.
 reset
 task_file "$GH_WT/.whackagent/tasks/30-add-login.md" 30 todo
@@ -363,6 +378,7 @@ reset
 task_file "$FILES/.whackagent/tasks/add-search.md" "" draft
 file_tool "$FILES" Write "$FILES/.whackagent/tasks/add-search.md" '{"type": "create"}'
 [ "$(links task from to phase)" = "add-search None draft grilling" ] || err "files write: got '$(links task from to phase)'"
+[ "$(journal event ws task from to)" = "create None add-search None draft" ] || err "files write: journal '$(journal event ws task from to)'"
 [ "$fail" = 0 ] && echo "✅ files: new task file links → draft"
 
 # files: a grill's Edit draft → todo, same as github.
@@ -378,6 +394,7 @@ file_tool "$FILES" Edit "$FILES/.whackagent/tasks/add-search.md" '{}' "## Contex
 file_tool "$FILES" Edit "$FILES/.whackagent/tasks/add-search.md" '{}' "## Context" "## Context / Decisions"
 [ "$(links session_id project task event from to phase)" = "s1 $FILES add-search touch None None coding" ] \
   || err "files touch: got '$(links session_id project task event from to phase)'"
+[ -e "$WA_WORKSPACES_FILE" ] && err "files touch: journaled '$(journal event task)'"
 [ "$fail" = 0 ] && echo "✅ files: edit without a state change links a touch, once"
 
 # A file out of {tasks}, a failed edit, an old file unknown: nothing linked.

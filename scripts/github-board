@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_links
+import workspaces
 
 STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
 DEFAULT_STATE_NAMES = {
@@ -476,6 +477,7 @@ def op_create(args):
     if args.type:
         set_type(config, number, args.type)
     link_session(number, "grilling", "create")
+    journal(number, "create", "grilling", None, "draft")
     emit({"number": number, "url": issue["html_url"], "state": "draft"})
 
 
@@ -1317,6 +1319,13 @@ def link_session(number, phase, event, moved=None):
         note(f"github-board: {error}")
 
 
+def journal(number, event, phase=None, before=None, after=None):
+    """Writes a task event in the workspace journal. Best effort, like the stamp."""
+    error = workspaces.record(event, number, phase, before, after)
+    if error:
+        note(f"github-board: {error}")
+
+
 def main():
     args = parser().parse_args()
     try:
@@ -1329,6 +1338,15 @@ def main():
             stamp_board(args.op)
         if args.op in ("claim", "release"):
             link_session(args.number, args.phase, args.op, moved)
+        # reconcile: scripts/board-hook journals the changes it prints.
+        if args.op == "claim":
+            journal(args.number, "claim", args.phase, *(moved or (None, None)))
+        elif args.op == "release":
+            journal(args.number, "release", args.phase, after=args.reset_to)
+        elif args.op == "set-state":
+            journal(args.number, "state", after=args.state)
+        elif args.op == "cancel":
+            journal(args.number, "state", after="canceled")
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)
