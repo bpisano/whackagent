@@ -1,6 +1,6 @@
 ---
 issue: 216
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -29,7 +29,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/214-add-workspace-inbox @ 83ae3dd3
+stacked on: wa/214-add-workspace-inbox @ f63ef323
+
 - Files: `scripts/board-hook`, `scripts/github-board`, `scripts/test-board-hook`, `scripts/test-github-board`, `scripts/test-wa-clean`, `scripts/test-wa-flow`, `scripts/test-workspaces`, `scripts/wa-flow`, `scripts/workspaces.py`, `tui/examples/demo.rs`, `tui/src/actions.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/set_aside.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/components.rs`, `tui/src/components/nav_bar.rs`, `tui/src/components/row.rs`, `tui/src/components/wrap.rs`, `tui/src/domain.rs`, `tui/src/domain/session.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/inbox.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain/workspaces/view.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/conversation/below.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/thread_row.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/screens/snapshots/whackagent__screens__conversation__tests__a_workspace_shows_its_breadcrumb_tasks_and_timeline.snap`, `tui/src/screens/thread_tasks.rs`, `tui/src/screens/workspace_timeline.rs`, `tui/src/sources.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sources/transcript/asked.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__groups_go_two_blank_lines_apart_without_a_label.snap.new`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__the_newest_action_comes_first_with_the_question_under_its_task.snap.new`
 - Build: ✅ wa check green
 - ⌃C in a conversation quits the TUI, no longer sent to Claude (per task decision).
@@ -39,6 +40,15 @@ stacked on: wa/214-add-workspace-inbox @ 83ae3dd3
 - Wiki tui.md Lists/Inbox: ↑↓ walks workspaces and their tasks, {} jumps workspace to workspace.
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed in #219 · tui/src/screens/inbox.rs:156 — [correctness] inbox keys acted on the board's hidden cursor
+✅ fixed in #219 · tui/src/main.rs:368 — [correctness] keys went to the conversation left while another one started
+✅ fixed in #219 · tui/src/app.rs:1400 — [correctness] selection notice never cleared
+🟡 tui/src/screens/board.rs:105 — [correctness] o = open PR, g/G, m and ? in the workspace panel never built → product choice
+
+diff: 4b3d05553b37
 
 ## Verification
 
