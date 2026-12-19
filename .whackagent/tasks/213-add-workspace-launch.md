@@ -1,6 +1,6 @@
 ---
 issue: 213
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -29,7 +29,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/212-add-workspace-journal @ 15250e5a
+stacked on: wa/212-add-workspace-journal @ 0000b652
+
 - Files: `tui/src/actions.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/set_aside.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/domain.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/main.rs`, `tui/src/sources/workspace_journal.rs`
 - Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
 - verify.mode off: no runtime check, build and tests are the only proof. `echo $WA_WORKSPACE` in a real session was not tried; tests only check the `claude --bg --settings` line.
@@ -45,6 +46,13 @@ stacked on: wa/212-add-workspace-journal @ 15250e5a
 - New names not in the glossary: WorkspaceLauncher, LaunchError, Opening, and the « reprise » entry.
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed · tui/src/actions/workspace_launcher.rs:64 — [correctness] a failed launch leaves a workspace in the inbox
+🟡 tui/src/actions/workspace_launcher.rs:66 — [correctness] journal write failing after the start reads as a failed launch → report it apart
+
+diff: 242d6311c183
 
 ## Verification
 
