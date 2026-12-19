@@ -2,7 +2,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 
 use crate::{
     components::{Badge, Emphasis, Row},
-    domain::{InboxGroup, InboxWorkspace, SessionKind, Urgency, command_name},
+    domain::{InboxGroup, InboxWorkspace, SessionKind, SessionStatus, Urgency, command_name},
     domain_components::state_badge,
     theme::{Tone, colors, glyphs},
 };
@@ -54,6 +54,14 @@ impl<'a> WorkspaceRow<'a> {
         })
     }
 
+    /// Growing dots while its session works, so a thinking conversation never looks idle.
+    fn thinking(&self) -> Option<Badge<'static>> {
+        self.listed
+            .session
+            .filter(|session| session.status == SessionStatus::Running)
+            .map(|_| state_badge::thinking(self.frame))
+    }
+
     fn kind_glyph(&self) -> &'static str {
         let workspace = self.listed.workspace;
         let command = workspace.command.split_whitespace().next();
@@ -78,6 +86,7 @@ impl Widget for WorkspaceRow<'_> {
         };
         let icon = self
             .action()
+            .or_else(|| self.thinking())
             .unwrap_or_else(|| Badge::new(self.kind_glyph(), icon_tone));
         let row = Row::new(icon, &self.listed.title)
             .flush()
