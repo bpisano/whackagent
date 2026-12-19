@@ -101,6 +101,17 @@ pub struct InboxWorkspace<'a> {
     pub question: Option<InboxQuestion<'a>>,
 }
 
+impl InboxWorkspace<'_> {
+    /// Whether its conversation works, nothing in it waiting for an answer or on a blocker.
+    #[must_use]
+    pub fn is_thinking(&self) -> bool {
+        !matches!(self.urgency, Urgency::Question | Urgency::Blocked)
+            && self
+                .session
+                .is_some_and(|session| session.status == SessionStatus::Running)
+    }
+}
+
 impl Workspaces {
     /// The workspaces of `projects` not archived, those asking for an action first, then the
     /// running ones, then the rest, the newest first in each group. The sessions `is_dropped`

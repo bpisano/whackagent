@@ -28,11 +28,14 @@ use crate::{
     theme::{ProjectHue, spacing},
 };
 
-const NO_SESSION_KNOWN: &str = "Aucune session connue";
+/// Said when `↵` leads to no session the sync lists.
+pub(crate) const NO_SESSION_KNOWN: &str = "Aucune session connue";
 /// Said when `espace` would pick a workspace beside tasks.
 const TASKS_ONLY: &str = "sélection : tâches seulement";
 /// Said when `espace` would pick a task beside workspaces.
 const WORKSPACES_ONLY: &str = "sélection : workspaces seulement";
+/// Said when a key acts on one project's tasks and those picked are in several.
+pub(crate) const ONE_PROJECT_ONLY: &str = "sélection : un seul projet à la fois";
 /// Said when `u` finds nothing to undo.
 const NOTHING_TO_UNDO: &str = "rien à annuler";
 /// Said when `r` finds nothing to redo.
@@ -93,6 +96,15 @@ pub enum Side {
     Right,
 }
 
+/// What a step that only grills one draft does with its grill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoneGrill {
+    /// Its conversation fills the screen.
+    Opens,
+    /// It starts in the background, like several at once.
+    Background,
+}
+
 /// What tells one screen from another: a search ends when it changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Screen {
@@ -134,7 +146,6 @@ pub enum UpdateProgress<'a> {
 pub enum TasksCursor {
     /// One of its tasks.
     Task(TaskKey),
-    /// The entry of its history at this index, newest first.
     /// An entry of its workspace's timeline.
     Entry(EntryId),
 }
@@ -400,8 +411,15 @@ pub enum Msg {
     ToggleSelection(TaskKey),
     /// Empty the open project's selection.
     ClearSelection,
-    /// Open a text field above the toolbar.
+    /// Run this action on the project at this root, open or not.
+    ActIn(PathBuf, Action),
+    /// Go to the session of this task of the project at this root, as [`Msg::Open`] does: its
+    /// project opens with it.
+    OpenIn(PathBuf, TaskKey),
+    /// Open a text field above the toolbar, for the open project.
     OpenField(Purpose),
+    /// Open a text field above the toolbar, for the project at this root, open or not.
+    OpenFieldIn(PathBuf, Purpose),
     /// Edit the open field's text.
     EditField(Edit),
     /// Fill the open field with the sprint its text starts.
@@ -578,6 +596,8 @@ pub struct App {
     unfolded_plans: BTreeMap<PathBuf, BTreeSet<TaskKey>>,
     selections: BTreeMap<PathBuf, Selection>,
     field: Option<Field>,
+    /// The project the open field acts on, none for the open one.
+    field_root: Option<PathBuf>,
     mode: Mode,
     launch: Launch,
     refresh: Option<Refresh>,
@@ -639,6 +659,7 @@ impl App {
             unfolded_plans: BTreeMap::new(),
             selections: BTreeMap::new(),
             field: None,
+            field_root: None,
             mode: Mode::Board,
             launch: Launch::Syncing(None),
             refresh: None,
@@ -783,13 +804,28 @@ impl App {
                 .open_project()
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
             || self.panel_shows(Urgency::Running)
+            || self.panel_thinks()
             || self.shows_a_question()
             || self.is_waiting_for_a_board()
+            || self.asks_to_merge()
+    }
+
+    /// Whether the merge confirm shows: its `?` pulses.
+    fn asks_to_merge(&self) -> bool {
+        matches!(
+            self.field.as_ref().map(Field::purpose),
+            Some(Purpose::Next(_))
+        )
     }
 
     /// Whether a task changed here waits for its board to answer: it spins.
     fn is_waiting_for_a_board(&self) -> bool {
         self.pending.values().any(|pending| !pending.settled)
+    }
+
+    /// Whether the inbox shows a workspace whose own conversation works: its dots grow.
+    fn panel_thinks(&self) -> bool {
+        self.shows_sessions_panel() && self.inbox().iter().any(InboxWorkspace::is_thinking)
     }
 
     /// Whether the inbox shows a workspace or one of its tasks in `urgency`.
@@ -999,13 +1035,30 @@ impl App {
         self.field.as_ref()
     }
 
+    /// The project the text field acts on: the open one, unless the inbox asked for another.
+    #[must_use]
+    pub fn field_project(&self) -> Option<&Project> {
+        match &self.field_root {
+            Some(root) => self.project_at(root),
+            None => self.open_project(),
+        }
+    }
+
+    /// The project at `root`, none once the sync lists it no more.
+    #[must_use]
+    pub fn project_at(&self, root: &Path) -> Option<&Project> {
+        self.projects()
+            .iter()
+            .find(|project| project.root() == root)
+    }
+
     /// The sprint the open sprint field's text starts, to complete it.
     #[must_use]
     pub fn completion(&self) -> Option<&str> {
         let field = self.field.as_ref()?;
         match field.purpose() {
             Purpose::Sprint(_) => self
-                .open_project()?
+                .field_project()?
                 .sprint_completing(field.input().value()),
             Purpose::Release { .. } | Purpose::Next(_) => None,
         }
@@ -1172,6 +1225,7 @@ impl App {
             });
             !selection.is_empty()
         });
+        self.forget_refusal_without_picks();
         let live: BTreeSet<&JobId> = projects
             .iter()
             .flat_map(|project| &project.sessions)
@@ -1338,9 +1392,30 @@ impl App {
 
     /// Empties the inbox's selection once the keys left it.
     fn leave_panel(&mut self) {
-        if self.focus() != Focus::Sessions {
-            self.picked_workspaces.clear();
+        if self.focus() != Focus::Sessions && !self.picked_workspaces.is_empty() {
+            self.clear_workspaces();
         }
+    }
+
+    /// Takes out every workspace picked.
+    fn clear_workspaces(&mut self) {
+        self.picked_workspaces.clear();
+        self.forget_pick_refusal();
+    }
+
+    /// [`Self::forget_pick_refusal`] once the sync took the last pick out.
+    fn forget_refusal_without_picks(&mut self) {
+        if self.selections.is_empty() && self.picked_workspaces.is_empty() {
+            self.forget_pick_refusal();
+        }
+    }
+
+    /// Drops the notice refusing a pick, once another one went through or none is left: it hides
+    /// how many are picked. Any other notice stays.
+    fn forget_pick_refusal(&mut self) {
+        let refusals = [TASKS_ONLY, WORKSPACES_ONLY, ONE_PROJECT_ONLY];
+        self.notice
+            .take_if(|notice| refusals.contains(&notice.as_str()));
     }
 
     /// Takes the journal's `workspaces`: one archived since leaves the inbox's selection, a
@@ -1348,6 +1423,7 @@ impl App {
     fn set_workspaces(&mut self, workspaces: Workspaces) -> Flow {
         self.picked_workspaces
             .retain(|id| workspaces.get(id).is_some_and(|found| !found.archived));
+        self.forget_refusal_without_picks();
         self.workspaces = workspaces;
         self.archive_dropped()
     }
@@ -1355,7 +1431,7 @@ impl App {
     /// Archives the workspaces `ids` not archived yet on screen at once, the journal written
     /// next, kept for `u`, and empties the inbox's selection.
     fn archive_workspaces(&mut self, ids: Vec<WorkspaceId>) -> Flow {
-        self.picked_workspaces.clear();
+        self.clear_workspaces();
         let ids: Vec<WorkspaceId> = ids
             .into_iter()
             .filter(|id| self.workspaces.get(id).is_some_and(|found| !found.archived))
@@ -1370,6 +1446,7 @@ impl App {
     /// screen at once, the journal written next, kept for `u`, and empties the picks.
     fn move_tasks(&mut self, tasks: &[(PathBuf, TaskKey)], to: Option<&WorkspaceId>) -> Flow {
         self.selections.clear();
+        self.forget_pick_refusal();
         let moves: Vec<TaskMove> = tasks
             .iter()
             .map(|(root, task)| TaskMove {
@@ -1385,16 +1462,20 @@ impl App {
         self.run(Reversible::Move(moves))
     }
 
-    /// Opens the dialog asking where to move `tasks`: the workspaces of their project the inbox
-    /// lists, then none.
+    /// Opens the dialog asking where to move `tasks`: the workspaces of their project not
+    /// archived, then none. Tasks of several projects share no workspace: a notice says so.
     fn show_move_dialog(&mut self, tasks: Vec<(PathBuf, TaskKey)>) {
         let Some((root, _)) = tasks.first() else {
             return;
         };
+        if tasks.iter().any(|(other, _)| other != root) {
+            self.notice = Some(ONE_PROJECT_ONLY.to_owned());
+            return;
+        }
         let choices = self
             .inbox()
             .into_iter()
-            .filter(|listed| listed.project.root() == root)
+            .filter(|listed| listed.project.root() == root && !listed.workspace.archived)
             .map(|listed| Some(listed.workspace.id.clone()))
             .chain([None])
             .collect();
@@ -1447,6 +1528,7 @@ impl App {
         if !self.picked_workspaces.remove(&id) {
             self.picked_workspaces.insert(id);
         }
+        self.forget_pick_refusal();
     }
 
     fn toggle_done(&mut self) {
@@ -1490,6 +1572,48 @@ impl App {
             _ => self.back.clear(),
         }
         self.show_conversation(target, subject);
+    }
+
+    /// [`Self::enter_conversation`] on a task of the project at `root`, which opens with it: the
+    /// conversation of a task reads the open project.
+    fn enter_conversation_in(
+        &mut self,
+        root: PathBuf,
+        target: &SessionTarget,
+        subject: SubjectKey,
+    ) {
+        self.enter_conversation(target, subject);
+        self.open = Some(root);
+    }
+
+    /// Opens the conversation of the task `key` of the project at `root`, as ↵ on its board
+    /// does. The open project stays when nothing opens.
+    fn open_task_in(&mut self, root: PathBuf, key: TaskKey) -> Flow {
+        let open = self.open.replace(root);
+        let flow = self.open_task(key);
+        if self.mode != Mode::Conversation {
+            self.open = open;
+        }
+        flow
+    }
+
+    /// Whether the conversation on screen is the one `target` leads to, still running.
+    #[must_use]
+    pub fn shows(&self, target: &SessionTarget) -> bool {
+        if self.mode != Mode::Conversation || self.attach_failed.is_some() {
+            return false;
+        }
+        let shown = self.conversation_session().map(|(_, session)| session);
+        match (target, &self.lookup) {
+            (SessionTarget::Attach { job }, Some(SessionLookup::Job(shown))) => job == shown,
+            (SessionTarget::Attach { job }, _) => {
+                shown.is_some_and(|session| session.job_id() == *job)
+            }
+            (SessionTarget::Resume { session, .. }, Some(SessionLookup::Known(shown))) => {
+                session == shown
+            }
+            _ => false,
+        }
     }
 
     /// Shows the conversation of `subject` `target` opens inside the TUI.
@@ -1828,6 +1952,7 @@ impl App {
         if selection.is_empty() {
             self.clear_selection();
         }
+        self.forget_pick_refusal();
     }
 
     /// Picks the live task `key` of the project at `root` or takes it out, unless workspaces
@@ -1851,12 +1976,14 @@ impl App {
         if selection.is_empty() {
             self.selections.remove(root);
         }
+        self.forget_pick_refusal();
     }
 
     fn clear_selection(&mut self) {
         if let Some(open) = &self.open {
             self.selections.remove(open);
         }
+        self.forget_pick_refusal();
     }
 
     fn edit_field(&mut self, edit: Edit) {
@@ -1879,7 +2006,36 @@ impl App {
             return Flow::Continue;
         };
         self.field = None;
-        self.act(action)
+        match self.field_root.take() {
+            Some(root) => self.act_in(&root, action, LoneGrill::Opens),
+            None => self.act(action),
+        }
+    }
+
+    /// Closes the text field, dropping its text.
+    fn close_field(&mut self) {
+        self.field = None;
+        self.field_root = None;
+    }
+
+    /// Opens the project of the tab `index`, the first being 0; nothing when there is none.
+    fn open_tab(&mut self, index: usize) -> Flow {
+        let Some(project) = self.projects().get(index) else {
+            return Flow::Continue;
+        };
+        self.open = Some(project.root().to_path_buf());
+        Flow::SaveTabs
+    }
+
+    /// Opens a field asking for `purpose` on the project at `root`, the open one when none. The
+    /// next step starts its sessions at once and asks for its merges only.
+    fn open_field(&mut self, root: Option<PathBuf>, purpose: Purpose) -> Flow {
+        if let Purpose::Next(step) = purpose {
+            return self.ask_merge(root, step);
+        }
+        self.field = Some(Field::new(purpose));
+        self.field_root = root;
+        Flow::Continue
     }
 
     /// Cancels the live tasks among `tasks`, each of the project at its root, on screen at once,
@@ -2095,21 +2251,41 @@ impl App {
         }
     }
 
-    /// Starts the sessions of `step` at once and asks before its merges, which have no undo.
-    fn ask_merge(&mut self, step: NextStep) -> Flow {
+    /// Starts the sessions of `step` at once, on the project at `root`, the open one when none,
+    /// and asks before its merges, which have no undo. Nothing it starts hides the question: a
+    /// lone grill goes to the background too.
+    fn ask_merge(&mut self, root: Option<PathBuf>, step: NextStep) -> Flow {
+        let merges = step.clone().only_merges();
+        let grill = if merges.is_some() {
+            LoneGrill::Background
+        } else {
+            LoneGrill::Opens
+        };
+        let on = root.clone().or_else(|| self.open.clone());
         let flow = step
-            .clone()
             .without_merges()
-            .map_or(Flow::Continue, |launches| self.act(Action::Next(launches)));
-        self.field = step.only_merges().map(|merges| Field::new(Purpose::Next(merges)));
+            .zip(on)
+            .map_or(Flow::Continue, |(launches, root)| {
+                self.act_in(&root, Action::Next(launches), grill)
+            });
+        self.field = merges.map(|merges| Field::new(Purpose::Next(merges)));
+        self.field_root = root;
         flow
     }
 
-    /// Hands `action` to the event loop for the open project, and empties its selection. An
-    /// update asked while one is pending does nothing; a step that only grills one draft opens
-    /// its grill instead.
+    /// Hands `action` to the event loop for the open project.
     fn act(&mut self, action: Action) -> Flow {
-        let Some(project) = self.open_project() else {
+        let Some(root) = self.open.clone() else {
+            return Flow::Continue;
+        };
+        self.act_in(&root, action, LoneGrill::Opens)
+    }
+
+    /// Hands `action` to the event loop for the project at `root`, and empties its selection. An
+    /// update asked while one is pending does nothing; a step that only grills one draft opens
+    /// its grill instead when `grill` says so.
+    fn act_in(&mut self, root: &Path, action: Action, grill: LoneGrill) -> Flow {
+        let Some(project) = self.project_at(root) else {
             return Flow::Continue;
         };
         let request = Request {
@@ -2123,26 +2299,30 @@ impl App {
             }
             self.updates.insert(request.root.clone(), UpdateJob::Asked);
         }
-        let mut grill = None;
+        let mut opened = None;
         if let Action::Next(step) = &request.action {
             self.launch(&request.root, step, Instant::now());
-            grill = step.lone_grill().cloned();
+            opened = step
+                .lone_grill()
+                .filter(|_| grill == LoneGrill::Opens)
+                .cloned();
         }
-        self.clear_selection();
+        self.selections.remove(root);
         self.notice = None;
-        match grill {
+        match opened {
             Some(task) => self.open_grill(request.root, task),
             None => Flow::Act(request),
         }
     }
 
-    /// Starts a new session grilling the draft `task` of the project at `root`, and shows it.
+    /// Starts a new session grilling the draft `task` of the project at `root`, and shows it,
+    /// its project open.
     fn open_grill(&mut self, root: PathBuf, task: TaskKey) -> Flow {
         let target = SessionTarget::Start {
-            cwd: root,
+            cwd: root.clone(),
             prompt: Some(SkillLaunch::Grill(task.clone()).to_string()),
         };
-        self.enter_conversation(&target, SubjectKey::Task(task));
+        self.enter_conversation_in(root, &target, SubjectKey::Task(task));
         Flow::Open(target)
     }
 
@@ -2392,13 +2572,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
             app.switch_tab(side);
             return Flow::SaveTabs;
         }
-        Msg::OpenTab(index) => {
-            let Some(project) = app.projects().get(index) else {
-                return Flow::Continue;
-            };
-            app.open = Some(project.root().to_path_buf());
-            return Flow::SaveTabs;
-        }
+        Msg::OpenTab(index) => return app.open_tab(index),
         Msg::MoveTab(side) => {
             app.move_tab(side);
             return Flow::SaveTabs;
@@ -2419,11 +2593,11 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::Workspaces(workspaces) => return app.set_workspaces(workspaces),
         Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
         Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
-        Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
+        Msg::ClearWorkspaceSelection => app.clear_workspaces(),
         Msg::ToggleTaskSelection(root, key) => app.toggle_task_selection(&root, key),
         Msg::ClearPicks => {
-            app.picked_workspaces.clear();
             app.selections.clear();
+            app.clear_workspaces();
         }
         Msg::FocusWorkspace(id) => app.focus_workspace(id),
         Msg::OpenSession(id) => return app.open_session(&id),
@@ -2450,13 +2624,15 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::Back => return app.go_back(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
-        Msg::OpenField(Purpose::Next(step)) => return app.ask_merge(step),
-        Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
+        Msg::OpenField(purpose) => return app.open_field(None, purpose),
+        Msg::OpenFieldIn(root, purpose) => return app.open_field(Some(root), purpose),
         Msg::EditField(edit) => app.edit_field(edit),
         Msg::CompleteField => app.complete_field(),
-        Msg::CloseField => app.field = None,
+        Msg::CloseField => app.close_field(),
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
+        Msg::ActIn(root, action) => return app.act_in(&root, action, LoneGrill::Opens),
+        Msg::OpenIn(root, key) => return app.open_task_in(root, key),
         Msg::Search(msg) => app.search_changed(msg),
         Msg::ActionFailed(why) => app.notice = Some(why),
         msg @ (Msg::Cancel(_)
@@ -3860,6 +4036,53 @@ mod tests {
             shown(&app).map(|task| task.state),
             Some(TaskState::Grilling)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_grilled_beside_a_merge_leaves_the_confirm_on_screen() -> anyhow::Result<()> {
+        let mut projects = weathr(TaskState::Draft);
+        let mut merged = Task::new(task_14(), "Link sessions", TaskState::ToClose);
+        merged.pr = Some(crate::domain::PullRequest {
+            number: 57,
+            state: crate::domain::PrState::Open,
+            url: String::new(),
+            merged_at: None,
+            head: String::new(),
+            base: String::new(),
+        });
+        projects[0].tasks.push(merged);
+        let step =
+            NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        let flow = update(&mut app, Msg::OpenField(Purpose::Next(step)));
+        assert!(matches!(flow, Flow::Act(_)), "the grill starts in the background");
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.field().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_merge_confirm_pulses_on_a_quiet_board() -> anyhow::Result<()> {
+        let mut projects = weathr(TaskState::ToClose);
+        projects[0].tasks[0].pr = Some(crate::domain::PullRequest {
+            number: 57,
+            state: crate::domain::PrState::Open,
+            url: String::new(),
+            merged_at: None,
+            head: String::new(),
+            base: String::new(),
+        });
+        let step =
+            NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        assert!(!app.is_animating());
+        update(&mut app, Msg::OpenField(Purpose::Next(step)));
+        assert!(app.is_animating());
+        update(&mut app, Msg::CloseField);
+        assert!(!app.is_animating());
         Ok(())
     }
 
