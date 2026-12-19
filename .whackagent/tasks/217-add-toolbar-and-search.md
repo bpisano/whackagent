@@ -1,6 +1,6 @@
 ---
 issue: 217
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -36,7 +36,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/216-add-navigation-history @ f6e335f7
+stacked on: wa/216-add-navigation-history @ 277e53d2
+
 - Files: `scripts/board-hook`, `scripts/github-board`, `scripts/test-board-hook`, `scripts/test-github-board`, `scripts/test-wa-clean`, `scripts/test-wa-flow`, `scripts/test-workspaces`, `scripts/wa-flow`, `scripts/workspaces.py`, `tui/examples/demo.rs`, `tui/src/actions.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/set_aside.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/app/field.rs`, `tui/src/app/search.rs`, `tui/src/components.rs`, `tui/src/components/found.rs`, `tui/src/components/muted.rs`, `tui/src/components/nav_bar.rs`, `tui/src/components/row.rs`, `tui/src/components/wrap.rs`, `tui/src/domain.rs`, `tui/src/domain/next_step.rs`, `tui/src/domain/project.rs`, `tui/src/domain/pull_request.rs`, `tui/src/domain/session.rs`, `tui/src/domain/thread_history.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/inbox.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain/workspaces/view.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/domain_components/task_row.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/board/task_list.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/conversation/below.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/thread_row.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/screens/prompt.rs`, `tui/src/screens/search.rs`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_merge_confirm_starts_the_rest_and_asks_in_the_toolbar.snap`, `tui/src/screens/snapshots/whackagent__screens__conversation__tests__a_workspace_shows_its_breadcrumb_tasks_and_timeline.snap`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__groups_go_two_blank_lines_apart_without_a_label.snap.new`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__the_newest_action_comes_first_with_the_question_under_its_task.snap.new`, `tui/src/screens/snapshots/whackagent__screens__search__tests__slash_opens_the_search_with_no_count_until_a_query_finds_rows.snap`, `tui/src/screens/thread_tasks.rs`, `tui/src/screens/workspace_timeline.rs`, `tui/src/sources.rs`, `tui/src/sources/pull_requests.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sources/transcript/asked.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/merge.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/src/theme/styles.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
 - Build: ✅ wa check green
 - Mixed step (launch + merge): ⇥ launches at once, asks only before the merges (NextStep::only_merges); old multi-line confirm deleted. Product choice made per proto.
@@ -47,6 +48,14 @@ stacked on: wa/216-add-navigation-history @ f6e335f7
 - Two fixups landed on commits outside this task's range (fixup! feat: workspace view 3fa6ed4c, fixup! feat: navigation history 748e9c17).
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed in #219 · tui/src/app.rs:724 — [correctness] merge confirm didn't pulse on a quiet board
+✅ fixed in #219 · tui/src/app.rs:2034 — [correctness] draft + merge hid the confirm
+🟡 tui/src/screens/prompt.rs:97 — [correctness] confirm shows the PR's raw base after its blocker merged → resolve it
+
+diff: 0ddf1dd26ba3
 
 ## Verification
 
