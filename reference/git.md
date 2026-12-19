@@ -6,7 +6,7 @@ Commits and branches.
 
 - **Author = this machine's git config**, read before each commit (`git config user.name` / `user.email`).
   - Plain `git commit` / `git merge`. Never `--author`, `-c user.*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`.
-- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Rounds keep it. Close subject used → `docs:` (notes only), else `fix(#n):`. Close with `commit.steps: on` → rewritten as build steps (**steps**).
+- **Message** = `<prefix>: <task title, verb dropped>` (`fix: crash on map zoom`). Prefix from type (**tasks → Types**); no type → `feat:`. Rounds keep it. Close subject used → `docs:` (notes only), else `fix(#n):`.
 - **Never Claude.** No `Co-Authored-By`, no "Generated with", no 🤖 — commits and PRs (**pr → Body**).
 - Email unset → stop, ask `! git config --global user.email you@example.com`. Never invent one.
 
@@ -30,11 +30,10 @@ Only when `branch.per_task: true` (PR flow: always).
 
 ## Sprint branch
 
-`<branch.sprint_prefix><kebab(sprint)>` → `sprint/login-refacto`.
+Off by default (`branch.sprint_prefix: ""`): sprint tasks fork from and land on `branch.base`, like any task.
 
-- Created from `branch.base` when first needed, else updated.
-- Only closed tasks (`/wa-close` merges them).
-- `branch.sprint_prefix: ""` → off, tasks use `branch.base`.
+- On only when the config sets a prefix: `<branch.sprint_prefix><kebab(sprint)>` → `sprint/login-refacto`.
+- Created from `branch.base` when first needed. Only closed tasks.
 
 ## Sprint test branch
 
@@ -54,21 +53,21 @@ Only when `branch.per_task: true` (PR flow: always).
 - Conflict → `git merge --abort`, never resolve there. Already in, fixes held → keep its old merge, `⚠️ #45 stale`. Else skip it, `⚠️ #45 not in — conflicts with #42 (<file>)`.
 - Dirty tree → no build (**Dirty tree**).
 - **Leaving it**: task command started there + clean tree → check out the task branch, no ask.
-- Deleted when the sprint lands, never with unmoved fixes.
-- `/wa-autopilot`: own variant, same rules → `scripts/wa-flow` (`finish`).
+- Deleted when the sprint is merged, never with unmoved fixes.
+- `/wa-autopilot`: same rules, `scripts/wa-flow`.
 - **Fix commits** — `/wa-feedback`, several tasks: `fix(#<n>): <what changed>`, n = owning task.
-- **Moving fixes** — `/wa-close`, each `fix(#n)` with #n in the set, oldest first, clean trees. Others stay, **components → Landing** `⚠️`.
+- **Moving fixes** — `/wa-close`, each `fix(#n)` with #n in the set, oldest first, clean trees. Others stay, **Close report** `⚠️`.
   1. On #n's branch: `git cherry-pick -n <sha>`, build + tests. Already there (`git cherry`) → skip.
   2. Green → `git commit -C <sha>`. Conflict or red → `git reset --hard`, next branch up #n's stack, in the set, never below the previous fix's. Not stacked → none.
-  3. Nowhere → stop, nothing pushed, **Landing** `⛔ applies nowhere`.
-  4. #n's `## Feedback`: subject + landing branch. Body `criteria:` lines → `## Acceptance criteria`.
-  5. Scratch rebuild (**Built**, local task branches) + kept fixes: tree ≠ test tree (`git diff --quiet`) → `⛔`, stop. Equal → replaces the test branch.
+  3. Nowhere → `⛔ applies nowhere` + **Question**, best guess first.
+  4. #n's `## Feedback`: subject + target branch. Body `criteria:` lines → `## Acceptance criteria`.
+  5. Scratch rebuild (**Built**, local task branches) + kept fixes: tree ≠ test tree (`git diff --quiet`) → `⛔` + **Question**: keep which. Equal → replaces the test branch.
 
 ## Stacking
 
 Only `/wa-autopilot` creates a stack; attended commands warn instead. Every command maintains an existing one.
 
-Blocker delivered but not landed → the dependent starts **from the blocker's branch**. Never a question.
+Blocker delivered but not merged → the dependent starts **from the blocker's branch**. Never a question.
 
 - Local flow → fork off the blocker tip.
 - PR flow → in its worktree, `git rebase --onto origin/<blocker branch> <its base>`. Round-end push `--force-with-lease`. Draft PR `--base <blocker branch>`.

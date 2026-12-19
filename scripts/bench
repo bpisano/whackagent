@@ -3,7 +3,8 @@
 
     scripts/bench <old-ref> [<new-ref>] [--fixture NAME] [--no-judge] [--runs N] [--budget USD] [--fresh] [--keep]
 
-Ref = tag or commit of this repo; no <new-ref> → the working tree. Each ref is checked out in a
+Ref = tag or commit of this repo; no <new-ref> → the working tree. Ref `vanilla` = no plugin: plain
+Claude Code told to read the task and the conventions (VANILLA prompts), same checks and judge. Each ref is checked out in a
 temp git worktree and loaded with `claude -p --plugin-dir`. Stdlib only.
 
 Fixtures: `scripts/bench-fixtures/<name>/` = `project/` (a repo to be, with its one task in
@@ -88,6 +89,12 @@ RESUME = "ok, recommended"
 MAX_RESUMES = 3
 STEPS = ("autopilot", "feedback", "close")
 SEVERITIES = ("🔴", "🟠", "🟡")
+VANILLA = (
+    "Implement the task in .whackagent/tasks/{task}.md. Read .whackagent/conventions/ first and follow them. "
+    "Add tests, run them until green. Commit on main.",
+    "Feedback on that task: {note}. Apply it, run the tests until green, commit on main.",
+    "The task is finished: set `status: done` in .whackagent/tasks/{task}.md and commit on main.",
+)
 FORMAT = 7  # cache format: bump it and old entries are ignored
 
 
@@ -169,7 +176,7 @@ def plugin_version(plugin):
 
 def claude(cwd, plugin, budget, prompt, session=None):
     """One `claude -p` call; its JSON result, or None when it printed none."""
-    args = ["claude", "-p", prompt, "--plugin-dir", str(plugin), "--output-format", "json",
+    args = ["claude", "-p", prompt] + (["--plugin-dir", str(plugin)] if plugin else []) + ["--output-format", "json",
             "--permission-mode", "bypassPermissions", "--max-budget-usd", f"{budget:.4f}"]
     if session:
         args += ["--resume", session]
@@ -403,7 +410,8 @@ def run(plugin, version, budget, label, fixture, keep=False, judge=True):
     """One full run in a temp dir, removed after, whatever happens, unless `keep`."""
     note = (fixture / "feedback.txt").read_text().strip()
     task = slug(fixture)
-    prompts = (f"/wa-autopilot {task}", f"/wa-feedback {task} {note}", f"/wa-close {task}")
+    prompts = (tuple(p.format(task=task, note=note) for p in VANILLA) if plugin is None else
+               (f"/wa-autopilot {task}", f"/wa-feedback {task} {note}", f"/wa-close {task}"))
     tmp = Path(tempfile.mkdtemp(prefix="wa-bench-"))
     proj = tmp / "project"
     try:
@@ -436,6 +444,13 @@ def bench(root, target, args):
     target["cached"] = len(runs) == args.runs
     if target["cached"]:
         return runs
+    if target.get("vanilla"):
+        target["version"] = "vanilla"
+        for index in range(len(runs), args.runs):
+            runs.append(run(None, "vanilla", args.budget, f"vanilla run {index + 1}/{args.runs}", fixture, args.keep, not args.no_judge))
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"ref": "vanilla", "sha": target["sha"], "version": "vanilla", "runs": runs}, indent=2) + "\n")
+        return runs
     tmp = Path(tempfile.mkdtemp(prefix="wa-bench-plugin-"))
     plugin = root if target["dirty"] else tmp / "plugin"
     try:
@@ -461,6 +476,10 @@ def targets(root, args):
     """Old ref, then new ref or the working tree. A bad ref → exit before anything runs."""
     found = []
     for ref in [args.old] + ([args.new] if args.new else []):
+        if ref == "vanilla":
+            sha = "vanilla-" + hashlib.sha1("\n".join(VANILLA).encode()).hexdigest()[:8]
+            found.append({"label": ref, "sha": sha, "dirty": False, "cacheable": True, "vanilla": True})
+            continue
         sha = resolve(root, ref)
         if not sha:
             sys.exit(f"bench: bad ref {ref}: no tag or commit by that name")

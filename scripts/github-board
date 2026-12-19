@@ -25,7 +25,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import session_links
+import workspaces
 
 STATES = ["draft", "grilling", "todo", "coding", "to-test", "to-close", "done", "canceled"]
 DEFAULT_STATE_NAMES = {
@@ -77,7 +77,7 @@ REVIEW_FROM = {"to-test", "to-close"}
 CLAIM_NAMESPACE = "wa-claims"
 # Ops that write the board: each success touches the board's stamp, watched by the TUI.
 WRITES = {"create", "claim", "release", "set-state", "cancel", "move", "set-field", "comment",
-          "depend", "link-pr", "develop", "edit", "reconcile", "provision"}
+          "depend", "link-pr", "develop", "land", "edit", "reconcile", "provision"}
 IGNORE_LABEL = "wa-ignore"
 
 EXIT_ERROR, EXIT_USAGE, EXIT_TAKEN, EXIT_WRONG_STATE = 1, 2, 3, 4
@@ -475,7 +475,7 @@ def op_create(args):
         set_sprint(config, number, args.sprint)
     if args.type:
         set_type(config, number, args.type)
-    link_session(number, "grilling", "create")
+    journal(number, "create", "grilling", None, "draft")
     emit({"number": number, "url": issue["html_url"], "state": "draft"})
 
 
@@ -561,6 +561,8 @@ def op_release(args):
 def op_set_state(args):
     config = load()
     set_state_raw(config, find(config, args.number, with_owners=False), args.state)
+    if args.reopen:
+        rest("PATCH", f"repos/{config['repo']}/issues/{args.number}", {"state": "open"})
     emit({"number": args.number, "state": args.state})
 
 
@@ -743,6 +745,34 @@ def op_develop(args):
     config = load()
     gh(["issue", "develop", str(args.number), "--repo", config["repo"], "--name", args.name, "--base", args.base])
     emit({"number": args.number, "branch": args.name})
+
+
+def op_land(args):
+    """End of a grill: the task file pushed on its branch, the card moved by it. One call, the same every
+    time: branch (created and linked when missing), a throwaway worktree, one commit, push, reconcile."""
+    import argparse, os, shutil, tempfile
+    config = load()
+    root = git("rev-parse", "--show-toplevel")
+    name = os.path.basename(args.file)
+    tasks_dir = config.get("tasks_path") or ".whackagent/tasks"  # where reconcile reads it
+    if subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", args.branch], cwd=root,
+                      capture_output=True).returncode != 0:
+        gh(["issue", "develop", str(args.number), "--repo", config["repo"], "--name", args.branch, "--base", args.base])
+    git("-C", root, "fetch", "-q", "origin", args.branch)
+    tmp = tempfile.mkdtemp(prefix=f"wa-land-{args.number}-")
+    wt = os.path.join(tmp, "wt")
+    try:
+        git("-C", root, "worktree", "add", "-q", "--detach", wt, f"origin/{args.branch}")
+        os.makedirs(os.path.join(wt, tasks_dir), exist_ok=True)
+        shutil.copy(args.file, os.path.join(wt, tasks_dir, name))
+        git("-C", wt, "add", os.path.join(tasks_dir, name))
+        if subprocess.run(["git", "-C", wt, "diff", "--cached", "--quiet"]).returncode != 0:
+            git("-C", wt, "commit", "-q", "-m", f"Grill #{args.number} {args.title}")
+        git("-C", wt, "push", "-q", "origin", f"HEAD:refs/heads/{args.branch}")
+    finally:
+        subprocess.run(["git", "-C", root, "worktree", "remove", "--force", wt], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+    op_reconcile(argparse.Namespace(number=[args.number], branch=None, pr=None, dry_run=False))
 
 
 def op_edit(args):
@@ -1170,6 +1200,7 @@ def parser():
     s = sub.add_parser("set-state")
     s.add_argument("number", type=int)
     s.add_argument("state", choices=STATES)
+    s.add_argument("--reopen", action="store_true", help="issue reopened: a cancel undone")
     s.set_defaults(func=op_set_state)
 
     s = sub.add_parser("cancel", help="Canceled column, claims dropped, issue closed not planned")
@@ -1224,6 +1255,14 @@ def parser():
     s.add_argument("--base", required=True)
     s.set_defaults(func=op_develop)
 
+    s = sub.add_parser("land", help="end of a grill: task file pushed on its branch, card reconciled")
+    s.add_argument("number", type=int)
+    s.add_argument("file", help="the task file written by the grill")
+    s.add_argument("--branch", required=True)
+    s.add_argument("--base", required=True)
+    s.add_argument("--title", required=True)
+    s.set_defaults(func=op_land)
+
     s = sub.add_parser("edit", help="issue title and/or body")
     s.add_argument("number", type=int)
     s.add_argument("--title")
@@ -1273,10 +1312,9 @@ def stamp_board(op):
         pass
 
 
-def link_session(number, phase, event, moved=None):
-    """Links the calling Claude session to the task it locked, released or created, for the TUI.
-    Best effort, like the stamp."""
-    error = session_links.record(number, phase, event, moved)
+def journal(number, event, phase=None, before=None, after=None):
+    """Writes a task event in the workspace journal. Best effort, like the stamp."""
+    error = workspaces.record(event, number, phase, before, after)
     if error:
         note(f"github-board: {error}")
 
@@ -1291,8 +1329,15 @@ def main():
             moved = args.func(args)
         if args.op in WRITES:
             stamp_board(args.op)
-        if args.op in ("claim", "release"):
-            link_session(args.number, args.phase, args.op, moved)
+        # reconcile: scripts/board-hook journals the changes it prints.
+        if args.op == "claim":
+            journal(args.number, "claim", args.phase, *(moved or (None, None)))
+        elif args.op == "release":
+            journal(args.number, "release", args.phase, after=args.reset_to)
+        elif args.op == "set-state":
+            journal(args.number, "state", after=args.state)
+        elif args.op == "cancel":
+            journal(args.number, "state", after="canceled")
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)

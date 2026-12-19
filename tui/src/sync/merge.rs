@@ -389,6 +389,8 @@ mod tests {
                 state,
                 url: "u30".to_owned(),
                 merged_at: merged_at.map(at),
+                head: String::new(),
+                base: String::new(),
             },
         )]
     }

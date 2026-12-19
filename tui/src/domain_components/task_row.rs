@@ -361,6 +361,8 @@ mod tests {
                 state: PrState::Draft,
                 url: "https://github.com/acme/weathr/pull/31".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..Task::new(TaskKey::Number(TaskId(12)), "Add login", TaskState::ToTest)
         }

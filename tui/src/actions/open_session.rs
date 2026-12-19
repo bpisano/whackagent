@@ -1,13 +1,13 @@
 use ratatui::layout::Size;
 
 use super::{
-    FocusError,
+    FocusError, LaunchError, WorkspaceLauncher,
     background::{self, CLAUDE},
     terminal_tab,
 };
 use crate::{
-    domain::{JobId, SessionTarget},
-    sources::{RunError, Runner},
+    domain::{JobId, SessionTarget, TaskKey},
+    sources::{JournalError, RunError, Runner},
     terminal::{PtyError, PtySession},
 };
 
@@ -22,12 +22,24 @@ pub enum OpenError {
     /// `claude --bg` could not start it in the background.
     #[error("claude --bg a échoué : {0}")]
     Background(#[source] RunError),
+    /// Its workspace could not be written.
+    #[error("journal des workspaces : {0}")]
+    Journal(#[from] JournalError),
     /// `claude --bg` started it but named no job to attach.
     #[error("claude --bg n'a donné aucune session à ouvrir")]
     NoJob,
     /// `claude attach` could not run inside the TUI.
     #[error(transparent)]
     Terminal(#[from] PtyError),
+}
+
+impl From<LaunchError> for OpenError {
+    fn from(error: LaunchError) -> Self {
+        match error {
+            LaunchError::Journal(error) => Self::Journal(error),
+            LaunchError::Run(error) => Self::Background(error),
+        }
+    }
 }
 
 /// `claude attach <job>` in a pseudo-terminal of `size`, inside the TUI. `wake` runs as
@@ -49,13 +61,17 @@ pub fn attach(
 }
 
 /// The background job running `target`, as `claude --bg` names it for an ended or new
-/// session; none for a tab, focused through `runner`. Slow: `claude --bg` waits for its session
-/// to start.
+/// session; none for a tab, focused through `runner`. A new session starts in a new workspace of
+/// `launcher` holding `tasks`, an ended one resumes in its own. Slow: `claude --bg` waits for
+/// its session to start.
 ///
 /// # Errors
-/// [`OpenError`] when the tab can't be focused or `claude --bg` fails.
+/// [`OpenError`] when the tab can't be focused, the workspace journal can't be written or
+/// `claude --bg` fails.
 pub fn background_job(
     target: &SessionTarget,
+    tasks: &[TaskKey],
+    launcher: &WorkspaceLauncher,
     runner: &dyn Runner,
 ) -> Result<Option<JobId>, OpenError> {
     let printed = match target {
@@ -63,16 +79,24 @@ pub fn background_job(
             terminal_tab::focus(runner, *pid)?;
             return Ok(None);
         }
-        SessionTarget::Attach { job } => return Ok(Some(job.clone())),
+        SessionTarget::Attach { job } => {
+            launcher.reopen(job)?;
+            return Ok(Some(job.clone()));
+        }
         SessionTarget::Unknown => return Ok(None),
-        SessionTarget::Resume { session, cwd } => background::resume(runner, session, cwd),
-        SessionTarget::Start { cwd, prompt: None } => background::start_idle(runner, cwd),
+        SessionTarget::Resume { session, cwd } => launcher.resume(&session.job(), |workspace| {
+            background::resume(runner, session, cwd, workspace)
+        }),
+        SessionTarget::Start { cwd, prompt: None } => launcher.start(cwd, "", tasks, |workspace| {
+            background::start_idle(runner, cwd, workspace)
+        }),
         SessionTarget::Start {
             cwd,
             prompt: Some(prompt),
-        } => background::start(runner, prompt, cwd),
-    }
-    .map_err(OpenError::Background)?;
+        } => launcher.start(cwd, prompt, tasks, |workspace| {
+            background::start(runner, prompt, cwd, workspace)
+        }),
+    }?;
     background::job_of(&printed)
         .ok_or(OpenError::NoJob)
         .map(Some)
@@ -88,6 +112,11 @@ mod tests {
     const BACKGROUNDED: &str =
         "backgrounded · 46d122f0\n  claude attach 46d122f0    open in this terminal\n";
 
+    /// Opens `target` outside any workspace.
+    fn open(target: &SessionTarget, runner: &FakeRunner) -> Result<Option<JobId>, OpenError> {
+        background_job(target, &[], &WorkspaceLauncher::default(), runner)
+    }
+
     #[test]
     fn a_background_session_is_attached_as_it_runs() -> anyhow::Result<()> {
         let runner = FakeRunner::answering("");
@@ -95,7 +124,7 @@ mod tests {
             job: SessionId("110c2922".to_owned()).job(),
         };
         assert_eq!(
-            background_job(&target, &runner)?,
+            open(&target, &runner)?,
             Some(SessionId("110c2922".to_owned()).job())
         );
         assert_eq!(runner.calls(), Vec::<String>::new());
@@ -110,7 +139,7 @@ mod tests {
             cwd: PathBuf::from("/wt/14"),
         };
         assert_eq!(
-            background_job(&target, &runner)?,
+            open(&target, &runner)?,
             Some(SessionId("46d122f0".to_owned()).job())
         );
         assert_eq!(
@@ -130,7 +159,7 @@ mod tests {
             prompt: None,
         };
         assert_eq!(
-            background_job(&target, &runner)?,
+            open(&target, &runner)?,
             Some(SessionId("46d122f0".to_owned()).job())
         );
         assert_eq!(
@@ -148,7 +177,7 @@ mod tests {
             prompt: Some("/wa-task #12".to_owned()),
         };
         assert_eq!(
-            background_job(&target, &runner)?,
+            open(&target, &runner)?,
             Some(SessionId("46d122f0".to_owned()).job())
         );
         assert_eq!(
@@ -165,7 +194,7 @@ mod tests {
             prompt: None,
         };
         assert!(matches!(
-            background_job(&target, &FakeRunner::answering("{}")),
+            open(&target, &FakeRunner::answering("{}")),
             Err(OpenError::NoJob)
         ));
     }
@@ -181,7 +210,7 @@ mod tests {
             prompt: None,
         };
         assert!(matches!(
-            background_job(&target, &runner),
+            open(&target, &runner),
             Err(OpenError::Background(_))
         ));
     }
@@ -196,7 +225,7 @@ mod tests {
             })
         });
         assert_eq!(
-            background_job(&SessionTarget::Focus { pid: 42 }, &runner)?,
+            open(&SessionTarget::Focus { pid: 42 }, &runner)?,
             None
         );
         assert!(runner.calls().iter().all(|call| !call.starts_with(CLAUDE)));

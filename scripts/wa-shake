@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Shakes simulators on request while a UI test command runs: ShotCase.shake() can't shake from inside.
+
+  wa-shake -- <command…>      runs the command, exits with its code
+
+ShotCase.shake() writes /tmp/wa-shake/<SIMULATOR_UDID>; here → `simctl spawn <udid> notifyutil -p
+com.apple.UIKit.SimulatorShake`, file removed: the test waits for that removal.
+"""
+import os
+import subprocess
+import sys
+import time
+
+FLAGS = "/tmp/wa-shake"
+
+
+def shake_requested():
+    for udid in os.listdir(FLAGS) if os.path.isdir(FLAGS) else []:
+        subprocess.run(["xcrun", "simctl", "spawn", udid if udid != "any" else "booted", "notifyutil",
+                        "-p", "com.apple.UIKit.SimulatorShake"], capture_output=True)
+        try:
+            os.remove(os.path.join(FLAGS, udid))
+        except FileNotFoundError:
+            pass
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    if not argv:
+        print("usage: wa-shake -- <command…>", file=sys.stderr)
+        return 2
+    os.makedirs(FLAGS, exist_ok=True)
+    child = subprocess.Popen(argv)
+    while child.poll() is None:
+        shake_requested()
+        time.sleep(0.3)
+    return child.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

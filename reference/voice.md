@@ -9,7 +9,7 @@ Pick by last reader.
 - **User** = who runs the skill, now, with context. Terminal, questions, `→ next:`. **User style**.
 - **Human** = a teammate, later, cold. PR, commits, task title, summary, body, pitch, sprint. **Human style**.
 - **AI** = the model. Skills, `reference/`, CLAUDE.md, conventions, wiki, glossary, reports, `## Implementation`, `## Review`. Telegraphic: fragments, no articles, bullets, no word that carries nothing. **Filler words**: `simplement` · `vraiment` · `en fait` · `just` · `simply` · `really` · `basically`
-- **App user** = who uses the product. UI strings → `wa-wording`.
+- **App user** = who uses the product. UI strings → `{conventions}/wording.md`.
 - Example → style of its final reader: a PR body sample in an AI file stays Human.
 
 ## Human style

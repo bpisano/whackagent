@@ -4,7 +4,7 @@
 Every git and board job of a task, run without an agent. Never decides: a dirty tree or a
 conflict comes back as a stop. One line back.
 
-  wa-round land <folder> <n> --slug <slug> --title <t> --summary <s> --file <task file>
+  wa-round push-task <folder> <n> --slug <slug> --title <t> --summary <s> --file <task file>
                 --tasks <{tasks}> --prefix <branch.prefix> --base <branch.base>
                 [--sprint <name> --sprint-branch <branch>] [--size <s>] [--type <t>] [--blocked-by <n,…>]
   wa-round take <folder> <n> --base <branch.base> [--branch <name>] [--sprint-branch <branch>]
@@ -25,7 +25,7 @@ conflict comes back as a stop. One line back.
   wa-round sprint <folder> <sprint branch> --base <branch.base> [--ship] [--strategy …] [--target …]
                   [--delete-branch …] [--title <t> --body-file <f> --milestone <Sprint>]
 
-land     board. Sprint branch pushed when missing, task branch (`board develop`), task file committed
+push-task board. Sprint branch pushed when missing, task branch (`board develop`), task file committed
          alone `Grill #<n> <title>` from a temp worktree, pushed, title + summary + fields + blockers
          set, `board reconcile <n>`.
 PR flow (reference/pr-flow.md → When) = a board, or `files` with a GitHub origin; else local flow.
@@ -46,7 +46,7 @@ publish  PR flow, or --ready. pr-check on the body before any push; fetch + reba
 close    commit (PR flow, or --commit); rebase on base when behind or CONFLICTING (PR flow), rebuilt;
          --prepare stops there for wa-commit-split, --split / --split-fallback resume after it;
          PR flow: push (force after rebase or split; --stacked → never pulled, forced) + reconcile,
-         never merged; local flow: land (sprint branch, else --strategy), branch per --delete-branch.
+         never merged; local flow: merge (sprint branch, else --strategy), branch per --delete-branch.
          Leftover worktree removed. A conflict here stays in progress: resolved + `git add` → same
          call continues it.
 test-branch  main checkout. Fixes moved first (reference/git.md → Moving fixes), else built
@@ -58,8 +58,8 @@ Lines:
   #42 committed <sha> <subject>        #42 nothing to commit
   #42 pushed · PR #140 · mergeable · <url>     #42 pushed · blocked     #42 released: nothing to push
   #42 pushed <branch> · fields ok      #42 on <branch> (base: <base>)
-  #42 ready to split · HEAD <sha>      #42 landed <where>
-  test branch: <name> = sprint + #42 · #43        <sprint branch> landed <where> | kept
+  #42 ready to split · HEAD <sha>      #42 finalized <where>
+  test branch: <name> = sprint + #42 · #43        <sprint branch> finalized <where> | kept
   #42 skipped: 🔒 <owner> <age> | state <state> | busy at <path> | nothing to stack on <branch>
   #42 stop at <step>: dirty: <files> | conflict: <files> | unmerged: <branch> | pr-check | <what>
   #42 failed at <step>: <error line>
@@ -81,6 +81,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -186,11 +187,13 @@ def fetch(cwd, step="fetch"):
         git(cwd, "fetch", "-q", "--prune", "origin", step=step)
 
 
-def rebase(cwd, onto, step, upstream=None, keep=False):
+def rebase(cwd, onto, step, upstream=None, keep=False, autostash=False):
     """Rebases on `onto` (`--onto` when `upstream`). Conflict → aborted, stop with the files: never
-    resolved here. `keep` → left in progress for the caller to resolve."""
-    need_clean(cwd, step)
-    argv = ["--onto", onto, upstream] if upstream else [onto]
+    resolved here. `keep` → left in progress for the caller to resolve. `autostash` → uncommitted
+    changes ride along (`take --dirty carry`), else the tree must be clean."""
+    if not autostash:
+        need_clean(cwd, step)
+    argv = (["--autostash"] if autostash else []) + (["--onto", onto, upstream] if upstream else [onto])
     result = run(cwd, "git", "rebase", "-q", *argv)
     if result.returncode == 0:
         return
@@ -229,15 +232,32 @@ def resume(cwd, step):
 
 
 def sync(cwd, branch, step):
-    """Brings the branch up to its remote copy: fast-forward, else rebase. `git pull`, decided here."""
+    """Brings the branch up to its remote copy: fast-forward, else rebase. `git pull`, decided here.
+    True when the local branch is a rewrite of the remote one (fixups folded, same tree): kept, push forced."""
     remote = f"origin/{branch}"
     if not has_ref(cwd, remote) or count(cwd, f"HEAD..{remote}") == 0:
-        return
+        return False
     if count(cwd, f"{remote}..HEAD") == 0:
         need_clean(cwd, step)
         git(cwd, "merge", "-q", "--ff-only", remote, step=step)
+    elif run(cwd, "git", "diff", "--quiet", "HEAD", remote).returncode == 0:
+        return True
+    elif folded_over(cwd, branch, remote):
+        return True
     else:
         rebase(cwd, remote, step)
+    return False
+
+
+def folded_over(cwd, branch, remote):
+    """True when the last rebase of the branch (fixups folded) started from a commit holding the remote:
+    the remote is only behind a rewrite of our own work, so the push is forced, never a rebase onto it."""
+    entries = run(cwd, "git", "reflog", "--format=%H %gs", branch).stdout.splitlines()
+    for index, entry in enumerate(entries[:-1]):
+        if "rebase" in entry and "(finish)" in entry:
+            before = entries[index + 1].split(" ", 1)[0]
+            return run(cwd, "git", "merge-base", "--is-ancestor", remote, before).returncode == 0
+    return False
 
 
 def toplevel(folder):
@@ -416,12 +436,12 @@ def pr_check(cwd, body_file, base):
         raise Stop("pr-check", last_line(result), failed=True)
 
 
-# ---------------------------------------------------------------- land
+# ---------------------------------------------------------------- push-task
 
 
-def land(args):
+def push_task(args):
     root = toplevel(args.folder)
-    kind = board_backend(root, "land")
+    kind = board_backend(root, "push-task")
     need_gh(kind, True, root, "auth")
     if not os.path.isfile(args.file):
         raise Stop("Inputs", f"no task file {args.file}", failed=True, code=2)
@@ -492,11 +512,14 @@ def take(args):
         args.claim = "none"
     base = resolve_base(root, args.base)
     place = os.path.realpath(args.worktree) if args.worktree else os.path.realpath(root)
-    busy = checked_out(root).get(branch)
+    resolved = os.path.exists(os.path.join(place, ".git")) and resume(place, "stack")  # a restack conflict the
+    busy = checked_out(root).get(branch)                                               # caller resolved: finish it
     if busy and busy != place:
         raise Skipped(f"busy at {busy}")
     tags = []
     stash = False
+    if resolved:
+        tags.append("conflict resolved")
     files = [] if args.worktree or current_branch(root, "branch") == branch else dirty(root)
     if files:
         if not args.dirty:
@@ -525,7 +548,7 @@ def take(args):
         if args.stack:
             tags += restack(folder, pr, fork, args)
         elif args.unstack:
-            tags += unstack(folder, pr, branch, fork, args.unstack)
+            tags += unstack(folder, pr, branch, fork, args.unstack, args.dirty == "carry")
     except (Stop, Skipped):
         free(kind, root, args, ticket)
         raise
@@ -538,8 +561,8 @@ def restack(cwd, pr, fork, args):
     blocker = tip(cwd, pr, args.stack[0])
     head = git(cwd, "rev-parse", blocker)
     if not is_ancestor(cwd, blocker, "HEAD"):
-        point = args.stacked_at or git(cwd, "merge-base", "HEAD", tip(cwd, pr, fork) or fork, step="stack")
-        rebase(cwd, blocker, "stack", upstream=point)
+        point = stack_point(cwd, pr, fork, args)
+        rebase(cwd, blocker, "stack", upstream=point, keep=True, autostash=args.dirty == "carry")
     tags = [f"stacked on {args.stack[0]} @ {short(cwd, head)}"]
     for other in args.stack[1:]:
         ref = tip(cwd, pr, other)
@@ -552,9 +575,28 @@ def restack(cwd, pr, fork, args):
     return tags
 
 
-def unstack(cwd, pr, branch, fork, point):
+def stack_point(cwd, pr, fork, args):
+    """Where the task's own commits start: the newest of the known old blocker tips still in HEAD's history.
+    A blocker rewritten since (commit split, rebase) leaves its old commits under the task: replaying them
+    onto its new tip makes false conflicts. Candidates: stored stack point, each blocker's fork point
+    (its reflog, local and origin), merge-base with the base."""
+    base = tip(cwd, pr, fork) or fork
+    found = [args.stacked_at] if args.stacked_at else []
+    for name in args.stack:
+        for ref in (name, f"origin/{name}"):
+            if has_ref(cwd, ref):
+                out = run(cwd, "git", "merge-base", "--fork-point", ref, "HEAD").stdout.strip()
+                found += [out] if out else []
+            out = run(cwd, "git", "merge-base", ref, "HEAD").stdout.strip() if has_ref(cwd, ref) else ""
+            found += [out] if out else []
+    found.append(git(cwd, "merge-base", "HEAD", base, step="stack"))
+    ok = [c for c in dict.fromkeys(found) if is_ancestor(cwd, c, "HEAD")]
+    return max(ok, key=lambda c: int(run(cwd, "git", "rev-list", "--count", c).stdout.strip() or 0))
+
+
+def unstack(cwd, pr, branch, fork, point, carry=False):
     """Blocker merged: own commits back onto the real base, the PR base follows (PR flow)."""
-    rebase(cwd, tip(cwd, pr, fork) or fork, "unstack", upstream=point)
+    rebase(cwd, tip(cwd, pr, fork) or fork, "unstack", upstream=point, autostash=carry)
     if pr:
         found = json.loads(gh(cwd, "pr", "list", "--head", branch, "--state", "open",
                               "--json", "number", "--limit", "1", step="pr") or "[]")
@@ -674,7 +716,7 @@ def commit_paths(cwd, n, message, body_lines, paths):
                            input=message + "\n\n" + body, capture_output=True, text=True)
     if check.returncode == 1:
         raise Stop("commit", "voice-check", lines=miss_lines(check.stdout))
-    paths = [p for p in paths if os.path.lexists(os.path.join(cwd, p)) or tracked(cwd, p)]
+    paths = [p for p in paths if (os.path.lexists(os.path.join(cwd, p)) and not ignored(cwd, p)) or tracked(cwd, p)]
     if not paths:
         return f"{label(n)} nothing to commit", False
     git(cwd, "add", "-A", "--", *paths, step="commit")
@@ -682,6 +724,11 @@ def commit_paths(cwd, n, message, body_lines, paths):
         return f"{label(n)} nothing to commit", False
     git(cwd, "commit", "-q", "-m", message, *(["-m", body] if body else []), "--", *paths, step="commit")
     return f"{label(n)} committed {short(cwd, 'HEAD')} {message}", True
+
+
+def ignored(cwd, path):
+    """Git ignores it (`.whackagent/` in the project's .gitignore): never added, the user keeps it local."""
+    return run(cwd, "git", "check-ignore", "-q", "--", path).returncode == 0
 
 
 def tracked(cwd, path):
@@ -703,11 +750,15 @@ def publish(args):
     pr = None if args.blocked else find_pr(cwd, branch, args.pr)
     if not args.blocked and not pr and not (args.title and args.body_file):
         raise Stop("pr", "no PR yet: title + body file needed", failed=True)
+    if args.body_file and not os.path.isfile(args.body_file):
+        raise Stop("pr", f"no body file {args.body_file}", failed=True)
     if not args.blocked and args.body_file:
-        pr_check(cwd, args.body_file, args.base)
+        tidy_body(args.body_file)
+        if not args.draft_body:  # the round's draft body is the script's own: the writer's text comes at close
+            pr_check(cwd, args.body_file, args.base)
+    attach, shot_tags = shots_in(args.body_file, args.shots) if args.body_file and not args.blocked else ([], [])
     git(cwd, "fetch", "-q", "origin", step="fetch")
-    if not args.stacked:
-        sync(cwd, branch, "pull")
+    rewritten = False if args.stacked else sync(cwd, branch, "pull")
     if args.blocked and kind in BOARDS and has_ref(cwd, f"origin/{branch}") \
             and count(cwd, f"origin/{branch}..HEAD") == 0:
         free = board(kind, cwd, "release", args.n, "coding", "--reset-to", "todo", "--unassign", "me",
@@ -717,17 +768,26 @@ def publish(args):
         return f"{label(args.n)} released: nothing to push"
     if pr and pr["isDraft"] is False and not args.ready:
         gh(cwd, "pr", "ready", str(pr["number"]), "--undo", step="draft")
-    push(cwd, branch, args.stacked)
+    push(cwd, branch, args.stacked or rewritten)
     tags = []
     if args.blocked:
         tags += reconcile(kind, cwd, args.n, branch)
         return " · ".join([f"{label(args.n)} pushed", "blocked", *tags])
     if pr is None:
-        pr, link = create_pr(kind, cwd, args, branch, link=pr_on)
+        pr, link = create_pr(kind, cwd, args, branch, extra=attach, link=pr_on)
         tags += link
     elif args.body_file:
         title = ["--title", args.title] if args.title else []
-        gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, step="pr")
+        gh(cwd, "pr", "edit", str(pr["number"]), *title, "--body-file", args.body_file, *attach, step="pr")
+    if attach:
+        for retry in (1, 2):  # an upload gh skipped comes back as a link: send the body and images again
+            if not shots_left(cwd, pr["number"]):
+                break
+            time.sleep(3 * retry)
+            gh(cwd, "pr", "edit", str(pr["number"]), "--body-file", args.body_file, *attach, step="shots")
+        tags += size_shots(cwd, pr["number"], shot_tags)
+    elif shot_tags:
+        tags += shot_tags
     if args.ready and pr.get("isDraft"):
         gh(cwd, "pr", "ready", str(pr["number"]), step="ready")
     if pr_on:
@@ -741,6 +801,86 @@ def publish(args):
         state = mergeable(cwd, pr["number"])
     word = {"MERGEABLE": "mergeable", "CONFLICTING": "conflicting"}.get(state, "mergeable unknown")
     return " · ".join([f"{label(args.n)} pushed", f"PR #{pr['number']}", word, *tags, pr["url"]])
+
+
+SHOT = re.compile(r"^(.*?)<!-- shot:([\w.-]+) -->(.*)$", re.M)
+LOCAL_IMAGE = re.compile(r"!\[[^\]]*\]\((?!https?://)([^)\s]+)\)|<img[^>]*\bsrc=\"(?!https?://)([^\"]+)\"")
+
+
+def tidy_body(body_file):
+    """Markdown right after a closing HTML line (`</details></dd></dl>`) stays raw on GitHub: blank line added."""
+    text = open(body_file).read()
+    fixed = re.sub(r"^([ \t]*</(?:details|dl|dd|div|table)>[^\n]*)\n(?=[ \t]*[^\s<])", r"\1\n\n", text, flags=re.M)
+    if fixed != text:
+        open(body_file, "w").write(fixed)
+
+
+def shots_in(body_file, folder):
+    """Each `<!-- shot:<id> -->` → `![<id>](<file, relative to the body file>)` for every `<id>*.png|gif|mp4` in the shots folder, the
+    files to attach; a marker with no file → line dropped. Rewrites the body file. (attach args, tags)."""
+    text = open(body_file).read()
+    files = sorted(os.listdir(folder)) if folder and os.path.isdir(folder) else []
+    attach, missing = [], []
+
+    def swap(m):
+        found = [f for f in files if f.startswith(m.group(2)) and f.rsplit(".", 1)[-1] in ("png", "gif", "mp4", "jpg")]
+        if not found:
+            missing.append(m.group(2))
+            return ""
+        found.sort(key=lambda f: ({"before": 0, "after": 1}.get(f.rsplit(".", 1)[0].rsplit("-", 1)[-1], 2), f))
+        # gh rewrites a reference only when it resolves, from the body file's folder, to the attached file
+        paths = [os.path.abspath(os.path.join(folder, f)) for f in found]
+        attach.extend(a for p in paths for a in ("--attach", f"{p}#{m.group(2)}"))
+        images = [f"![{m.group(2)}]({os.path.relpath(p, os.path.dirname(os.path.abspath(body_file)))})" for p in paths]
+        before = text[:m.start()].rstrip("\n").rsplit("\n", 1)[-1]
+        if "|" in m.group(1) or before.lstrip().startswith("|"):  # a table row: one image a cell (Before | After)
+            row = " | ".join(images)
+            return (m.group(1) + row + m.group(3)) if "|" in m.group(1) else f"| {row} |"
+        sides = [f.rsplit(".", 1)[0].rsplit("-", 1)[-1] for f in found]
+        if sides == ["before", "after"] and not m.group(1).strip() and not m.group(3).strip():  # a lone pair: a table, labeled
+            french = len(re.findall(r"\b(?:le|la|les|une|des|est|pour)\b", text)) > len(re.findall(r"\b(?:the|and|is|for|with)\b", text))
+            head = "| Avant | Après |" if french else "| Before | After |"
+            return f"{head}\n|---|---|\n| {images[0]} | {images[1]} |"
+        return m.group(1) + " ".join(images) + m.group(3)
+    while SHOT.search(text):  # a line may hold two markers (Before | After): one pass each
+        text = SHOT.sub(swap, text)
+    open(body_file, "w").write(re.sub(r"\n{3,}", "\n\n", text))
+    here, lost = os.path.dirname(os.path.abspath(body_file)), []
+    sent = {a.split("#")[0] for a in attach[1::2]}
+    for m in LOCAL_IMAGE.finditer(text):  # a body from an earlier round: its images, attached again
+        ref = m.group(1) or m.group(2)
+        path = os.path.normpath(os.path.join(here, ref))
+        if os.path.isfile(path):
+            if path not in sent:
+                sent.add(path)
+                attach += ["--attach", path]
+        else:
+            lost.append(ref)
+    if lost:  # a local path on GitHub is a dead link, never published
+        raise Stop("shots", "image not found, the body would show a link: " + ", ".join(lost), failed=True)
+    return attach, [f"⚠️ no image for shot {i}" for i in missing]
+
+
+def shots_left(cwd, number):
+    """Images of the PR body not uploaded: markers, or local paths gh left as links."""
+    body = gh(cwd, "pr", "view", str(number), "--json", "body", "-q", ".body", step="shots")
+    return re.findall(r"<!-- shot:|!\[[^\]]*\]\((?!https://)|<img[^>]*\bsrc=\"(?!https://)", body)
+
+
+def size_shots(cwd, number, tags):
+    """Uploaded `![alt](url)` → `<img width="250">` (how-it-works → UI bullet)."""
+    body = gh(cwd, "pr", "view", str(number), "--json", "body", "-q", ".body", step="shots")
+    left = re.findall(r"<!-- shot:|!\[[^\]]*\]\((?!https://)|<img[^>]*\bsrc=\"(?!https://)", body)
+    sized = re.sub(r"!\[([^\]]*)\]\((https://[^)\s]+)\)",
+                   lambda m: f'<img src="{m.group(2)}" alt="{m.group(1)}" width="250" />', body)
+    if sized != body:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(sized)
+        gh(cwd, "pr", "edit", str(number), "--body-file", f.name, step="shots")
+        os.unlink(f.name)
+    if left:  # never leave a dead link on the PR
+        raise Stop("shots", f"PR #{number}: {len(left)} image(s) not uploaded, shown as links", failed=True)
+    return tags + ["shots attached"]
 
 
 def find_pr(cwd, branch, number):
@@ -797,7 +937,7 @@ def close(args):
     need_gh(kind, pr_on, cwd, "auth")
     resumed = resume(cwd, "resume")
     if resumed == "merge":
-        return finish_land(args, kind, root, args.branch or "", [])
+        return finish_close(args, kind, root, args.branch or "", [])
     branch = current_branch(cwd, "close") if pr_on or args.no_branch else (args.branch or "")
     if not branch:
         raise Stop("Inputs", "--branch", failed=True, code=2)
@@ -818,23 +958,29 @@ def close(args):
         if pr_on:
             git(cwd, "fetch", "-q", "origin", step="fetch")
             if not args.stacked:
-                sync(cwd, branch, "pull")
+                force = sync(cwd, branch, "pull") or force
             if count(cwd, f"HEAD..origin/{args.base}") or conflicting(cwd, branch):
                 rebase(cwd, f"origin/{args.base}", "rebase", keep=True)
                 tags += [f"rebased on {args.base}", *rebuild(cwd, args.n, args.build)]
                 force = True
-    if args.prepare:
+    if args.prepare and splittable(cwd, args.base):
         return " · ".join([f"{label(args.n)} ready to split · HEAD {short(cwd, 'HEAD')}", *tags])
     if finishing:
         tags += split_done(cwd, args)
         force = force or not (args.split_fallback or "").startswith("skip:")
     if args.no_branch:
-        return " · ".join([f"{label(args.n)} landed {branch}", *tags])
+        return " · ".join([f"{label(args.n)} finalized {branch}", *tags])
     if pr_on:
         push(cwd, branch, force)
         tags += reconcile(kind, cwd, args.n, branch) + drop_worktree(root, args.worktree)
-        return " · ".join([f"{label(args.n)} landed {branch}", "pushed", *tags])
-    return finish_land(args, kind, root, branch, tags)
+        return " · ".join([f"{label(args.n)} finalized {branch}", "pushed", *tags])
+    return finish_close(args, kind, root, branch, tags)
+
+
+def splittable(cwd, base):
+    """Steps need 2 files at least: one file is already one step, no wa-commit-split for it."""
+    ref = f"origin/{base}" if has_ref(cwd, f"origin/{base}") else base
+    return len(run(cwd, "git", "diff", "--name-only", f"{ref}...HEAD").stdout.split()) != 1  # 0: can't tell, split
 
 
 def conflicting(cwd, branch):
@@ -859,8 +1005,8 @@ def split_done(cwd, args):
     return [f"{count(cwd, f'{base}..HEAD')} steps"]
 
 
-def finish_land(args, kind, root, branch, tags):
-    """Local flow: the branch lands per sprint / close.strategy, then cleanup."""
+def finish_close(args, kind, root, branch, tags):
+    """Local flow: the branch merges per sprint / close.strategy, then cleanup."""
     cwd = args.folder
     if not branch:
         raise Stop("Inputs", "--branch", failed=True, code=2)
@@ -877,7 +1023,7 @@ def finish_land(args, kind, root, branch, tags):
     else:
         tags.append("branch kept")
     tags += cleanup(cwd, root, args, branch, merged)
-    return " · ".join([f"{label(args.n)} landed {where}", *tags])
+    return " · ".join([f"{label(args.n)} finalized {where}", *tags])
 
 
 def merge_into(cwd, root, into, branch):
@@ -1139,12 +1285,12 @@ def sprint(args):
         args.base, args.ready = base, True
         milestone = ["--milestone", args.milestone] if args.milestone else []
         made, _ = create_pr(kind, root, args, branch, milestone, link=False)
-        line = f"{branch} landed: PR #{made['number']} · {made['url']}"
+        line = f"{branch} finalized: PR #{made['number']} · {made['url']}"
     else:
         merged = False
         if args.strategy == "merge":
             merge_into(root, root, args.target, branch)
-            line, merged = f"{branch} landed {args.target}", True
+            line, merged = f"{branch} finalized {args.target}", True
         elif args.strategy == "pr":
             if not (args.title and args.body_file):
                 raise Stop("Inputs", "--title + --body-file", failed=True, code=2)
@@ -1152,16 +1298,16 @@ def sprint(args):
             git(root, "push", "-q", "-u", "origin", f"{branch}:refs/heads/{branch}", step="push")
             args.base, args.ready = args.target, True
             made, _ = create_pr(kind, root, args, branch, link=False)
-            line = f"{branch} landed: PR #{made['number']} · {made['url']}"
+            line = f"{branch} finalized: PR #{made['number']} · {made['url']}"
         else:
-            line = f"{branch} landed nowhere · branch kept"
+            line = f"{branch} finalized nowhere · branch kept"
         args.worktree = None
         tags += cleanup(root, root, args, branch, merged)
     return " · ".join([line, *tags])
 
 
 def drop_test_branch(root, pr, branch, base):
-    """The sprint test branch goes once the sprint lands: left first, kept while it holds fixes."""
+    """The sprint test branch goes once the sprint is merged: left first, kept while it holds fixes."""
     test = f"{branch}-test"
     if not has_ref(root, f"refs/heads/{test}"):
         return []
@@ -1192,7 +1338,7 @@ def removed(folder):
     return "" if result.returncode == 0 else f" · worktree kept {folder}"
 
 
-def landing_args(s):
+def merge_args(s):
     s.add_argument("--strategy", choices=["nothing", "pr", "merge"], default="nothing")
     s.add_argument("--target", default="main")
     s.add_argument("--delete-branch", choices=["auto", "always", "never"], default="auto")
@@ -1202,7 +1348,7 @@ def parser():
     p = argparse.ArgumentParser(prog="wa-round", description="whackagent round helper (internal)")
     sub = p.add_subparsers(dest="job", required=True)
 
-    s = sub.add_parser("land")
+    s = sub.add_parser("push-task")
     s.add_argument("folder")
     s.add_argument("n")
     for flag in ("--slug", "--title", "--summary", "--file", "--tasks", "--prefix", "--base"):
@@ -1212,7 +1358,7 @@ def parser():
     s.add_argument("--size")
     s.add_argument("--type")
     s.add_argument("--blocked-by")
-    s.set_defaults(func=land)
+    s.set_defaults(func=push_task)
 
     s = sub.add_parser("take")
     s.add_argument("folder")
@@ -1252,6 +1398,8 @@ def parser():
     s.add_argument("--blocked")
     s.add_argument("--ready", action="store_true")
     s.add_argument("--remove", action="store_true")
+    s.add_argument("--shots")
+    s.add_argument("--draft-body", action="store_true")
     s.set_defaults(func=publish)
 
     s = sub.add_parser("close")
@@ -1269,7 +1417,7 @@ def parser():
     s.add_argument("--build", default="")
     s.add_argument("--stacked", action="store_true")
     s.add_argument("--sprint-branch")
-    landing_args(s)
+    merge_args(s)
     s.add_argument("--no-branch", action="store_true")
     s.add_argument("--worktree")
     s.add_argument("paths", nargs="*")
@@ -1293,7 +1441,7 @@ def parser():
     s.add_argument("n", metavar="sprint_branch")
     s.add_argument("--base", required=True)
     s.add_argument("--ship", action="store_true")
-    landing_args(s)
+    merge_args(s)
     s.add_argument("--title")
     s.add_argument("--body-file")
     s.add_argument("--milestone")

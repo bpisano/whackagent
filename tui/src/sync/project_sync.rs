@@ -10,7 +10,7 @@ use super::{Merge, trouble::trouble_of};
 use crate::{
     domain::{
         Backend, Local, Machine, Mark, Plan, PluginVersions, Project, PullRequest, Session,
-        SessionLink, SyncTrouble, TaskKey, TaskState, resolve,
+        SyncTrouble, TaskKey, TaskState, Workspaces, resolve,
     },
     sources::{
         Backlog, Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig,
@@ -83,8 +83,8 @@ pub(super) struct ProjectSync {
     pub(super) pull_requests: Fetch,
     pub(super) git_fetch: Fetch,
     pub(super) merge: Merge,
-    /// Sessions of this machine linked to its tasks.
-    pub(super) links: Vec<SessionLink>,
+    /// The workspaces, as the journal tells them: which session works on each task.
+    pub(super) workspaces: Workspaces,
     /// Branches whose worktree has work not pushed.
     pub(super) unpushed: Vec<String>,
     /// This machine, as claims name it.
@@ -164,7 +164,7 @@ impl ProjectSync {
             pull_requests: Fetch::default(),
             git_fetch: Fetch::default(),
             merge,
-            links: Vec::new(),
+            workspaces: Workspaces::default(),
             unpushed: Vec::new(),
             machine: None,
             versions,
@@ -259,7 +259,10 @@ impl ProjectSync {
             if let Some(backlog) = &self.backlog {
                 let indexes = backlog.display_indexes()?;
                 for copy in &mut listed {
-                    copy.task.display_index = indexes.get(&copy.task.key).copied();
+                    // its stored `id:` (wa ids); the backlog position only for a task not numbered yet
+                    if copy.task.display_index.is_none() {
+                        copy.task.display_index = indexes.get(&copy.task.key).copied();
+                    }
                 }
             }
             Ok(listed)
@@ -345,7 +348,6 @@ impl ProjectSync {
             Some(listed) => self.merge.tasks(listed, &self.prs, SystemTime::now()),
             None => self.project.tasks.clone(),
         };
-        project.links.clone_from(&self.links);
         project.versions.clone_from(&self.versions);
         let checkouts: Vec<PathBuf> = iter::once(self.checkouts.root.clone())
             .chain(
@@ -358,7 +360,7 @@ impl ProjectSync {
         let local = Local {
             machine: self.machine.as_ref(),
             checkouts: &checkouts,
-            links: &self.links,
+            workspaces: &self.workspaces,
             sessions: &project.sessions,
             now: SystemTime::now(),
         };
@@ -600,6 +602,8 @@ mod tests {
             state: crate::domain::PrState::Open,
             url: "u31".to_owned(),
             merged_at: None,
+            head: String::new(),
+            base: String::new(),
         };
         sync.pull_requests_answered(Ok(vec![(TaskKey::Number(TaskId(10)), pr.clone())]));
         sync.rebuild(&[]);
@@ -653,10 +657,12 @@ mod tests {
                 TaskState::Coding,
             )
         });
-        sync.links = vec![SessionLink::sample()];
+        sync.workspaces = Workspaces::fold(
+            r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"claim","ws":"W1","task":14,"from":"todo","to":"coding"}"#,
+        );
         sync.machine = Some(Machine::new("me-mbp"));
         sync.rebuild(&[]);
-        assert_eq!(sync.project.links, vec![SessionLink::sample()]);
         assert_eq!(sync.project.tasks[0].mark, Some(Mark::Interrupted));
     }
 

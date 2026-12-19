@@ -1,6 +1,5 @@
 ---
 source: src/screens/help.rs
-assertion_line: 397
 expression: backend
 ---
 "                                                                                "
@@ -21,11 +20,11 @@ expression: backend
 "    │ ‖  interrompue             s       sprint                    │            "
 "    │ ⊗  tenue ailleurs          x       annuler                   │            "
 "    │ ⊗  abandonnée              x       archiver                  │            "
-"    │ ↑  non poussé              R       libérer                   │            "
-"    │ Naviguer                   u       nouvelle version          │            "
-"    │ ↑ ↓  ligne                 Autres                            │            "
-"    │ →    inbox                 r       rafraîchir                │            "
-"    │ 0    fil du haut           q       quitter                   │            "
+"    │ ↑  non poussé              m       déplacer                  │            "
+"    │ Naviguer                   u r     undo, redo                │            "
+"    │ ↑ ↓  ligne                 R       libérer                   │            "
+"    │ →    inbox                 U       nouvelle version          │            "
+"    │ 0    fil du haut           Autres                            │            "
 "    │ …                          …                                 │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "

@@ -8,36 +8,39 @@
 mod action;
 mod background;
 mod install_release;
-mod link_job;
 mod open_session;
 mod set_aside;
 mod task_files;
 mod terminal_tab;
+mod workspace_launcher;
 
 pub use action::Action;
 pub use install_release::{INSTALL_STEPS, InstallError, InstallStep, ReleaseInstaller};
-pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
 pub use set_aside::SetAside;
 pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};
 pub use terminal_tab::FocusError;
+pub use workspace_launcher::{LaunchError, WorkspaceLauncher};
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use crate::{
-    domain::{Backend, JobId, Launch, NextStep, StepNote, TaskId, TaskKey},
+    domain::{Backend, JobId, Launch, NextStep, TaskId, TaskKey},
     sources::{
-        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, PluginRoots, PrBranches,
-        ProjectConfig, PullRequests, RunError, Runner, SourceError,
+        BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, JournalError, PluginRoots,
+        PrBranches, ProjectConfig, PullRequests, RunError, Runner, SourceError,
     },
 };
 use set_aside::{Hold, close_reason, listed, notes, reason, task_of};
 
 /// Why the TUI releases a lock, as the board's comment says it.
 const RELEASE_REASON: &str = "released from the TUI";
+/// Why the TUI cancels a task, as the board's comment and the task file say it.
+const CANCEL_REASON: &str = "canceled from the TUI";
 /// The skill that brings a project to the installed plugin version.
 const UPDATE: &str = "/wa-update";
 /// The command that prints today's local date.
@@ -71,7 +74,7 @@ pub enum ActionError {
         /// The pull requests left unmerged, in merge order.
         aside: Vec<SetAside>,
         /// Why the `/wa-close` resolving them didn't start, when it didn't.
-        unlaunched: Option<RunError>,
+        unlaunched: Option<LaunchError>,
     },
     /// Task files left as they were.
     #[error(transparent)]
@@ -79,6 +82,9 @@ pub enum ActionError {
     /// A command failed.
     #[error(transparent)]
     Run(#[from] RunError),
+    /// A session's workspace could not be written.
+    #[error("journal des workspaces : {0}")]
+    Journal(#[from] JournalError),
     /// The project's config can't be read.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -88,10 +94,19 @@ impl ActionError {
     /// What the user hears about it, part by part: each pull request the merge pass held, the
     /// ones sent to a `/wa-close` that started left out; else why it failed.
     #[must_use]
-    pub fn notes(&self) -> Vec<StepNote> {
+    pub fn notes(&self) -> Vec<String> {
         match self {
             Self::SetAside { aside, unlaunched } => notes(aside, unlaunched.as_ref()),
-            other => vec![StepNote::Notice(other.to_string())],
+            other => vec![other.to_string()],
+        }
+    }
+}
+
+impl From<LaunchError> for ActionError {
+    fn from(error: LaunchError) -> Self {
+        match error {
+            LaunchError::Journal(error) => Self::Journal(error),
+            LaunchError::Run(error) => Self::Run(error),
         }
     }
 }
@@ -101,13 +116,36 @@ impl ActionError {
 pub struct Actions {
     runner: Arc<dyn Runner>,
     plugins: PluginRoots,
+    launcher: WorkspaceLauncher,
 }
 
 impl Actions {
     /// Runs through `runner`, each project's board script taken from its folder in `plugins`.
     #[must_use]
-    pub const fn new(runner: Arc<dyn Runner>, plugins: PluginRoots) -> Self {
-        Self { runner, plugins }
+    pub fn new(runner: Arc<dyn Runner>, plugins: PluginRoots) -> Self {
+        Self {
+            runner,
+            plugins,
+            launcher: WorkspaceLauncher::default(),
+        }
+    }
+
+    /// The same, its sessions started in workspaces by `launcher`.
+    #[must_use]
+    pub fn with_launcher(self, launcher: WorkspaceLauncher) -> Self {
+        Self { launcher, ..self }
+    }
+
+    /// The same, knowing the `busy` jobs, whose workspaces are never absorbed.
+    #[must_use]
+    pub fn seeing(&self, busy: BTreeSet<JobId>) -> Self {
+        self.clone().with_launcher(self.launcher.seeing(busy))
+    }
+
+    /// What starts its sessions in workspaces.
+    #[must_use]
+    pub const fn launcher(&self) -> &WorkspaceLauncher {
+        &self.launcher
     }
 
     /// Runs `request`, one command per task when the command takes one. Stops at the first
@@ -131,15 +169,31 @@ impl Actions {
                 }
                 None
             }
-            Action::Cancel { tasks, reason } => {
+            Action::Cancel { tasks } => {
                 if request.backend.has_board() {
                     let board = self.board(request.backend, root)?;
-                    numbers(tasks).try_for_each(|task| board.cancel(task, reason, root))?;
+                    numbers(tasks).try_for_each(|task| board.cancel(task, CANCEL_REASON, root))?;
                 } else {
                     let today = self
                         .runner
                         .run(Path::new(DATE_COMMAND), &[DATE_FORMAT], root)?;
-                    self.task_files(root)?.cancel(tasks, reason, today.trim())?;
+                    self.task_files(root)?
+                        .cancel(tasks, CANCEL_REASON, today.trim())?;
+                }
+                None
+            }
+            Action::Restore { tasks } => {
+                if request.backend.has_board() {
+                    let board = self.board(request.backend, root)?;
+                    tasks
+                        .iter()
+                        .filter_map(|(task, state)| match task {
+                            TaskKey::Number(id) => Some((*id, *state)),
+                            TaskKey::Slug(_) => None,
+                        })
+                        .try_for_each(|(task, state)| board.restore(task, state, root))?;
+                } else {
+                    self.task_files(root)?.restore(tasks)?;
                 }
                 None
             }
@@ -149,7 +203,7 @@ impl Actions {
                 None
             }
             Action::Next(step) => self.next(step, root)?,
-            Action::Update => self.launch(UPDATE, root)?,
+            Action::Update => self.launch(UPDATE, &[], root)?,
             Action::Stop(job) => {
                 background::stop(&*self.runner, job, root)?;
                 None
@@ -168,7 +222,7 @@ impl Actions {
         let mut jobs = step
             .launches()
             .iter()
-            .map(|launch| self.launch(&launch.to_string(), root))
+            .map(|launch| self.launch(&launch.to_string(), launch.tasks(), root))
             .collect::<Result<Vec<_>, _>>()?;
         self.merge_all(step.merges(), root)?;
         Ok(if jobs.len() == 1 {
@@ -278,8 +332,9 @@ impl Actions {
         let unlaunched = if resolved.is_empty() {
             None
         } else {
-            let command = format!("{} {}", Launch::Close(resolved), close_reason(&aside));
-            self.launch(&command, root).err()
+            let close = Launch::Close(resolved);
+            let command = format!("{close} {}", close_reason(&aside));
+            self.launch(&command, close.tasks(), root).err()
         };
         if aside.is_empty() {
             Ok(())
@@ -301,10 +356,18 @@ impl Actions {
         Ok(TaskFiles::new(source, checkouts, backlog))
     }
 
-    /// Starts `command` in a background session of its own, to attach it from the sessions
-    /// panel. Its job, when `claude --bg` named it.
-    fn launch(&self, command: &str, root: &Path) -> Result<Option<JobId>, RunError> {
-        background::start(self.runner.as_ref(), command, root)
+    /// Starts `command` on `tasks` in a background session and a workspace of its own, to
+    /// attach it from the sessions panel. Its job, when `claude --bg` named it.
+    fn launch(
+        &self,
+        command: &str,
+        tasks: &[TaskKey],
+        root: &Path,
+    ) -> Result<Option<JobId>, LaunchError> {
+        self.launcher
+            .start(root, command, tasks, |workspace| {
+                background::start(self.runner.as_ref(), command, root, workspace)
+            })
             .map(|printed| background::job_of(&printed))
     }
 }
@@ -354,8 +417,8 @@ mod tests {
     use crate::{
         app::{App, Flow, update},
         domain::{
-            HeldPr, Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task,
-            TaskId, TaskKey, TaskState,
+            Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task, TaskId,
+            TaskKey, TaskState,
         },
         screens::ActiveScreen,
         sources::testing::{FakeRunner, plugin_folder},
@@ -401,8 +464,10 @@ mod tests {
             let Some(msg) = ActiveScreen::new(app).on_key(key) else {
                 continue;
             };
-            if let Flow::Act(request) = update(app, msg) {
-                requests.push(request);
+            match update(app, msg) {
+                Flow::Act(request) => requests.push(request),
+                Flow::Acts(acts) => requests.extend(acts),
+                _ => {}
             }
         }
         requests
@@ -456,36 +521,29 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_reason_cancels_nothing() {
+    fn x_cancels_the_cursor_task_with_no_reason_asked() -> anyhow::Result<()> {
         let mut app = weathr();
-        let requests = press(&mut app, &[KeyCode::Char('x'), KeyCode::Enter]);
-        assert_eq!(requests, Vec::new());
-        assert!(app.field().is_some());
-    }
-
-    #[test]
-    fn escape_leaves_the_reason_field_without_change() {
-        let mut app = weathr();
-        let picked = press(&mut app, &[SPACE]);
-        let mut keys = vec![KeyCode::Char('x')];
-        keys.extend(typed("doublon"));
-        keys.push(KeyCode::Esc);
-        let requests = press(&mut app, &keys);
-        assert_eq!((picked, requests), (Vec::new(), Vec::new()));
-        assert_eq!(app.field(), None);
-        assert_eq!(app.selection().map(crate::domain::Selection::len), Some(1));
-    }
-
-    #[test]
-    fn a_reason_cancels_the_cursor_task() -> anyhow::Result<()> {
-        let mut app = weathr();
-        let mut keys = vec![KeyCode::Char('x')];
-        keys.extend(typed("doublon de #13"));
-        keys.push(KeyCode::Enter);
-        let requests = press(&mut app, &keys);
+        let requests = press(&mut app, &[KeyCode::Char('x')]);
         assert_eq!(
             commands(&requests)?,
-            ["/plugin/scripts/github-board cancel 12 --reason doublon de #13 @ /repo/weathr"]
+            ["/plugin/scripts/github-board cancel 12 --reason canceled from the TUI @ /repo/weathr"]
+        );
+        assert_eq!(app.field(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_restore_puts_the_task_back_and_reopens_its_issue() -> anyhow::Result<()> {
+        let request = Request {
+            root: PathBuf::from("/repo/weathr"),
+            backend: Backend::Github,
+            action: Action::Restore {
+                tasks: vec![(TaskKey::Number(TaskId(12)), TaskState::Todo)],
+            },
+        };
+        assert_eq!(
+            commands(&[request])?,
+            ["/plugin/scripts/github-board set-state 12 todo --reopen @ /repo/weathr"]
         );
         Ok(())
     }
@@ -554,6 +612,8 @@ mod tests {
                 state: PrState::Open,
                 url: format!("https://github.com/acme/weathr/pull/{pr}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..in_state(number, TaskState::ToClose)
         }
@@ -575,7 +635,7 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #13 @ /repo/weathr"#
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #13 @ /repo/weathr"#
             ]
         );
         Ok(())
@@ -605,7 +665,7 @@ mod tests {
             anyhow::bail!("⇥ opened nothing: {flow:?}");
         };
         let runner = FakeRunner::answering("claude attach 46d122f0\n");
-        background_job(&target, &runner)?;
+        background_job(&target, &[], &WorkspaceLauncher::default(), &runner)?;
         assert_eq!(
             runner.calls(),
             [
@@ -644,7 +704,7 @@ mod tests {
             commands(&requests)?,
             [
                 r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-task #12 @ /repo/weathr"#,
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #13 @ /repo/weathr"#,
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #13 @ /repo/weathr"#,
             ]
         );
         assert_eq!(app.mode(), crate::app::Mode::Board);
@@ -680,7 +740,7 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #12 @ /repo/weathr"#
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #12 @ /repo/weathr"#
             ]
         );
         Ok(())
@@ -700,7 +760,7 @@ mod tests {
         assert_eq!(
             commands(&requests)?,
             [
-                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-code #12 @ /repo/weathr"#
+                r#"claude --bg --settings {"worktree":{"bgIsolation":"none"}} /wa-autopilot #12 @ /repo/weathr"#
             ]
         );
         Ok(())
@@ -877,7 +937,7 @@ mod tests {
     }
 
     /// What the user hears of `errors`, part by part.
-    fn heard(errors: &[ActionError]) -> Vec<StepNote> {
+    fn heard(errors: &[ActionError]) -> Vec<String> {
         errors.iter().flat_map(ActionError::notes).collect()
     }
 
@@ -892,7 +952,7 @@ mod tests {
             said(&errors),
             ["PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45"]
         );
-        assert_eq!(heard(&errors), []);
+        assert_eq!(heard(&errors), Vec::<String>::new());
         assert_eq!(
             calls,
             [
@@ -922,10 +982,7 @@ mod tests {
             "/wa-close non lancé : claude failed: not logged in",
         ];
         assert_eq!(said(&errors), [notice.join(" · ")]);
-        assert_eq!(
-            heard(&errors),
-            notice.map(|part| StepNote::Notice(part.to_owned()))
-        );
+        assert_eq!(heard(&errors), notice);
         assert!(calls.contains(&"gh pr merge 60 --merge @ /repo/weathr".to_owned()));
     }
 
@@ -952,10 +1009,7 @@ mod tests {
             .collect();
         assert_eq!(
             heard(&errors),
-            [
-                StepNote::Notice("PR #57 non mergée : HTTP 502".to_owned()),
-                StepNote::Notice("PR #58 non tentée après #57".to_owned()),
-            ]
+            ["PR #57 non mergée : HTTP 502", "PR #58 non tentée après #57"]
         );
         assert_eq!(
             runner.calls(),
@@ -979,12 +1033,8 @@ mod tests {
         assert_eq!(
             heard(&errors),
             [
-                StepNote::Held(HeldPr {
-                    pr: 59,
-                    task: TaskKey::Number(TaskId(43)),
-                    reason: "GraphQL: Required status check \"build\" is failing".to_owned(),
-                }),
-                StepNote::Notice("PR #61 empilée sur #59".to_owned()),
+                "PR #59 non mergée : GraphQL: Required status check \"build\" is failing",
+                "PR #61 empilée sur #59",
             ]
         );
         assert!(calls.iter().all(|call| !call.starts_with("claude")));
@@ -1127,14 +1177,11 @@ mod tests {
     #[test]
     fn picked_task_files_are_canceled_in_place() -> anyhow::Result<()> {
         let (dir, mut app) = notes()?;
-        let mut keys = vec![SPACE, DOWN, SPACE, KeyCode::Char('x')];
-        keys.extend(typed("doublon"));
-        keys.push(KeyCode::Enter);
-        write(&press(&mut app, &keys))?;
+        write(&press(&mut app, &[SPACE, DOWN, SPACE, KeyCode::Char('x')]))?;
         for slug in ["add-login", "add-logout"] {
             assert_eq!(
                 read(&dir, &format!(".whackagent/tasks/{slug}.md"))?,
-                "---\nstatus: canceled\n---\n\n## Context / Decisions\n\n- Canceled 2026-12-07 : doublon\n"
+                "---\nstatus: canceled\n---\n\n## Context / Decisions\n\n- Canceled 2026-12-07 : canceled from the TUI\n"
             );
         }
         assert_eq!(
@@ -1147,10 +1194,7 @@ mod tests {
     #[test]
     fn x_cancels_only_the_cursor_task_file() -> anyhow::Result<()> {
         let (dir, mut app) = notes()?;
-        let mut keys = vec![KeyCode::Char('x')];
-        keys.extend(typed("doublon"));
-        keys.push(KeyCode::Enter);
-        write(&press(&mut app, &keys))?;
+        write(&press(&mut app, &[KeyCode::Char('x')]))?;
         assert!(read(&dir, ".whackagent/tasks/add-login.md")?.contains("status: canceled"));
         assert!(read(&dir, ".whackagent/tasks/add-logout.md")?.contains("status: todo"));
         Ok(())
@@ -1218,7 +1262,6 @@ mod tests {
             backend: Backend::Github,
             action: Action::Cancel {
                 tasks: vec![TaskKey::Number(TaskId(12))],
-                reason: "doublon".to_owned(),
             },
         };
         let error = Actions::new(Arc::new(FakeRunner::answering("{}")), no_plugin()).run(&request);
@@ -1242,7 +1285,6 @@ mod tests {
             backend: Backend::Github,
             action: Action::Cancel {
                 tasks: vec![TaskKey::Number(TaskId(12))],
-                reason: "doublon".to_owned(),
             },
         };
         Actions::new(

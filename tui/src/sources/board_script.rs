@@ -122,6 +122,26 @@ impl BoardScript {
         Ok(())
     }
 
+    /// Puts the canceled `task` back in `state`, its issue reopened, run from the project at
+    /// `root`.
+    ///
+    /// # Errors
+    /// [`RunError`] when the script fails.
+    pub(crate) fn restore(
+        &self,
+        task: TaskId,
+        state: TaskState,
+        root: &Path,
+    ) -> Result<(), RunError> {
+        let number = task.0.to_string();
+        self.runner.run(
+            &self.path,
+            &["set-state", &number, state.name(), "--reopen"],
+            root,
+        )?;
+        Ok(())
+    }
+
     /// Releases the `phase` lock on `task` for `reason`, run from the project at `root`.
     ///
     /// # Errors

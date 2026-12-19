@@ -14,13 +14,15 @@ use super::{
     transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{
-    AutopilotProgress, JobId, RECENTS_KEPT, Running, Session, SessionId, SessionKind, SessionStatus,
-    TitleSource, command_name,
+    AutopilotProgress, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource,
+    command_name,
 };
 
 mod file_cache;
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
+/// How long an ended session stays listed.
+const ENDED_KEPT: Duration = Duration::from_hours(7 * 24);
 const TRANSCRIPT: &str = ".jsonl";
 const AGENT_TRANSCRIPT: &str = "agent-";
 const AGENT_META: &str = ".meta.json";
@@ -44,13 +46,6 @@ struct SessionFile {
 }
 
 impl SessionFile {
-    fn running(&self) -> Running {
-        match self.job() {
-            Some(job) => Running::Background { job },
-            None => Running::Terminal { pid: self.pid },
-        }
-    }
-
     /// The id `claude attach` takes, none for a session in a terminal tab.
     fn job(&self) -> Option<JobId> {
         (self.kind == BACKGROUND).then(|| self.session_id.job())
@@ -226,6 +221,7 @@ impl SessionsSource {
                         kind: SessionKind::Request,
                         command: None,
                         request: None,
+                        asked: Vec::new(),
                         last_message: None,
                         question: None,
                         ended: false,
@@ -254,6 +250,7 @@ impl SessionsSource {
                 kind,
                 command: scan.first_command().map(short_command),
                 request: scan.request().map(str::to_owned),
+                asked: scan.asked(),
                 last_message: tail.last_message,
                 question: tail.question,
                 ended: false,
@@ -270,7 +267,7 @@ impl SessionsSource {
         Ok(sessions)
     }
 
-    /// The sessions not in `live` whose transcript moved in the last [`RECENTS_KEPT`], as of `now`.
+    /// The sessions not in `live` whose transcript moved in the last [`ENDED_KEPT`], as of `now`.
     /// An ended session's transcript no longer changes: each is read once. One that can't be
     /// read, deleted mid-list say, is left out rather than failing the live sessions with it.
     fn ended(
@@ -321,35 +318,6 @@ impl SessionsSource {
             .values()
             .filter_map(|ended| ended.session.clone())
             .collect())
-    }
-
-    /// Every session whose process still runs here, idle for days or not, and how it runs.
-    ///
-    /// # Errors
-    /// [`SessionError::Read`] when the sessions folder can't be read.
-    pub fn running(&mut self) -> Result<HashMap<SessionId, Running>, SessionError> {
-        Ok(self
-            .session_files()?
-            .into_iter()
-            .filter(|file| self.processes.is_alive(file.pid))
-            .map(|file| {
-                let running = file.running();
-                (file.session_id, running)
-            })
-            .collect())
-    }
-
-    /// The session of the background `job`, none before Claude writes its session file.
-    ///
-    /// # Errors
-    /// [`SessionError::Read`] when the sessions folder can't be read.
-    pub fn of_job(&self, job: &JobId) -> Result<Option<SessionId>, SessionError> {
-        Ok(self
-            .session_paths()?
-            .iter()
-            .filter_map(|path| read_session_file(path))
-            .find(|file| file.job().as_ref() == Some(job))
-            .map(|file| file.session_id))
     }
 
     /// Files parsed since this source was made: a scan with nothing changed adds none.
@@ -443,6 +411,7 @@ fn ended_session(
         kind: SessionKind::of_command(scan.first_command()),
         command: scan.first_command().map(short_command),
         request: scan.request().map(str::to_owned),
+        asked: scan.asked(),
         last_message: transcript.last_message(),
         question: transcript.question(),
         ended: true,
@@ -457,7 +426,7 @@ fn short_command(command: &str) -> String {
 
 /// Whether `at` is longer ago than a session shows, as of `now`.
 fn is_old(at: SystemTime, now: SystemTime) -> bool {
-    now.duration_since(at).is_ok_and(|age| age > RECENTS_KEPT)
+    now.duration_since(at).is_ok_and(|age| age > ENDED_KEPT)
 }
 
 /// When `path` last changed, none when it can't be told.
@@ -628,26 +597,6 @@ mod tests {
         Ok(SessionsSource::new(home, Arc::new(AllAlive)).list(|_| PathBuf::from("/repo"))?)
     }
 
-    #[test]
-    fn a_background_job_names_its_session() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        fs::create_dir_all(home.path().join("sessions"))?;
-        fs::write(
-            home.path().join("sessions/7.json"),
-            r#"{"pid": 7, "sessionId": "bf7a0cc4-1d2e-4f5a", "cwd": "/repo", "kind": "bg"}"#,
-        )?;
-        let source = SessionsSource::new(home.path(), Arc::new(AllAlive));
-        assert_eq!(
-            source.of_job(&SessionId("bf7a0cc4".to_owned()).job())?,
-            Some(SessionId("bf7a0cc4-1d2e-4f5a".to_owned()))
-        );
-        assert_eq!(
-            source.of_job(&SessionId("c0fb7be2".to_owned()).job())?,
-            None
-        );
-        Ok(())
-    }
-
     /// Fifty live sessions, each running one agent.
     fn fixture_50(home: &Path) -> anyhow::Result<()> {
         const LINE: &str =
@@ -682,10 +631,8 @@ mod tests {
         fixture_50(home.path())?;
         let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
         let first = source.list(|_| PathBuf::from("/repo"))?;
-        source.running()?;
         let before = source.parses();
         let second = source.list(|_| PathBuf::from("/repo"))?;
-        source.running()?;
         assert_eq!(source.parses(), before);
         assert_eq!(first.len(), 100);
         assert_eq!(second, first);
@@ -761,7 +708,7 @@ mod tests {
                 "\n",
                 r#"{"type":"ai-title","aiTitle":"Add TUI inbox","sessionId":"e1"}"#,
                 "\n",
-                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a thread stay while it waits?"}]}}"#,
+                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a workspace stay while it waits?"}]}}"#,
                 "\n",
             ),
         )?;
@@ -785,7 +732,7 @@ mod tests {
         assert_eq!(session.status, SessionStatus::Question);
         assert_eq!(
             session.question.as_deref(),
-            Some("Does a thread stay while it waits?")
+            Some("Does a workspace stay while it waits?")
         );
         assert!(session.ended);
         Ok(())
@@ -851,6 +798,7 @@ mod tests {
                 kind: SessionKind::Request,
                 command: None,
                 request: None,
+                asked: Vec::new(),
                 last_message: None,
                 question: None,
                 ended: false,
@@ -1173,36 +1121,6 @@ mod tests {
                 since: UNIX_EPOCH + Duration::from_mins(5),
             })
         );
-    }
-
-    #[test]
-    fn a_session_idle_for_days_still_runs() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        session_file(home.path(), "idle", 0)?;
-        let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
-        assert_eq!(
-            running.get(&SessionId("abc".to_owned())),
-            Some(&Running::Terminal { pid: 42 })
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_background_session_runs_in_the_background() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        fs::create_dir_all(home.path().join("sessions"))?;
-        fs::write(
-            home.path().join("sessions/7.json"),
-            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "bg"}"#,
-        )?;
-        let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
-        assert_eq!(
-            running.get(&SessionId("bg".to_owned())),
-            Some(&Running::Background {
-                job: SessionId("bg".to_owned()).job()
-            })
-        );
-        Ok(())
     }
 
     #[test]

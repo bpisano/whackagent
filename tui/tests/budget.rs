@@ -57,6 +57,8 @@ fn big_app() -> App {
                 state: PrState::Open,
                 url: format!("https://github.com/acme/weathr/pull/{number}"),
                 merged_at: None,
+                head: format!("wa/{number}-x"),
+                base: "main".to_owned(),
             }),
             ..Task::new(
                 TaskKey::Number(TaskId(number)),
