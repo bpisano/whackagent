@@ -61,6 +61,12 @@ impl Fetch {
             .then(|| self.last.map_or_else(Instant::now, |last| last + ttl))
     }
 
+    /// Whether one started more than `ttl` ago still runs: its answer may never come.
+    pub(super) fn hangs(&self, ttl: Duration) -> bool {
+        matches!(self.state, FetchState::Running | FetchState::Retrying)
+            && self.last.is_some_and(|last| last.elapsed() > ttl)
+    }
+
     pub(super) fn start(&mut self) {
         self.state = match self.state {
             FetchState::Idle | FetchState::Running => FetchState::Running,

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
-    domain::{Backend, Project, PullRequest, Session, TaskKey, Workspaces},
+    domain::{Backend, Mark, Project, PullRequest, Session, TaskKey, Workspaces},
     sources::{
         Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed,
         ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
@@ -268,15 +268,45 @@ impl Collector {
     /// Reads again what no watched file tells: a killed process, a project whose sessions all
     /// ended, a change the watcher missed, what a project shows aging.
     fn sweep(&mut self) {
+        self.roots.retry_failed();
         self.local_files.watch(&mut self.watch);
         for root in self.discover() {
             self.refresh_project(&root);
         }
+        self.reread_hanging();
         self.read_workspaces();
         // A claim ages, and a local state the board hasn't caught up on.
         for sync in self.projects.values_mut() {
             self.changed |= sync.rebuild(&self.sessions);
         }
+        if !self.changed && self.shows_an_age() {
+            // The loop notices a closed UI at its next publish.
+            self.out.send(Msg::Aged).ok();
+        }
+    }
+
+    /// Reads again the task files, the plans and the checkouts of each project whose `git fetch`
+    /// hangs: the read after its answer is what catches a change the watcher missed.
+    fn reread_hanging(&mut self) {
+        let ttl = self.config.ttls.board;
+        let hanging: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|(_, sync)| sync.git_fetch.hangs(ttl))
+            .map(|(root, _)| root.clone())
+            .collect();
+        for root in hanging {
+            self.refresh_checkouts(&root);
+            self.reread(&root);
+        }
+    }
+
+    /// Whether a task shows how long ago its holder claimed it.
+    fn shows_an_age(&self) -> bool {
+        self.projects
+            .values()
+            .flat_map(|sync| &sync.project.tasks)
+            .any(|task| matches!(task.mark, Some(Mark::Held(_) | Mark::Orphan(_))))
     }
 
     fn refresh_project(&mut self, root: &Path) {
@@ -767,7 +797,7 @@ fn remote_for(
 mod tests {
     use super::*;
     use crate::{
-        domain::{Machine, SyncTrouble, Task, TaskId},
+        domain::{Machine, SyncTrouble, Task, TaskId, TaskState},
         sources::{
             PluginRoots, WorkspaceJournal,
             testing::{AllAlive, FakeRunner, plugin_folder},
@@ -956,6 +986,78 @@ mod tests {
         collector.path_changed(&repo.root.join(TASK_FILE));
         collector.round();
         assert!(fs::read_to_string(&journal)?.contains(r#""event":"archive""#));
+        Ok(())
+    }
+
+    #[test]
+    fn a_sweep_reads_the_task_files_while_git_fetch_hangs() -> anyhow::Result<()> {
+        let repo = Repo::new("files")?;
+        repo.write_task()?;
+        let (mut collector, _inbox) = repo.collector()?;
+        collector.round();
+        fs::write(
+            repo.root.join(TASK_FILE),
+            "---\nissue: 10\nstatus: to-test\n---\n",
+        )?;
+        let state = |collector: &Collector| -> anyhow::Result<Option<TaskState>> {
+            let tasks = &project(collector, &repo)?.project.tasks;
+            Ok(tasks.first().map(|task| task.state))
+        };
+        collector.sweep();
+        assert_eq!(state(&collector)?, Some(TaskState::Coding), "its answer reads");
+        collector.config.ttls.board = Duration::ZERO;
+        collector.sweep();
+        assert_eq!(state(&collector)?, Some(TaskState::ToTest));
+        Ok(())
+    }
+
+    #[test]
+    fn a_sweep_asks_git_again_for_a_repo_it_failed_on() -> anyhow::Result<()> {
+        let repo = Repo::new("files")?;
+        repo.write_task()?;
+        fs::create_dir_all(repo.root.join(".git"))?;
+        let (mut collector, _inbox) = repo.collector()?;
+        let failing = Git::new(Arc::new(FakeRunner::failing(|| RunError::Failed {
+            program: PathBuf::from("git"),
+            stderr: String::new(),
+        })));
+        let inside = repo.root.join(".whackagent");
+        assert_eq!(collector.roots.of(&failing, &inside), inside);
+        collector.sweep();
+        let git = collector.git.clone();
+        assert_eq!(collector.roots.of(&git, &inside), repo.root);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sweep_redraws_the_ages_on_screen() -> anyhow::Result<()> {
+        const CLAIMED: &str = r#"[{"number": 10, "title": "Add collection", "state": "coding",
+            "claims": [{"phase": "coding", "agent": "alice-mbp:/Users/alice/repo",
+                        "since": "2026-12-02T10:30:00Z"}]}]"#;
+        let repo = Repo::new("github")?;
+        repo.write_task()?;
+        let answers = repo.runner();
+        let runner = FakeRunner::with(move |command| {
+            if command.contains("-board list") {
+                return Ok(CLAIMED.to_owned());
+            }
+            answers.run_with_input(Path::new(command), &[], Path::new("/"), None)
+        });
+        let plugins = PluginRoots::new(Some(PathBuf::from("/plugin")), repo.claude_home());
+        let (mut collector, inbox, msgs) = repo.collector_with(plugins, Arc::new(runner))?;
+        let aged = |collector: &mut Collector| {
+            collector.changed = false;
+            while msgs.try_recv().is_ok() {}
+            collector.sweep();
+            msgs.try_iter().any(|msg| msg == Msg::Aged)
+        };
+        assert!(!aged(&mut collector), "no task shows an age");
+        collector.round();
+        // The board, its pull requests and `git fetch`.
+        for _ in 0..3 {
+            collector.handle(inbox.recv_timeout(Duration::from_secs(3))?);
+        }
+        assert!(aged(&mut collector));
         Ok(())
     }
 

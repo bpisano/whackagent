@@ -316,6 +316,8 @@ pub enum Msg {
     Quit,
     /// The projects as the sync sees them now: the cached snapshot first, then live data.
     Projects(Vec<Project>),
+    /// Time passed on what the projects show: the ages are drawn again.
+    Aged,
     /// Slow work in flight, none once it all landed.
     Progress(Option<SyncProgress>),
     /// News of the whackagent release newer than this TUI, or of its install.
@@ -2442,7 +2444,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::Paste(text) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
             return Flow::Paste(text);
         }
-        Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
+        Msg::Aged | Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
         Msg::Back => return app.go_back(),
