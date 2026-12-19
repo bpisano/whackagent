@@ -61,7 +61,17 @@ impl WorkspaceLauncher {
             let opening = workspaces.opening(project, command, tasks);
             (vec![opening.launch.clone()], opening)
         })?;
-        let printed = claude(Some(&opening.id))?;
+        let printed = match claude(Some(&opening.id)) {
+            Ok(printed) => printed,
+            Err(error) => {
+                let ws = opening.id;
+                // The failed start is what the user must read, not the journal's trouble.
+                journal
+                    .write(|_| (vec![JournalEvent::Archive { ws }], ()))
+                    .ok();
+                return Err(error.into());
+            }
+        };
         let job = background::job_of(&printed);
         journal.write(|workspaces| {
             let events = workspaces.started(&opening, job.as_ref(), &self.busy);
@@ -277,7 +287,9 @@ mod tests {
             },
         );
         assert!(matches!(failed, Err(LaunchError::Run(_))));
-        assert_eq!(held(&journal.workspaces()?, "W1")?, [key(42)]);
+        let workspaces = journal.workspaces()?;
+        assert_eq!(held(&workspaces, "W1")?, [key(42)]);
+        assert!(workspaces.get(&id("W2")).context("no W2")?.archived);
         Ok(())
     }
 

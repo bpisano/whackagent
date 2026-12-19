@@ -7,6 +7,7 @@
                          On Edit / Write of a `{tasks}` file: journals its `status:` change.
   board-hook session     SessionStart: reconciles every open card and runs scripts/wa-clean,
                          both in the background.
+  board-hook clear       SessionStart after `/clear`: the new session stays in its workspace.
 
 A session's task state changes, from task file edits or from the reconcile its tool call ran, land
 in the workspace journal (scripts/workspaces.py), `ws` = $WA_WORKSPACE.
@@ -227,6 +228,8 @@ def main():
         if root and backend(root):
             detach(root, sys.executable, __file__, "sweep", root)
             detach(root, str(HERE / "wa-clean"))
+    elif mode == "clear":
+        workspaces.follow(event.get("session_id"))
     elif mode == "sweep":
         root = sys.argv[2]
         run(root, backend(root), [])

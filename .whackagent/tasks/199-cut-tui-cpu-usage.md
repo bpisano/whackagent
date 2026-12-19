@@ -1,6 +1,6 @@
 ---
 issue: 199
-status: to-test
+status: to-close
 wiki:
 note: TUI hit 90% CPU several times, 25% constant at rest (dev build). Terminal app: must never lag.
 created: 2026-12-12
@@ -91,4 +91,13 @@ created: 2026-12-12
   - conversation open: not measured
   - criterion under 1 % on a dev build: not met, 3.7 %
   - 5 snapshot tests fail the same way on the test branch without this change (2 in screens/inbox, 3 in tests/render)
+
+## Review
+
+validation · 2026-12-19
+
+✅ fixed in #219 · tui/src/sources/sessions.rs:289 — [correctness] ended sessions came in random order, a rebuild at each sweep
+✅ fixed in #219 · tui/src/sources/sessions.rs:369 — [correctness] an unreadable file was kept as read
+
+diff: 94f2b818be49
 

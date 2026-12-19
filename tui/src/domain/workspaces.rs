@@ -284,6 +284,9 @@ impl Workspaces {
         };
         // An absorbed conversation still carries its old id.
         let ws = self.resolve(&ws).clone();
+        if self.is_elsewhere(&ws, event.project.as_deref()) {
+            return;
+        }
         let task = event.task.key();
         self.join(&ws, &task);
         let Some(listed) = self.task_in_latest_run(&ws, task) else {
@@ -321,6 +324,15 @@ impl Workspaces {
                 run.tasks.len() - 1
             });
         Some(&mut run.tasks[index])
+    }
+
+    /// Whether a task of `project` is of another project than the workspace `id`: their numbers
+    /// can be the same, the workspace must not take the wrong task.
+    fn is_elsewhere(&self, id: &WorkspaceId, project: Option<&Path>) -> bool {
+        project.is_some_and(|project| {
+            self.get(id)
+                .is_some_and(|workspace| workspace.project != project)
+        })
     }
 
     /// Gives `task` from the workspace `from` to `to`, or to none.
@@ -452,6 +464,15 @@ mod tests {
                 created: false,
             }]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_of_another_project_never_joins() -> anyhow::Result<()> {
+        let claim = r#"{"event":"claim","ws":"W2","task":42,"project":"/other","to":"coding"}"#;
+        let folded = fold(&[RUN, &[LAUNCH_W2, claim]].concat());
+        assert_eq!(holder(&folded), Some(&id("W1")));
+        assert_eq!(workspace(&folded, "W2")?.tasks, []);
         Ok(())
     }
 
