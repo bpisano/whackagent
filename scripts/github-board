@@ -772,7 +772,7 @@ def op_land(args):
     finally:
         subprocess.run(["git", "-C", root, "worktree", "remove", "--force", wt], capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
-    op_reconcile(argparse.Namespace(number=[args.number], branch=None, pr=None, dry_run=False))
+    return op_reconcile(argparse.Namespace(number=[args.number], branch=None, pr=None, dry_run=False))
 
 
 def op_edit(args):
@@ -944,7 +944,7 @@ def op_reconcile(args):
     targeted = bool(args.number or args.branch or args.pr)
     if targeted and not numbers:
         emit([])
-        return
+        return []
     claim_map = claims(config)
     branches = task_branches(config)
     added = []
@@ -996,6 +996,7 @@ def op_reconcile(args):
         if moved and last_comment(config, number) != line:  # two reconciles racing post it once
             comment(config, number, line)
     emit(changes)
+    return changes
 
 
 # ---------------------------------------------------------------- provisioning
@@ -1338,7 +1339,7 @@ def main():
             stamp_board(args.op)
         if args.op in ("claim", "release"):
             link_session(args.number, args.phase, args.op, moved)
-        # reconcile: scripts/board-hook journals the changes it prints.
+        # A reconcile run by scripts/board-hook: the hook journals the changes printed. `land` runs its own.
         if args.op == "claim":
             journal(args.number, "claim", args.phase, *(moved or (None, None)))
         elif args.op == "release":
@@ -1347,6 +1348,10 @@ def main():
             journal(args.number, "state", after=args.state)
         elif args.op == "cancel":
             journal(args.number, "state", after="canceled")
+        elif args.op == "land":
+            for change in moved or []:
+                if change["from"] != change["to"]:
+                    journal(change["number"], "state", before=change["from"], after=change["to"])
     except Failure as failure:
         note(f"github-board: {failure}")
         sys.exit(failure.code)

@@ -53,6 +53,8 @@ pub(super) struct TaskEvent {
     /// None outside any workspace.
     pub(super) ws: Option<WorkspaceId>,
     pub(super) task: JournalTask,
+    /// The main checkout of the task's project, when the writer could tell it.
+    pub(super) project: Option<PathBuf>,
     pub(super) from: Option<TaskState>,
     pub(super) to: Option<TaskState>,
 }
