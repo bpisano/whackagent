@@ -233,6 +233,20 @@ PY
 grep -n "description" scripts/board-hook && err "board-hook reads a description"
 [ "$fail" = 0 ] && echo "✅ no description read"
 
+# /clear: the conversation's new id stays in its workspace; outside any workspace, nothing.
+reset
+clear_to() { printf '{"session_id": "%s", "cwd": "%s", "source": "clear"}' "$1" "$TMP" | "$HOOK" clear; }
+clear_to 0e357966-99f9-4fee-b117-26da525724a5
+[ -e "$WA_WORKSPACES_FILE" ] && err "/clear outside a workspace: journaled"
+WA_WORKSPACE=W3 clear_to 0e357966-99f9-4fee-b117-26da525724a5
+[ "$(journal event ws job)" = "job W3 0e357966" ] || err "/clear: journal '$(journal event ws job)'"
+python3 - <<'PY' || err "/clear: no hook runs it"
+import json, sys
+starts = json.load(open("hooks/hooks.json"))["hooks"]["SessionStart"]
+sys.exit(not any(h["matcher"] == "clear" and h["hooks"][0]["command"].endswith("board-hook\" clear") for h in starts))
+PY
+[ "$fail" = 0 ] && echo "✅ /clear keeps the conversation in its workspace"
+
 # No script writes links.json any more.
 grep -ln "links.json" scripts/board-hook scripts/files-board scripts/github-board scripts/*.py && err "links.json still written"
 [ "$fail" = 0 ] && echo "✅ no links.json written"
