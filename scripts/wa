@@ -112,6 +112,12 @@ def cfg(root, section, key, default=""):
     return wa_config.config_value(cfg_text(root), section, key, default)
 
 
+def language(root):
+    """discussion_language: what the pilot talks to the user in, whatever language the skills are written in."""
+    found = re.search(r"^discussion_language:[ \t]*([\w-]+)", cfg_text(root), re.M)
+    return found.group(1) if found else "en"
+
+
 def run_state(root, name):
     try:
         return json.load(open(os.path.join(common_dir(root), "whackagent", f"{name}.json")))
@@ -200,7 +206,8 @@ def cmd_autopilot(root, args):
     if not args or args[0] != "open":
         return usage()
     code, data = flow(root, "autopilot", "prepare", root, *args[1:])
-    if data is not None:  # coder model: env (bench) > config `autopilot.coder_model` > sonnet
+    if data is not None:
+        data["language"] = language(root)  # coder model: env (bench) > config `autopilot.coder_model` > sonnet
         data["coder_model"] = os.environ.get("WA_CODER_MODEL") or cfg(root, "autopilot", "coder_model", "") or "opus"
         keys = [t["key"] for t in data.get("tasks", []) if t.get("key")]
         if code == 0 and len(keys) == 1:  # nothing to plan in waves: taken now, one call less
@@ -967,6 +974,8 @@ def cmd_feedback(root, args):
     verb, rest = args[0], args[1:]
     if verb == "open":
         code, data = flow(root, "feedback", "prepare", " ".join(rest))
+        if isinstance(data, dict):
+            data["language"] = language(root)
         if code == 0 and isinstance(data, dict) and data.get("key"):
             data["dossier"] = dossier(root, data)
     elif verb == "take":
@@ -1141,6 +1150,8 @@ def cmd_close(root, args):
     if verb == "open":
         stash = ["--stash"] if "--stash" in rest else []
         code, data = flow(root, "close", "prepare", " ".join(a for a in rest if a != "--stash"))
+        if isinstance(data, dict):
+            data["language"] = language(root)
         keys = [t["key"] for t in (data or {}).get("tasks", []) if t.get("key")] if isinstance(data, dict) else []
         if code == 0 and len(keys) == 1:  # one task: taken now, one call less
             took, taken = close_take(root, keys + stash)

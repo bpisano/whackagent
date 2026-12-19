@@ -87,7 +87,7 @@ Glossary rows: written at once, one **components → Glossary rows** at skill en
 
 ## Language
 
-- Output: `discussion_language`. Headings and labels translated (`Done` → `Fait`).
+- Output: `language` of `wa … open` JSON, progress too. Labels translated (`Done` → `Fait`).
 - Task file headings stay English, fixed: `## Context / Decisions`, `## Acceptance criteria`, `## Implementation`, `## Review`, `## Verification`, `## Feedback`.
 
 ## Titles
