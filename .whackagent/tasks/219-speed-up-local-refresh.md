@@ -22,10 +22,13 @@ created: 2026-12-13
 - Edit a task file's `status:` → card moves in under 200 ms.
 - `sessions` and `git` timers gone from `sync/config.rs`; board and PR polls stay.
 - `cargo test` green.
+- ↑ shows only on a task whose branch has commits not pushed; changed or untracked files never light it.
+- A red snapshot test leaves no file git sees.
 
 ## Implementation
 
-stacked on: wa/212-add-workspace-journal @ 15250e5a
+stacked on: wa/212-add-workspace-journal @ 0fe2461b
+
 - Files: `tui/src/app.rs`, `tui/src/domain/workspaces.rs`, `tui/src/main.rs`, `tui/src/sources/links.rs`, `tui/src/sources/projects.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/local_files.rs`, `tui/src/sync/local_reads.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`
 - Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
 - Aucun écran n'affiche encore les workspaces. Le critère « ligne de journal visible à l'écran » s'arrête à l'état de l'app tant que l'inbox n'existe pas.
@@ -34,11 +37,25 @@ stacked on: wa/212-add-workspace-journal @ 15250e5a
 - La CPU au repos n'est pas mesurée. Un test vérifie qu'un dépôt au repos ne lance aucun `git`.
 - Sans minuterie locale, l'intervalle des PR (20 s) sert aussi à relire les sessions : un process tué n'écrit aucun fichier.
 - Noms absents du glossaire : LocalFiles, LocalReads, LocalChange, SessionsRead.
+- Round 1: `Git::unpushed`: reads only the ahead count (`git status --untracked-files=no`), changed files never count
+  - `.gitignore`: `*.snap.new`, `*.pending-snap`
+- Files (round 1): `.gitignore`, `tui/src/sources/git.rs`
 
 ## Review
 
 ## Verification
 
 - Build and tests are the proof, no runtime check.
+- Round 1: Unit test: pushed branch with a changed file and an untracked .snap.new → not unpushed
 
 ## Feedback
+
+### Round 1
+
+- Asked: Le ↑ s'allume sur des tâches déjà poussées : un fichier non suivi dans le worktree (un .snap.new laissé par un test rouge) suffit. Le ↑ ne doit compter que les commits pas poussés, jamais les fichiers modifiés. Et ignore *.snap.new dans le .gitignore du repo.
+- Triage: adjustment: ↑ counts commits not pushed only, never changed or untracked files
+  - adjustment: *.snap.new ignored by git
+- Changes: `Git::unpushed`: reads only the ahead count (`git status --untracked-files=no`), changed files never count
+  - `.gitignore`: `*.snap.new`, `*.pending-snap`
+- Verify: Unit test: pushed branch with a changed file and an untracked .snap.new → not unpushed
+
