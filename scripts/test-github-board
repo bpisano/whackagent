@@ -139,13 +139,20 @@ task.write_text("---\nissue: 7\nstatus: todo\n---\n")
 reconciled = []
 board.load = lambda: {"repo": "o/r", "tasks_path": ".whackagent/tasks"}
 board.gh = lambda args: (_ for _ in ()).throw(AssertionError("branch exists: no gh issue develop"))
-board.op_reconcile = lambda a: reconciled.append(a.number)
+def reconcile(a):
+    reconciled.append(a.number)
+    return [{"number": 7, "from": "grilling", "to": "todo", "released": ["grilling"]}]
+
+
+board.op_reconcile = reconcile
+os.environ["WA_WORKSPACES_FILE"] = str(journal_file)
 os.chdir(repo)
 check(run(home, "land", "7", str(task), "--branch", "wa/7-add-x", "--base", "main", "--title", "Add x") == 0, "land succeeds")
 shown = g(origin, "show", "wa/7-add-x:.whackagent/tasks/7-add-x.md")
 check("status: todo" in shown and g(origin, "log", "-1", "--format=%s", "wa/7-add-x") == "Grill #7 Add x",
       f"land pushes the task file in one commit: {shown}")
 check(reconciled == [[7]], f"land reconciles the card itself: {reconciled}")
+check(last_event("event", "task", "from", "to") == ("state", 7, "grilling", "todo"), f"land journals the card it moved: {events()[-1]}")
 check(len(g(repo, "worktree", "list").splitlines()) == 1, "land leaves no worktree behind")
 
 sys.exit(1 if fail else 0)

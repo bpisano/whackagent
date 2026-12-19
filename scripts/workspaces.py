@@ -14,6 +14,7 @@ from pathlib import Path
 import git_tools
 
 WORKSPACE_VAR = "WA_WORKSPACE"
+JOB_ID_LENGTH = 8  # as in the TUI: a job is named by the start of its session id
 
 
 def journal_path():
@@ -53,3 +54,10 @@ def record(event, task, phase=None, before=None, after=None, checkout=None):
     except (OSError, ValueError) as error:
         return f"workspace journal not written: {error}"
     return None
+
+
+def follow(session):
+    """`/clear` gave the conversation of $WA_WORKSPACE the new id `session`: its job is the
+    workspace's too. Nothing outside any workspace. Raises OSError when the file can't be written."""
+    if session and os.environ.get(WORKSPACE_VAR):
+        append({"event": "job", "ws": os.environ[WORKSPACE_VAR], "job": session[:JOB_ID_LENGTH]})
