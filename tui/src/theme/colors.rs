@@ -8,6 +8,8 @@ pub const FOREGROUND: Color = Color::Rgb(242, 243, 245);
 pub const BACKGROUND: Color = Color::Rgb(14, 16, 20);
 /// Secondary text: labels, numbers, hints.
 pub const DIM: Color = Color::Rgb(115, 119, 127);
+/// A question quoted under its task: brighter than [`DIM`], quieter than the text.
+pub const SECONDARY: Color = Color::Rgb(180, 184, 192);
 /// Structure: rails, borders, empty progress cells.
 pub const FAINT: Color = Color::Rgb(70, 73, 80);
 /// Background of the row under the cursor.

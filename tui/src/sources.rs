@@ -1,5 +1,5 @@
-//! Where the data comes from: task files, boards, pull requests, git, Claude sessions and the
-//! tasks they are linked to.
+//! Where the data comes from: task files, boards, pull requests, git, Claude sessions, the
+//! tasks they are linked to and the workspace journal.
 //! I/O only, run on worker threads, never on the UI thread.
 
 mod backlog;
@@ -26,6 +26,7 @@ mod task_source;
 pub(crate) mod testing;
 mod transcript;
 mod watch;
+mod workspace_journal;
 
 pub use backlog::Backlog;
 pub(crate) use backlog::{is_item, link_end, link_target};
@@ -49,3 +50,4 @@ pub use runner::{RunError, Runner, SystemRunner};
 pub use sessions::{SessionError, SessionsSource};
 pub use task_source::{Listed, SourceError, TaskSource};
 pub use watch::{Change, Watch, WatchError};
+pub use workspace_journal::{JournalError, WorkspaceJournal};

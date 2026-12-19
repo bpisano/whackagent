@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::{
-    domain::{JobId, SessionId},
+    domain::{JobId, SessionId, WorkspaceId},
     sources::{RunError, Runner},
 };
 
@@ -13,27 +13,42 @@ const SETTINGS: &str = "--settings";
 /// Lets a background session edit the main checkout: whackagent skills isolate code in their
 /// own worktrees, and a `files` project keeps its task files in the main checkout alone.
 const NO_BG_ISOLATION: &str = r#"{"worktree":{"bgIsolation":"none"}}"#;
+/// Names a session's workspace to the board scripts and hook it runs. Passed in the settings: a
+/// background job may not inherit the TUI's environment.
+const WORKSPACE_VAR: &str = "WA_WORKSPACE";
 /// `claude --bg` prints the command that opens the job: `claude attach <job>`.
 const ATTACH_HINT: &str = "claude attach ";
 
-/// Starts `command` in a background Claude session in `cwd`; what `claude --bg` printed.
-pub(super) fn start(runner: &dyn Runner, command: &str, cwd: &Path) -> Result<String, RunError> {
-    run(runner, &[command], cwd)
+/// Starts `command` in a background Claude session in `cwd`, in `workspace`; what `claude --bg`
+/// printed.
+pub(super) fn start(
+    runner: &dyn Runner,
+    command: &str,
+    cwd: &Path,
+    workspace: Option<&WorkspaceId>,
+) -> Result<String, RunError> {
+    run(runner, &[command], cwd, workspace)
 }
 
-/// Starts an idle background Claude session in `cwd`, waiting for a first prompt; what
-/// `claude --bg` printed.
-pub(super) fn start_idle(runner: &dyn Runner, cwd: &Path) -> Result<String, RunError> {
-    run(runner, &[], cwd)
+/// Starts an idle background Claude session in `cwd`, in `workspace`, waiting for a first
+/// prompt; what `claude --bg` printed.
+pub(super) fn start_idle(
+    runner: &dyn Runner,
+    cwd: &Path,
+    workspace: Option<&WorkspaceId>,
+) -> Result<String, RunError> {
+    run(runner, &[], cwd, workspace)
 }
 
-/// Continues the ended `session` in the background in `cwd`; what `claude --bg` printed.
+/// Continues the ended `session` in the background in `cwd`, in `workspace`; what `claude --bg`
+/// printed.
 pub(super) fn resume(
     runner: &dyn Runner,
     session: &SessionId,
     cwd: &Path,
+    workspace: Option<&WorkspaceId>,
 ) -> Result<String, RunError> {
-    run(runner, &["--resume", &session.0], cwd)
+    run(runner, &["--resume", &session.0], cwd, workspace)
 }
 
 /// Stops the background `job`, its Claude process with it.
@@ -53,12 +68,28 @@ pub(super) fn job_of(printed: &str) -> Option<JobId> {
         .map(JobId::printed)
 }
 
-fn run(runner: &dyn Runner, args: &[&str], cwd: &Path) -> Result<String, RunError> {
-    let args: Vec<&str> = [BACKGROUND, SETTINGS, NO_BG_ISOLATION]
+fn run(
+    runner: &dyn Runner,
+    args: &[&str],
+    cwd: &Path,
+    workspace: Option<&WorkspaceId>,
+) -> Result<String, RunError> {
+    let settings = settings(workspace);
+    let args: Vec<&str> = [BACKGROUND, SETTINGS, &settings]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
     runner.run(Path::new(CLAUDE), &args, cwd)
+}
+
+/// What `--settings` takes: no isolation, and the workspace in the environment when there is one.
+fn settings(workspace: Option<&WorkspaceId>) -> String {
+    let Some(id) = workspace else {
+        return NO_BG_ISOLATION.to_owned();
+    };
+    let isolation = NO_BG_ISOLATION.strip_suffix('}').unwrap_or(NO_BG_ISOLATION);
+    let id = serde_json::Value::from(id.0.as_str());
+    format!(r#"{isolation},"env":{{"{WORKSPACE_VAR}":{id}}}}}"#)
 }
 
 #[cfg(test)]
@@ -86,9 +117,9 @@ mod tests {
     fn every_background_start_lifts_the_isolation() -> anyhow::Result<()> {
         let runner = FakeRunner::answering(STARTED);
         let cwd = Path::new("/repo");
-        start(&runner, "/wa-task", cwd)?;
-        start_idle(&runner, cwd)?;
-        resume(&runner, &SessionId("s1".to_owned()), cwd)?;
+        start(&runner, "/wa-task", cwd, None)?;
+        start_idle(&runner, cwd, None)?;
+        resume(&runner, &SessionId("s1".to_owned()), cwd, None)?;
         let settings = format!("claude --bg --settings {NO_BG_ISOLATION}");
         assert_eq!(
             runner.calls(),
@@ -99,6 +130,14 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_workspace_reaches_the_session_through_its_settings() {
+        assert_eq!(
+            settings(Some(&WorkspaceId("W3".to_owned()))),
+            r#"{"worktree":{"bgIsolation":"none"},"env":{"WA_WORKSPACE":"W3"}}"#
+        );
     }
 
     #[test]
