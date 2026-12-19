@@ -2,6 +2,8 @@
 /// several apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SyncTrouble {
+    /// Its `tasks.backend` is one whackagent doesn't support, `plane` among them.
+    BackendUnsupported,
     /// No plugin folder holds the board scripts.
     PluginMissing,
     /// `gh` isn't logged in, or its token lacks the `project` scope.
@@ -21,6 +23,7 @@ impl SyncTrouble {
     #[must_use]
     pub const fn cause(self) -> &'static str {
         match self {
+            Self::BackendUnsupported => "backend non supporté",
             Self::PluginMissing => "scripts du plugin introuvables",
             Self::GhLoggedOut => "board injoignable : gh non connecté",
             Self::Offline => "hors ligne",
@@ -34,6 +37,7 @@ impl SyncTrouble {
     #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
+            Self::BackendUnsupported => "backend non supporté · tasks.backend : files ou github",
             Self::PluginMissing => "scripts du plugin introuvables · réinstalle whackagent",
             Self::GhLoggedOut => "board injoignable : gh non connecté · r réessayer",
             Self::Offline => "hors ligne · r réessayer",
@@ -43,10 +47,11 @@ impl SyncTrouble {
         }
     }
 
-    /// Whether `r` may fix it: a missing plugin needs a reinstall first.
+    /// Whether `r` may fix it: a missing plugin needs a reinstall first, an unsupported backend
+    /// a config edit.
     #[must_use]
     pub const fn can_retry(self) -> bool {
-        !matches!(self, Self::PluginMissing)
+        !matches!(self, Self::PluginMissing | Self::BackendUnsupported)
     }
 }
 
@@ -63,15 +68,17 @@ mod tests {
             SyncTrouble::ConfigUnreadable,
             SyncTrouble::PluginMissing,
             SyncTrouble::GhLoggedOut,
+            SyncTrouble::BackendUnsupported,
         ];
         troubles.sort();
-        assert_eq!(troubles.first(), Some(&SyncTrouble::PluginMissing));
+        assert_eq!(troubles.first(), Some(&SyncTrouble::BackendUnsupported));
         assert_eq!(
             troubles
                 .iter()
                 .map(|trouble| trouble.text())
                 .collect::<Vec<_>>(),
             vec![
+                "backend non supporté · tasks.backend : files ou github",
                 "scripts du plugin introuvables · réinstalle whackagent",
                 "board injoignable : gh non connecté · r réessayer",
                 "hors ligne · r réessayer",
@@ -95,5 +102,6 @@ mod tests {
             assert_eq!(trouble.text(), format!("{} · r réessayer", trouble.cause()));
         }
         assert!(!SyncTrouble::PluginMissing.can_retry());
+        assert!(!SyncTrouble::BackendUnsupported.can_retry());
     }
 }

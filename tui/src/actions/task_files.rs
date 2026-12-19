@@ -11,12 +11,12 @@ use std::{
 };
 
 use crate::{
-    domain::TaskKey,
+    domain::{TaskKey, TaskState},
     sources::{Checkouts, FilesSource, SourceError},
 };
 
 /// The task files of a project, the copies its board shows, and its backlog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TaskFiles {
     source: FilesSource,
     checkouts: Checkouts,
@@ -119,12 +119,41 @@ impl TaskFiles {
     ) -> Result<(), TaskFilesError> {
         let decision = format!("- Canceled {today} : {reason}");
         self.each(tasks, |task, backlog, stem| {
-            let backlog = backlog::with_canceled(backlog, stem).ok_or(TaskFileError::NoLine)?;
+            let backlog = backlog::with_state(backlog, stem, TaskState::Canceled)
+                .ok_or(TaskFileError::NoLine)?;
             let task = task_file::with_field(task, "status", "canceled");
             let task =
                 task_file::with_decision(&task, &decision).ok_or(TaskFileError::NoDecisions)?;
             Ok((task, backlog))
         })
+    }
+
+    /// Puts each of `tasks` back in its state, a cancel undone: its `status:`, its backlog line
+    /// on top of that state's section. The dated reason stays in its decisions: it tells what
+    /// happened.
+    ///
+    /// # Errors
+    /// [`TaskFilesError`] naming the tasks left as they were, the others changed.
+    pub fn restore(&self, tasks: &[(TaskKey, TaskState)]) -> Result<(), TaskFilesError> {
+        let mut unchanged = Vec::new();
+        for (task, state) in tasks {
+            let restored = self.each(std::slice::from_ref(task), |text, backlog, stem| {
+                Ok((
+                    task_file::with_field(text, "status", state.name()),
+                    backlog::with_state(backlog, stem, *state).ok_or(TaskFileError::NoLine)?,
+                ))
+            });
+            match restored {
+                Ok(()) => {}
+                Err(TaskFilesError::Unchanged(left)) => unchanged.extend(left),
+                Err(error) => return Err(error),
+            }
+        }
+        if unchanged.is_empty() {
+            Ok(())
+        } else {
+            Err(TaskFilesError::Unchanged(unchanged))
+        }
     }
 
     /// Rewrites the task file and backlog of each of `tasks` as `edit` makes them from their
@@ -237,6 +266,22 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&files.backlog)?,
             "## Todo\n\n- [Add logout](tasks/add-logout.md)\n\n## Canceled\n\n- [Fix crash](tasks/12-fix-crash.md)\n- [Add login](tasks/add-login.md) · Auth\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restore_puts_a_canceled_task_back_in_its_state_and_section() -> anyhow::Result<()> {
+        let (dir, files) = project()?;
+        files.cancel(&[slug("add-login")], "doublon", "2026-12-07")?;
+        files.restore(&[(slug("add-login"), TaskState::Todo)])?;
+        assert_eq!(
+            task_text(&dir, "repo", "add-login")?,
+            CANCELED.replace("status: canceled", "status: todo")
+        );
+        assert_eq!(
+            fs::read_to_string(&files.backlog)?,
+            "## Todo\n\n- [Add login](tasks/add-login.md) · Auth\n- [Fix crash](tasks/12-fix-crash.md)\n- [Add logout](tasks/add-logout.md)\n\n## Canceled\n"
         );
         Ok(())
     }

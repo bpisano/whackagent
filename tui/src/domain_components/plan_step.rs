@@ -5,7 +5,7 @@ use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 use super::state_badge;
 use crate::{
     components::{Badge, Emphasis, Row},
-    domain::{Mark, Plan, PlanStep, Task, ThreadLevel},
+    domain::{InboxGroup, Mark, Plan, PlanStep, Task},
     theme::{Tone, glyphs},
 };
 
@@ -50,7 +50,7 @@ pub(crate) struct PlanStepRow<'a> {
     marker: Badge<'a>,
     guide: &'a str,
     emphasis: Emphasis,
-    level: ThreadLevel,
+    group: InboxGroup,
 }
 
 impl<'a> PlanStepRow<'a> {
@@ -66,14 +66,14 @@ impl<'a> PlanStepRow<'a> {
             marker,
             guide,
             emphasis: Emphasis::Plain,
-            level: ThreadLevel::Attention,
+            group: InboxGroup::Action,
         }
     }
 
-    /// Weighs as much as its thread's `level`: below attention, the running step's title
-    /// secondary too, its marker in its colors.
-    pub(crate) const fn at(self, level: ThreadLevel) -> Self {
-        Self { level, ..self }
+    /// Weighs as much as the inbox `group` its workspace ranks in: past the action group, the
+    /// running step's title secondary too, its marker in its colors.
+    pub(crate) const fn at(self, group: InboxGroup) -> Self {
+        Self { group, ..self }
     }
 
     /// Stands out, or steps back, with its task's row.
@@ -88,7 +88,7 @@ impl Widget for PlanStepRow<'_> {
             Stage::Done => Row::new(UNMARKED, &self.step.title)
                 .with_title_tone(Tone::Dim)
                 .crossed_out(),
-            Stage::Current if !matches!(self.level, ThreadLevel::Attention) => {
+            Stage::Current if !matches!(self.group, InboxGroup::Action) => {
                 Row::new(self.marker, &self.step.title).with_title_tone(Tone::Dim)
             }
             Stage::Current => Row::new(self.marker, &self.step.title),

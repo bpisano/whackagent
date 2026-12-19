@@ -48,7 +48,7 @@ mod tests {
     use crate::{
         domain::{Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState},
         sources::{
-            LinksSource, PluginRoots, RunError, Runner, SystemRunner,
+            PluginRoots, RunError, Runner, SystemRunner, WorkspaceJournal,
             testing::{self, AllAlive, FakeRunner, GitRepo},
         },
         sync::{Cache, Ttls},
@@ -180,7 +180,7 @@ mod tests {
                     prs: prs.to_owned(),
                 }),
                 processes: Arc::new(AllAlive),
-                links: LinksSource::in_home(self.home.path()),
+                journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls,
             };
@@ -344,7 +344,7 @@ mod tests {
                 ),
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
-                links: LinksSource::in_home(self.home.path()),
+                journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls,
             };
@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plane_project_lists_its_tasks_like_a_github_one() -> anyhow::Result<()> {
+    fn a_plane_project_says_its_backend_is_unsupported() -> anyhow::Result<()> {
         let fixture = Fixture::new("plane")?;
         let runner = Arc::new(fixture.runner(Arc::new(Mutex::new(Ok(board_json("to-test"))))));
         let (sender, inbox) = mpsc::channel();
@@ -580,19 +580,21 @@ mod tests {
             ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
-            links: LinksSource::in_home(fixture.home.path()),
+            journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
         };
         let _worker = Worker::spawn(config, sender)?;
         wait_for(&inbox, |projects| {
-            state_of(projects) == Some(TaskState::ToTest)
+            projects
+                .iter()
+                .any(|project| project.trouble == Some(SyncTrouble::BackendUnsupported))
         })?;
         assert!(
             runner
                 .calls()
                 .iter()
-                .any(|call| call.starts_with("/plugin/scripts/plane-board list"))
+                .all(|call| !call.contains("-board list"))
         );
         Ok(())
     }
@@ -608,6 +610,8 @@ mod tests {
                 state: crate::domain::PrState::Open,
                 url: "u30".to_owned(),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..crate::domain::Task::new(
                 TaskKey::Number(TaskId(10)),
@@ -681,7 +685,7 @@ mod tests {
             ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
-            links: LinksSource::in_home(fixture.home.path()),
+            journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
         };
@@ -841,9 +845,14 @@ mod tests {
             {"number": 6, "title": "Add traits", "state": "done"},
             {"number": 10, "title": "Add collection", "state": "to-test"}]"#
             .to_owned())));
-        let prs = r#"[{"number": 17, "state": "MERGED", "isDraft": false,
-            "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "2026-12-01T10:00:00Z"}]"#;
-        let (worker, inbox) = delivery.start_with_prs(&board, prs, ttls(LONG, LONG))?;
+        // Merged an hour ago: a done task shows only while its merge is recent.
+        let merged_at =
+            humantime::format_rfc3339_seconds(SystemTime::now() - Duration::from_hours(1));
+        let prs = format!(
+            r#"[{{"number": 17, "state": "MERGED", "isDraft": false,
+            "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "{merged_at}"}}]"#
+        );
+        let (worker, inbox) = delivery.start_with_prs(&board, &prs, ttls(LONG, LONG))?;
         let shown = wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::ToTest)
         })?;

@@ -7,9 +7,9 @@ expression: "render::to_text(&app, TERMINAL)"
 
   weathr    Vue                                                                 ┆  Inbox
                                                                                 ┆
-     ●  #12 Add Apple login                                                     ┆    Ajouter le mode sombre   weathr
+     ●  #12 Add Apple login                                                     ┆  ?  Ajouter le mode sombre   weathr
                                                                                 ┆
-     ○  #13 Show the forecast                                                   ┆    Lire les vidéos HDR         Vue
+     ○  #13 Show the forecast                                                   ┆  ✗  Lire les vidéos HDR         Vue
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆    autopilot 1.9            weathr

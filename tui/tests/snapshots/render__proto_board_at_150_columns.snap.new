@@ -1,0 +1,44 @@
+---
+source: tests/render.rs
+assertion_line: 135
+expression: "render::to_text(&common::proto_app(), Size::new(150, 40))"
+---
+
+ (･ᴥ･)  whackagent
+
+  Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    whackagent                ┆  Inbox
+                                                                                                    ┆
+ ┌─ 1.9                                                                                             ┆  ?  Fusionner les boîtes           french-map
+ │     #194 Ajouter les badges de jours de visite                                        PR #195   ┆
+ │   ○  #218 Agrandir le feu d'artifice                                                             ┆  ✗  Fusionner les boîtes                  Vue
+ │   ⠋  #219 Afficher la pluie heure par heure                                                      ┆
+ │   ⠋  #220 Corriger le fond de la météo la nuit                                                   ┆
+ │   ⠋  #221 Ajouter le mode sombre au widget                                                       ┆    Fusionner les boîtes             Courriel
+ │   ⠋  #222 Ajouter l'alerte canicule                                                              ┆
+ └─                                                                                                 ┆
+                                                                                                    ┆    Fusionner les boîtes              MacSnow
+ ┌─ Le secret                                                                                       ┆
+ │   ●  #120 Ajouter l'écran secret                                                       PR #121   ┆
+ │   ✎  #125 Cacher l'œuf de Pâques                                                                 ┆
+ └─                                                                                                 ┆
+                                                                                                    ┆
+       #230 Mettre à jour les icônes                                                     PR #231   ┆
+                                                                                                    ┆
+     ○  #232 Ajouter la vue semaine                                                                 ┆
+                                                                                                    ┆
+     ✎  #233 Partager une ville                                                                     ┆
+     ✎  #234 Choisir l'unité de vent                                                                ┆
+                                                                                                    ┆
+     ▸  Terminés 5                                                                                  ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+                                                                                                    ┆
+
+ ↵ conversation   ⇥ merger   n nouvelle demande   s sprint   x annuler   p projet   ? aide

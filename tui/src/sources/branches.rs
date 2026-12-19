@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use super::{
     Checkouts, Git, Listed, SourceError, TaskSource,
@@ -15,6 +18,14 @@ pub struct TaskBranches {
     git: Git,
     prefix: String,
     tasks: PathBuf,
+    last: Arc<Mutex<LastRead>>,
+}
+
+/// The files last read, each `<commit>:<path>`, and what they listed: a commit never changes.
+#[derive(Default)]
+struct LastRead {
+    objects: Vec<String>,
+    listed: Vec<Listed>,
 }
 
 impl TaskBranches {
@@ -25,6 +36,7 @@ impl TaskBranches {
             git,
             prefix: prefix.into(),
             tasks: tasks.into(),
+            last: Arc::default(),
         }
     }
 }
@@ -54,6 +66,11 @@ impl TaskSource for TaskBranches {
                 format!("{}:{}", tip.commit, file.display())
             })
             .collect();
+        if let Ok(last) = self.last.lock()
+            && last.objects == objects
+        {
+            return Ok(last.listed.clone());
+        }
         let files = self.git.files(&checkouts.root, &objects)?;
         let copies = tips
             .into_iter()
@@ -66,7 +83,14 @@ impl TaskSource for TaskBranches {
                     changed_at: tip.committed_at,
                 })
             });
-        Ok(Listed::newest(copies))
+        let listed = Listed::newest(copies);
+        if let Ok(mut last) = self.last.lock() {
+            *last = LastRead {
+                objects,
+                listed: listed.clone(),
+            };
+        }
+        Ok(listed)
     }
 }
 
@@ -75,7 +99,10 @@ mod tests {
     use super::*;
     use crate::{
         domain::{TaskId, TaskKey, TaskState},
-        sources::{SystemRunner, testing::GitRepo},
+        sources::{
+            Runner, SystemRunner,
+            testing::{FakeRunner, GitRepo},
+        },
     };
     use std::sync::Arc;
 
@@ -134,6 +161,34 @@ mod tests {
         assert_eq!(
             states(&listed),
             vec![(TaskKey::Number(TaskId(10)), TaskState::ToTest, Some(BRANCH))]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unmoved_branches_read_no_file() -> anyhow::Result<()> {
+        let runner = Arc::new(FakeRunner::with(|command| {
+            Ok(if command.starts_with("git for-each-ref") {
+                "1a0d 1 refs/heads/wa/10-add-collection\n".to_owned()
+            } else {
+                "1a0d blob 25\n---\nstatus: to-test\n---\n\n\n".to_owned()
+            })
+        }));
+        let branches = TaskBranches::new(
+            Git::new(Arc::clone(&runner) as Arc<dyn Runner>),
+            "wa/",
+            ".whackagent/tasks",
+        );
+        let first = branches.list(&Checkouts::sample())?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(branches.list(&Checkouts::sample())?, first);
+        let reads = runner.calls();
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|call| call.contains("cat-file"))
+                .count(),
+            1
         );
         Ok(())
     }
