@@ -588,6 +588,29 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_at_work_shows_growing_dots_instead_of_its_icon() -> anyhow::Result<()> {
+        let journal = r#"{"event":"launch","ws":"W1","kind":"Request","command":"","project":"/Users/me/Dev/whackagent"}
+{"event":"job","ws":"W1","job":"req"}"#;
+        let working = app(
+            Vec::new(),
+            vec![session("req", "Pics d'usage CPU", SessionStatus::Running)],
+            journal,
+        );
+        let shown = text(&draw(&working, 6)?);
+        assert!(shown.contains(glyphs::thinking(working.frame())), "{shown}");
+        assert!(!shown.contains(glyphs::REQUEST), "{shown}");
+        assert_ne!(glyphs::thinking(0), glyphs::thinking(4));
+        let idle = app(
+            Vec::new(),
+            vec![session("req", "Pics d'usage CPU", SessionStatus::Idle)],
+            journal,
+        );
+        let rested = text(&draw(&idle, 6)?);
+        assert!(rested.contains(glyphs::REQUEST), "{rested}");
+        Ok(())
+    }
+
+    #[test]
     fn enter_opens_the_session_of_the_workspace_under_the_cursor() {
         let mut app = autopilot();
         update(&mut app, Msg::SelectPanel(PanelRow::Workspace(id("W15"))));
