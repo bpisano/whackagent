@@ -1,6 +1,6 @@
 ---
 issue: 214
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -31,7 +31,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/213-add-workspace-launch @ c834fb47
+stacked on: wa/213-add-workspace-launch @ 8d34a27b
+
 - Files: `tui/src/app.rs`, `tui/src/domain.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/inbox.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain_components/state_badge.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/thread_row.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
 - Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
 - verify.mode off: no runtime check; build and tests are the only proof.
@@ -49,6 +50,14 @@ stacked on: wa/213-add-workspace-launch @ c834fb47
 - Files (round 1): `tui/src/domain_components/state_badge.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__groups_go_two_blank_lines_apart_without_a_label.snap`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__the_newest_action_comes_first_with_the_question_under_its_task.snap`, `tui/src/theme/glyphs.rs`
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed in #219 · tui/src/domain/workspaces/inbox.rs:165 — [correctness] a canceled task kept its workspace out of the archive
+✅ fixed in #219 · tui/src/screens/inbox/workspace_row.rs:89 — [correctness] no dots over a task to test or to close
+✅ fixed in #219 · tui/src/screens/inbox.rs:128 — [correctness] ↵ without a session said nothing
+
+diff: e8f08345de7e
 
 ## Verification
 

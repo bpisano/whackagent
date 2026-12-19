@@ -1,6 +1,6 @@
 ---
 issue: 215
-status: to-test
+status: to-close
 wiki: [[tui]]
 note: "Split from #211. Proto: exp/workspaces-proto tui/examples/proto.rs"
 created: 2026-12-13
@@ -33,7 +33,8 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/213-add-workspace-launch @ c834fb47
+stacked on: wa/213-add-workspace-launch @ 8d34a27b
+
 - Files: `tui/examples/demo.rs`, `tui/src/app.rs`, `tui/src/components.rs`, `tui/src/components/nav_bar.rs`, `tui/src/components/row.rs`, `tui/src/components/wrap.rs`, `tui/src/domain.rs`, `tui/src/domain/session.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/view.rs`, `tui/src/main.rs`, `tui/src/screens.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/conversation/below.rs`, `tui/src/screens/snapshots/whackagent__screens__conversation__tests__a_workspace_shows_its_breadcrumb_tasks_and_timeline.snap`, `tui/src/screens/thread_tasks.rs`, `tui/src/screens/workspace_timeline.rs`, `tui/src/sources/sessions.rs`, `tui/src/sources/transcript.rs`, `tui/src/sources/transcript/asked.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/colors.rs`, `tui/src/theme/glyphs.rs`, `tui/tests/common/mod.rs`, `tui/tests/render.rs`
 - Build: build ✅ · tests ⚠️ 1 déjà rouges sur la base
 - verify.mode off : aucun test à l'écran, build et tests font foi.
@@ -47,6 +48,12 @@ stacked on: wa/213-add-workspace-launch @ c834fb47
 - Noms absents du glossaire : WorkspaceView, ViewEntry, ViewTask, EntrySource, Below.
 
 ## Review
+
+validation · 2026-12-19
+
+✅ fixed in #219 · tui/src/app.rs:137 — [style] leftover doc line
+
+diff: 7f82ceb637fc
 
 ## Verification
 
