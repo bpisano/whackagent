@@ -371,7 +371,10 @@ fn apply(
             }
             Flow::Quit => return Ok(Some(Exit::Quit)),
             Flow::Relaunch => return Ok(Some(Exit::Relaunch)),
-            Flow::Open(target) => open(app, target, actions, outbox),
+            Flow::Open(target) => {
+                hang_up_replaced(app, conversation);
+                open(app, target, actions, outbox);
+            }
             Flow::Attach(job) => {
                 let size = conversation_size(terminal, app)?;
                 let wake = (*wake).clone();
@@ -435,6 +438,14 @@ fn typed_keys(text: &str) -> impl Iterator<Item = KeyEvent> + '_ {
             letter => KeyCode::Char(letter),
         })
     })
+}
+
+/// Hangs up the conversation left on screen while another one starts: it would take the keys
+/// meant for that one, and its end would close it.
+fn hang_up_replaced(app: &App, conversation: &mut Option<PtySession>) {
+    if app.is_starting() {
+        *conversation = None;
+    }
 }
 
 /// Takes the user to `target`.
@@ -689,4 +700,34 @@ fn fit(
     let size = conversation_size(terminal, app)?;
     drive(app, conversation, |session| session.resize(size));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use whackagent::domain::{Task, TaskId, TaskState};
+
+    fn sleeping() -> Result<PtySession, PtyError> {
+        PtySession::spawn("sleep", &["5"], Size::new(20, 5), || {})
+    }
+
+    #[test]
+    fn the_conversation_left_hangs_up_while_another_starts() -> Result<()> {
+        let mut project = Project::new("/repo");
+        let key = TaskKey::Number(TaskId(14));
+        let mut task = Task::new(key.clone(), "Link sessions", TaskState::Todo);
+        task.target = Some(SessionTarget::Start {
+            cwd: "/repo".into(),
+            prompt: None,
+        });
+        project.tasks = vec![task];
+        let mut app = App::new(vec![project]);
+        let mut conversation = Some(sleeping()?);
+        hang_up_replaced(&app, &mut conversation);
+        assert!(conversation.is_some(), "nothing starts");
+        update(&mut app, Msg::Open(key));
+        hang_up_replaced(&app, &mut conversation);
+        assert!(conversation.is_none());
+        Ok(())
+    }
 }
