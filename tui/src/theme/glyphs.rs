@@ -127,6 +127,17 @@ pub const PLAN_CURRENT: &str = "▸";
 /// Between a done count and its total.
 pub const FRACTION: &str = "/";
 
+/// Frames of a conversation at work, dots growing like a chat's typing mark.
+pub const THINKING: [&str; 3] = ["·", "‥", "…"];
+/// Ticks each thinking frame stays: slower than the spinner, read as a pause.
+const THINKING_TICKS: usize = 4;
+
+/// The thinking frame shown at tick `frame`.
+#[must_use]
+pub const fn thinking(frame: usize) -> &'static str {
+    THINKING[(frame / THINKING_TICKS) % THINKING.len()]
+}
+
 /// The spinner frame shown at tick `frame`.
 #[must_use]
 pub const fn spinner(frame: usize) -> &'static str {

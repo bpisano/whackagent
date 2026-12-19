@@ -32,6 +32,11 @@ pub(crate) const fn pending(frame: usize) -> Badge<'static> {
     Badge::new(glyphs::spinner(frame), Tone::Faint)
 }
 
+/// The dots of a conversation at work at animation `frame`: unlike the `?`, it never pulses.
+pub(crate) const fn thinking(frame: usize) -> Badge<'static> {
+    Badge::new(glyphs::thinking(frame), Tone::Running)
+}
+
 /// The `?` of a session waiting for an answer at animation `frame`, pulsing so the eye catches it.
 pub(crate) const fn question(frame: usize) -> Badge<'static> {
     Badge::new(

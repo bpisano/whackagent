@@ -27,6 +27,7 @@ created: 2026-12-13
 - No section label, 2 blank lines between groups (render snapshot).
 - No workspace id on any row (render snapshot).
 - `cargo test` green.
+- A workspace whose session is working shows growing dots in place of its icon in the inbox; the title never pulses.
 
 ## Implementation
 
@@ -43,11 +44,24 @@ stacked on: wa/213-add-workspace-launch @ c834fb47
 - For #220: the question sits under its task thanks to Mark::Asking, which comes from session links. Removing them needs another source. Hidden sessions and ThreadPlace are now mostly unused and left for #220.
 - For #215: the cursor stops on workspaces only, not on task rows. Enter does nothing while no session of the workspace is listed.
 - Glossary rows Récents and Archive still describe threads.
+- Round 1: Inbox row: dots `·` → `‥` → `…` (one cell, 400 ms a frame) replace the kind icon while its session runs
+  - Two inbox snapshots the task never committed are now committed
+- Files (round 1): `tui/src/domain_components/state_badge.rs`, `tui/src/screens/inbox.rs`, `tui/src/screens/inbox/workspace_row.rs`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__groups_go_two_blank_lines_apart_without_a_label.snap`, `tui/src/screens/snapshots/whackagent__screens__inbox__tests__the_newest_action_comes_first_with_the_question_under_its_task.snap`, `tui/src/theme/glyphs.rs`
 
 ## Review
 
 ## Verification
 
 - Build and tests are the proof, no runtime check.
+- Round 1: Unit test: running session → dots, no kind icon; idle session → kind icon; frames 0 and 4 differ
 
 ## Feedback
+
+### Round 1
+
+- Asked: Dans l'inbox, une conv qui réfléchit n'a aucun feedback visuel : la ligne reste fixe, on la croit inactive. Tant que sa session travaille, l'icône est remplacée par 3 points animés (·  → ·· → ···), comme Messages. Pas de respiration du titre : elle est réservée aux questions.
+- Triage: adjustment: a working session's row shows growing dots in place of its kind icon; title never pulses
+- Changes: Inbox row: dots `·` → `‥` → `…` (one cell, 400 ms a frame) replace the kind icon while its session runs
+  - Two inbox snapshots the task never committed are now committed
+- Verify: Unit test: running session → dots, no kind icon; idle session → kind icon; frames 0 and 4 differ
+
