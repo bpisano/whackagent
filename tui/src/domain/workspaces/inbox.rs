@@ -4,7 +4,7 @@
 use std::{borrow::Cow, cmp::Reverse};
 
 use super::{Workspace, WorkspaceId, Workspaces};
-use crate::domain::{JobId, Mark, Project, Session, SessionStatus, Task, TaskKey, TaskState};
+use crate::domain::{Mark, Project, Session, SessionStatus, Task, TaskKey, TaskState};
 
 /// How much a task or a workspace waits on the user, most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -181,7 +181,7 @@ impl Workspaces {
         project.sessions.iter().filter(move |session| {
             workspace.session.as_ref() == Some(&session.id)
                 || self
-                    .workspace_of_job(&job_of(session))
+                    .workspace_of_job(&session.job_id())
                     .is_some_and(|id| self.resolve(id) == &workspace.id)
         })
     }
@@ -204,7 +204,7 @@ impl Workspaces {
             .filter(|session| session.parent.is_none())
             .max_by_key(|session| {
                 (
-                    self.workspace_of_job(&job_of(session)) == Some(&workspace.id),
+                    self.workspace_of_job(&session.job_id()) == Some(&workspace.id),
                     session.status != SessionStatus::Idle,
                     session.last_active,
                 )
@@ -243,11 +243,6 @@ impl Workspaces {
             question,
         })
     }
-}
-
-/// The background job `session` runs in, or ran in once ended.
-fn job_of(session: &Session) -> JobId {
-    session.job.clone().unwrap_or_else(|| session.id.job())
 }
 
 fn project_of<'a>(projects: &'a [Project], workspace: &Workspace) -> Option<&'a Project> {

@@ -6,7 +6,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod workspace_row;
 
@@ -15,7 +14,7 @@ use workspace_row::WorkspaceRow;
 use super::board::NEW_CONVERSATION;
 use crate::{
     app::{App, Focus, Msg, PanelRow, Search},
-    components::{Emphasis, EmptyState, Found, List, ListLine, ListMove, Panel, Row, Scroll},
+    components::{Emphasis, EmptyState, Found, List, ListLine, ListMove, Panel, Row, Scroll, wrap},
     domain::{InboxGroup, InboxWorkspace, PlanStep, Task, TaskState, WorkspaceId},
     domain_components::{
         plan_step::{self, PlanStepRow, Stage},
@@ -324,7 +323,12 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
         let question = |indent: u16| {
             listed.question.into_iter().flat_map(move |question| {
                 let room = width.saturating_sub(indent + 1 + spacing::WORD_GAP);
-                wrap(question.text, room, QUESTION_LINES)
+                let lines = if room == 0 {
+                    Vec::new()
+                } else {
+                    wrap(question.text, room, QUESTION_LINES)
+                };
+                lines
                     .into_iter()
                     .map(move |text| Entry::Question { indent, text })
             })
@@ -401,52 +405,6 @@ impl TaskRow<'_> {
 fn indented(area: Rect, cells: u16) -> Rect {
     let [_, rest] = Layout::horizontal([Constraint::Length(cells), Constraint::Fill(1)]).areas(area);
     rest
-}
-
-/// `text` on lines of `width` columns cut between words, `max` of them at most, the last one
-/// ending on `…` when some text is left. None without room.
-fn wrap(text: &str, width: u16, max: usize) -> Vec<String> {
-    let width = usize::from(width);
-    if width == 0 {
-        return Vec::new();
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if line.width() + 1 + word.width() <= width => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    let cut = lines.len() > max;
-    lines.truncate(max);
-    let last = lines.len().saturating_sub(1);
-    for (index, line) in lines.iter_mut().enumerate() {
-        let cut = cut && index == last;
-        if cut || line.width() > width {
-            shorten(line, width);
-        }
-    }
-    lines
-}
-
-/// Ends `line` on `…` within `width` columns.
-fn shorten(line: &mut String, width: usize) {
-    let mut room = width.saturating_sub(glyphs::ELLIPSIS.width());
-    let kept = line
-        .chars()
-        .take_while(|letter| {
-            let cells = letter.width().unwrap_or_default();
-            let fits = cells <= room;
-            room = room.saturating_sub(cells);
-            fits
-        })
-        .map(char::len_utf8)
-        .sum();
-    line.truncate(kept);
-    line.push_str(glyphs::ELLIPSIS);
 }
 
 /// The inbox line by line, its workspaces as sections: blank lines around them.
@@ -820,16 +778,6 @@ mod tests {
         let backend = draw(&App::new(vec![Project::new("/repo")]), 6)?;
         insta::assert_snapshot!(backend);
         Ok(())
-    }
-
-    #[test]
-    fn a_long_question_is_cut_after_three_lines() {
-        assert_eq!(
-            wrap("one two three four five six", 8, 3),
-            ["one two", "three", "four…"]
-        );
-        assert_eq!(wrap("abcdefghij", 5, 3), ["abcd…"]);
-        assert_eq!(wrap("short", 0, 3), Vec::<String>::new());
     }
 
     #[test]

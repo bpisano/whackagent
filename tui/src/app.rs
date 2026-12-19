@@ -1622,10 +1622,11 @@ impl App {
     /// stopped, its workspace isn't listed.
     #[must_use]
     pub fn is_dropped(&self, session: &Session) -> bool {
-        self.dropped_jobs.contains(&job_of(session))
+        self.dropped_jobs.contains(&session.job_id())
     }
 
-    /// The background jobs whose session, or one of its agents, works or waits on the user.
+    /// The jobs whose session, or one of its agents, works or waits on the user: the workspaces
+    /// tell a session opened in a terminal tab by its job too.
     #[must_use]
     pub fn busy_jobs(&self) -> BTreeSet<JobId> {
         let sessions = || self.projects().iter().flat_map(|project| &project.sessions);
@@ -1635,7 +1636,7 @@ impl App {
             .collect();
         sessions()
             .filter(|session| busy.contains(&session.id))
-            .filter_map(|session| session.job.clone())
+            .map(Session::job_id)
             .collect()
     }
 
@@ -2243,11 +2244,6 @@ impl App {
     }
 }
 
-/// The background job `session` runs in, or ran in once ended.
-fn job_of(session: &Session) -> JobId {
-    session.job.clone().unwrap_or_else(|| session.id.job())
-}
-
 /// What ↵ says on a lock held here that no known session holds: the way out.
 fn no_session_known(key: &TaskKey) -> String {
     let task = match key {
@@ -2443,7 +2439,7 @@ mod tests {
             TaskState::Todo,
         );
         let jobs = sessions.iter().map(|session| {
-            format!(r#"{{"event":"job","ws":"W1","job":"{}"}}"#, job_of(session).as_str())
+            format!(r#"{{"event":"job","ws":"W1","job":"{}"}}"#, session.job_id().as_str())
         });
         let journal: Vec<String> = [
             r#"{"event":"launch","ws":"W1","project":"/repo"}"#.to_owned(),
@@ -3181,6 +3177,18 @@ mod tests {
         assert_eq!(app.inbox(), []);
         assert!(app.picked_workspaces().is_empty());
         assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn a_session_at_work_in_a_terminal_tab_is_busy_too() {
+        let in_a_tab = Session {
+            job: None,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![in_a_tab.clone()];
+        let app = App::new(vec![project]);
+        assert_eq!(app.busy_jobs(), BTreeSet::from([in_a_tab.id.job()]));
     }
 
     fn wide() -> App {
