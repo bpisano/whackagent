@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::domain::{JournalEvent, Workspaces};
+use crate::domain::{JournalEvent, WorkspaceId, Workspaces};
 
 const JOURNAL: &str = ".cache/whackagent/workspaces.jsonl";
 
@@ -62,6 +62,28 @@ impl WorkspaceJournal {
                 source,
             }),
         }
+    }
+
+    /// Archives the workspaces `pick` draws from the journal as it is, those already archived
+    /// left alone. Nothing to archive leaves the file untouched.
+    ///
+    /// # Errors
+    /// [`JournalError`] when the file can't be read or written.
+    pub fn archive(
+        &self,
+        pick: impl Fn(&Workspaces) -> Vec<WorkspaceId>,
+    ) -> Result<(), JournalError> {
+        let events = |workspaces: &Workspaces| -> Vec<JournalEvent> {
+            pick(workspaces)
+                .into_iter()
+                .filter(|id| workspaces.get(id).is_some_and(|found| !found.archived))
+                .map(|ws| JournalEvent::Archive { ws })
+                .collect()
+        };
+        if events(&self.read()?).is_empty() {
+            return Ok(());
+        }
+        self.write(|workspaces| (events(workspaces), ()))
     }
 
     /// Appends the events `decide` draws from the workspaces as they are, each stamped `at`. The
@@ -122,7 +144,7 @@ mod tests {
     use anyhow::Context;
 
     use super::*;
-    use crate::domain::{TaskId, TaskKey, WorkspaceId};
+    use crate::domain::{TaskId, TaskKey};
 
     const WRITTEN: &str = r#"{"event":"launch","ws":"W1","kind":"Code","command":"/wa-code #42","session":"s1","project":"/p","at":1}
 {"event":"claim","task":42,"phase":"coding","from":"todo","to":"coding","ws":"W1","project":"/p","at":2}
@@ -133,6 +155,21 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let journal = WorkspaceJournal::new(folder.path().join("none.jsonl"));
         assert_eq!(journal.read()?, Workspaces::default());
+        Ok(())
+    }
+
+    #[test]
+    fn archives_a_workspace_once() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("workspaces.jsonl");
+        fs::write(&path, WRITTEN)?;
+        let journal = WorkspaceJournal::new(&path);
+        let w1 = WorkspaceId("W1".to_owned());
+        for _ in 0..2 {
+            journal.archive(|_| vec![w1.clone(), WorkspaceId("W9".to_owned())])?;
+        }
+        assert_eq!(fs::read_to_string(&path)?.lines().count(), 3);
+        assert_eq!(journal.read()?.get(&w1).map(|w1| w1.archived), Some(true));
         Ok(())
     }
 

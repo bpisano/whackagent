@@ -87,6 +87,12 @@ pub const REQUEST: &str = "\u{f075}";
 pub const CODE: &str = "\u{f109}";
 /// A thread grilling a task: Nerd Font `nf-oct-checklist`.
 pub const GRILL: &str = "\u{f4a0}";
+/// A workspace running an autopilot: Nerd Font `nf-md-robot`.
+pub const AUTOPILOT: &str = "\u{f06a9}";
+/// A workspace coding tasks: Nerd Font `nf-cod-code`.
+pub const WORKSPACE_CODE: &str = "\u{eac4}";
+/// Left of a quoted question.
+pub const QUOTE: &str = "▎";
 /// A `/wa-feedback` in a thread's history: Nerd Font `nf-md-sync`.
 pub const FEEDBACK: &str = "\u{f04e6}";
 /// A `/wa-close`, or a pull request merged, in a thread's history: Nerd Font
@@ -114,6 +120,17 @@ pub const PLAN_LEFT: &str = "▱";
 pub const PLAN_CURRENT: &str = "▸";
 /// Between a done count and its total.
 pub const FRACTION: &str = "/";
+
+/// Frames of a conversation at work, dots growing like a chat's typing mark.
+pub const THINKING: [&str; 3] = ["·", "‥", "…"];
+/// Ticks each thinking frame stays: slower than the spinner, read as a pause.
+const THINKING_TICKS: usize = 4;
+
+/// The thinking frame shown at tick `frame`.
+#[must_use]
+pub const fn thinking(frame: usize) -> &'static str {
+    THINKING[(frame / THINKING_TICKS) % THINKING.len()]
+}
 
 /// The spinner frame shown at tick `frame`.
 #[must_use]
