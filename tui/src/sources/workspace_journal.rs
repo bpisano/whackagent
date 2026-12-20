@@ -1,18 +1,28 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::domain::Workspaces;
+use crate::domain::{JournalEvent, Workspaces};
 
 const JOURNAL: &str = ".cache/whackagent/workspaces.jsonl";
 
-/// The workspace journal could not be read.
+/// The workspace journal could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
     /// The file system refused.
     #[error("reading {}", .path.display())]
     Read {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The file system refused a new line.
+    #[error("writing {}", .path.display())]
+    Write {
         /// The file.
         path: PathBuf,
         /// Why.
@@ -45,8 +55,7 @@ impl WorkspaceJournal {
     /// [`JournalError`] when the file can't be read.
     pub fn read(&self) -> Result<Workspaces, JournalError> {
         match fs::read(&self.path) {
-            // Lossy: a line torn inside a character must not lose the others.
-            Ok(bytes) => Ok(Workspaces::fold(&String::from_utf8_lossy(&bytes))),
+            Ok(bytes) => Ok(fold(&bytes)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Workspaces::default()),
             Err(source) => Err(JournalError::Read {
                 path: self.path.clone(),
@@ -54,6 +63,58 @@ impl WorkspaceJournal {
             }),
         }
     }
+
+    /// Appends the events `decide` draws from the workspaces as they are, each stamped `at`. The
+    /// file stays locked meanwhile, as the board scripts lock it: no other writer comes in
+    /// between, so two TUIs never take one id.
+    ///
+    /// # Errors
+    /// [`JournalError`] when the file can't be read or written.
+    pub(crate) fn write<T>(
+        &self,
+        decide: impl FnOnce(&Workspaces) -> (Vec<JournalEvent>, T),
+    ) -> Result<T, JournalError> {
+        let failed = |source| JournalError::Write {
+            path: self.path.clone(),
+            source,
+        };
+        if let Some(folder) = self.path.parent() {
+            fs::create_dir_all(folder).map_err(failed)?;
+        }
+        let mut file = fs::File::options()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(&self.path)
+            .map_err(failed)?;
+        // Released when the file closes.
+        file.lock().map_err(failed)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|source| JournalError::Read {
+                path: self.path.clone(),
+                source,
+            })?;
+        let (events, decided) = decide(&fold(&bytes));
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let mut lines = String::new();
+        for event in &events {
+            let mut line = serde_json::to_value(event).map_err(|error| failed(error.into()))?;
+            line["at"] = at.into();
+            lines.push_str(&line.to_string());
+            lines.push('\n');
+        }
+        file.write_all(lines.as_bytes()).map_err(failed)?;
+        Ok(decided)
+    }
+}
+
+/// The workspaces of the journal holding `bytes`. Lossy: a line torn inside a character must not
+/// lose the others.
+fn fold(bytes: &[u8]) -> Workspaces {
+    Workspaces::fold(&String::from_utf8_lossy(bytes))
 }
 
 #[cfg(test)]

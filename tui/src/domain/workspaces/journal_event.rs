@@ -3,16 +3,16 @@
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::WorkspaceId;
-use crate::domain::{SessionId, SessionKind, TaskId, TaskKey, TaskState};
+use crate::domain::{JobId, SessionId, SessionKind, TaskId, TaskKey, TaskState};
 
 /// What a line tells. Keys no variant names, `at` among them, are ignored: the order of the file
 /// is the order of the events.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
-pub(super) enum JournalEvent {
+pub(crate) enum JournalEvent {
     /// The TUI ran a command in a workspace, new or not.
     Launch {
         ws: WorkspaceId,
@@ -21,13 +21,20 @@ pub(super) enum JournalEvent {
         /// Empty for a request in the user's words.
         #[serde(default)]
         command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
         project: PathBuf,
     },
+    /// The background job the TUI got for a workspace's session, which names that session.
+    Job { ws: WorkspaceId, job: JobId },
+    /// The user reopened the conversation of the workspace `from`, absorbed into `ws`.
+    Resume { ws: WorkspaceId, from: WorkspaceId },
     /// The TUI moved a task.
     Move {
         task: JournalTask,
-        from: WorkspaceId,
+        /// None for a task no workspace held.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<WorkspaceId>,
         to: WorkspaceId,
     },
     Archive {
@@ -48,8 +55,8 @@ pub(super) enum JournalEvent {
 }
 
 /// What the board scripts and hook did to a task.
-#[derive(Debug, Deserialize)]
-pub(super) struct TaskEvent {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct TaskEvent {
     /// None outside any workspace.
     pub(super) ws: Option<WorkspaceId>,
     pub(super) task: JournalTask,
@@ -60,11 +67,20 @@ pub(super) struct TaskEvent {
 }
 
 /// A task as a line names it: its number, else the slug of a `files` task.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub(super) enum JournalTask {
+pub(crate) enum JournalTask {
     Number(u32),
     Slug(String),
+}
+
+impl From<&TaskKey> for JournalTask {
+    fn from(key: &TaskKey) -> Self {
+        match key {
+            TaskKey::Number(id) => Self::Number(id.0),
+            TaskKey::Slug(slug) => Self::Slug(slug.clone()),
+        }
+    }
 }
 
 impl JournalTask {

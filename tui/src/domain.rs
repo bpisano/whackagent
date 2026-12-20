@@ -65,4 +65,5 @@ pub use thread_level::ThreadLevel;
 #[cfg(test)]
 pub use thread_place::testing;
 pub use thread_place::{RECENTS_KEPT, ThreadPlace, day_of, today};
+pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{TimelineEntry, TimelineTask, Workspace, WorkspaceId, Workspaces};

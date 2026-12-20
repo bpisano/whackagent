@@ -3,6 +3,7 @@
 //! No I/O.
 
 mod journal_event;
+mod launch;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,8 +13,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use self::journal_event::{JournalEvent, TaskEvent};
-use super::{SessionId, SessionKind, TaskKey, TaskState};
+use self::journal_event::TaskEvent;
+use super::{JobId, SessionId, SessionKind, TaskKey, TaskState};
+
+pub(crate) use self::journal_event::JournalEvent;
+
+/// The command of the timeline entry a reopened conversation gets.
+const RESUMED: &str = "reprise";
 
 /// Id of a workspace, `W3`: one per machine, never reused.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -35,7 +41,7 @@ pub struct TimelineTask {
     pub path: Vec<TaskState>,
 }
 
-/// One command run in a workspace: one launch.
+/// One command run in a workspace: one launch, or an absorbed conversation reopened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineEntry {
     /// The command, empty for a request in the user's words.
@@ -46,6 +52,8 @@ pub struct TimelineEntry {
     pub session: Option<SessionId>,
     /// The tasks it worked on.
     pub tasks: Vec<TimelineTask>,
+    /// The absorbed workspace whose conversation was reopened, for a `reprise`.
+    pub resumed: Option<WorkspaceId>,
 }
 
 /// One session the TUI launched, with the tasks it works on.
@@ -75,6 +83,7 @@ pub struct Workspace {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Workspaces {
     workspaces: BTreeMap<WorkspaceId, Workspace>,
+    jobs: BTreeMap<JobId, WorkspaceId>,
 }
 
 impl Workspaces {
@@ -108,6 +117,12 @@ impl Workspaces {
             .map(|workspace| &workspace.id)
     }
 
+    /// The workspace whose session the background `job` runs, absorbed or not.
+    #[must_use]
+    pub fn workspace_of_job(&self, job: &JobId) -> Option<&WorkspaceId> {
+        self.jobs.get(job)
+    }
+
     /// The workspace `id` stands for: itself, else the one it was absorbed into, to the end.
     #[must_use]
     pub fn resolve<'a>(&'a self, id: &'a WorkspaceId) -> &'a WorkspaceId {
@@ -137,6 +152,7 @@ impl Workspaces {
                     kind,
                     session,
                     tasks: Vec::new(),
+                    resumed: None,
                 };
                 self.launch(ws, project, run);
             }
@@ -144,7 +160,13 @@ impl Workspaces {
             | JournalEvent::Claim(event)
             | JournalEvent::Release(event)
             | JournalEvent::State(event) => self.advance(event),
-            JournalEvent::Move { task, from, to } => self.move_task(&task.key(), &from, &to),
+            JournalEvent::Job { ws, job } => {
+                self.jobs.insert(job, ws);
+            }
+            JournalEvent::Resume { ws, from } => self.resume(&ws, from),
+            JournalEvent::Move { task, from, to } => {
+                self.move_task(task.key(), from.as_ref(), &to);
+            }
             JournalEvent::Archive { ws } => self.set_archived(&ws, true),
             JournalEvent::Unarchive { ws } => self.set_archived(&ws, false),
             JournalEvent::Absorb { ws, into } => self.absorb(&ws, &into),
@@ -177,30 +199,16 @@ impl Workspaces {
         let Some(ws) = event.ws else {
             return;
         };
+        // An absorbed conversation still carries its old id.
+        let ws = self.resolve(&ws).clone();
         if self.is_elsewhere(&ws, event.project.as_deref()) {
             return;
         }
         let task = event.task.key();
         self.join(&ws, &task);
-        let Some(run) = self
-            .workspaces
-            .get_mut(&ws)
-            .and_then(|workspace| workspace.timeline.last_mut())
-        else {
+        let Some(path) = self.path_in_latest_run(&ws, task) else {
             return;
         };
-        let index = run
-            .tasks
-            .iter()
-            .position(|listed| listed.task == task)
-            .unwrap_or_else(|| {
-                run.tasks.push(TimelineTask {
-                    task,
-                    path: Vec::new(),
-                });
-                run.tasks.len() - 1
-            });
-        let path = &mut run.tasks[index].path;
         let Some(to) = event.to else {
             return;
         };
@@ -212,6 +220,27 @@ impl Workspaces {
         }
     }
 
+    /// The states of `task` in the latest run of the workspace `id`, listed there if not yet.
+    fn path_in_latest_run(
+        &mut self,
+        id: &WorkspaceId,
+        task: TaskKey,
+    ) -> Option<&mut Vec<TaskState>> {
+        let run = self.workspaces.get_mut(id)?.timeline.last_mut()?;
+        let index = run
+            .tasks
+            .iter()
+            .position(|listed| listed.task == task)
+            .unwrap_or_else(|| {
+                run.tasks.push(TimelineTask {
+                    task,
+                    path: Vec::new(),
+                });
+                run.tasks.len() - 1
+            });
+        Some(&mut run.tasks[index].path)
+    }
+
     /// Whether a task of `project` is of another project than the workspace `id`: their numbers
     /// can be the same, the workspace must not take the wrong task.
     fn is_elsewhere(&self, id: &WorkspaceId, project: Option<&Path>) -> bool {
@@ -221,14 +250,38 @@ impl Workspaces {
         })
     }
 
-    fn move_task(&mut self, task: &TaskKey, from: &WorkspaceId, to: &WorkspaceId) {
+    fn move_task(&mut self, task: TaskKey, from: Option<&WorkspaceId>, to: &WorkspaceId) {
         if !self.workspaces.contains_key(to) {
             return;
         }
-        if let Some(workspace) = self.workspaces.get_mut(from) {
-            workspace.tasks.retain(|held| held != task);
+        if let Some(workspace) = from.and_then(|from| self.workspaces.get_mut(from)) {
+            workspace.tasks.retain(|held| *held != task);
         }
-        self.join(to, task);
+        self.join(to, &task);
+        self.path_in_latest_run(to, task);
+    }
+
+    /// Opens a `reprise` entry in the workspace `id`, once while nothing happens in it.
+    fn resume(&mut self, id: &WorkspaceId, from: WorkspaceId) {
+        let Some(kind) = self.get(&from).map(|workspace| workspace.kind) else {
+            return;
+        };
+        let Some(workspace) = self.workspaces.get_mut(id) else {
+            return;
+        };
+        let already = workspace
+            .timeline
+            .last()
+            .is_some_and(|run| run.resumed.as_ref() == Some(&from) && run.tasks.is_empty());
+        if !already {
+            workspace.timeline.push(TimelineEntry {
+                command: RESUMED.to_owned(),
+                kind,
+                session: None,
+                tasks: Vec::new(),
+                resumed: Some(from),
+            });
+        }
     }
 
     /// Gives `task` to the workspace `id`, when launched, taking it from any other of its

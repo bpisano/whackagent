@@ -1274,6 +1274,20 @@ impl App {
         self.hidden.is_dropped(&session.id) || self.dropped_jobs.contains(&job_of(session))
     }
 
+    /// The background jobs whose session, or one of its agents, works or waits on the user.
+    #[must_use]
+    pub fn busy_jobs(&self) -> BTreeSet<JobId> {
+        let sessions = || self.projects().iter().flat_map(|project| &project.sessions);
+        let busy: BTreeSet<&SessionId> = sessions()
+            .filter(|session| session.status != SessionStatus::Idle)
+            .map(|session| session.parent.as_ref().unwrap_or(&session.id))
+            .collect();
+        sessions()
+            .filter(|session| busy.contains(&session.id))
+            .filter_map(|session| session.job.clone())
+            .collect()
+    }
+
     /// Notes that the user pressed `key` in the conversation on screen.
     fn pressed(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Enter

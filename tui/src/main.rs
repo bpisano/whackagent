@@ -25,7 +25,9 @@ use ratatui::{
     layout::{Position, Rect, Size},
 };
 use whackagent::{
-    actions::{self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request},
+    actions::{
+        self, Action, Actions, JobLink, JobLinker, ReleaseInstaller, Request, WorkspaceLauncher,
+    },
     app::{App, Flow, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{HiddenSessions, JobId, Machine, Project, SessionTarget, Tabs, TaskKey, ThreadEvents},
@@ -35,7 +37,9 @@ use whackagent::{
     render,
     saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner},
+    sources::{
+        LinksSource, PluginRoots, SessionsSource, SystemProcesses, SystemRunner, WorkspaceJournal,
+    },
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
     thread_events::ThreadEventsFile,
@@ -68,7 +72,9 @@ fn main() -> Result<()> {
                 .with_thread_events(saved_thread_events(&thread_events)?);
             let (sender, inbox) = mpsc::channel();
             let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
-            let actions = Actions::new(Arc::new(SystemRunner), plugins.clone());
+            let launcher = WorkspaceLauncher::new(WorkspaceJournal::in_home(&home));
+            let actions =
+                Actions::new(Arc::new(SystemRunner), plugins.clone()).with_launcher(launcher);
             let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
             let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
                 .context("starting the sync")?;
@@ -291,7 +297,9 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                     Flow::SaveThreadEvents => save_thread_events(&mut app, thread_events),
                     Flow::Quit => return Ok(Exit::Quit),
                     Flow::Relaunch => return Ok(Exit::Relaunch),
-                    Flow::Open(target) => open(&mut app, target, thread_events, linker, outbox),
+                    Flow::Open(target) => {
+                        open(&mut app, target, thread_events, actions, linker, outbox);
+                    }
                     Flow::Attach(job) => {
                         let size = conversation_size(terminal, &app)?;
                         match actions::attach(&job, size) {
@@ -312,12 +320,12 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
                             session.point(event, area)
                         });
                     }
-                    Flow::Act(request) => act(actions, request, (*outbox).clone()),
+                    Flow::Act(request) => act(actions, &app, request, (*outbox).clone()),
                     Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
                     Flow::Detach => detach(&mut app, &mut conversation),
                     Flow::DetachThen(request) => {
                         detach(&mut app, &mut conversation);
-                        act(actions, request, (*outbox).clone());
+                        act(actions, &app, request, (*outbox).clone());
                     }
                 }
             }
@@ -373,25 +381,34 @@ fn open(
     app: &mut App,
     target: SessionTarget,
     thread_events: &ThreadEventsFile,
+    actions: &Actions,
     linker: &JobLinker,
     outbox: &Sender<Msg>,
 ) {
     if app.take_seen_thread_events() {
         save_thread_events(app, thread_events);
     }
-    start(app, target, linker, outbox);
+    let launcher = actions.launcher().seeing(app.busy_jobs());
+    start(app, target, launcher, linker, outbox);
 }
 
 /// Takes the user to `target` on its own thread, never blocking a frame: `claude --bg` waits
 /// for its session to start. The job comes back as [`Msg::Attached`], a failure as
 /// [`Msg::OpenFailed`]. A job just started for a task is then linked to it: Claude writes its
 /// session file a moment after `claude --bg` returns.
-fn start(app: &App, target: SessionTarget, linker: &JobLinker, outbox: &Sender<Msg>) {
+fn start(
+    app: &App,
+    target: SessionTarget,
+    launcher: WorkspaceLauncher,
+    linker: &JobLinker,
+    outbox: &Sender<Msg>,
+) {
     let job_link = job_link(app, &target);
+    let tasks: Vec<TaskKey> = app.conversation_task().cloned().into_iter().collect();
     let (linker, outbox) = (linker.clone(), outbox.clone());
     thread::spawn(move || {
         // The inbox only closes once the user quits: nobody is left to tell.
-        let job = match actions::background_job(&target, &SystemRunner) {
+        let job = match actions::background_job(&target, &tasks, &launcher, &SystemRunner) {
             Ok(Some(job)) => job,
             Ok(None) => return,
             Err(error) => {
@@ -438,8 +455,8 @@ fn job_link(
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message;
 /// a board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
 /// update, the job it started.
-fn act(actions: &Actions, request: Request, outbox: Sender<Msg>) {
-    let actions = actions.clone();
+fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
+    let actions = actions.seeing(app.busy_jobs());
     thread::spawn(move || {
         let ran = actions.run(&request);
         let started = (request.action == Action::Update).then(|| Msg::UpdateStarted {
