@@ -18,7 +18,7 @@ use crate::{
     actions::{Action, Request},
     components::Edit,
     domain::{
-        Backend, BatchTaskState, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
+        Backend, BatchTaskState, EntryId, HiddenSessions, InboxWorkspace, JobId, Launch as SkillLaunch,
         Launched, Mark, NextStep, Project, Selection, Session, SessionId, SessionStatus,
         SessionTarget, StepNote, Tabs, Task, TaskKey, ThreadEvents, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
@@ -27,6 +27,10 @@ use crate::{
 };
 
 const NO_SESSION_KNOWN: &str = "Aucune session connue";
+/// Said when `espace` would pick a workspace beside tasks.
+const TASKS_ONLY: &str = "sélection : tâches seulement";
+/// Said when `espace` would pick a task beside workspaces.
+const WORKSPACES_ONLY: &str = "sélection : workspaces seulement";
 
 /// What fills the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +101,8 @@ pub enum BoardRow {
 pub enum PanelRow {
     /// A workspace.
     Workspace(WorkspaceId),
+    /// A task under its workspace, of the project at this root.
+    Task(PathBuf, TaskKey),
 }
 
 /// Where the open project's update stands, once asked here.
@@ -115,6 +121,8 @@ pub enum ThreadCursor {
     Task(TaskKey),
     /// The entry of its history at this index, newest first.
     History(usize),
+    /// An entry of its workspace's timeline.
+    Entry(EntryId),
 }
 
 /// What the conversation on screen is about.
@@ -150,6 +158,21 @@ enum ThreadSession {
         since: SystemTime,
         listed: BTreeSet<SessionId>,
     },
+}
+
+/// A conversation the back stack returns to: what it showed, and where its keys were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConversationView {
+    /// What it was opened on.
+    subject: SubjectKey,
+    /// The session of its thread, or how it was being found.
+    thread: Option<ThreadSession>,
+    /// Where its keys were.
+    focus: ThreadFocus,
+    /// The row of its panel under the cursor.
+    cursor: Option<ThreadCursor>,
+    /// The project open while it showed: its panel acts on that one's tasks.
+    open: Option<PathBuf>,
 }
 
 /// A new conversation on no task the user opened: its job is stopped once they leave it
@@ -280,14 +303,22 @@ pub enum Msg {
     Workspaces(Workspaces),
     /// Archive these workspaces, and empty the inbox's selection.
     ArchiveWorkspaces(Vec<WorkspaceId>),
-    /// Add this workspace to the inbox's selection, or take it out.
+    /// Add this workspace to the inbox's selection, or take it out. None while tasks are
+    /// picked: a notice says so.
     ToggleWorkspaceSelection(WorkspaceId),
+    /// Pick this task of the project at this root, or take it out. None while workspaces are
+    /// picked: a notice says so.
+    ToggleTaskSelection(PathBuf, TaskKey),
+    /// Empty every pick: workspaces, and tasks of every project.
+    ClearPicks,
     /// Empty the inbox's selection.
     ClearWorkspaceSelection,
     /// Give the keys to the inbox, its cursor on this workspace.
     FocusWorkspace(WorkspaceId),
     /// Go to this session: its tab, or its background job.
     OpenSession(SessionId),
+    /// Go to this session, the keys on the task `key` of its panel.
+    OpenSessionOn(SessionId, TaskKey),
     /// Give the keys of the thread on screen to its tasks, or back to its conversation.
     ToggleThreadFocus,
     /// Put the cursor of the thread's tasks on this row.
@@ -313,8 +344,11 @@ pub enum Msg {
     /// The mouse, for the conversation.
     Mouse(MouseEvent),
     /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
-    /// keeps running.
+    /// keeps running. Forgets the views it was opened from.
     Detach,
+    /// Back one view: the picks emptied first, else the conversation this one was opened
+    /// from, else the board.
+    Back,
     /// The conversation's `claude attach` failed with this exit code: its screen stays, to say
     /// why, until `ctrl+z`.
     AttachFailed(u32),
@@ -444,6 +478,7 @@ pub struct App {
     thread: Option<ThreadSession>,
     thread_focus: ThreadFocus,
     thread_cursor: Option<ThreadCursor>,
+    back: Vec<ConversationView>,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
     jobs: BTreeMap<TaskKey, StartedJob>,
@@ -497,6 +532,7 @@ impl App {
             thread: None,
             thread_focus: ThreadFocus::Conversation,
             thread_cursor: None,
+            back: Vec::new(),
             starting: None,
             attach_failed: None,
             jobs: BTreeMap::new(),
@@ -813,6 +849,20 @@ impl App {
     #[must_use]
     pub const fn install_step(&self) -> Option<usize> {
         self.installing
+    }
+
+    /// How many tasks are picked, every project counted.
+    #[must_use]
+    pub fn picked_tasks(&self) -> usize {
+        self.selections.values().map(Selection::len).sum()
+    }
+
+    /// Whether the task `key` of the project at `root` is picked.
+    #[must_use]
+    pub fn is_picked(&self, root: &Path, key: &TaskKey) -> bool {
+        self.selections
+            .get(root)
+            .is_some_and(|selection| selection.contains(key))
     }
 
     /// The tasks picked in the open project, none when nothing is.
@@ -1165,7 +1215,13 @@ impl App {
         Flow::Archive(ids)
     }
 
+    /// Picks the workspace `id` or takes it out, unless tasks are picked: the first pick sets
+    /// what the others can be.
     fn toggle_workspace_selection(&mut self, id: WorkspaceId) {
+        if !self.selections.is_empty() {
+            self.notice = Some(TASKS_ONLY.to_owned());
+            return;
+        }
         if !self.picked_workspaces.remove(&id) {
             self.picked_workspaces.insert(id);
         }
@@ -1194,21 +1250,39 @@ impl App {
     }
 
     /// Shows the conversation of `subject` when `target` opens inside the TUI, its thread on
-    /// the session it opens.
+    /// the session it opens. One opened from a conversation goes back to it.
     fn enter_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
-        if target.takes_terminal() {
-            if let Some(request) = self.new_request.take_if(|request| request.job.is_none()) {
-                self.left_unstarted.push(request);
-            }
-            self.mode = Mode::Conversation;
-            self.thread = self.thread_session(target, &subject);
-            self.bind_thread();
-            self.starting = Some((target.clone(), subject.clone()));
-            self.conversation = Some(subject);
-            self.thread_focus = ThreadFocus::Conversation;
-            self.thread_cursor = None;
-            self.attach_failed = None;
+        if !target.takes_terminal() {
+            return;
         }
+        match self.conversation.clone() {
+            Some(shown) if self.mode == Mode::Conversation => {
+                self.back.push(ConversationView {
+                    subject: shown,
+                    thread: self.thread.clone(),
+                    focus: self.thread_focus(),
+                    cursor: self.thread_cursor.clone(),
+                    open: self.open.clone(),
+                });
+            }
+            _ => self.back.clear(),
+        }
+        self.show_conversation(target, subject);
+    }
+
+    /// Shows the conversation of `subject` `target` opens inside the TUI.
+    fn show_conversation(&mut self, target: &SessionTarget, subject: SubjectKey) {
+        if let Some(request) = self.new_request.take_if(|request| request.job.is_none()) {
+            self.left_unstarted.push(request);
+        }
+        self.mode = Mode::Conversation;
+        self.thread = self.thread_session(target, &subject);
+        self.bind_thread();
+        self.starting = Some((target.clone(), subject.clone()));
+        self.conversation = Some(subject);
+        self.thread_focus = ThreadFocus::Conversation;
+        self.thread_cursor = None;
+        self.attach_failed = None;
     }
 
     /// How to find the session `target` opens for `subject`: a new one is the newest in its
@@ -1262,6 +1336,74 @@ impl App {
         if let Some(session) = found {
             self.thread = Some(ThreadSession::Known(session.id.clone()));
         }
+    }
+
+    /// Opens the conversation of the session `id`, or of the session running it for an agent.
+    fn open_session(&mut self, id: &SessionId) -> Flow {
+        self.notice = None;
+        let Some(owner) = self.owning_session(id) else {
+            return Flow::Continue;
+        };
+        let (target, owner) = (owner.target(), owner.id.clone());
+        self.thread_events_seen |= self.thread_events.see(&owner);
+        self.enter_conversation(&target, SubjectKey::Session(owner));
+        Flow::Open(target)
+    }
+
+    /// Opens the conversation of the session `id`, the keys on the task `key` of its panel once
+    /// it lists it.
+    fn open_session_on(&mut self, id: &SessionId, key: TaskKey) -> Flow {
+        let flow = self.open_session(id);
+        let listed = self.thread_tasks().iter().any(|(task, _)| task.key == key);
+        if self.mode == Mode::Conversation && listed {
+            self.toggle_thread_focus();
+            self.thread_cursor = Some(ThreadCursor::Task(key));
+        }
+        flow
+    }
+
+    /// Goes back one view: the open project's picks emptied first, else the conversation on
+    /// screen left for the one it was opened from, its keys and cursor as they were, else for
+    /// the board. A new request left unsent goes to the board, its job stopped.
+    fn go_back(&mut self) -> Flow {
+        if self.selection().is_some() {
+            self.clear_selection();
+            return Flow::Continue;
+        }
+        let unsent = self.conversation == Some(SubjectKey::New)
+            && self
+                .new_request
+                .as_ref()
+                .is_some_and(|request| request.job.is_some() && !request.sent);
+        let previous = self.back.pop().filter(|_| !unsent);
+        let Some((target, view)) = previous.and_then(|view| Some((self.reopened(&view)?, view)))
+        else {
+            return self.detach();
+        };
+        let subject = match &view.thread {
+            Some(ThreadSession::Known(id)) => SubjectKey::Session(id.clone()),
+            _ => view.subject.clone(),
+        };
+        self.show_conversation(&target, subject);
+        self.thread_focus = view.focus;
+        self.thread_cursor = view.cursor;
+        if view.focus == ThreadFocus::Tasks {
+            self.open = view.open;
+        }
+        Flow::Open(target)
+    }
+
+    /// Where reopening `view` leads: its thread's session once known, else the task it was
+    /// opened on. None when neither opens inside the TUI.
+    fn reopened(&self, view: &ConversationView) -> Option<SessionTarget> {
+        let target = match (&view.thread, &view.subject) {
+            (Some(ThreadSession::Known(id)), _) | (_, SubjectKey::Session(id)) => {
+                self.owning_session(id)?.target()
+            }
+            (_, SubjectKey::Task(key)) => self.target(key)?,
+            (_, SubjectKey::New) => return None,
+        };
+        target.takes_terminal().then_some(target)
     }
 
     /// Opens the conversation of task `key`. No session known → a notice with the way out.
@@ -1452,6 +1594,7 @@ impl App {
         if self.mode == Mode::Conversation {
             self.mode = Mode::Board;
         }
+        self.back.clear();
         self.conversation = None;
         self.thread = None;
         self.attach_failed = None;
@@ -1468,6 +1611,29 @@ impl App {
         selection.toggle(task);
         if selection.is_empty() {
             self.clear_selection();
+        }
+    }
+
+    /// Picks the live task `key` of the project at `root` or takes it out, unless workspaces
+    /// are picked.
+    fn toggle_task_selection(&mut self, root: &Path, key: TaskKey) {
+        if !self.picked_workspaces.is_empty() {
+            self.notice = Some(WORKSPACES_ONLY.to_owned());
+            return;
+        }
+        let live = self
+            .projects()
+            .iter()
+            .filter(|project| project.root() == root)
+            .flat_map(|project| &project.tasks)
+            .any(|task| task.key == key && task.state.is_live());
+        if !live {
+            return;
+        }
+        let selection = self.selections.entry(root.to_path_buf()).or_default();
+        selection.toggle(key);
+        if selection.is_empty() {
+            self.selections.remove(root);
         }
     }
 
@@ -1782,16 +1948,14 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
         Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
         Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
-        Msg::FocusWorkspace(id) => app.focus_workspace(id),
-        Msg::OpenSession(id) => {
-            app.notice = None;
-            if let Some(owner) = app.owning_session(&id) {
-                let (target, owner) = (owner.target(), owner.id.clone());
-                app.thread_events_seen |= app.thread_events.see(&owner);
-                app.enter_conversation(&target, SubjectKey::Session(owner));
-                return Flow::Open(target);
-            }
+        Msg::ToggleTaskSelection(root, key) => app.toggle_task_selection(&root, key),
+        Msg::ClearPicks => {
+            app.picked_workspaces.clear();
+            app.selections.clear();
         }
+        Msg::FocusWorkspace(id) => app.focus_workspace(id),
+        Msg::OpenSession(id) => return app.open_session(&id),
+        Msg::OpenSessionOn(id, key) => return app.open_session_on(&id, key),
         Msg::ToggleThreadFocus => app.toggle_thread_focus(),
         Msg::SelectThreadCursor(row) => app.thread_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
@@ -1811,6 +1975,7 @@ pub fn update(app: &mut App, msg: Msg) -> Flow {
         Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
+        Msg::Back => return app.go_back(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
         Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
