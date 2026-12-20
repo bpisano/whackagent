@@ -66,7 +66,7 @@ pub enum SourceError {
     },
 }
 
-/// Where a project's task states live: task files, a GitHub board, a Plane project.
+/// Where a project's task states live: task files, a GitHub board.
 pub trait TaskSource: Send + Sync {
     /// The tasks of the project checked out at `checkouts`.
     ///
