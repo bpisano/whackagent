@@ -37,3 +37,6 @@ expect_used = "warn"
 [profile.release]
 lto = true
 strip = true
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The task files of a project, the copies its board shows, and its backlog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TaskFiles {
     source: FilesSource,
     checkouts: Checkouts,

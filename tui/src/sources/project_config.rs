@@ -16,7 +16,7 @@ const VERSION_KEY: &str = "whackagent_version";
 pub struct ProjectConfig {
     /// Where its task states live.
     pub backend: Backend,
-    /// Its board, `tasks.project`: `<owner>/<number>` on GitHub, a project URL on Plane. None
+    /// Its board, `tasks.project`: `<owner>/<number>` on GitHub. None
     /// when unset.
     pub board: Option<String>,
     /// Its task folder, relative to each checkout unless absolute.
@@ -150,15 +150,15 @@ fn bare(value: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    const CONFIG_TEXT: &str = "---\nwhackagent_version: 0.41.0   # plugin version\nprimary_language: rust\n\npaths:                 # where\n  backlog: .whackagent/BACKLOG.md\n  tasks: docs/tasks     # task files\n\ntasks:                 # where tasks live\n  backend: plane       # files | github | plane\n  project: https://plane.so/p/web\n\nbranch:\n  per_task: true\n  prefix: \"task/\"       # branch name\n";
+    const CONFIG_TEXT: &str = "---\nwhackagent_version: 0.41.0   # plugin version\nprimary_language: rust\n\npaths:                 # where\n  backlog: .whackagent/BACKLOG.md\n  tasks: docs/tasks     # task files\n\ntasks:                 # where tasks live\n  backend: github      # files | github\n  project: bpisano/3\n\nbranch:\n  per_task: true\n  prefix: \"task/\"       # branch name\n";
 
     #[test]
     fn reads_the_backend_and_task_folder() -> anyhow::Result<()> {
         assert_eq!(
             ProjectConfig::parse(CONFIG_TEXT)?,
             ProjectConfig {
-                backend: Backend::Plane,
-                board: Some("https://plane.so/p/web".to_owned()),
+                backend: Backend::Github,
+                board: Some("bpisano/3".to_owned()),
                 tasks: PathBuf::from("docs/tasks"),
                 backlog: PathBuf::from(".whackagent/BACKLOG.md"),
                 branch_prefix: "task/".to_owned(),
@@ -203,6 +203,14 @@ mod tests {
     fn refuses_an_unknown_backend() {
         assert!(matches!(
             ProjectConfig::parse("tasks:\n  backend: jira\n"),
+            Err(ConfigError::Backend(_))
+        ));
+    }
+
+    #[test]
+    fn refuses_plane_gone_from_the_plugin() {
+        assert!(matches!(
+            ProjectConfig::parse("tasks:\n  backend: plane\n"),
             Err(ConfigError::Backend(_))
         ));
     }
