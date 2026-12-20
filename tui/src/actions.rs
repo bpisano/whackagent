@@ -601,6 +601,8 @@ mod tests {
                 state: PrState::Open,
                 url: format!("https://github.com/acme/weathr/pull/{pr}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..in_state(number, TaskState::ToClose)
         }

@@ -4,9 +4,9 @@
 use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{
-    app::{App, ThreadCursor},
+    app::{App, Search, ThreadCursor},
     components::ListLine,
-    domain::{HistoryEntry, HistorySource, Session, ViewEntry},
+    domain::{EntrySource, HistoryEntry, HistorySource, Session, ViewEntry},
     screens::{thread_history::HistoryLine, workspace_timeline::TimelineLine},
 };
 
@@ -46,6 +46,49 @@ impl<'a> Below<'a> {
             Self::Workspace(entries) => entries
                 .iter()
                 .map(|entry| ThreadCursor::Entry(entry.id))
+                .collect(),
+        }
+    }
+
+    /// The rows of its entries, newest first, each with whether `search` finds it: in what
+    /// its row says, or in a task a workspace's entry worked on.
+    pub(super) fn search_rows(&self, search: &Search) -> Vec<(ThreadCursor, bool)> {
+        match self {
+            Self::Thread(history) => history
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let said = match entry.source {
+                        HistorySource::Session(session) => format!(
+                            "{} {}",
+                            session.command.as_deref().unwrap_or_default(),
+                            session.request.as_deref().unwrap_or(&session.title)
+                        ),
+                        HistorySource::PullRequest(pr) => format!("PR #{}", pr.number),
+                        HistorySource::Held(held) => held.to_string(),
+                    };
+                    (ThreadCursor::History(index), search.finds(&said))
+                })
+                .collect(),
+            Self::Workspace(entries) => entries
+                .iter()
+                .map(|entry| {
+                    let said = match entry.source {
+                        EntrySource::Run(run) => {
+                            let asked = entry.session.map_or_default(|session| {
+                                session.request.as_deref().unwrap_or(&session.title)
+                            });
+                            format!("{} {asked}", run.command)
+                        }
+                        EntrySource::Merged(number) => format!("PR #{number}"),
+                    };
+                    let found = search.finds(&said)
+                        || entry
+                            .tasks
+                            .iter()
+                            .any(|task| search.finds(&format!("{} {}", task.key, task.title)));
+                    (ThreadCursor::Entry(entry.id), found)
+                })
                 .collect(),
         }
     }
