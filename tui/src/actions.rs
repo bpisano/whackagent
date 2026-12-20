@@ -454,7 +454,11 @@ fn numbers(tasks: &[TaskKey]) -> impl Iterator<Item = TaskId> + '_ {
 
 #[cfg(test)]
 mod tests {
-    use std::{fmt::Write, time::SystemTime};
+    use std::{
+        fmt::Write,
+        sync::atomic::{AtomicBool, Ordering},
+        time::SystemTime,
+    };
 
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -1086,6 +1090,42 @@ mod tests {
         );
         assert!(calls.iter().all(|call| !call.starts_with("claude")));
         assert!(calls.contains(&"gh pr merge 60 --merge @ /repo/weathr".to_owned()));
+    }
+
+    #[test]
+    fn a_pr_github_moved_by_itself_meanwhile_still_merges() {
+        let mut app = stacked_pair();
+        let requests = press(
+            &mut app,
+            &[SPACE, DOWN, SPACE, KeyCode::Tab, KeyCode::Enter],
+        );
+        let moved = AtomicBool::new(false);
+        let runner = Arc::new(FakeRunner::with(move |command| {
+            if command.starts_with("gh pr edit 58") {
+                moved.store(true, Ordering::Relaxed);
+                return Err(RunError::Failed {
+                    program: PathBuf::from("gh"),
+                    stderr: "GraphQL: A pull request already exists for base branch 'main' and head branch 'wa/42-logout' (updatePullRequest)\n".to_owned(),
+                });
+            }
+            if command.starts_with("gh pr view 58 --json headRefName")
+                && moved.load(Ordering::Relaxed)
+            {
+                return Ok(r#"{"headRefName":"wa/42-logout","baseRefName":"main"}"#.to_owned());
+            }
+            Ok(github(command))
+        }));
+        let actions = Actions::new(runner.clone(), no_plugin());
+        let errors: Vec<String> = requests
+            .iter()
+            .filter_map(|request| actions.run(request).err())
+            .map(|error| error.to_string())
+            .collect();
+        assert_eq!(errors, Vec::<String>::new());
+        assert_eq!(
+            runner.calls().last().map(String::as_str),
+            Some("gh pr merge 58 --merge @ /repo/weathr")
+        );
     }
 
     #[test]
