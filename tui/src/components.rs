@@ -17,6 +17,7 @@ mod tab_bar;
 mod text_field;
 mod toolbar;
 mod viewport;
+mod wrap;
 
 pub use badge::Badge;
 pub use dialog::Dialog;
@@ -35,6 +36,7 @@ pub use tab_bar::{TabBar, TabScroll};
 pub use text_field::{Edit, TextField, TextInput};
 pub use toolbar::Toolbar;
 pub use viewport::Viewport;
+pub use wrap::wrap;
 
 use ratatui::text::{Line, Span};
 

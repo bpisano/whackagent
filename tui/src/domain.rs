@@ -48,7 +48,7 @@ pub use pull_request::{PrState, PullRequest};
 pub use release::newer_release;
 pub use selection::Selection;
 pub use session::{
-    JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
+    AskedQuestion, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource, command_name,
 };
 pub use session_link::{AgentId, LinkEvent, Running, SessionLink, StateChange};
 pub use session_target::{Local, Mark, Resolution, SessionTarget, resolve};
@@ -67,6 +67,6 @@ pub use thread_place::testing;
 pub use thread_place::{RECENTS_KEPT, ThreadPlace, day_of, today};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
-    InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask, Urgency, Workspace,
-    WorkspaceId, Workspaces,
+    EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
+    Urgency, ViewEntry, ViewTask, Workspace, WorkspaceId, WorkspaceView, Workspaces,
 };
