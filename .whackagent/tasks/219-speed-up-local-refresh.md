@@ -24,6 +24,7 @@ created: 2026-12-13
 - `cargo test` green.
 - ↑ shows only on a task whose branch has commits not pushed; changed or untracked files never light it.
 - A red snapshot test leaves no file git sees.
+- Merging a stack from the board goes through when GitHub has already moved a PR onto its new base; no error shown.
 
 ## Implementation
 
@@ -41,6 +42,8 @@ stacked on: wa/212-add-workspace-journal @ 0000b652
 - Round 1: `Git::unpushed`: reads only the ahead count (`git status --untracked-files=no`), changed files never count
   - `.gitignore`: `*.snap.new`, `*.pending-snap`
 - Files (round 1): `.gitignore`, `tui/src/sources/git.rs`
+- Round 2: `PullRequests::retarget`: a refused move reads the PR's base again; already on the wanted base → the merge goes on, else the refusal is reported as before
+- Files (round 2): `tui/src/actions.rs`, `tui/src/sources/pull_requests.rs`
 
 ## Review
 
@@ -55,6 +58,7 @@ diff: fb6c80ad83d7
 
 - Build and tests are the proof, no runtime check.
 - Round 1: Unit test: pushed branch with a changed file and an untracked .snap.new → not unpushed
+- Round 2: Unit test with GitHub's exact message: PR #58 already moved → merged, no error; red before the fix
 
 ## Feedback
 
@@ -66,4 +70,11 @@ diff: fb6c80ad83d7
 - Changes: `Git::unpushed`: reads only the ahead count (`git status --untracked-files=no`), changed files never count
   - `.gitignore`: `*.snap.new`, `*.pending-snap`
 - Verify: Unit test: pushed branch with a changed file and an untracked .snap.new → not unpushed
+
+### Round 2
+
+- Asked: j'ai voulu merger plein de branches et j'ai eu ça sur la TUI : "PR #234 non mergée : GraphQL: A pull request already exists for base branch 'sprint/workspaces' and head branch 'wa/218-add-undo-and-optimistic-actions'". Je ne veux pas de ça
+- Triage: defect: merging a stack from the board stops when GitHub moves the next PR onto its new base before the TUI does
+- Changes: `PullRequests::retarget`: a refused move reads the PR's base again; already on the wanted base → the merge goes on, else the refusal is reported as before
+- Verify: Unit test with GitHub's exact message: PR #58 already moved → merged, no error; red before the fix
 
