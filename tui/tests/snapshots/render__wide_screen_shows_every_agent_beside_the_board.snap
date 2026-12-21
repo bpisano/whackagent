@@ -30,4 +30,4 @@ expression: "render::to_text(&app, TERMINAL)"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   ⇥ close   n nouvelle demande   s sprint   x archiver   ? aide
+ ↵ conversation   n nouvelle demande   x archiver   ? aide

@@ -147,6 +147,23 @@ mod tests {
     }
 
     #[test]
+    fn an_archived_workspace_a_search_found_is_no_choice() {
+        let mut project = Project::new("/repo/weathr");
+        project.tasks = vec![Task::new(task_42().1, "Add login", TaskState::Todo)];
+        let mut app = App::new(vec![project]);
+        let journal = format!("{JOURNAL}\n{{\"event\":\"archive\",\"ws\":\"W17\"}}");
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&journal)));
+        for key in "/inbox".chars() {
+            let msg = crate::screens::ActiveScreen::new(&app).on_key(KeyCode::Char(key).into());
+            msg.map(|msg| update(&mut app, msg));
+        }
+        assert_eq!(app.inbox().len(), 2, "the search lists W17");
+        update(&mut app, Msg::ShowMoveDialog(vec![task_42()]));
+        let choices = app.move_dialog().map(|dialog| dialog.choices().to_vec());
+        assert_eq!(choices, Some(vec![Some(WorkspaceId("W16".to_owned())), None]));
+    }
+
+    #[test]
     fn enter_moves_the_task_to_the_workspace_under_the_cursor() {
         let mut app = moving_42();
         press(&mut app, KeyCode::Down);

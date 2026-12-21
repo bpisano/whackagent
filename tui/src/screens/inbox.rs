@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use ratatui::{
     buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent},
@@ -6,17 +8,20 @@ use ratatui::{
     text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod workspace_row;
 
 use workspace_row::WorkspaceRow;
 
-use super::board::NEW_CONVERSATION;
+use super::board::{self, NEW_CONVERSATION};
 use crate::{
-    app::{App, Focus, Msg, PanelRow, Search},
-    components::{Emphasis, EmptyState, Found, List, ListLine, ListMove, Panel, Row, Scroll},
-    domain::{InboxGroup, InboxWorkspace, PlanStep, Task, TaskState, WorkspaceId},
+    actions::Action,
+    app::{App, Focus, Msg, NO_SESSION_KNOWN, ONE_PROJECT_ONLY, PanelRow, Purpose, Search},
+    components::{Emphasis, EmptyState, Found, List, ListLine, ListMove, Panel, Row, Scroll, wrap},
+    domain::{
+        InboxGroup, InboxWorkspace, NextStep, PlanStep, Project, Task, TaskKey, TaskState,
+        WorkspaceId,
+    },
     domain_components::{
         plan_step::{self, PlanStepRow, Stage},
         state_badge,
@@ -70,6 +75,16 @@ pub enum PanelKey {
     Passed,
 }
 
+/// The tasks the inbox's keys act on.
+enum Targets<'a> {
+    /// None: no task is picked, the cursor is on a workspace or a closed task.
+    Nothing,
+    /// These tasks of this project.
+    In(&'a Project, Vec<TaskKey>),
+    /// Tasks picked in several projects.
+    SeveralProjects,
+}
+
 /// Every project's workspaces not archived: those asking for an action first, then the running
 /// ones, then the rest, two blank lines between two groups. Each shows the tasks it holds, its
 /// question under the task it is about.
@@ -90,7 +105,9 @@ impl<'a> Inbox<'a> {
 
     /// What the inbox does with `key` while it has the focus. `x` archives the picked
     /// workspaces, else cancels the picked tasks, else acts on the cursor's: archives its
-    /// workspace, cancels its task. `m` asks where to move the picked tasks, else the cursor's. `↵` on a task opens its workspace on it.
+    /// workspace, cancels its task. `m`, `⇥` and `s` act on the picked tasks, else the cursor's,
+    /// `R` and `o` on the cursor's alone, all in that task's own project. `↵` on a task opens its
+    /// workspace on it.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> PanelKey {
         let workspaces = self.app.inbox();
@@ -116,18 +133,22 @@ impl<'a> Inbox<'a> {
                 .filter(|listed| listed.project.root() == root)
                 .find(|listed| listed.tasks.iter().any(|task| task.key == *key))
                 .and_then(|listed| listed.session);
-            return PanelKey::Taken(
-                session.map(|session| Msg::OpenSessionOn(session.id.clone(), key.clone())),
-            );
+            return PanelKey::Taken(Some(session.map_or_else(
+                || Msg::OpenIn(root.clone(), key.clone()),
+                |session| Msg::OpenSessionOn(session.id.clone(), key.clone()),
+            )));
         }
         let id = under.map(|listed| &listed.workspace.id);
         let picked = self.app.picked_workspaces();
         let msg = match key.code {
             KeyCode::Left | KeyCode::Char('h') => Some(Msg::Focus(Focus::Board)),
             KeyCode::Right | KeyCode::Char('l') => None,
-            KeyCode::Enter => under
-                .and_then(|listed| listed.session)
-                .map(|session| Msg::OpenSession(session.id.clone())),
+            KeyCode::Enter => under.map(|listed| {
+                listed.session.map_or_else(
+                    || Msg::ActionFailed(NO_SESSION_KNOWN.to_owned()),
+                    |session| Msg::OpenSession(session.id.clone()),
+                )
+            }),
             KeyCode::Char(' ') => cursor.map(|row| match row {
                 PanelRow::Workspace(id) => Msg::ToggleWorkspaceSelection(id.clone()),
                 PanelRow::Task(root, key) => Msg::ToggleTaskSelection(root.clone(), key.clone()),
@@ -138,7 +159,7 @@ impl<'a> Inbox<'a> {
                 Some(Msg::ArchiveWorkspaces(picked.iter().cloned().collect()))
             }
             KeyCode::Char('x') if self.app.picked_tasks() > 0 => {
-                Some(Msg::Cancel(self.app.picked_task_keys()))
+                self.cancel(self.app.picked_task_keys())
             }
             KeyCode::Char('m') if self.app.picked_tasks() > 0 => {
                 Some(Msg::ShowMoveDialog(self.app.picked_task_keys()))
@@ -150,12 +171,120 @@ impl<'a> Inbox<'a> {
                 _ => None,
             },
             KeyCode::Char('x') => match cursor {
-                Some(PanelRow::Task(root, key)) => Some(Msg::Cancel(vec![(root.clone(), key.clone())])),
+                Some(PanelRow::Task(root, key)) => self.cancel(vec![(root.clone(), key.clone())]),
                 _ => id.map(|id| Msg::ArchiveWorkspaces(vec![id.clone()])),
             },
+            KeyCode::Tab => self.run_next(cursor),
+            KeyCode::Char('s') => self.ask_sprint(cursor),
+            KeyCode::Char('o') => self.toggle_plan(cursor),
+            KeyCode::Char('R') => self
+                .release_at(cursor)
+                .map(|(project, purpose)| Msg::OpenFieldIn(project.root().to_path_buf(), purpose)),
             _ => return PanelKey::Passed,
         };
         PanelKey::Taken(msg)
+    }
+
+    /// The project and the task of the row `cursor`, none on a workspace.
+    fn task_at(self, cursor: Option<&PanelRow>) -> Option<(&'a Project, &'a Task)> {
+        let PanelRow::Task(root, key) = cursor? else {
+            return None;
+        };
+        let project = self.app.project_at(root)?;
+        let task = project.tasks.iter().find(|task| task.key == *key)?;
+        Some((project, task))
+    }
+
+    /// The picked tasks, else the live one at `cursor`. None while workspaces are picked.
+    fn targets(self, cursor: Option<&PanelRow>) -> Targets<'a> {
+        if !self.app.picked_workspaces().is_empty() {
+            return Targets::Nothing;
+        }
+        let picked = self.app.picked_task_keys();
+        let Some((root, _)) = picked.first() else {
+            return self
+                .task_at(cursor)
+                .filter(|(_, task)| task.state.is_live())
+                .map_or(Targets::Nothing, |(project, task)| {
+                    Targets::In(project, vec![task.key.clone()])
+                });
+        };
+        if picked.iter().any(|(other, _)| other != root) {
+            return Targets::SeveralProjects;
+        }
+        self.app
+            .project_at(root)
+            .map_or(Targets::Nothing, |project| {
+                Targets::In(project, picked.iter().map(|(_, key)| key.clone()).collect())
+            })
+    }
+
+    /// `⇥`: the next step of the [`Self::targets`] in their project, its merges asked first.
+    fn run_next(self, cursor: Option<&PanelRow>) -> Option<Msg> {
+        match self.targets(cursor) {
+            Targets::Nothing => None,
+            Targets::SeveralProjects => Some(Msg::ActionFailed(ONE_PROJECT_ONLY.to_owned())),
+            Targets::In(project, tasks) => {
+                let step = board::next_step_of(project, &tasks)?;
+                let root = project.root().to_path_buf();
+                Some(if step.merges().is_empty() {
+                    Msg::ActIn(root, Action::Next(step))
+                } else {
+                    Msg::OpenFieldIn(root, Purpose::Next(step))
+                })
+            }
+        }
+    }
+
+    /// `s`: asks for the sprint of the [`Self::targets`] their project can change.
+    fn ask_sprint(self, cursor: Option<&PanelRow>) -> Option<Msg> {
+        match self.targets(cursor) {
+            Targets::Nothing => None,
+            Targets::SeveralProjects => Some(Msg::ActionFailed(ONE_PROJECT_ONLY.to_owned())),
+            Targets::In(project, mut tasks) => {
+                tasks.retain(|task| board::can_change(project, task));
+                (!tasks.is_empty()).then(|| {
+                    Msg::OpenFieldIn(project.root().to_path_buf(), Purpose::Sprint(tasks))
+                })
+            }
+        }
+    }
+
+    /// `o`: the plan of the task at `cursor` whole on the board beside, while that board shows it.
+    fn toggle_plan(self, cursor: Option<&PanelRow>) -> Option<Msg> {
+        let (project, task) = self.task_at(cursor)?;
+        let on_board = self.app.open_project().map(Project::root) == Some(project.root());
+        (on_board && task.plan.is_some()).then(|| Msg::TogglePlan(task.key.clone()))
+    }
+
+    /// Releasing the lock of the task at `cursor`, in its project, when it can be.
+    fn release_at(self, cursor: Option<&PanelRow>) -> Option<(&'a Project, Purpose)> {
+        let (project, task) = self.task_at(cursor)?;
+        Some((project, board::release_of(project, task)?))
+    }
+
+    /// `x` on tasks: cancels those of `tasks` their project can change.
+    fn cancel(self, mut tasks: Vec<(PathBuf, TaskKey)>) -> Option<Msg> {
+        tasks.retain(|(root, key)| {
+            self.app
+                .project_at(root)
+                .is_some_and(|project| board::can_change(project, key))
+        });
+        (!tasks.is_empty()).then_some(Msg::Cancel(tasks))
+    }
+
+    /// What `⇥` runs, none when it runs nothing.
+    pub(super) fn next_step(self) -> Option<NextStep> {
+        match self.targets(self.cursor_row().as_ref()) {
+            Targets::In(project, tasks) => board::next_step_of(project, &tasks),
+            Targets::Nothing | Targets::SeveralProjects => None,
+        }
+    }
+
+    /// The lock `R` releases, none when the cursor's can't be.
+    pub(super) fn release(self) -> Option<Purpose> {
+        self.release_at(self.cursor_row().as_ref())
+            .map(|(_, purpose)| purpose)
     }
 
     /// The workspace the inbox lists first, none while it lists none.
@@ -324,7 +453,12 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
         let question = |indent: u16| {
             listed.question.into_iter().flat_map(move |question| {
                 let room = width.saturating_sub(indent + 1 + spacing::WORD_GAP);
-                wrap(question.text, room, QUESTION_LINES)
+                let lines = if room == 0 {
+                    Vec::new()
+                } else {
+                    wrap(question.text, room, QUESTION_LINES)
+                };
+                lines
                     .into_iter()
                     .map(move |text| Entry::Question { indent, text })
             })
@@ -378,7 +512,7 @@ impl TaskRow<'_> {
     fn render(self, frame: usize, area: Rect, buf: &mut Buffer) {
         let task = self.task;
         let (icon, tone) = match task.state {
-            _ if task.pending => (state_badge::pending(frame), Tone::Dim),
+            _ if task.pending.is_some() => (state_badge::pending(frame), Tone::Dim),
             TaskState::Done => (state_badge::FINISHED, Tone::Dim),
             TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
             _ => (state_badge::of_task(task, frame), Tone::Normal),
@@ -401,52 +535,6 @@ impl TaskRow<'_> {
 fn indented(area: Rect, cells: u16) -> Rect {
     let [_, rest] = Layout::horizontal([Constraint::Length(cells), Constraint::Fill(1)]).areas(area);
     rest
-}
-
-/// `text` on lines of `width` columns cut between words, `max` of them at most, the last one
-/// ending on `…` when some text is left. None without room.
-fn wrap(text: &str, width: u16, max: usize) -> Vec<String> {
-    let width = usize::from(width);
-    if width == 0 {
-        return Vec::new();
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if line.width() + 1 + word.width() <= width => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    let cut = lines.len() > max;
-    lines.truncate(max);
-    let last = lines.len().saturating_sub(1);
-    for (index, line) in lines.iter_mut().enumerate() {
-        let cut = cut && index == last;
-        if cut || line.width() > width {
-            shorten(line, width);
-        }
-    }
-    lines
-}
-
-/// Ends `line` on `…` within `width` columns.
-fn shorten(line: &mut String, width: usize) {
-    let mut room = width.saturating_sub(glyphs::ELLIPSIS.width());
-    let kept = line
-        .chars()
-        .take_while(|letter| {
-            let cells = letter.width().unwrap_or_default();
-            let fits = cells <= room;
-            room = room.saturating_sub(cells);
-            fits
-        })
-        .map(char::len_utf8)
-        .sum();
-    line.truncate(kept);
-    line.push_str(glyphs::ELLIPSIS);
 }
 
 /// The inbox line by line, its workspaces as sections: blank lines around them.
@@ -785,6 +873,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn x_leaves_a_task_its_board_cannot_change_alone() {
+        let slug = TaskKey::Slug("add-login".to_owned());
+        let mut project = Project::new("/repo");
+        project.backend = crate::domain::Backend::Github;
+        project.tasks = vec![Task::new(slug.clone(), "Add login", TaskState::Todo)];
+        let mut app = App::new(vec![project]);
+        let journal = r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"claim","ws":"W1","task":"add-login"}"#;
+        update(&mut app, Msg::Workspaces(Workspaces::fold(journal)));
+        update(&mut app, Msg::SelectPanel(PanelRow::Task("/repo".into(), slug.clone())));
+        assert_eq!(press(&app, KeyCode::Char('x')), PanelKey::Taken(None));
+        update(&mut app, Msg::ToggleTaskSelection("/repo".into(), slug));
+        assert_eq!(press(&app, KeyCode::Char('x')), PanelKey::Taken(None));
+    }
+
+    #[test]
+    fn a_session_at_work_shows_dots_over_its_task_to_test_not_over_a_question()
+    -> anyhow::Result<()> {
+        let journal = r#"{"event":"launch","ws":"W1","project":"/Users/me/Dev/whackagent"}
+{"event":"job","ws":"W1","job":"auto"}
+{"event":"claim","ws":"W1","task":42}"#;
+        let of = |task: Task| {
+            let mut app = app(
+                vec![task],
+                vec![session("auto", "wa-autopilot", SessionStatus::Running)],
+                journal,
+            );
+            update(&mut app, Msg::Progress(None));
+            app
+        };
+        let working = of(task(42, "Add workspace registry", TaskState::ToTest));
+        let titled = |app: &App| -> anyhow::Result<String> {
+            let shown = text(&draw(app, 8)?);
+            let of_workspace = |line: &&str| line.contains("wa-autopilot");
+            Ok(shown.lines().find(of_workspace).unwrap_or_default().to_owned())
+        };
+        let shown = titled(&working)?;
+        assert!(shown.contains(glyphs::thinking(working.frame())), "{shown}");
+        assert!(working.is_animating());
+        let asking = of(Task {
+            mark: Some(Mark::Asking),
+            ..task(42, "Add workspace registry", TaskState::Coding)
+        });
+        let shown = titled(&asking)?;
+        assert!(shown.contains(glyphs::QUESTION), "{shown}");
+        Ok(())
+    }
+
     /// Presses `code` in the inbox of `app` and applies what it asks.
     fn apply(app: &mut App, code: KeyCode) {
         if let PanelKey::Taken(Some(msg)) = press(app, code) {
@@ -805,8 +942,14 @@ mod tests {
         assert!(app.picked_workspaces().is_empty());
         assert_eq!(app.notice(), Some("sélection : tâches seulement"));
         assert_eq!(app.panel_cursor(), Some(&PanelRow::Workspace(id("W15"))));
+        update(&mut app, Msg::SelectPanel(task_row(199)));
+        apply(&mut app, KeyCode::Char(' '));
+        assert_eq!((app.picked_tasks(), app.notice()), (2, None));
+        update(&mut app, Msg::SelectPanel(PanelRow::Workspace(id("W15"))));
+        apply(&mut app, KeyCode::Char(' '));
+        assert!(app.notice().is_some());
         apply(&mut app, KeyCode::Esc);
-        assert_eq!(app.picked_tasks(), 0);
+        assert_eq!((app.picked_tasks(), app.notice()), (0, None));
         apply(&mut app, KeyCode::Char(' '));
         assert_eq!(app.picked_workspaces().len(), 1);
         update(&mut app, Msg::SelectPanel(task_row(42)));
@@ -820,16 +963,6 @@ mod tests {
         let backend = draw(&App::new(vec![Project::new("/repo")]), 6)?;
         insta::assert_snapshot!(backend);
         Ok(())
-    }
-
-    #[test]
-    fn a_long_question_is_cut_after_three_lines() {
-        assert_eq!(
-            wrap("one two three four five six", 8, 3),
-            ["one two", "three", "four…"]
-        );
-        assert_eq!(wrap("abcdefghij", 5, 3), ["abcd…"]);
-        assert_eq!(wrap("short", 0, 3), Vec::<String>::new());
     }
 
     #[test]

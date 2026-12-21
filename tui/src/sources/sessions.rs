@@ -270,7 +270,8 @@ impl SessionsSource {
         Ok(sessions)
     }
 
-    /// The sessions not in `live` whose transcript moved in the last [`ENDED_KEPT`], as of `now`.
+    /// The sessions not in `live` whose transcript moved in the last [`ENDED_KEPT`], as of `now`,
+    /// the last active first.
     /// An ended session's transcript no longer changes: each is read once. One that can't be
     /// read, deleted mid-list say, is left out rather than failing the live sessions with it.
     fn ended(
@@ -286,11 +287,16 @@ impl SessionsSource {
             self.read_ended(live, now)?;
             self.ended_listed = Some((Instant::now(), live.clone()));
         }
-        Ok(self
+        let mut sessions: Vec<Session> = self
             .ended
             .values()
             .filter_map(|ended| ended.session.clone())
-            .collect())
+            .collect();
+        // The same list every time, whatever order the map gives: one unchanged redraws nothing.
+        sessions.sort_by(|a, b| {
+            (b.last_active.cmp(&a.last_active)).then_with(|| a.id.0.cmp(&b.id.0))
+        });
+        Ok(sessions)
     }
 
     /// Reads the transcripts [`Self::ended`] lists.
@@ -366,30 +372,30 @@ impl SessionsSource {
     fn session_files(&mut self) -> Result<Vec<SessionFile>, SessionError> {
         let mut files = Vec::new();
         for path in self.session_paths()? {
-            let file = self.files.get(&path, |path| {
-                Ok::<_, SessionError>(read_session_file(path))
-            })?;
-            files.extend(file.clone());
+            // One that can't be read now is left out of this list alone.
+            if let Ok(file) = self.files.get(&path, read_session_file) {
+                files.extend(file.clone());
+            }
         }
         self.files.sweep();
         Ok(files)
     }
 }
 
-/// The session file at `path`, none when it can't be read.
-fn read_session_file(path: &Path) -> Option<SessionFile> {
-    let text = fs::read_to_string(path).ok()?;
-    let file: SessionFile = serde_json::from_str(&text).ok()?;
-    Some(SessionFile {
-        modified: modified(path),
-        ..file
-    })
+/// The session file at `path`, none when its text is no session.
+fn read_session_file(path: &Path) -> io::Result<Option<SessionFile>> {
+    let text = fs::read(path)?;
+    Ok(serde_json::from_slice(&text)
+        .ok()
+        .map(|file: SessionFile| SessionFile {
+            modified: modified(path),
+            ..file
+        }))
 }
 
-/// The agent meta file at `path`, none when it can't be read.
-fn read_agent_meta(path: &Path) -> Option<AgentMeta> {
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+/// The agent meta file at `path`, none when its text is no agent meta.
+fn read_agent_meta(path: &Path) -> io::Result<Option<AgentMeta>> {
+    Ok(serde_json::from_slice(&fs::read(path)?).ok())
 }
 
 fn read_tail_facts(path: &Path) -> Result<TailFacts, SessionError> {
@@ -506,10 +512,8 @@ fn agents(
         let written = fs::metadata(&meta)
             .and_then(|metadata| metadata.modified())
             .ok();
-        let Some(meta) = metas
-            .get(&meta, |path| Ok::<_, SessionError>(read_agent_meta(path)))?
-            .clone()
-        else {
+        // One that can't be read now is left out of this list alone.
+        let Ok(Some(meta)) = metas.get(&meta, read_agent_meta).cloned() else {
             continue;
         };
         if let Some(written) = written
@@ -656,6 +660,63 @@ mod tests {
         assert_eq!(source.parses(), before);
         assert_eq!(first.len(), 100);
         assert_eq!(second, first);
+        Ok(())
+    }
+
+    #[test]
+    fn ended_sessions_keep_their_order_the_last_active_first() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = transcript::folder(home.path(), Path::new("/repo"));
+        fs::create_dir_all(&folder)?;
+        let now = SystemTime::now();
+        for (id, minutes) in [("c", 5), ("a", 9), ("e", 5), ("b", 1), ("d", 7)] {
+            let path = folder.join(format!("{id}.jsonl"));
+            fs::write(&path, "{\"type\":\"user\",\"cwd\":\"/repo\"}\n")?;
+            fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(now - Duration::from_mins(minutes))?;
+        }
+        // Each source has its own map, in its own order.
+        for _ in 0..5 {
+            let ids: Vec<String> = list(home.path())?
+                .into_iter()
+                .map(|session| session.id.0)
+                .collect();
+            assert_eq!(ids, ["b", "c", "e", "d", "a"]);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_could_not_be_read_once_is_read_again() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        fixture_50(home.path())?;
+        let closed = [
+            home.path().join("sessions/7.json"),
+            transcript::folder(home.path(), Path::new("/wt/8"))
+                .join("s8/subagents/agent-a8.meta.json"),
+        ];
+        let allow = |mode: u32| {
+            closed
+                .iter()
+                .try_for_each(|path| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
+        };
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        let shown = |sessions: &[Session], id: &str| {
+            sessions
+                .iter()
+                .any(|session| session.id.0 == id && !session.ended)
+        };
+        allow(0o000)?;
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert!(shown(&sessions, "s8") && !shown(&sessions, "s7"));
+        assert!(!shown(&sessions, "agent-a8"));
+        allow(0o644)?;
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert!(shown(&sessions, "s7") && shown(&sessions, "agent-a8"));
         Ok(())
     }
 

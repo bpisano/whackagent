@@ -34,13 +34,11 @@ Product objects and notions, their states, roles, plans.
 | Project color | hue | | `ProjectHue` | a project's hue, picked or derived from its name |
 | PR flow | GitHub flow | | `pr flow` | rounds pushed, draft PR, done only on merge |
 | Local flow | | | | no PR: `close.strategy` lands, `/wa-close` sets done |
-| Inbox | | agents panel | `inbox` | right third of the TUI: root workspaces, action needed first (sprint Workspaces) |
-| Thread | request, conversation | | `Session` (TUI) | one session the user launched, shown in the inbox |
-| Workspace | | thread | `Workspace` | one session the TUI launched + the tasks it works on, id `W15`; replaces Thread → [[protos/tui-workspaces]] |
-| Workspace journal | registry | links | `workspaces.jsonl` | append-only events that are the truth for workspaces, folded by the TUI |
+| Inbox | | agents panel | `inbox` | right third of the TUI: root workspaces, action needed first → [[tui]] |
+| Workspace | | thread | `Workspace` | one session the TUI launched + the tasks it works on, id `W15` → [[tui]] |
+| Workspace journal | registry | links | `workspaces.jsonl` | append-only events that are the truth for workspaces → [[scripts-and-hooks]] |
 | Timeline | history | | `timeline` | a workspace's entries, one per command run, newest first |
-| Récents | recents | history | `Recents` | finished threads before today, kept 7 days, folded |
-| Archive | | delete | `x` | move a thread to `Récents` before midnight |
+| Archive | | delete | `archived` | workspaces out of the inbox: all tasks done, or `x`; found by search → [[tui]] |
 | Runner | | | `wa-run` | the script that drives autopilot, feedback and close |
 | Planner | | | `agents/wa-planner.md` | agent splitting a task into detailed bricks before coding |
 | Route | | | `route` | path a feedback round takes: direct or planned |
@@ -63,5 +61,5 @@ A named piece of UI, reused or talked about on its own. UI projects only.
 | Selection box | action bar | | Web board | floating box of actions on picked tasks |
 | Modale projet | project dialog | `project_details` | TUI board | `p`: open project's details + color picker → [[protos/141-add-project-color-picker]] |
 | Brick | | | | one build step of the planner's plan, coded in order |
-| Toolbar | | `Toolbar` | TUI | line above the hint bar, shown while a confirm or search waits |
-| Hint bar | footer | `hints` | TUI | bottom line: keys of what has the cursor |
+| Hint bar | footer, toolbar | `Toolbar` | TUI | bottom line: keys of what has the cursor |
+| Prompt | toolbar | `Prompt` | TUI | line above the hint bar, while a merge confirm or search waits → [[tui]] |

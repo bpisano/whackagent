@@ -163,13 +163,19 @@ impl PullRequests {
         Ok(merged.into_iter().next().map(|merged| merged.base_ref_name))
     }
 
-    /// Moves the pull request `pr` onto `base`.
+    /// Moves the pull request `pr` onto `base`. GitHub moves it there by itself when the branch
+    /// it was on is deleted at its merge, then refuses the same move: already there is done.
     ///
     /// # Errors
-    /// [`SourceError`] when `gh` refuses.
+    /// [`SourceError`] when `gh` refuses and `pr` isn't on `base`.
     pub fn retarget(&self, pr: u32, base: &str, root: &Path) -> Result<(), SourceError> {
-        self.gh(&["pr", "edit", &pr.to_string(), "--base", base], root)?;
-        Ok(())
+        let Err(refused) = self.gh(&["pr", "edit", &pr.to_string(), "--base", base], root) else {
+            return Ok(());
+        };
+        match self.branches(pr, root) {
+            Ok(now) if now.base_ref_name == base => Ok(()),
+            _ => Err(refused),
+        }
     }
 
     /// Merges the pull request `pr` with a merge commit.

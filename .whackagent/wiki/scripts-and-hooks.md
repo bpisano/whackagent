@@ -1,64 +1,33 @@
 # Scripts and hooks
 
-Plugin scripts in `scripts/`, run by skills and by Claude Code hooks.
+Plugin scripts in `scripts/`, run by skills and Claude Code hooks.
 
-## Runner
+## Tool `wa`
 
-`scripts/wa-run` drives `/wa-autopilot`, `/wa-feedback`, `/wa-close` (#190). Why: script holds flow, model only judges → far fewer tokens, nothing lands while red.
+`scripts/wa`: every mechanical step of a command, run by model, never by user. Skills pilot, `wa` holds gates.
 
-- Those 3 skills: run `wa-run`, relay output + questions. `/wa-code` stays skill (talks with user).
-- Script writes every file but code, runs build + tests, commits, pushes. Models answer JSON only, validated against schema.
-- Entry `scripts/wa-run`, code in `scripts/wa_run/`: one state table per command (`close.py`, `autopilot.py`, `feedback.py`), driver `machine.py`, model calls `calls.py`.
-- State = guard + action. Next state picked by script, never by model output. Failed guard → task stops with reason, never skips.
-- Plumbing called as is: `wa-flow`, `wa-round` (git + board jobs, `reference/round.md`), `wa-build`, `voice-check`, `wa-plan`.
-- Backends `files`, `github`. Plane stops → #191.
-
-### Flows
-
-- close: take → review → autofix (≤ 3 rounds) → record → wiki → gate → land → publish → sprint. PR-flow sprint complete → PR not opened by runner, prints `wa-round sprint` command.
-- autopilot: brief (planner) → waves → code → held runtime check → guard → report → deliver → publish. Wave ≤ 3 tasks with independent briefs; doubt → sequential. Stop after take → task blocked with question, batch goes on.
-- feedback: take → triage → rules → fix → guard → report → deliver → publish. Triaged files ≤ `steps.feedback_plan_files` (2) → coder direct, else planner first. New behavior without file estimate → planner.
-- Test branch round: notes sorted by owner task, one fix commit each, no task file or report.
-- Guard: script reruns build + tests after coder, red → coder resumed ≤ 3 rounds. Receipt never trusted.
-- Baseline: autopilot runs tests once on the base before any call. Red by name → those tests never block a task (`tests ⚠️ n already red on the base`), coder told. Red, no name readable → batch stops before any call.
-- Output: line-buffered, `⏳` / `✓` / `✗` line per model call. Skills run it in background, never relay it: user follows in Claude Code's task list (relay via Monitor measured +45% cost, dropped). User lines in `discussion_language` (fr/en), models write receipt text in it.
-
-### Model calls
-
-- One lean `claude -p` per call: agent file + needed reference sections, no skills, user settings or MCP (runtime check server: `WA_RUN_MCP_CONFIG`).
-- Invalid JSON → one retry, then task stops.
-- Defaults: planner, verifier opus; coder, implementer, triage, wiki, commit-split, pr-writer sonnet. Override: config `models.<role>`, `models.effort*` (default medium); env `WA_RUN_MODELS`, `WA_RUN_EFFORT` win.
-- Planner: `agents/wa-planner.md`, bricks with `detail` so coder writes without exploring.
-- Findings on files no agent may edit (task file, reports, backlog, config) capped at 🟡, else landing blocked for good.
-
-### Questions and resume
-
-- Question → exit 3 + `WA-ASK: {…}`. Caller asks, reruns with `--resume <run> --answer`.
-- Run file `<git-common-dir>/whackagent/runs/<run-id>.json`, saved after transitions and model calls. `--resume last` → newest run of same command, unfinished first.
-- Halt after take → lock freed; card back to previous state when nothing pushed. Question keeps lock.
-- Exit 0 done · 1 task stopped · 2 usage · 3 asks.
-
-### Wiki and split
-
-- Wiki agent (`agents/wa-wiki.md`) runs beside review, returns pages; script writes them. `compress_wiki: true` → pages asked compressed.
-- Page red on `voice-check --ai` → one retry, then dropped with ⚠️. Path outside wiki dir refused.
-- Glossary rows appended after last table row of file, known terms skipped.
-- Commit split skipped on small diff (`steps.split_min_files`, `steps.split_min_lines`, one Changes line). Else model returns steps, script builds each on `wa-split/<key>`, final tree must equal head, else history kept.
-
-### Worktrees and bench
-
+- Verbs: `autopilot open`, `take`, `check`, `done`, `publish`, `finish`, `feedback …`, `close …`, `plan`, `fixup`, `doctor`, `ids`, `clean`, `say`, `shots …`. Listed in header of `scripts/wa`.
+- Gates: `done` and `close finalize` need green check; `close finalize` needs fresh review with no open finding + wiki answer; `publish` needs green PR check. Exit 0 ok · 1 stop · 2 usage.
+- Plumbing it calls: `wa-flow`, `wa-round`, `wa-build`, `wa-plan`, `wa-clean`, `voice-check`.
+- Backends `files`, `github`. Plane gone: no `plane-board`.
+- `wa plan` writes `plan-<key>.json`, read by TUI for plan progress.
+- Stop hook `scripts/wa-stop`: end-of-turn checks (task taken not delivered, close not finalized, answer wording), max 2 blocks in a row.
 - `wa-worktree-seed` also sets up git submodules, from main checkout copy when present.
-- `scripts/bench <base sha> <branch sha> --fixture <name>`: two plugin versions on fixed project, hidden tests + blind quality score. Fixtures `todo`, `bookmarks`, `bookmarks-big` in `scripts/bench-fixtures/`. Spends subscription tokens.
+- `scripts/bench <base sha> <branch sha> --fixture <name>`: two plugin versions on fixed project, hidden tests + blind quality score. Fixtures in `scripts/bench-fixtures/`. Spends subscription tokens.
 
-## Session links
+## Git helpers
 
-`scripts/session_links.py` writes `links.json` (git common dir): which session touched which task. Read by the TUI for threads and [[tui]] history.
+`scripts/git_tools.py` (stdlib): `git(cwd, …)` output or none, `main_checkout(cwd)` = project a worktree belongs to, `task_key(stem)` = task a file stem names, keyed as in TUI (`12-add-login` → 12). Imported by `workspaces.py` and board scripts.
 
-- Row kinds: lock claim (phase, + `from`/`to` when the claim moved the card), `create`, state row `from → to`, `touch`.
-- `scripts/board-hook` (PostToolUse) records them for every backend:
-  - Edit or Write of a `{tasks}` file whose `status:` changed → state row `from → to`.
-  - Same edit, status kept → one `touch` row per session and task (files `/wa-feedback` shows in history).
-  - `git push`, `gh pr merge|close` → reconcile; moves it made linked, even when reconcile fails on one PR (error in `reconcile.log`).
-- Board claim + its push reconcile cancel out: a feedback round shows no state change.
-- `/clear` copies claims to the new session without their move.
-- Old content unknown → nothing written.
+## Workspace journal
+
+`scripts/workspaces.py` appends to `~/.cache/whackagent/workspaces.jsonl` (`$WA_WORKSPACES_FILE` in tests): one JSON event per line, stamped `at`, under `flock`, so two writers never tear a line. Replaces session links (`links.json`, `session_links.py`, removed, no migration). TUI folds it → [[tui]].
+
+- Event: task events carry `event`, `task`, `project` (main checkout), optional `phase`, `from`, `to`, and `ws` = `$WA_WORKSPACE`. Variable unset → no `ws`: task outside any workspace.
+- Writers:
+  - `github-board` on create, claim, release, state change. `files-board` has no such verb: its changes reach journal through hook.
+  - `wa-flow` on each state change it makes (`wa take`, `done`, close…).
+  - `scripts/board-hook` (PostToolUse): edit of `{tasks}` file whose `status:` changed → `state` (or `create`); `git push`, `gh pr merge|close` → reconcile, its moves journaled too. `/clear` (SessionStart) → `job` line: new session id stays in its workspace.
+  - TUI: `launch` (id, kind, command, project), `job` (names session once started), `resume`, `move`, `archive`, `unarchive`, `absorb`, `restoring` / `restore-refused` (undo of a cancel asked, then refused), `state` for `files` tasks it cancels or puts back.
+- Failed write never fails board action: caller reports error text.
+- Fold rules (Rust, `domain/workspaces.rs`): one task = one workspace; event of another project than the workspace's skipped; state event in same command run extends its timeline entry; only `launch` opens an entry. Same file, same result.

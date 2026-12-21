@@ -170,19 +170,23 @@ impl Git {
             .map(drop)
     }
 
-    /// Whether the checkout at `path` has commits its upstream lacks or changes not committed.
-    /// A branch never pushed has commits no remote has.
+    /// Whether the checkout at `path` has commits its upstream lacks: files changed but not
+    /// committed never count, there is nothing to push yet. A branch never pushed has commits no
+    /// remote has.
     ///
     /// # Errors
     /// [`RunError`] when `path` is in no repo or `git` fails.
     pub fn unpushed(&self, path: &Path) -> Result<bool, RunError> {
-        let status = self.git(path, &["status", "--porcelain=v2", "--branch"])?;
-        let ahead_or_changed = status.lines().any(|line| {
+        let status = self.git(
+            path,
+            &["status", "--porcelain=v2", "--branch", "--untracked-files=no"],
+        )?;
+        let ahead = status.lines().any(|line| {
             line.strip_prefix(AHEAD)
-                .map_or(!line.starts_with('#'), |counts| !counts.starts_with("+0 "))
+                .is_some_and(|counts| !counts.starts_with("+0 "))
         });
-        if ahead_or_changed || status.lines().any(|line| line.starts_with(UPSTREAM)) {
-            return Ok(ahead_or_changed);
+        if ahead || status.lines().any(|line| line.starts_with(UPSTREAM)) {
+            return Ok(ahead);
         }
         let off_remotes = self.git(path, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?;
         Ok(off_remotes.trim() != "0")
@@ -275,9 +279,9 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_file_is_unpushed() -> anyhow::Result<()> {
-        assert!(unpushed(
-            "# branch.head wa/14\n# branch.ab +0 -0\n? notes.md\n"
+    fn a_changed_file_on_a_pushed_branch_is_pushed() -> anyhow::Result<()> {
+        assert!(!unpushed(
+            "# branch.head wa/14\n# branch.upstream origin/wa/14\n# branch.ab +0 -0\n1 .M N... 100644 100644 100644 a b tui/src/app.rs\n? x.snap.new\n"
         )?);
         Ok(())
     }
