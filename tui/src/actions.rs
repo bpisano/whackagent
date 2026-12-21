@@ -8,7 +8,6 @@
 mod action;
 mod background;
 mod install_release;
-mod link_job;
 mod open_session;
 mod set_aside;
 mod task_files;
@@ -17,7 +16,6 @@ mod workspace_launcher;
 
 pub use action::Action;
 pub use install_release::{INSTALL_STEPS, InstallError, InstallStep, ReleaseInstaller};
-pub use link_job::{JobLink, JobLinker, LinkError};
 pub use open_session::{OpenError, attach, background_job};
 pub use set_aside::SetAside;
 pub use task_files::{TaskFileError, TaskFiles, TaskFilesError};
@@ -31,7 +29,7 @@ use std::{
 };
 
 use crate::{
-    domain::{Backend, JobId, Launch, NextStep, StepNote, TaskId, TaskKey},
+    domain::{Backend, JobId, Launch, NextStep, TaskId, TaskKey},
     sources::{
         BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, JournalError, PluginRoots,
         PrBranches, ProjectConfig, PullRequests, RunError, Runner, SourceError,
@@ -96,10 +94,10 @@ impl ActionError {
     /// What the user hears about it, part by part: each pull request the merge pass held, the
     /// ones sent to a `/wa-close` that started left out; else why it failed.
     #[must_use]
-    pub fn notes(&self) -> Vec<StepNote> {
+    pub fn notes(&self) -> Vec<String> {
         match self {
             Self::SetAside { aside, unlaunched } => notes(aside, unlaunched.as_ref()),
-            other => vec![StepNote::Notice(other.to_string())],
+            other => vec![other.to_string()],
         }
     }
 }
@@ -419,8 +417,8 @@ mod tests {
     use crate::{
         app::{App, Flow, update},
         domain::{
-            HeldPr, Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task,
-            TaskId, TaskKey, TaskState,
+            Holder, Lock, LockPhase, Mark, NextStep, PrState, Project, PullRequest, Task, TaskId,
+            TaskKey, TaskState,
         },
         screens::ActiveScreen,
         sources::testing::{FakeRunner, plugin_folder},
@@ -939,7 +937,7 @@ mod tests {
     }
 
     /// What the user hears of `errors`, part by part.
-    fn heard(errors: &[ActionError]) -> Vec<StepNote> {
+    fn heard(errors: &[ActionError]) -> Vec<String> {
         errors.iter().flat_map(ActionError::notes).collect()
     }
 
@@ -954,7 +952,7 @@ mod tests {
             said(&errors),
             ["PR #59 en conflit → /wa-close #43 · PR #61 empilée sur #59 → /wa-close #45"]
         );
-        assert_eq!(heard(&errors), []);
+        assert_eq!(heard(&errors), Vec::<String>::new());
         assert_eq!(
             calls,
             [
@@ -984,10 +982,7 @@ mod tests {
             "/wa-close non lancé : claude failed: not logged in",
         ];
         assert_eq!(said(&errors), [notice.join(" · ")]);
-        assert_eq!(
-            heard(&errors),
-            notice.map(|part| StepNote::Notice(part.to_owned()))
-        );
+        assert_eq!(heard(&errors), notice);
         assert!(calls.contains(&"gh pr merge 60 --merge @ /repo/weathr".to_owned()));
     }
 
@@ -1014,10 +1009,7 @@ mod tests {
             .collect();
         assert_eq!(
             heard(&errors),
-            [
-                StepNote::Notice("PR #57 non mergée : HTTP 502".to_owned()),
-                StepNote::Notice("PR #58 non tentée après #57".to_owned()),
-            ]
+            ["PR #57 non mergée : HTTP 502", "PR #58 non tentée après #57"]
         );
         assert_eq!(
             runner.calls(),
@@ -1041,12 +1033,8 @@ mod tests {
         assert_eq!(
             heard(&errors),
             [
-                StepNote::Held(HeldPr {
-                    pr: 59,
-                    task: TaskKey::Number(TaskId(43)),
-                    reason: "GraphQL: Required status check \"build\" is failing".to_owned(),
-                }),
-                StepNote::Notice("PR #61 empilée sur #59".to_owned()),
+                "PR #59 non mergée : GraphQL: Required status check \"build\" is failing",
+                "PR #61 empilée sur #59",
             ]
         );
         assert!(calls.iter().all(|call| !call.starts_with("claude")));

@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # Proves scripts/github-board stamps the board after a write: a claim writes
 # ~/.cache/whackagent/board/<owner>-<number>.stamp, a list writes none, a stamp that can't be
-# written leaves the claim a success. And links the Claude session: claim and release write a
-# row (a claim that moved the card with its states), outside Claude or on a taken claim none,
-# links that can't be written leave the claim a success. And journals the workspace events: claim,
-# release, set-state and create write a line (`ws` from $WA_WORKSPACE), a taken claim none, a
-# journal that can't be written leaves the claim a success.
-# Hermetic: the ops faked, $HOME, $WA_LINKS_FILE and $WA_WORKSPACES_FILE in a temp folder.
+# written leaves the claim a success, no links.json is written. And journals the workspace
+# events: claim, release, set-state and create write a line (`ws` from $WA_WORKSPACE), a taken
+# claim none, a journal that can't be written leaves the claim a success.
+# Hermetic: the ops faked, $HOME and $WA_WORKSPACES_FILE in a temp folder.
 # Run before any commit touching scripts/github-board.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -29,9 +27,6 @@ board.cache_path = lambda: cache
 board.op_claim = lambda args: None
 board.op_list = lambda args: None
 board.op_release = lambda args: None
-links = tmp / "links.json"
-os.environ["WA_LINKS_FILE"] = str(links)
-os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 journal_file = tmp / "workspaces.jsonl"
 os.environ["WA_WORKSPACES_FILE"] = str(journal_file)
 os.environ.pop("WA_WORKSPACE", None)
@@ -65,19 +60,7 @@ check(not list(stamp.parent.glob("*.tmp")), "stamp written atomically, no tmp le
 blocked = tmp / "blocked"
 blocked.write_text("a file where the cache folder should be")
 check(run(blocked, "claim", "14", "coding") == 0, "unwritable stamp leaves the claim a success")
-check(not links.exists(), "claim outside Claude links nothing")
-
-
-def rows():
-    return [(r["session_id"], r["task"], r["phase"], r["event"], r["agent_id"])
-            for r in json.loads(links.read_text())["links"]]
-
-
-os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
-check(run(home, "claim", "14", "coding") == 0, "claim in Claude succeeds")
-check(run(home, "release", "14", "coding") == 0, "release in Claude succeeds")
-check(rows() == [("s1", 14, "coding", "claim", None), ("s1", 14, "coding", "release", None)],
-      "claim and release link the session")
+check(not (home / ".cache/whackagent/links.json").exists(), "claim writes no links.json")
 
 
 def taken_claim(args):
@@ -86,13 +69,6 @@ def taken_claim(args):
 
 board.op_claim = taken_claim
 check(run(home, "claim", "15", "coding") == board.EXIT_TAKEN, "taken claim exits 3")
-check(len(rows()) == 2, "taken claim links nothing")
-
-board.op_claim = lambda args: ("to-test", "coding")
-check(run(home, "claim", "16", "coding") == 0, "moving claim succeeds")
-last = json.loads(links.read_text())["links"][-1]
-check((last["task"], last["event"], last.get("from"), last.get("to")) == (16, "claim", "to-test", "coding"),
-      "a claim that moved the card links its states")
 board.op_claim = lambda args: None
 
 board.load = lambda: {"repo": "bpisano/whackagent"}
@@ -101,10 +77,7 @@ board.add_to_board = lambda config, number: "item"
 board.set_state_raw = lambda config, ticket, state: None
 board.emit = lambda data: None
 check(run(home, "create", "--title", "Add TUI inbox", "--summary", "s") == 0, "create succeeds")
-check(rows()[-1] == ("s1", 42, "grilling", "create", None), "create links the session to the new task")
-
-os.environ["WA_LINKS_FILE"] = str(blocked / "links.json")
-check(run(home, "claim", "14", "coding") == 0, "unwritable links leave the claim a success")
+check(run(home, "claim", "14", "coding") == 0, "claim after create succeeds")
 
 
 def events():
@@ -185,5 +158,5 @@ check(len(g(repo, "worktree", "list").splitlines()) == 1, "land leaves no worktr
 sys.exit(1 if fail else 0)
 EOF
 status=$?
-[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write, links the session and journals workspace events"
+[ $status -eq 0 ] && echo "✅ github-board stamps the board after every write and journals workspace events"
 exit $status

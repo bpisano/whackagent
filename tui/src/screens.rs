@@ -8,8 +8,6 @@ mod move_tasks;
 mod project_details;
 mod prompt;
 mod search;
-mod thread_history;
-mod thread_tasks;
 mod workspace_timeline;
 
 pub use board::Board;
@@ -41,7 +39,7 @@ pub struct ScreenState {
     tabs: TabScroll,
     tasks: Scroll,
     sessions: Scroll,
-    thread: Scroll,
+    panel: Scroll,
 }
 
 /// The screen the app's mode asks for.
@@ -120,7 +118,7 @@ impl StatefulWidget for ActiveScreen<'_> {
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
         let area = screen_area(area);
         if self.app.mode() == Mode::Conversation {
-            Conversation::new(self.app, self.terminal).render(area, buf, &mut state.thread);
+            Conversation::new(self.app, self.terminal).render(area, buf, &mut state.panel);
             state.links.clear();
             return;
         }

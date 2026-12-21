@@ -6,11 +6,11 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use super::{Merge, trouble::trouble_of};
+use super::{Merge, trouble::trouble_of, unpushed::Unpushed, worktree_list::WorktreeList};
 use crate::{
     domain::{
         Backend, Local, Machine, Mark, Plan, PluginVersions, Project, PullRequest, Session,
-        SessionLink, SyncTrouble, TaskKey, TaskState, resolve,
+        SyncTrouble, TaskKey, TaskState, Workspaces, resolve,
     },
     sources::{
         Checkouts, ConfigError, Copies, FilesSource, Git, Listed, ProjectConfig,
@@ -81,10 +81,13 @@ pub(super) struct ProjectSync {
     pub(super) pull_requests: Fetch,
     pub(super) git_fetch: Fetch,
     pub(super) merge: Merge,
-    /// Sessions of this machine linked to its tasks.
-    pub(super) links: Vec<SessionLink>,
+    /// The workspaces, as the journal tells them: which session works on each task.
+    pub(super) workspaces: Workspaces,
     /// Branches whose worktree has work not pushed.
     pub(super) unpushed: Vec<String>,
+    worktree_list: WorktreeList,
+    /// What `git` last said of each worktree.
+    worktrees_read: Unpushed,
     /// This machine, as claims name it.
     pub(super) machine: Option<Machine>,
     /// The whackagent version it is on and the one installed, none without a config.
@@ -102,6 +105,8 @@ pub(super) struct ProjectSync {
     listed: Option<Vec<Listed>>,
     prs: Vec<(TaskKey, PullRequest)>,
     plans: BTreeMap<TaskKey, Plan>,
+    /// Whether its tasks changed since the last [`Self::take_tasks_changed`].
+    tasks_changed: bool,
 }
 
 impl ProjectSync {
@@ -162,8 +167,10 @@ impl ProjectSync {
             pull_requests: Fetch::default(),
             git_fetch: Fetch::default(),
             merge,
-            links: Vec::new(),
+            workspaces: Workspaces::default(),
             unpushed: Vec::new(),
+            worktree_list: WorktreeList::default(),
+            worktrees_read: Unpushed::default(),
             machine: None,
             versions,
             plugin_root,
@@ -174,6 +181,7 @@ impl ProjectSync {
             listed: None,
             prs,
             plans: BTreeMap::new(),
+            tasks_changed: false,
         };
         sync.board = sync.board_fetch();
         sync
@@ -231,6 +239,35 @@ impl ProjectSync {
         }
     }
 
+    /// Re-reads, through `git`, its checkouts. Outside git, the main checkout alone holds the task
+    /// files.
+    pub(super) fn read_checkouts(&mut self, git: &Git) {
+        if let Some(checkouts) = self.worktree_list.changed(git, &self.checkouts.root) {
+            self.checkouts = checkouts;
+        }
+    }
+
+    /// Re-reads, through `git`, which task branches have work not pushed in their worktree. A
+    /// worktree on no task branch shows no mark: it isn't read.
+    pub(super) fn read_unpushed(&mut self, git: &Git) {
+        let prefix = self.local.as_ref().map(FilesSource::prefix);
+        let tasks = &self.project.tasks;
+        let of_a_task = self.checkouts.worktrees.iter().filter(|worktree| {
+            worktree.branch.as_ref().is_some_and(|branch| {
+                prefix.is_some_and(|prefix| branch.starts_with(prefix))
+                    || tasks.iter().any(|task| task.branch.as_ref() == Some(branch))
+            })
+        });
+        self.unpushed =
+            self.worktrees_read
+                .branches(git, &self.checkouts.root, of_a_task, Instant::now());
+    }
+
+    /// Has every worktree read again at the next [`Self::read_unpushed`].
+    pub(super) fn forget_unpushed(&mut self) {
+        self.worktrees_read.forget();
+    }
+
     /// Re-reads the plans `wa-plan` writes for its tasks.
     pub(super) fn read_plans(&mut self) {
         self.plans = read_plans(self.project.root());
@@ -264,18 +301,30 @@ impl ProjectSync {
         }
     }
 
-    /// Takes the board's answer; a failure keeps the last tasks and names its cause.
-    pub(super) fn board_answered(&mut self, answer: Result<Vec<Listed>, SourceError>) {
+    /// Takes the board's answer, none when it is the last one again; a failure keeps the last
+    /// tasks and names its cause. Whether the project must be rebuilt.
+    pub(super) fn board_answered(
+        &mut self,
+        answer: Result<Option<Vec<Listed>>, SourceError>,
+    ) -> bool {
         self.board.finish(answer.is_err());
         match answer {
-            Ok(listed) => {
+            Ok(Some(listed)) => {
                 self.board_trouble = None;
                 self.merge.board_answered(
                     listed.into_iter().map(|listed| listed.task),
                     SystemTime::now(),
                 );
+                true
             }
-            Err(error) => self.board_trouble = Some(trouble_of(&error)),
+            Ok(None) => {
+                self.merge.board_unchanged(SystemTime::now());
+                self.board_trouble.take().is_some()
+            }
+            Err(error) => {
+                self.board_trouble = Some(trouble_of(&error));
+                true
+            }
         }
     }
 
@@ -324,7 +373,6 @@ impl ProjectSync {
             Some(listed) => self.merge.tasks(listed, &self.prs, SystemTime::now()),
             None => self.project.tasks.clone(),
         };
-        project.links.clone_from(&self.links);
         project.versions.clone_from(&self.versions);
         let checkouts: Vec<PathBuf> = iter::once(self.checkouts.root.clone())
             .chain(
@@ -337,7 +385,7 @@ impl ProjectSync {
         let local = Local {
             machine: self.machine.as_ref(),
             checkouts: &checkouts,
-            links: &self.links,
+            workspaces: &self.workspaces,
             sessions: &project.sessions,
             now: SystemTime::now(),
         };
@@ -365,8 +413,14 @@ impl ProjectSync {
         }
         project.trouble = self.trouble();
         let changed = project != self.project;
+        self.tasks_changed |= changed && project.tasks != self.project.tasks;
         self.project = project;
         changed
+    }
+
+    /// Whether its tasks changed since the last call.
+    pub(super) const fn take_tasks_changed(&mut self) -> bool {
+        std::mem::replace(&mut self.tasks_changed, false)
     }
 }
 
@@ -504,9 +558,33 @@ mod tests {
         sync.listed = Some(Vec::new());
         sync.board_answered(Err(offline()));
         sync.rebuild(&[]);
-        sync.board_answered(Ok(Vec::new()));
+        sync.board_answered(Ok(Some(Vec::new())));
         sync.rebuild(&[]);
         assert_eq!(sync.project.trouble, None);
+    }
+
+    #[test]
+    fn an_unchanged_board_needs_no_rebuild() {
+        let config = ProjectConfig {
+            backend: Backend::Github,
+            board: None,
+            tasks: PathBuf::from("/nowhere"),
+            backlog: PathBuf::from("/nowhere/BACKLOG.md"),
+            branch_prefix: "wa/".to_owned(),
+            version: None,
+        };
+        let mut sync = ProjectSync::new(
+            Path::new("/repo"),
+            Ok(Some(config)),
+            Some(plugin()),
+            github,
+            &git(),
+            None,
+        );
+        assert!(sync.board_answered(Ok(Some(Vec::new()))));
+        assert!(!sync.board_answered(Ok(None)));
+        sync.board_answered(Err(offline()));
+        assert!(sync.board_answered(Ok(None)));
     }
 
     #[test]
@@ -610,10 +688,12 @@ mod tests {
                 TaskState::Coding,
             )
         });
-        sync.links = vec![SessionLink::sample()];
+        sync.workspaces = Workspaces::fold(
+            r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"claim","ws":"W1","task":14,"from":"todo","to":"coding"}"#,
+        );
         sync.machine = Some(Machine::new("me-mbp"));
         sync.rebuild(&[]);
-        assert_eq!(sync.project.links, vec![SessionLink::sample()]);
         assert_eq!(sync.project.tasks[0].mark, Some(Mark::Interrupted));
     }
 

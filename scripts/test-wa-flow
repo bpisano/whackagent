@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 
 TMP=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
-export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 WA_LINKS_FILE="$TMP/links.json"
+export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$HOME" "$TMP/bin" "$TMP/gh"
 
 # gh: one open PR at most, fields one file each in $TMP/gh (same fake as test-wa-round).

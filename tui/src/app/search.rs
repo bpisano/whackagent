@@ -1,4 +1,4 @@
-use super::{App, BoardRow, Focus, PanelRow, ThreadCursor};
+use super::{App, BoardRow, Focus, PanelRow, TasksCursor};
 use crate::{
     components::{Edit, TextInput},
     domain::Task,
@@ -34,7 +34,7 @@ pub enum SearchHit {
     /// A row of the inbox.
     Inbox(PanelRow),
     /// A row of the conversation's panel.
-    Panel(ThreadCursor),
+    Panel(TasksCursor),
 }
 
 /// A search open over the screen: the query being typed, or kept while its matches are walked.
@@ -163,7 +163,7 @@ impl App {
                 self.move_focus(Focus::Sessions);
                 self.panel_cursor = Some(row);
             }
-            SearchHit::Panel(row) => self.thread_cursor = Some(row),
+            SearchHit::Panel(row) => self.tasks_cursor = Some(row),
         }
     }
 }

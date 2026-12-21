@@ -42,12 +42,22 @@ impl From<LaunchError> for OpenError {
     }
 }
 
-/// `claude attach <job>` in a pseudo-terminal of `size`, inside the TUI.
+/// `claude attach <job>` in a pseudo-terminal of `size`, inside the TUI. `wake` runs as
+/// [`PtySession::spawn`] says.
 ///
 /// # Errors
 /// [`OpenError::Terminal`] when `claude attach` can't start.
-pub fn attach(job: &JobId, size: Size) -> Result<PtySession, OpenError> {
-    Ok(PtySession::spawn(CLAUDE, &[ATTACH, job.as_str()], size)?)
+pub fn attach(
+    job: &JobId,
+    size: Size,
+    wake: impl Fn() + Send + 'static,
+) -> Result<PtySession, OpenError> {
+    Ok(PtySession::spawn(
+        CLAUDE,
+        &[ATTACH, job.as_str()],
+        size,
+        wake,
+    )?)
 }
 
 /// The background job running `target`, as `claude --bg` names it for an ended or new

@@ -4,7 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::{Board, Conversation, Inbox};
 use crate::{
-    app::{App, Focus, Mode, Msg, Search, SearchHit, SearchMsg, ThreadFocus},
+    app::{App, Focus, Mode, Msg, Search, SearchHit, SearchMsg, ConversationFocus},
     components::Edit,
 };
 
@@ -64,7 +64,7 @@ pub(super) fn found(app: &App, search: &Search) -> usize {
 fn searchable(app: &App) -> bool {
     match app.mode() {
         Mode::Board => true,
-        Mode::Conversation => app.thread_focus() == ThreadFocus::Tasks,
+        Mode::Conversation => app.conversation_focus() == ConversationFocus::Tasks,
         Mode::Help | Mode::ProjectDetails | Mode::MoveTasks => false,
     }
 }

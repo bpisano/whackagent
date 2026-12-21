@@ -2,7 +2,7 @@ use std::fmt;
 
 use super::LaunchError;
 use crate::{
-    domain::{HeldPr, StepNote, TaskKey},
+    domain::TaskKey,
     sources::{RunError, SourceError},
 };
 
@@ -52,19 +52,10 @@ impl SetAside {
         }
     }
 
-    /// What the user hears about it: a refusal with a task as a held pull request a thread may
-    /// tell, the rest as a part of the notice. None for one sent to a `/wa-close` that started,
-    /// whose session tells it.
-    pub(super) fn note(&self, close_started: bool) -> Option<StepNote> {
-        match (&self.hold, &self.task) {
-            (Hold::Refused(reason), Some(task)) => Some(StepNote::Held(HeldPr {
-                pr: self.pr,
-                task: task.clone(),
-                reason: reason.clone(),
-            })),
-            _ if close_started && self.closed().is_some() => None,
-            _ => Some(StepNote::Notice(self.to_string())),
-        }
+    /// What the notice says about it. None for one sent to a `/wa-close` that started, whose
+    /// session tells it.
+    pub(super) fn note(&self, close_started: bool) -> Option<String> {
+        (!(close_started && self.closed().is_some())).then(|| self.to_string())
     }
 }
 
@@ -103,11 +94,11 @@ pub(super) fn close_reason(aside: &[SetAside]) -> String {
 
 /// What the user hears about the pull requests of `aside`, then why `/wa-close` didn't start
 /// when it didn't.
-pub(super) fn notes(aside: &[SetAside], unlaunched: Option<&LaunchError>) -> Vec<StepNote> {
+pub(super) fn notes(aside: &[SetAside], unlaunched: Option<&LaunchError>) -> Vec<String> {
     aside
         .iter()
         .filter_map(|held| held.note(unlaunched.is_none()))
-        .chain(unlaunched.map(|error| StepNote::Notice(format!("{CLOSE_UNLAUNCHED}{error}"))))
+        .chain(unlaunched.map(|error| format!("{CLOSE_UNLAUNCHED}{error}")))
         .collect()
 }
 

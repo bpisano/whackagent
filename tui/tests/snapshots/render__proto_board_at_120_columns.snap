@@ -7,19 +7,19 @@ expression: "render::to_text(&common::proto_app(), Size::new(120, 30))"
 
  ‹  french-map    MacSnow    Vue    RPN-Calculator    weathr    whackagent      ┆  Inbox
                                                                                 ┆
- ┌─ 1.9                                                                         ┆    Fusionner les boîtes french-map
- │     #194 Ajouter les badges de jours de visite                    PR #195   ┆
- │   ○  #218 Agrandir le feu d'artifice                                         ┆    Fusionner les boîtes        Vue
- │   ⠋  #219 Afficher la pluie heure par heure                                  ┆
- │   ⠋  #220 Corriger le fond de la météo la nuit                               ┆
- │   ⠋  #221 Ajouter le mode sombre au widget                                   ┆    Fusionner les boîtes   Courriel
+ ┌─ 1.9                                                                         ┆  ✗  Fusionner les boîtes        Vue
+ │     #194 Ajouter les badges de jours de visite                    PR #195   ┆     ⠋ #3 Lire les vidéos HDR
+ │   ○  #218 Agrandir le feu d'artifice                                         ┆
+ │   ⠋  #219 Afficher la pluie heure par heure                                  ┆  ?  Fusionner les boîtes french-map
+ │   ⠋  #220 Corriger le fond de la météo la nuit                               ┆     ○ #20 Ajouter la recherche de …
+ │   ⠋  #221 Ajouter le mode sombre au widget                                   ┆
  │   ⠋  #222 Ajouter l'alerte canicule                                          ┆
- └─                                                                             ┆
-                                                                                ┆    Fusionner les boîtes    MacSnow
+ └─                                                                             ┆  ·  Fusionner les boîtes   Courriel
+                                                                                ┆     ⠋ #41 Fusionner les boîtes iCl…
  ┌─ Le secret                                                                   ┆
  │   ●  #120 Ajouter l'écran secret                                   PR #121   ┆
- │   ✎  #125 Cacher l'œuf de Pâques                                             ┆
- └─                                                                             ┆
+ │   ✎  #125 Cacher l'œuf de Pâques                                             ┆    Fusionner les boîtes    MacSnow
+ └─                                                                             ┆     ○ #31 Ralentir la neige sur ba…
                                                                                 ┆
        #230 Mettre à jour les icônes                                 PR #231   ┆
                                                                                 ┆

@@ -29,11 +29,11 @@ When a branch ends up in a state git can't finalize (its stacked base merged and
 
 If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. A task being coded shows its plan: how many steps, and the one running. Press `↵` on a task to jump into its Claude session.
 
-On the right, the inbox lists the sessions you started today, one thread each: the question it asks you, the tasks it works on with the steps left, or Claude's last message. Threads waiting on you come first. Press `n` to send a new request. At midnight, finished threads move to Récents, kept 7 days; `x` moves one there early.
+On the right, the inbox lists your workspaces: each conversation you start from here, with the tasks it works on, the steps left on the one being coded, and the question it asks you. The ones waiting on you come first, then the running ones, whose icon turns into moving dots. Press `n` to send a new request. A workspace leaves for the archive once all its tasks are done; `x` sends one there early.
 
-Press `↵` on a thread to open its conversation, with its tasks on the right. Write to it and Claude answers with what it already knows. `shift+tab` moves between Claude and the tasks. `ctrl+z` takes you back to the inbox, or `esc` from the tasks.
+Press `↵` on a workspace to open its conversation, with its tasks on the right. Under them, the timeline shows what happened, newest first: each command that ran, the tasks it moved from one state to the next, the questions Claude asked and your answers. A PR merged on GitHub shows too. `shift+tab` moves between Claude and the tasks, `esc` goes back to where you were, `ctrl+z` takes you back to the inbox.
 
-Under the tasks, Historique shows what happened to them, newest first: each session that touched them (grill, coding, feedback, close, request) with the tasks it moved, from one state to the next. A PR merged from the board shows too. From the tasks, `↑↓` walks the history and `↵` opens that session's conversation.
+`/` searches the board, the inbox and the archive. `x` cancels a task, `m` moves it to another workspace, `u` undoes and `r` redoes. Only a merge asks before it runs.
 
 ```
 cargo install --git https://github.com/bpisano/whackagent whackagent

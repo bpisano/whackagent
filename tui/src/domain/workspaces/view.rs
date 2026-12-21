@@ -1,7 +1,7 @@
 //! One workspace as its view shows it: its tasks, then its timeline, newest first, each entry
 //! with the conversation it ran in and what Claude asked there.
 
-use std::{borrow::Cow, collections::HashSet, time::SystemTime};
+use std::{borrow::Cow, collections::HashSet, path::Path, time::SystemTime};
 
 use super::{TimelineEntry, Workspace, WorkspaceId, Workspaces};
 use crate::domain::{
@@ -99,7 +99,7 @@ impl Workspaces {
             .iter()
             .filter_map(|key| task_of(project, key))
             .collect();
-        let title = match self.own_session(workspace, project) {
+        let title = match self.own_session(&workspace.id, &project.sessions) {
             Some(session) => project.session_title(session),
             None if !workspace.command.is_empty() => Cow::Borrowed(workspace.command.as_str()),
             None => Cow::Borrowed(
@@ -117,21 +117,29 @@ impl Workspaces {
         })
     }
 
-    /// The conversation the workspace is named after: its own over an absorbed one, a live one
-    /// over an idle one, then the latest.
-    fn own_session<'a>(
+    /// The conversation of the workspace holding the task `task` of `project`, among
+    /// `sessions`: where ↵ on the task leads.
+    #[must_use]
+    pub fn session_of_task<'a>(
         &self,
-        workspace: &Workspace,
-        project: &'a Project,
+        project: &Path,
+        task: &TaskKey,
+        sessions: &'a [Session],
     ) -> Option<&'a Session> {
-        project
-            .sessions
+        let holder = self.resolve(self.holder(project, task)?);
+        self.own_session(holder, sessions)
+    }
+
+    /// The conversation the workspace `id` is named after, among `sessions`: its own over an
+    /// absorbed one, a live one over an idle one, then the latest.
+    fn own_session<'a>(&self, id: &WorkspaceId, sessions: &'a [Session]) -> Option<&'a Session> {
+        sessions
             .iter()
             .filter(|session| session.parent.is_none())
-            .filter(|session| self.of_session(session) == Some(&workspace.id))
+            .filter(|session| self.of_session(session) == Some(id))
             .max_by_key(|session| {
                 (
-                    self.workspace_of_job(&job_of(session)) == Some(&workspace.id),
+                    self.workspace_of_job(&job_of(session)) == Some(id),
                     session.status != SessionStatus::Idle,
                     session.last_active,
                 )

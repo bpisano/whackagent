@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-import session_links
+import git_tools
 
 CONFIG = Path(".whackagent") / "config.md"
 
@@ -22,7 +22,7 @@ def config_value(text, block, key, default):
 
 def config_text(root):
     """The config of the project `root` belongs to: a worktree without one reads the main checkout's."""
-    for folder in (root, session_links.main_checkout(root)):
+    for folder in (root, git_tools.main_checkout(root)):
         path = folder and Path(folder) / CONFIG
         if path and path.exists():
             return path.read_text()
@@ -31,7 +31,7 @@ def config_text(root):
 
 def on_github(root):
     """`origin` points at github.com: tasks land through PRs, whatever the backend."""
-    url = session_links.git(root, "remote", "get-url", "origin") or ""
+    url = git_tools.git(root, "remote", "get-url", "origin") or ""
     return re.search(r"(^|[@/])github\.com[:/]", url) is not None
 
 
