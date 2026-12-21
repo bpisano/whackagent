@@ -28,6 +28,7 @@ Root workspaces of all projects. No section labels, 2 blank lines between groups
 - Every task done or canceled + idle → workspace goes to **Archive** at once. `x` archives by hand (picked workspaces, else cursor). No `Récents`, no day grouping.
 - Archive = archived workspaces: out of inbox, found by search (last group). Undo brings one back.
 - Refused PR merge → notice with reason.
+- Stack merge: next PR retargeted first. GitHub already moved it (`gh pr edit` refused, base right) → merge goes on (`PullRequests::retarget`).
 - Empty → `Inbox vide.`
 - Code: `screens/inbox.rs`, `domain/workspaces/inbox.rs`, plan tree `domain_components/plan_step.rs`.
 

@@ -28,7 +28,7 @@ created: 2026-12-13
 
 ## Implementation
 
-stacked on: wa/212-add-workspace-journal @ 0000b652
+stacked on: wa/220-remove-threads-and-session-links @ 812920f7
 
 
 - Files: `tui/src/app.rs`, `tui/src/domain/workspaces.rs`, `tui/src/main.rs`, `tui/src/sources/links.rs`, `tui/src/sources/projects.rs`, `tui/src/sources/workspace_journal.rs`, `tui/src/sync.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/local_files.rs`, `tui/src/sync/local_reads.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`
@@ -53,6 +53,12 @@ validation · 2026-12-19
 ✅ fixed · tui/src/sync/collector.rs:247 — [correctness] failed git roots never asked again
 
 diff: fb6c80ad83d7
+
+validation · 2026-12-21
+
+✅ review clean
+
+diff: 70b79a2b3ca1
 
 ## Verification
 
