@@ -88,8 +88,9 @@ pub(in crate::screens) const BROWSE_SHORTCUTS: [Shortcut; 2] = [
 pub(in crate::screens) const TYPE_AGAIN: Shortcut = Shortcut::new("esc", "search");
 const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 
-/// Bottom of the board: the open text field over its keys, else the hint bar, after how many
-/// tasks are picked, under the toolbar while something waits on the user.
+/// Bottom of the board: the open text field over its keys, else the hint bar, after why the
+/// last action failed, else how many tasks are picked, under the toolbar while something waits on
+/// the user.
 pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
@@ -238,9 +239,10 @@ impl Widget for Footer<'_> {
             let shortcuts = self.shortcuts(next.as_deref());
             let picked = self.picked_count().map(picked);
             let toolbar = Toolbar::new(&shortcuts).with_pinned(HELP);
-            let toolbar = match &picked {
-                Some(picked) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
-                None => toolbar,
+            let toolbar = match (self.app.notice(), &picked) {
+                (Some(notice), _) => toolbar.with_status(Badge::new(notice, Tone::Danger)),
+                (None, Some(picked)) => toolbar.with_status(Badge::new(picked, Tone::Mark)),
+                (None, None) => toolbar,
             };
             toolbar.render(area, buf);
             return;
@@ -277,7 +279,6 @@ impl Widget for Footer<'_> {
 fn prompt(purpose: &Purpose) -> Vec<Cow<'static, str>> {
     match purpose {
         Purpose::Sprint(_) => vec![Cow::Borrowed("Sprint")],
-        Purpose::Cancel(_) => vec![Cow::Borrowed("Raison")],
         Purpose::Release { task, .. } => vec![Cow::Owned(format!("Libérer {task} ?"))],
         Purpose::Next(_) => Vec::new(),
     }

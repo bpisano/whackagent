@@ -10,7 +10,7 @@ use ratatui::{
 
 use super::board::{
     CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
-    RELEASE, SPRINT,
+    REFRESH_KEY, RELEASE, SPRINT,
 };
 use crate::{
     app::Msg,
@@ -58,7 +58,7 @@ const SELECT: [Shortcut; 2] = [PICK, CLEAR_SELECTION];
 const INSTALL_LABEL: &str = "nouvelle version";
 
 const OTHERS: [Shortcut; 2] = [
-    Shortcut::new("r", "rafraîchir"),
+    Shortcut::new(REFRESH_KEY, "rafraîchir"),
     Shortcut::new("q", "quitter"),
 ];
 
@@ -125,7 +125,7 @@ impl Widget for Help {
 }
 
 /// The action keys, `install` last.
-fn actions(install: &str) -> [Shortcut<'_>; 10] {
+fn actions(install: &str) -> [Shortcut<'_>; 12] {
     [
         OPEN,
         Shortcut::new(glyphs::TAB, "étape suivante"),
@@ -135,6 +135,8 @@ fn actions(install: &str) -> [Shortcut<'_>; 10] {
         SPRINT,
         CANCEL,
         HIDE,
+        Shortcut::new("m", "déplacer"),
+        Shortcut::new("u r", "undo, redo"),
         RELEASE,
         Shortcut::new(install, INSTALL_LABEL),
     ]

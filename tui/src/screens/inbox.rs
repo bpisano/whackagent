@@ -89,7 +89,8 @@ impl<'a> Inbox<'a> {
     }
 
     /// What the inbox does with `key` while it has the focus. `x` archives the picked
-    /// workspaces, else the one under the cursor. `↵` on a task opens its workspace on it.
+    /// workspaces, else cancels the picked tasks, else acts on the cursor's: archives its
+    /// workspace, cancels its task. `m` asks where to move the picked tasks, else the cursor's. `↵` on a task opens its workspace on it.
     #[must_use]
     pub fn on_key(&self, key: KeyEvent) -> PanelKey {
         let workspaces = self.app.inbox();
@@ -136,7 +137,22 @@ impl<'a> Inbox<'a> {
             KeyCode::Char('x') if id.is_some() && !picked.is_empty() => {
                 Some(Msg::ArchiveWorkspaces(picked.iter().cloned().collect()))
             }
-            KeyCode::Char('x') => id.map(|id| Msg::ArchiveWorkspaces(vec![id.clone()])),
+            KeyCode::Char('x') if self.app.picked_tasks() > 0 => {
+                Some(Msg::Cancel(self.app.picked_task_keys()))
+            }
+            KeyCode::Char('m') if self.app.picked_tasks() > 0 => {
+                Some(Msg::ShowMoveDialog(self.app.picked_task_keys()))
+            }
+            KeyCode::Char('m') => match cursor {
+                Some(PanelRow::Task(root, key)) => {
+                    Some(Msg::ShowMoveDialog(vec![(root.clone(), key.clone())]))
+                }
+                _ => None,
+            },
+            KeyCode::Char('x') => match cursor {
+                Some(PanelRow::Task(root, key)) => Some(Msg::Cancel(vec![(root.clone(), key.clone())])),
+                _ => id.map(|id| Msg::ArchiveWorkspaces(vec![id.clone()])),
+            },
             _ => return PanelKey::Passed,
         };
         PanelKey::Taken(msg)
@@ -362,10 +378,12 @@ struct TaskRow<'a> {
 }
 
 impl TaskRow<'_> {
-    /// `○ #201 title`, dim once closed, `✓` or `✗` then.
+    /// `○ #201 title`, dim once closed, `✓` or `✗` then, or while its board hasn't confirmed a
+    /// change made here, spinning.
     fn render(self, frame: usize, area: Rect, buf: &mut Buffer) {
         let task = self.task;
         let (icon, tone) = match task.state {
+            _ if task.pending => (state_badge::pending(frame), Tone::Dim),
             TaskState::Done => (state_badge::FINISHED, Tone::Dim),
             TaskState::Canceled => (state_badge::CANCELED, Tone::Dim),
             _ => (state_badge::of_task(task, frame), Tone::Normal),
@@ -753,7 +771,10 @@ mod tests {
         let PanelKey::Taken(Some(msg)) = press(&app, KeyCode::Char('x')) else {
             panic!("x takes the workspace under the cursor");
         };
-        assert_eq!(update(&mut app, msg), Flow::Archive(vec![id("W16")]));
+        assert_eq!(
+            update(&mut app, msg),
+            Flow::Journal(crate::domain::Reversible::Archive(vec![id("W16")]))
+        );
         assert_eq!(Inbox::new(&app).top_workspace(), Some(id("W15")));
     }
 

@@ -9,8 +9,6 @@ use crate::{
 pub enum Purpose {
     /// The sprint to put these tasks in.
     Sprint(Vec<TaskKey>),
-    /// Why these tasks are canceled.
-    Cancel(Vec<TaskKey>),
     /// Whether to release the orphan lock of this task: a yes, nothing typed.
     Release {
         /// The task.
@@ -80,10 +78,6 @@ impl Field {
                 tasks: tasks.clone(),
                 sprint: text,
             },
-            Purpose::Cancel(tasks) => Action::Cancel {
-                tasks: tasks.clone(),
-                reason: text,
-            },
             &Purpose::Release { task, phase } => Action::Release { task, phase },
             Purpose::Next(step) => Action::Next(step.clone()),
         })
@@ -96,7 +90,7 @@ mod tests {
 
     #[test]
     fn a_blank_field_asks_for_nothing() {
-        let mut field = Field::new(Purpose::Cancel(vec![TaskKey::Number(TaskId(12))]));
+        let mut field = Field::new(Purpose::Sprint(vec![TaskKey::Number(TaskId(12))]));
         field.fill("  ");
         assert_eq!(field.action(), None);
     }

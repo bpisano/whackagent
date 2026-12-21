@@ -9,7 +9,7 @@ expression: "render::to_text(&App::new(vec![project]), TERMINAL)"
                                                                                 ┆
  Rien en cache : hors ligne.                                                    ┆  Inbox vide.
                                                                                 ┆
- r pour réessayer                                                               ┆  n nouvelle demande
+ ctrl+r pour réessayer                                                          ┆  n nouvelle demande
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆

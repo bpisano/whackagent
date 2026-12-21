@@ -1,6 +1,6 @@
 use ratatui::{
     buffer::Buffer,
-    crossterm::event::{KeyCode, KeyEvent},
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Flex, Layout, Rect},
     widgets::{StatefulWidget, Widget},
 };
@@ -32,13 +32,15 @@ use crate::{
 const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
 const INSTALL_LABEL: &str = "Mise à jour";
-/// The key installing a newer release, shown in its offer.
-pub(super) const INSTALL_KEY: char = 'u';
+/// The key installing a newer release, shown in its offer: `u` undoes.
+pub(super) const INSTALL_KEY: char = 'U';
 
 const EMPTY: EmptyState =
     EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
-const RETRY: Shortcut = Shortcut::new("r", "pour réessayer");
+/// The key fetching every source now: `r` redoes.
+pub(super) const REFRESH_KEY: &str = "ctrl+r";
+const RETRY: Shortcut = Shortcut::new(REFRESH_KEY, "pour réessayer");
 
 /// The open project's board, with the nav bar, the project tabs and the toolbar.
 ///
@@ -71,9 +73,11 @@ impl<'a> Board<'a> {
                 ListMove::Down | ListMove::SectionUp | ListMove::SectionDown => moved,
             };
         }
+        if let Some(msg) = shared_key(key) {
+            return Some(msg);
+        }
         match key.code {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
-            KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(']') => Some(Msg::SwitchTab(Side::Right)),
             KeyCode::Char('[') => Some(Msg::SwitchTab(Side::Left)),
@@ -110,9 +114,8 @@ impl<'a> Board<'a> {
             KeyCode::Char('s') => self
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
-            KeyCode::Char('x') => self
-                .changeable_targets()
-                .map(|tasks| Msg::OpenField(Purpose::Cancel(tasks))),
+            KeyCode::Char('x') => self.cancel(),
+            KeyCode::Char('m') => self.move_targets(),
             KeyCode::Char('R') => self.release_purpose().map(Msg::OpenField),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -129,6 +132,9 @@ impl<'a> Board<'a> {
     /// project, (/) move it, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
+        if let Some(msg) = shared_key(key) {
+            return Some(msg);
+        }
         match key.code {
             KeyCode::Right | KeyCode::Char('l' | ']') => Some(Msg::SwitchTab(Side::Right)),
             KeyCode::Left | KeyCode::Char('h' | '[') => Some(Msg::SwitchTab(Side::Left)),
@@ -141,7 +147,6 @@ impl<'a> Board<'a> {
             }
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('p') => self.project_details(),
-            KeyCode::Char('r') => Some(Msg::Refresh),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -202,6 +207,24 @@ impl<'a> Board<'a> {
             .filter(|task| !has_board || matches!(task, TaskKey::Number(_)))
             .collect();
         (!tasks.is_empty()).then_some(tasks)
+    }
+
+    /// `x`: cancels [`Self::changeable_targets`].
+    fn cancel(&self) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let tasks = self.changeable_targets()?;
+        Some(Msg::Cancel(
+            tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
+        ))
+    }
+
+    /// `m`: asks where to move [`Self::targets`].
+    fn move_targets(&self) -> Option<Msg> {
+        let root = self.app.open_project()?.root();
+        let tasks = self.targets()?;
+        Some(Msg::ShowMoveDialog(
+            tasks.into_iter().map(|task| (root.to_path_buf(), task)).collect(),
+        ))
     }
 
     /// Releasing the cursor task's lock, only when it is orphan and the board has a script.
@@ -294,9 +317,6 @@ impl<'a> Board<'a> {
         {
             nav_bar = nav_bar
                 .with_notice(Badge::new(trouble.text(), Tone::Warning).with_symbol(glyphs::STALE));
-        }
-        if let Some(notice) = self.app.notice() {
-            nav_bar = nav_bar.with_notice(Badge::new(notice, Tone::Danger));
         }
         let progress = match (self.app.install_step(), self.app.progress()) {
             (Some(step), _) => Some(Progress::new(INSTALL_LABEL, step, INSTALL_STEPS)),
@@ -499,6 +519,17 @@ pub(super) fn pick(task: Option<&Task>) -> Option<Msg> {
 }
 
 /// Tab index of a digit key, `1` being the first tab.
+/// The keys the board, the project tabs and the workspace panel share: `u` undoes, `r` redoes,
+/// `ctrl+r` fetches every source now.
+pub(super) fn shared_key(key: KeyEvent) -> Option<Msg> {
+    match key.code {
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Msg::Refresh),
+        KeyCode::Char('u') => Some(Msg::Undo),
+        KeyCode::Char('r') => Some(Msg::Redo),
+        _ => None,
+    }
+}
+
 fn tab_index(digit: char) -> Option<usize> {
     digit
         .to_digit(10)
@@ -703,11 +734,12 @@ mod tests {
     }
 
     #[test]
-    fn r_refreshes() {
-        assert_eq!(
-            press(&App::new(Vec::new()), KeyCode::Char('r')),
-            Some(Msg::Refresh)
-        );
+    fn ctrl_r_refreshes_u_undoes_r_redoes() {
+        let app = App::new(Vec::new());
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        assert_eq!(Board::new(&app).on_key(ctrl_r), Some(Msg::Refresh));
+        assert_eq!(press(&app, KeyCode::Char('u')), Some(Msg::Undo));
+        assert_eq!(press(&app, KeyCode::Char('r')), Some(Msg::Redo));
     }
 
     #[test]
@@ -1225,7 +1257,7 @@ mod tests {
         );
         assert_eq!(
             press(&app, KeyCode::Char('x')),
-            Some(Msg::OpenField(Purpose::Cancel(vec![login])))
+            Some(Msg::Cancel(vec![(std::path::PathBuf::from("/Users/me/Dev/notes"), login)]))
         );
     }
 
@@ -1446,10 +1478,10 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_shows_its_offer_and_u_installs_it() -> anyhow::Result<()> {
+    fn a_newer_release_shows_its_offer_and_shift_u_installs_it() -> anyhow::Result<()> {
         let app = weathr_with_a_release();
         assert_eq!(
-            press(&app, KeyCode::Char('u')),
+            press(&app, KeyCode::Char(INSTALL_KEY)),
             Some(Msg::Release(ReleaseMsg::Install))
         );
         insta::assert_snapshot!(snapshot(&app, 80, 6)?);
@@ -1457,10 +1489,10 @@ mod tests {
     }
 
     #[test]
-    fn no_newer_release_shows_no_offer_and_u_does_nothing() -> anyhow::Result<()> {
+    fn no_newer_release_shows_no_offer_and_shift_u_does_nothing() -> anyhow::Result<()> {
         let mut app = App::new(vec![fixture::weathr()]);
         update(&mut app, Msg::Progress(None));
-        assert_eq!(press(&app, KeyCode::Char('u')), None);
+        assert_eq!(press(&app, KeyCode::Char(INSTALL_KEY)), None);
         insta::assert_snapshot!(snapshot(&app, 80, 6)?);
         Ok(())
     }

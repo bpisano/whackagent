@@ -65,7 +65,7 @@ fn searchable(app: &App) -> bool {
     match app.mode() {
         Mode::Board => true,
         Mode::Conversation => app.thread_focus() == ThreadFocus::Tasks,
-        Mode::Help | Mode::ProjectDetails => false,
+        Mode::Help | Mode::ProjectDetails | Mode::MoveTasks => false,
     }
 }
 
