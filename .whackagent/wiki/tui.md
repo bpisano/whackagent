@@ -1,19 +1,42 @@
 # TUI
 
-Rust terminal app (`tui/`): board of tasks left, inbox right third. Backends `files`, `github`; `tasks.backend: plane` → one line "backend non supporté". Sync, caches, CPU → [[tui-sync]].
+Rust terminal app (`tui/`): task board left, inbox right third. Backends `files`, `github`; `tasks.backend: plane` → one line "backend non supporté". Sync, caches, CPU → [[tui-sync]].
 
 ## Workspace
 
 One TUI-launched session + its tasks, id `W15` (never shown). Truth = workspace journal, folded by `domain/workspaces.rs`; nothing inferred from sessions. Writers → [[scripts-and-hooks]].
 
-- Only TUI creates one: `n`, `⇥` on task, `↵` on task with no session, autopilot launch, `/wa-update`. `launch` event written first, then `claude --bg --settings` with `WA_WORKSPACE` in env, so `wa` and board scripts journal under it.
-- One task = one workspace. `⇥` on task held elsewhere → new workspace takes it; old one, if empty and idle, absorbed (alias kept, archived). Reopening absorbed one adds `reprise` entry.
+- Only TUI creates one: `n`, `⇥` on task, `↵` on task with no session, autopilot launch, `/wa-update`; command on task only when [no session can take it](#where-a-command-runs). `launch` event written first, then `claude --bg --settings` with `WA_WORKSPACE` in env, so `wa` and board scripts journal under it.
+- One task = one workspace. New workspace launched on held task takes it; old one, if empty and idle, absorbed (alias kept, archived). Reopening absorbed one adds `reprise` entry.
 - Task claimed outside TUI → no workspace, never guessed.
 - Lone todo task launches `/wa-autopilot <task>`. `/wa-code` gone, kept only to read old sessions as history.
-- Idle = none of its sessions or agents working or waiting at last sync.
-- Session of task = session of its workspace. Ended session older than 7 days → `↵` starts new one.
+- Idle = no session or agent of it working or waiting at last sync.
+- Task session = its workspace session. Ended session older than 7 days → `↵` starts new one.
 - New request left empty (nothing sent) → workspace archived.
 - Code: `domain/workspaces.rs`, `actions/workspace_launcher.rs`.
+
+## Where a command runs
+
+Command on task (`⇥`: `/wa-task` on draft, `/wa-autopilot`, `/wa-feedback`, `/wa-close`) goes to session holding it: user keeps one they started. Same workspace, no `move`, no `absorb`, one more timeline entry. Archived holder → back in inbox. `wa-captain` does heavy work in background, session only gets report.
+
+New workspace takes task when:
+
+- no workspace holds it, or command's tasks not all held by same one;
+- holder busy: working, or waiting on user (its question never hijacked);
+- command sent to holder, its transcript not moved yet: two quick launches never stop each other;
+- session in terminal tab (can't be sent one) or no longer listed (ended > 7 days).
+
+Sending (`WorkspaceLauncher::run`, `domain/workspaces/launch.rs`):
+
+1. `launch` written in holder first, so next launch sees it taken.
+2. Live session → `claude stop`: resuming running one starts a copy.
+3. `claude --bg --resume <session> <command>`, no flags: same session id, same `WA_WORKSPACE`. Any flag → copy. Exception: no job folder in `~/.claude/jobs` (after `/clear`) → `--settings` passed again.
+4. Fails → `launch-failed` takes entry back, error shown, task stays.
+
+- `/clear` changes session id, not job id: job read from `jobId` of session file.
+- Session on screen when sent: shows as starting, then reattaches. Left meanwhile → stays closed.
+- Known limit: `/wa-close` sent after merge conflict closes its view when on screen.
+- Why: task #238.
 
 ## Inbox
 
@@ -25,7 +48,7 @@ Root workspaces of all projects. No section labels, 2 blank lines between groups
 
 - Row: kind icon (autopilot, code, request, grill, close), title, project right in its hue. Session working → growing dots `.` `‥` `…` (all on baseline) replace icon; title never pulses.
 - Under it, tasks tight (`○ #201 title`); task coded alone shows its plan tree `▸`. Question → under its task, `▎` faint.
-- Every task done or canceled + idle → workspace goes to **Archive** at once. `x` archives by hand (picked workspaces, else cursor). No `Récents`, no day grouping.
+- All tasks done or canceled + idle → workspace goes to **Archive** at once. `x` archives by hand (picked workspaces, else cursor). No `Récents`, no day grouping.
 - Archive = archived workspaces: out of inbox, found by search (last group). Undo brings one back.
 - Refused PR merge → notice with reason.
 - Stack merge: next PR retargeted first. GitHub already moved it (`gh pr edit` refused, base right) → merge goes on (`PullRequests::retarget`).
@@ -38,7 +61,7 @@ Root workspaces of all projects. No section labels, 2 blank lines between groups
 
 - Tasks: state badge, `#n` title, plan steps `▸`, upcoming dim, done hidden.
 - **Timeline** = one entry per command run, newest first: kind icon + command, tree `├─` `└─` of tasks with state path right (`○ → ◐ → ●`). States of one run stay on one line. Hand-typed `/wa-*` extends latest entry. PR merged outside Claude → own entry. No time, label, summary.
-- Under entry: question `▎` faint, answer `› ` bold, 3 lines max each. Question = `AskUserQuestion`, else last line ending `?` outside code; answer = picked option or next user message (`sources/transcript/asked.rs`).
+- Under entry: question `▎` faint, answer `› ` bold, 3 lines max each. Question = `AskUserQuestion`, else last line ending `?` outside code; answer = picked option or next user message (`sources/transcript/asked.rs`). Several commands in one session → each question under run that asked it.
 - One cursor walks tasks then entries; `↵` on entry opens its conversation.
 - `shift+tab` toggles conversation ↔ panel (TUI takes it). `ctrl+z` closes.
 - Panel acts on tasks like board: `espace` picks, `⇥` next step; merges stay on board.
@@ -67,8 +90,8 @@ One back stack of views. `esc` pops it, clearing selection first. Cursor kept pe
 Local actions (cancel, archive, move, next step, answer) show at once, spinner on task until real call (board script, `gh`) settles. Call fails → reverted, error in hint bar.
 
 - `u` undo, `r` redo: one in-memory stack for TUI (`domain/undo.rs`): cancel, archive, move, state change. Undo = inverse journal event + board call.
-- Undoing a cancel also unarchives the workspace; sync leaves it there while restore is pending.
-- Board changes of one project run one after the other; each task settles alone.
+- Undoing cancel also unarchives workspace; sync leaves it there while restore pending.
+- Board changes of one project run one after other; each task settles alone.
 - Picks of several projects: `m`, `⇥`, `s` refuse, `sélection : un seul projet à la fois`.
 - `m` → move dialog (`screens/move_tasks.rs`): picked tasks, else cursor task, to a workspace or out of any.
 - Only external events lag: GitHub merge shows at next `gh` poll.

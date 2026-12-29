@@ -1,6 +1,6 @@
 ---
 issue: 238
-status: to-test
+status: to-close
 wiki: [[tui]], [[scripts-and-hooks]]
 note: "#236 grilled in W5, then /wa-autopilot made W6 and /wa-close made W8: the user lost the conversation they started."
 created: 2026-12-29
@@ -44,6 +44,13 @@ created: 2026-12-29
 - Known limit: a /wa-close sent after a merge conflict closes the view of its conversation when that one is on screen.
 
 ## Review
+
+validation · 2026-12-29
+
+✅ fixed · tui/src/app.rs:2708 — [correctness] ctrl+z swallowed while a command is sent to the conversation on screen
+🟡 tui/src/actions/workspace_launcher.rs:549 — [correctness] failed-resume test fails at `claude stop`, never at the resume → fail only the `--resume` call
+
+diff: 7a8bece0e01f
 
 ## Verification
 
