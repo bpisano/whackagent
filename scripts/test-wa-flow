@@ -539,6 +539,9 @@ check("status: done" in git(repo, "show", "main:.whackagent/tasks/add-a.md"), "d
 # ---------------------------------------------------------------- close run from the task branch
 
 repo = project(cfg, tasks=[("add-a", "Add a", "todo", "")])
+config = repo / ".whackagent" / "config.md"
+config.write_text(config.read_text().replace("  base: main\n", "  base: current\n", 1))
+git(repo, "commit", "-qam", "base: current")
 git(repo, "checkout", "-q", "-b", "dev")
 wa(repo, "prepare", str(repo))
 wa(repo, "take", str(repo), "add-a", "--wave", "1")
