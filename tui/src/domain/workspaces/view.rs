@@ -132,7 +132,7 @@ impl Workspaces {
 
     /// The conversation the workspace `id` is named after, among `sessions`: its own over an
     /// absorbed one, a live one over an idle one, then the latest.
-    fn own_session<'a>(&self, id: &WorkspaceId, sessions: &'a [Session]) -> Option<&'a Session> {
+    pub(super) fn own_session<'a>(&self, id: &WorkspaceId, sessions: &'a [Session]) -> Option<&'a Session> {
         sessions
             .iter()
             .filter(|session| session.parent.is_none())
