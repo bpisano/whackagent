@@ -262,7 +262,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             match conversation.as_mut().map(PtySession::pump) {
                 None | Some(Ok(Output::Quiet)) => {}
                 Some(Ok(Output::Changed)) => stale_frame = true,
-                Some(Ok(Output::Ended(0))) => msgs.push(Msg::Detach),
+                Some(Ok(Output::Ended(0))) => msgs.push(Msg::AttachClosed),
                 Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
                 Some(Err(error)) => {
                     fail(&mut app, &mut conversation, error);
@@ -509,7 +509,7 @@ fn tell_answer(answer: Answer, outbox: &Sender<Msg>) {
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message; a
 /// board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
-/// update, the job it started.
+/// update or a next step, the job it started.
 fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
     let actions = actions.seeing(app.conversations());
     thread::spawn(move || {
@@ -518,6 +518,14 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
+        let ended = match &request.action {
+            Action::Next(step) => Some(Msg::StepEnded {
+                root: request.root.clone(),
+                step: step.clone(),
+                job: ran.as_ref().ok().cloned().flatten(),
+            }),
+            _ => None,
+        };
         let failure = ran.err().map(|error| match &request.action {
             Action::Next(step) => Msg::StepFailed {
                 root: request.root.clone(),
@@ -527,7 +535,7 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             _ => Msg::ActionFailed(error.to_string()),
         });
         let refresh = request.action.changes_board().then_some(Msg::Refresh);
-        for msg in started.into_iter().chain(failure).chain(refresh) {
+        for msg in [started, failure, ended, refresh].into_iter().flatten() {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }
