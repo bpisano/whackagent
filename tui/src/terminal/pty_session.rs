@@ -52,11 +52,17 @@ pub struct PtySession {
 
 impl PtySession {
     /// Runs `program` with `args` in a pseudo-terminal of `size`. A thread reads what it prints
-    /// until it ends; [`Self::pump`] draws it.
+    /// until it ends; [`Self::pump`] draws it. `wake` runs on that thread each time output lands,
+    /// and once at the end.
     ///
     /// # Errors
     /// [`PtyError::Pty`] when the pseudo-terminal can't open or the program can't start.
-    pub fn spawn(program: &str, args: &[&str], size: Size) -> Result<Self, PtyError> {
+    pub fn spawn(
+        program: &str,
+        args: &[&str],
+        size: Size,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, PtyError> {
         let pair = native_pty_system()
             .openpty(pty_size(size))
             .map_err(PtyError::Pty)?;
@@ -72,7 +78,7 @@ impl PtySession {
             writer,
             master: pair.master,
             parser: Box::new(vt100::Parser::new(size.height, size.width, SCROLLBACK)),
-            output: read_in_background(reader),
+            output: read_in_background(reader, wake),
             ended: false,
         })
     }
@@ -185,7 +191,10 @@ impl Drop for PtySession {
 }
 
 /// What the program prints, chunk by chunk, until it ends.
-fn read_in_background(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+fn read_in_background(
+    mut reader: Box<dyn Read + Send>,
+    wake: impl Fn() + Send + 'static,
+) -> Receiver<Vec<u8>> {
     let (sender, output) = mpsc::channel();
     thread::spawn(move || {
         let mut chunk = [0; READ_CHUNK];
@@ -197,7 +206,11 @@ fn read_in_background(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
             if sender.send(bytes.to_vec()).is_err() {
                 break;
             }
+            wake();
         }
+        // Closed first: the pump this last wake asks for must find the end.
+        drop(sender);
+        wake();
     });
     output
 }
@@ -222,7 +235,32 @@ mod tests {
     const TICK: Duration = Duration::from_millis(10);
 
     fn sh(script: &str) -> Result<PtySession, PtyError> {
-        PtySession::spawn("sh", &["-c", script], SIZE)
+        PtySession::spawn("sh", &["-c", script], SIZE, || {})
+    }
+
+    #[test]
+    fn output_wakes_whoever_waits() -> anyhow::Result<()> {
+        let (sender, wakes) = mpsc::channel();
+        let mut session =
+            PtySession::spawn("sh", &["-c", "echo bonjour; sleep 5"], SIZE, move || {
+                sender.send(()).ok();
+            })?;
+        assert!(wakes.recv_timeout(PATIENCE).is_ok());
+        assert!(wait_for(&mut session, "bonjour"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_ended_program_wakes_once_more() -> anyhow::Result<()> {
+        let (sender, wakes) = mpsc::channel();
+        let mut session = PtySession::spawn("sh", &["-c", "echo fin"], SIZE, move || {
+            sender.send(()).ok();
+        })?;
+        // The reader thread drops the sender once it has woken for the last time.
+        while wakes.recv_timeout(PATIENCE).is_ok() {}
+        assert_eq!(wakes.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(session.pump()?, Output::Ended(0));
+        Ok(())
     }
 
     /// Pumps until the screen shows `text`.

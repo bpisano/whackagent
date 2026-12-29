@@ -3,10 +3,16 @@
 
   voice-check --human <file>|-
   voice-check --ai <file>|-
+  voice-check --user [--no-next] <file>|-
+  voice-check --reply <file>|-
 
 --human (PR, commits, task file, pitch): banned words, `→` chains, `—` or ` - ` as separator,
 lone bullet, bullets nested past 2 levels.
 --ai (wiki, reports, ## Implementation): banned words, filler words.
+--user (a command's final output, voice → User style): banned and filler words, `—` or ` - ` as separator,
+more than 5 bullets in a list (checklists apart), more than 12 words in a bullet, a promise, last line not
+`→ next:` (`--no-next`: output that ends on a question or a link).
+--reply (any answer of a session to the user, Stop hook): banned words, `—` or ` - ` as separator.
 Never checked: fenced blocks, inline code, headings, HTML comments.
 
 Words are read from reference/voice.md (`**Banned words**`, `**Filler words**`), never hardcoded.
@@ -23,7 +29,7 @@ FOLD = re.compile(r"^\s*(<[^>]+>\s*)*</details>")
 
 
 def usage():
-    print("usage: voice-check --human|--ai <file>|-", file=sys.stderr)
+    print("usage: voice-check --human|--ai|--user [--no-next] <file>|-", file=sys.stderr)
     sys.exit(2)
 
 
@@ -120,25 +126,59 @@ def bullets(lines):
     return miss
 
 
-def misses(text, mode):
+PROMISE = re.compile(r"(?<!\w)(je vais|je ferai|on fera|i will|i'll|we will|we'll)(?!\w)", re.I)
+
+
+def user_rules(structure, lines, next_line):
+    miss, run = [], []
+
+    def flush():
+        if len(run) > 5:
+            miss.append(("more than 5 bullets (voice → User style)", run[5]))
+        run.clear()
+
+    for l, p in lines:
+        if BULLET.match(l) and not CHECKBOX.match(l):
+            run.append(l)
+            if len(BULLET.sub("", p).split()) > 12:
+                miss.append(("bullet over 12 words (voice → User style)", l))
+        elif l.strip():
+            flush()
+        if PROMISE.search(p):
+            miss.append(("promise (voice → User style)", l))
+    flush()
+    last = next((l for l in reversed(structure) if l.strip()), "")
+    if next_line and not last.strip().startswith("→ next:"):
+        miss.append(("last line not `→ next:` (components → Next)", last))
+    return miss
+
+
+def misses(text, mode, next_line=True):
     """[(rule, line)] for mode `human` or `ai`, in rule order."""
     structure = blocks(text)
     lines = prose(structure)
     found = words(lines, "Banned words", "banned word", "voice → Tics")
     if mode == "ai":
         return found + words(lines, "Filler words", "filler word", "voice → Readers")
+    if mode == "reply":
+        return found + dashes(lines)
+    if mode == "user":
+        return found + words(lines, "Filler words", "filler word", "voice → Readers") + dashes(lines) \
+            + user_rules(structure, lines, next_line)
     return found + arrows(lines) + dashes(lines) + bullets(structure)
 
 
 def main(argv):
-    if len(argv) != 2 or argv[0] not in ("--human", "--ai"):
+    next_line = "--no-next" not in argv
+    argv = [a for a in argv if a != "--no-next"]
+    if len(argv) != 2 or argv[0] not in ("--human", "--ai", "--user", "--reply"):
         usage()
     try:
         text = sys.stdin.read() if argv[1] == "-" else open(argv[1]).read()
     except OSError as e:
         print(f"❌ {e.strerror}: {argv[1]}", file=sys.stderr)
         return 2
-    miss = misses(text, argv[0][2:])
+    miss = misses(text, argv[0][2:], next_line)
     for rule, line in miss:
         print(f"❌ {rule}: {line.strip()[:60]}")
     if not miss:

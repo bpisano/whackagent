@@ -1,0 +1,28 @@
+---
+source: src/screens/import_project.rs
+expression: draw(&app)?
+---
+"                                                                      "
+" (･ᴥ･)  whackagent  Ajouter un projet                                 "
+"                                                                      "
+" Suggestions                                                          "
+"                                                                      "
+"   Courriel     ~/Dev/Apps                                            "
+"   whackagent   ~/Dev                                                 "
+"                                                                      "
+"                                                                      "
+" Dossiers                                                             "
+"                                                                      "
+"   ▾ Dev                                                              "
+"   ├─ ▾ Apps                                                          "
+"   │  ├─   Courriel                                       .whackagent "
+"   │  └─ ▸ MacSnow                                                    "
+"   ├─   weathr                                                 ajouté "
+"   └─   whackagent                                        .whackagent "
+"     Music                                                            "
+"                                                                      "
+"                                                                      "
+"                                                                      "
+"                                                                      "
+" + ajouter   / search   esc fermer                                    "
+"                                                                      "

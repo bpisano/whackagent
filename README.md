@@ -17,21 +17,25 @@ Then run `/wa-setup` in your project.
 
 `/wa-task` starts from your idea and asks you questions until you both agree on what to build. It writes the task down with what "done" means.
 
-`/wa-code` builds it on its own branch. You test the app.
+`/wa-autopilot` builds it on its own branch, in its own worktree, while you keep working. Give it several tasks and it codes them side by side. You test the app.
 
 `/wa-feedback` fixes what you didn't like. Repeat until it's right.
 
-`/wa-close` has a second agent review the code against the task, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
+`/wa-close` reviews the code against the task and your conventions, fixes what it finds, updates the project wiki and commits. If your project uses pull requests, it opens one you can read in a minute.
+
+When a branch ends up in a state git can't finalize (its stacked base merged and deleted, a local copy that drifted from the pushed one), whackagent fixes the simple cases itself. For the rest, it prints what it found and Claude sorts it out with git in the task's worktree.
 
 ## Several tasks at once
 
 If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. A task being coded shows its plan: how many steps, and the one running. Press `↵` on a task to jump into its Claude session.
 
-On the right, the inbox lists the sessions you started today, one thread each: the question it asks you, the tasks it works on with the steps left, or Claude's last message. Threads waiting on you come first. Press `n` to send a new request. At midnight, finished threads move to Récents, kept 7 days; `x` moves one there early.
+Each project has its tab, and you choose which ones. `+` opens a view to add one: it suggests the projects already set up on your machine, then shows your home folder as a tree, with `/` to find a folder by name. A project without whackagent gets a row on its board to set it up: `↵` starts `/wa-setup` there and shows you the conversation. To take a project out, go up to the tabs and press `x`: nothing is deleted, and `u` brings it back.
 
-Press `↵` on a thread to open its conversation, with its tasks on the right. Write to it and Claude answers with what it already knows. `shift+tab` moves between Claude and the tasks. `ctrl+z` takes you back to the inbox, or `esc` from the tasks.
+On the right, the inbox lists your workspaces: each conversation you start from here, with the tasks it works on, the steps left on the one being coded, and the question it asks you. The ones waiting on you come first, then the running ones, whose icon turns into moving dots. Press `n` to send a new request. A command you run on a task goes to the conversation holding it, or opens a new one when that one is busy. A workspace leaves for the archive once all its tasks are done; `x` sends one there early.
 
-Under the tasks, Historique shows what happened to them, newest first: each session that touched them (grill, coding, feedback, close, request) with the tasks it moved, from one state to the next. A PR merged from the board shows too. From the tasks, `↑↓` walks the history and `↵` opens that session's conversation.
+Press `↵` on a workspace to open its conversation, with its tasks on the right. Under them, the timeline shows what happened, newest first: each command that ran, the tasks it moved from one state to the next, the questions Claude asked and your answers. A PR merged on GitHub shows too. `shift+tab` moves between Claude and the tasks, `esc` goes back to where you were, `ctrl+z` takes you back to the inbox.
+
+`/` searches the board, the inbox and the archive. `x` cancels a task, `m` moves it to another workspace, `u` undoes and `r` redoes. Only a merge asks before it runs.
 
 ```
 cargo install --git https://github.com/bpisano/whackagent whackagent
@@ -39,30 +43,21 @@ cargo install --git https://github.com/bpisano/whackagent whackagent
 
 <img src="docs/tui.png" alt="The terminal app with three projects">
 
-## The runner
+## How it runs
 
-`/wa-autopilot` and `/wa-feedback` run on `scripts/wa-drive`. The script drives every step itself: it takes the task, builds, runs the tests, commits and pushes. When a step needs judgment, like planning, coding or reviewing, it names an agent and your session starts it: you see it work in Claude Code. Each agent gets only what its step needs and sends back a JSON answer the script checks. The session itself runs on haiku and never reads the code, so a task costs far fewer tokens.
+Your session does the work, on Opus, the way plain Claude Code would: it codes the task, applies your feedback, reviews the code and writes the PR. The mechanical steps go through one tool, `scripts/wa`: it takes the task, makes the worktree, builds, runs the tests, commits the task file, opens the PR, finalizes the branch. Agents only run what can go on in the background: the screenshots and the wiki, on Sonnet, plus one coder per task when you give autopilot several tasks. `/wa-autopilot` and `/wa-close` run in a captain agent (`wa-captain`): its turns start from a fresh context instead of re-reading your whole conversation. On Courriel, run after a long grill, that would have cut piloting from about $14 to $7 for autopilot and from $16 to $4 for close. You keep talking to your session: it passes your notes to the captain and asks you its questions. At close, review fixes go to one coder per task in parallel, and tasks on separate stacks are finalized in parallel.
 
-It works with tasks in Markdown files or on a GitHub project board. Plane support comes later (#191).
+`wa` never refuses. A red build, open review findings or a PR text that fails `pr-check` come back as a line that says what to fix; after two tries the step goes on with a ⚠️ in the report. The final message of a command goes through `check-voice` before you see it.
 
-`/wa-close` works the other way: your session runs it on Sonnet and calls each step of `scripts/wa-flow` itself (take, review, wiki, land, PR). Agents still do the review, the fixes, the wiki and the PR text. Anything you type after the task goes to them as notes: `/wa-close 12 keep the old API name`. When a step stops on something unexpected, the session reads why and goes around it or asks you.
+`/wa-autopilot` gives each task its own worktree, all kept in `~/.whackagent/worktrees/<repo>/` out of your folders, and its own simulator, three at a time by default (`parallel.max`). The simulator stays until `/wa-close` finishes, so each feedback round builds warm. A task is committed one step at a time, then built and tested once. When a task leaves a design point open, Claude asks: the questions come at the end of the batch. Feedback fixes come as `fixup!` commits that `/wa-close` folds into their step, so the history stays one commit per step without a rewrite. Worktrees, DerivedData and simulators of finished tasks are cleaned up. Your own checkout stays clean: the screenshot navigation code goes with the task, and a local base behind origin never drags others' commits into a task's files.
 
-A Stop hook keeps the session going while a run is half-done, and while a task of `/wa-close` is neither landed nor stopped with a reason. Before coding, `/wa-autopilot` runs the tests once on the base branch. A test already red there never blocks a task: the report names it instead. A batch of one task skips the planner: the coder explores the code itself.
+### Care by size
 
-`scripts/wa-run` still runs the same steps with hidden `claude -p` calls, for comparison in the bench.
+`/wa-close` measures the real diff and picks how careful to be. A quick win of up to 3 files and 80 lines, with no new file, gets no review pass: the coder already checked each criterion, and the build, lint, architecture tests and PR checks still run. A large task, one past 15 files, or one touching a path you list under `review.sensitive` (auth, payments, migrations) gets a second Opus reviewer with fresh eyes, architecture first, and its plan is checked against your architecture rules before coding. Everything else is reviewed by the session. The thresholds live under `review:` in the config.
 
-Each role has its own model. Change one with `models.<role>` in the config, for example `models.coder: opus`.
+Anything you type after the task is a note for that run: `/wa-close 12 keep the old API name`.
 
-| Role | Does | Default |
-|---|---|---|
-| planner | splits a task into detailed bricks | opus |
-| coder | codes the bricks | sonnet |
-| implementer | fixes review findings | sonnet |
-| verifier | reviews the code | opus |
-| triage | sorts your feedback notes | sonnet |
-| wiki | writes the wiki pages | sonnet |
-| commit-split | splits the history into build steps | sonnet |
-| pr-writer | writes the PR | sonnet |
+It works with tasks in Markdown files or on a GitHub project board.
 
 <details><summary>Bench</summary>
 
@@ -76,7 +71,7 @@ Fixtures live in `scripts/bench-fixtures/`. `todo` is small, one file. `bookmark
 
 On `bookmarks`, 3 runs each:
 
-| | v1.1.0 | runner |
+| | v1.1.0 | 1.2 runner |
 |---|---|---|
 | tasks done | 0/3 | 3/3 |
 | tokens | 2.77M | 1.23M |
@@ -91,26 +86,23 @@ A real bench spends tokens on your subscription.
 ## Commands
 
 - `/wa-setup`: sets up the project
-- `/wa-pitch <idea>`: turns a project idea into sprints and tasks
 - `/wa-task <idea>`: turns an idea into a clear task
 - `/wa-draft <idea>`: notes an idea for later
-- `/wa-code <task>`: codes a task
-- `/wa-autopilot <tasks>`: codes several tasks while you're away
-- `/wa-feedback <notes>`: fixes what you saw while testing
-- `/wa-close <tasks>`: reviews and finishes the tasks
-- `/wa-board`: shows the backlog and what to do next
 - `/wa-proto <idea>`: mocks up a screen you can click
-- `/wa-wiki <question>`: answers from the project wiki
-- `/wa-review`: reviews any code
+- `/wa-autopilot <tasks>`: codes one task or several, each in its worktree
+- `/wa-feedback <notes>`: fixes what you saw while testing
+- `/wa-close <tasks>`: reviews, shoots the screens, writes the PR and the wiki, finishes the tasks
 - `/wa-update`: brings the project to the new plugin version
+
+Each command ends with a check: a hook looks at what the step should have left (task delivered, PR ready, wording). Something missing goes back to Claude, twice at most, then shows as a ⚠️. It never blocks you.
 
 ## More
 
 <details><summary>Where tasks live</summary>
 
-By default, each task is a Markdown file in your repo. You can switch to a GitHub project board or a Plane project during setup, and then a task is its card on the board. That's the way to go if you're several on the same project.
+By default, each task is a Markdown file in your repo. You can switch to a GitHub project board during setup, and then a task is its card on the board. That's the way to go if you're several on the same project.
 
-If your repo is on GitHub, tasks always go through a pull request, even when they're Markdown files. Each coding round pushes the branch and keeps one draft PR up to date. `/wa-close` marks it ready and the task waits in "to close". It moves to done when you merge the PR, or back to todo if you close it without merging. If you merge on github.com, it moves when your next session starts. Outside GitHub, `close.strategy` in the config says how `/wa-close` lands a task.
+If your repo is on GitHub, tasks always go through a pull request, even when they're Markdown files. Each coding round pushes the branch and keeps one draft PR up to date. `/wa-close` marks it ready and the task waits in "to close". On iOS, the PR screenshots are one UI test per task, run by `wa shots run` on both sides at once, each on its own simulator, the app kept installed: a run takes one to three minutes. It moves to done when you merge the PR, or back to todo if you close it without merging. If you merge on github.com, it moves when your next session starts. Outside GitHub, `close.strategy` in the config says how `/wa-close` merges a task.
 
 </details>
 
@@ -122,9 +114,9 @@ Put related tasks in a sprint and `/wa-autopilot` codes them while you do someth
 
 <details><summary>Cleanup</summary>
 
-On a GitHub or Plane board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and `.wa-worktrees` of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
+On a GitHub board, finished tasks clean up after themselves. After you merge a PR with `gh pr merge`, and each time a session starts, a script deletes in the background the local branches and worktrees of done or canceled tasks, the autopilot test branches nobody needs anymore, and the Xcode build folders of removed worktrees. It only deletes what's already on GitHub or can be rebuilt.
 
-It never deletes a remote branch, a branch you named yourself, the branch you're on, a worktree with uncommitted changes or commits you haven't pushed. Those stay, and `/wa-board` lists each one with the command to run. It also shows once how much space was freed.
+It never deletes a remote branch, a branch you named yourself, the branch you're on, a worktree with uncommitted changes or commits you haven't pushed. Those stay, and the TUI lists each one with the command to run. It also shows once how much space was freed.
 
 To delete merged branches on GitHub too, turn on "Automatically delete head branches" in the repo settings.
 
@@ -132,7 +124,7 @@ To delete merged branches on GitHub too, turn on "Automatically delete head bran
 
 <details><summary>Your rules</summary>
 
-Setup copies coding and architecture conventions into `.whackagent/conventions/`. Claude follows them when it codes, and the review checks them before the code lands.
+Setup copies coding and architecture conventions into `.whackagent/conventions/`. Claude follows them when it codes, and the review checks them before the code is merged.
 
 Put your own rules in `.whackagent/conventions/project.md`, one `##` section per topic. They win over the base modules, and `/wa-update` never rewrites this file. A section you added to a base module moves there on the next `/wa-update`, then the module is refreshed. `/wa-feedback` writes the rules it learns there too.
 

@@ -5,11 +5,11 @@ expression: "render::to_text(&App::new(vec![project]), TERMINAL)"
 
  (･ᴥ･)  whackagent
 
-  weathr                                                                        ┆  Inbox
+  weathr    +                                                                   ┆  Inbox
                                                                                 ┆
  Rien en cache : hors ligne.                                                    ┆  Inbox vide.
                                                                                 ┆
- r pour réessayer                                                               ┆  n nouvelle demande
+ ctrl+r pour réessayer                                                          ┆  n nouvelle demande
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆
@@ -30,4 +30,4 @@ expression: "render::to_text(&App::new(vec![project]), TERMINAL)"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   n nouvelle demande   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   n nouvelle demande   s sprint   x annuler   + ajouter un projet   p projet   ? aide

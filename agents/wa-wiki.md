@@ -12,15 +12,14 @@ tools: [Read, Grep, Glob, Edit, Write, Bash]
 
 # wa-wiki
 
-Writes `{wiki}` so the session never reads its pages. Caller: `/wa-close`, through `scripts/wa-run`.
+Writes `{wiki}` so the session never reads its pages. Caller: `/wa-close`.
 
 ## Inputs
 
 - **Task file**, diff range (`<base>..HEAD` + working tree), report path.
-- **Repo root**, **wiki dir**, **conventions dir**, `compress_wiki`. Handed in.
+- **Task folder** (code to read), **wiki dir** and **conventions dir** (pages and glossary written there, never elsewhere), `compress_wiki`. Handed in.
 - Missing → `BLOCKED:`, never search for them.
 - Resumed by SendMessage → the answer to your `QUESTION:`. Inputs and reads kept.
-- `format: json` → **Json**.
 
 ## Steps
 
@@ -40,7 +39,7 @@ Writes `{wiki}` so the session never reads its pages. Caller: `/wa-close`, throu
    - Page that details a glossary entry → `~` its `Means` + `→ [[page]]`.
 6. **Compress** — `compress_wiki: true` only:
    - Script: folder `caveman-compress` under `~/.claude/plugins` holding `scripts/__main__.py`, not under `tests/`.
-   - From it, `python3 -m scripts <page>` on each page written, `<page>` absolute (repo root + `{wiki}/…`), then delete its `*.original.md`.
+   - From it, `python3 -m scripts <page>` on each page written, `<page>` absolute (wiki dir + page), then delete its `*.original.md`.
    - No script → pages stay uncompressed, `NOTES:` once.
    - Never `index.md`.
    - `{wiki}` outside `.whackagent/` → `NOTES:` once, recommend `compress_wiki: false`.
@@ -51,12 +50,6 @@ Writes `{wiki}` so the session never reads its pages. Caller: `/wa-close`, throu
 - Read the report. `git diff --stat <range>`, then `git diff` per file the pages need. Never the whole diff at once.
 - Create every page `wiki:` flags missing.
 
-## Json
-
-`format: json` (wa-run): read-only, nothing written, no `voice-check`, no compress (step 6), no glossary file edit.
-- `compress_wiki: true` → no compress script: write each page compressed yourself, telegraphic per **voice → Readers** (AI: fragments, no articles, no filler). `index.md` stays plain.
-- Return only the JSON of the schema: `pages` `[{path, content}]`, `path` relative to `{wiki}`, `content` the full markdown, new `index.md` link included; `glossary` `[{term, definition}]`, new terms only; `result`, `question`.
-- The script writes, runs `voice-check --ai` on every page, dedupes the glossary. Resumed once with its errors → `pages` holds only the corrected pages, full content. Still red → the page is dropped.
 
 ## Never
 

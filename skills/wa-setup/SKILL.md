@@ -7,7 +7,7 @@ description: Configures whackagent in a project, or re-asks its questions to cha
 
 Sets up whackagent. Re-run = same questions. Plugin updates → `/wa-update`.
 
-Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, pr-flow, store-files, store-github, store-plane
+Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, pr-flow, store-files, store-github
 
 ## Steps
 
@@ -34,7 +34,7 @@ Read: voice, components, tasks, git, build, lint, archtest, shots, shots-ios, pr
    - Linter → **lint → Tools**. Archtest → **archtest → Tools**.
    - Build wrapper: `cli/`, `bin/`, `scripts/`, `Makefile` target. Project `CLAUDE.md` / README "ALWAYS use X to build" → binds the implementer.
 2. **Ask** **Questions**.
-3. **Scaffold** → **Scaffold**; `github` → **GitHub scaffold**, `plane` → **Plane scaffold** too.
+3. **Scaffold** → **Scaffold**; `github` → **GitHub scaffold** too.
 4. **Offer wiki seeding**: `architecture` + one page per subsystem, from source. Yes only.
 5. **Compress** if `compress_wiki: true`: `caveman-compress` config + wiki pages written now, delete `*.original.md`. Never backlog, tasks, reports. Wiki outside `.whackagent/` → ask first, recommend `compress_wiki: false`.
 
@@ -55,15 +55,14 @@ One **Question** each, detected value as default. 7–14 total, rest = template 
    - Branch per task (`wa/add-apple-login`) or current? → `branch.per_task`. Yes → confirm `branch.prefix`, `branch.base` (`current` or `main`).
    - Say: + auto-commit → closing checks out the next task branch (`branch.checkout_next`, offer off). `/wa-autopilot` always branches.
    - `per_task` → **on close**: `close.strategy` (`nothing` | `pr` | `merge`) + `close.target`, recommend `nothing`.
-     - Sprint task merges into its sprint branch first; this sets the sprint's end.
+     - `branch.sprint_prefix` set → a sprint task merges into its sprint branch first; this sets the sprint's end.
      - `pr` needs `gh`, asks before each PR. `close.delete_branch` stays `auto`.
-7. **Task store** — GitHub remote only, else `files` → `tasks.backend`. Recommend `github` for a team, `plane` if the team runs Plane, `files` alone.
+7. **Task store** — GitHub remote only, else `files` → `tasks.backend`. Recommend `github` for a team, `files` alone.
    - Explain `github`: issue per task on a Project (column = state, order = priority, sprint = milestone); task file on `wa/<n>-<slug>`, cards follow your pushes and merges (no GitHub Actions); locks; one draft PR per task.
-   - `plane`: same flow, work item per task on a Plane project (state, estimate, label, module). Asks the project URL. Plane reachable from each machine.
 8. **Paths** → `paths.*`, recommend `.whackagent/`. One question, per path only on "some of them". `board` → no backlog.
    - Shared wiki/backlog → committed folder (`docs/`). `paths.reports` stays local.
    - Absolute OK. `.whackagent/config.md` never moves.
-9. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text lands in your repo (public: your call); `/wa-update` refreshes.
+9. **Apple references** — detected only. Copy into `{conventions}/apple/`? Recommend yes. Say: Apple text goes into your repo (public: your call); `/wa-update` refreshes.
 10. **Wording** — UI only → **Project voice** in `{conventions}/wording.md`. Up to 3, `AskUserQuestion`, user's language:
     - **Base tone** — 4 likeliest of `neutral`, `sober`, `complice`, `premium`, `energetic` (`${CLAUDE_PLUGIN_ROOT}/conventions/wording/tones.md`). Other → `base: custom`, text in **Voice**.
     - **Person** — languages with it only (tu/vous/impersonal, du/Sie, tú/usted).
@@ -120,19 +119,6 @@ Team-visible. One **Plan** (auth, project, status, size, variables, merge workfl
 5. `.md` tasks exist → **Import to GitHub**, same **Plan**.
 6. **Offer smoke test** (recommend yes): `create` → `claim <n> grilling` → `release <n> grilling --reset-to draft` → `cancel <n> --reason "smoke test"`.
 
-## Plane scaffold
-
-Team-visible. One **Plan** (token, project, states, estimate, labels, variables, config). Helper → **store-plane → Helper**.
-
-1. **Token** — env `WA_PLANE_TOKEN` set? Missing → user creates a key (Plane → Profile settings → Personal access tokens), adds `export WA_PLANE_TOKEN=…` to the shell profile, restarts Claude. Re-check.
-2. **Provision** — ask the project URL (`https://<host>/<workspace>/projects/<id>/…`). `provision --url <url> --tasks-path {tasks} --branch-prefix <prefix>`. Creates the eight states (Draft default), estimate `quickwin` / `medium` / `large`, type labels; sets `WA_*` variables.
-   - `--state todo="Ready"` maps a team state, `--type improvement=enhancement` a label.
-   - `states_extra` → name, ask; recommend dropping Plane defaults (Backlog, In Progress…). Yes → `--prune-states`. Items on them → user moves them.
-   - Unreachable, API error → say it, stop.
-3. **Config**: `tasks.backend: plane`, `tasks.project: <url>`, `branch.per_task: true`.
-4. `.md` tasks exist → no import: say open tasks are recreated with `/wa-draft`.
-5. **Smoke test** — as **GitHub scaffold** 6.
-
 ## Re-run
 
 1. **Detect** (**First setup** 1).
@@ -140,7 +126,7 @@ Team-visible. One **Plan** (token, project, states, estimate, labels, variables,
 3. **Apply** what changed, each effect behind its **Plan**:
    - Config key by key, never re-copy the template. Rest byte-for-byte.
    - Path changed → move files: list, `git mv` (or move); dirty tree → say so first. Target not empty → stop: merge, other path, abort. Fix links (backlog → tasks relative to its folder, `[[page]]`, `wiki:`). Wiki left `.whackagent/` → recommend `compress_wiki: false`.
-   - `files` → `github` → **GitHub scaffold** + **Import to GitHub**. → `plane` → **Plane scaffold** (4).
+   - `files` → `github` → **GitHub scaffold** + **Import to GitHub**.
    - Module newly picked (Apple, wording, architecture swap) → copy per **Scaffold**. Lint / archtest / replay turned on → its **Setup**. Never overwrite one present.
    - Folder deleted (key unchanged) → recreate empty, mention.
    - No wiki seeding, no compression.
@@ -148,23 +134,21 @@ Team-visible. One **Plan** (token, project, states, estimate, labels, variables,
 
 ## Import to GitHub
 
-`files` → `github`. Legacy tasks (**store-files → Legacy**) → `→ next: /wa-update`, stop. **Plan** rows: milestones, issues, branches, drafts, archive, removed.
+`files` → `github`. Legacy tasks (**store-files → Legacy**) → `/wa-update` first, then on. **Plan** rows: milestones, issues, branches, drafts, archive, removed.
 
 1. Open tasks only (`draft`…`to-close`); `done` / `canceled` stay as archive.
 2. Backlog order: `create --title --summary --size [--type] [--sprint]` (drafts `--note`), `move <n> --bottom`. Then `blocked_by:` → `depend`.
 3. Grilled (`todo` and later): `develop`. Old local `wa/<slug>` → rebase commits onto it, delete locally (pushed: remote stays, say so). File → `{tasks}/<n>-<slug>.md`, add `issue:`, drop `title`, `summary`, `size`, `sprint`, `blocked_by`. Commit, push.
-4. Remove imported files + `{backlog}` from base **after** all exist. Any failure → stop, remove nothing, report.
+4. Remove imported files + `{backlog}` from base **after** all exist. Failure → remove nothing, fix, retry, then **Question**.
 
 ## Never
 
 - Never overwrite a user-edited value, module, or file.
 - Never continue `github` without `project` scope.
 - Never ask for or paste the token in chat.
-- Never migrate `github` / `plane` → `files`, or between them: unsupported, recommend staying.
-- Never continue `plane` without `WA_PLANE_TOKEN`.
+- Never migrate `github` → `files`: unsupported, recommend staying.
 
 ## Next
 
-- Repo near-empty → `/wa-pitch <pitch>`.
-- First setup → `/wa-board`, or `/wa-task <idea>`.
-- Re-run → `/wa-board`, above all after a path move.
+- First setup → `/wa-task <idea>`.
+- Re-run → `/wa-autopilot`, or `/wa-task <idea>`.

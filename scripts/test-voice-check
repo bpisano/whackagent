@@ -47,7 +47,12 @@ has "$out" "banned word \`tartine\`" "voice.md word"
 [ "$fail" = 0 ] && echo "✅ words read from voice.md"
 
 scripts/voice-check >/dev/null 2>&1; [ $? = 2 ] || err "no args: exit not 2"
-scripts/voice-check --user $F/good-human.md >/dev/null 2>&1; [ $? = 2 ] || err "--user: exit not 2"
+scripts/voice-check --bogus $F/good-human.md >/dev/null 2>&1; [ $? = 2 ] || err "--bogus: exit not 2"
+printf '5 · ● **Ajouter menu circuit**\n\n- [ ] menu sur une carte\n- Poignée en gris foncé\n- Zone de 44 pt\n\n→ next: /wa-close 5\n' \
+  | scripts/voice-check --user - >/dev/null || err "--user: clean output flagged"
+out=$(printf 'Je vais le faire\n- a\n- b\n- c\n- d\n- e\n- f\nfin\n' | scripts/voice-check --user -); [ $? = 1 ] || err "--user: bad output passed"
+for rule in promise "more than 5 bullets" "last line not"; do echo "$out" | grep -q "$rule" || err "--user: no '$rule'"; done
+printf 'Proto OK ?\n' | scripts/voice-check --user --no-next - >/dev/null || err "--user --no-next: flagged"
 scripts/voice-check --human "$t/missing.md" >/dev/null 2>&1; [ $? = 2 ] || err "missing file: exit not 2"
 [ "$fail" = 0 ] && echo "✅ usage errors exit 2"
 

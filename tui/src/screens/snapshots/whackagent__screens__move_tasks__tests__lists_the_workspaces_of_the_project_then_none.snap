@@ -1,0 +1,18 @@
+---
+source: src/screens/move_tasks.rs
+expression: terminal.backend()
+---
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"    ┌────────────────────────────────────────────┐"
+"    │ Déplacer vers                              │"
+"    │ #42                                        │"
+"    │  Rename the inbox                          │"
+"    │  /wa-code #42                              │"
+"    │  hors workspace                            │"
+"    │                                            │"
+"    │ ↵ déplacer   esc fermer                    │"
+"    └────────────────────────────────────────────┘"
+"                                                  "

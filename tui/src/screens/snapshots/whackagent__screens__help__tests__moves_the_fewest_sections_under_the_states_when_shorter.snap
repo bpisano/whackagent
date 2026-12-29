@@ -1,6 +1,5 @@
 ---
 source: src/screens/help.rs
-assertion_line: 397
 expression: backend
 ---
 "                                                                                "
@@ -18,14 +17,16 @@ expression: backend
 "    │ ⠋  en cours                o       plan                      │            "
 "    │ ○  to do                   n       nouvelle demande          │            "
 "    │ ✎  idée                    p       projet                    │            "
-"    │ ‖  interrompue             s       sprint                    │            "
-"    │ ⊗  tenue ailleurs          x       annuler                   │            "
-"    │ ⊗  abandonnée              x       archiver                  │            "
-"    │ ↑  non poussé              R       libérer                   │            "
-"    │ Naviguer                   u       nouvelle version          │            "
-"    │ ↑ ↓  ligne                 Autres                            │            "
-"    │ →    inbox                 r       rafraîchir                │            "
-"    │ 0    fil du haut           q       quitter                   │            "
+"    │ ‖  interrompue             +       ajouter un projet         │            "
+"    │ ⊗  tenue ailleurs          x       retirer le projet         │            "
+"    │ ⊗  abandonnée              s       sprint                    │            "
+"    │ ↑  non poussé              x       annuler                   │            "
+"    │ Naviguer                   x       archiver                  │            "
+"    │ ↑ ↓  ligne                 m       déplacer                  │            "
+"    │ →    inbox                 u r     undo, redo                │            "
+"    │ 0    fil du haut           R       libérer                   │            "
+"    │ { }  section               U       nouvelle version          │            "
+"    │ 1-9  projet                Autres                            │            "
 "    │ …                          …                                 │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "

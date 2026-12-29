@@ -313,8 +313,27 @@ def check(body, files):
         miss.append(f"overview: {len(types)} new types over {len(set(holder.values()))} lines, no fold before `## {lines[heads[0]][3:]}`")
     for name in type_nodes(body, types):
         miss.append(f"diagram: node `{name}` is a type: show a step or a state")
+    miss += screenshots_section(body)
     if any(s["ui"] for s in report.values()) and path_missing(body):
         miss.append("To test: UI changed, no path line (`Inbox → a mail`, no label) right before the first check")
+    return miss
+
+
+def screenshots_section(body):
+    """reference/pr.md → Screenshots: caption = glossary name, `### surface` only for several, headers in the PR's language."""
+    found = re.search(r"^## [^\n]*Screenshots[^\n]*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    if not found:
+        return []
+    part, miss = found.group(1), []
+    surfaces = re.findall(r"^### (.+)$", part, re.M)
+    if len(surfaces) == 1:
+        miss.append(f"Screenshots: one surface, no `### {surfaces[0]}` heading")
+    for line in part.splitlines():
+        if re.fullmatch(r"\s*`?[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+`?\s*", line):
+            miss.append(f"Screenshots: caption `{line.strip()}` is a code type: the glossary screen name")
+    french = len(re.findall(r"\b(?:le|la|les|des|une|est|du|pour)\b", body, re.I)) >= 8
+    if french and re.search(r"^\|\s*Before\s*\|\s*After\s*\|", part, re.M):
+        miss.append("Screenshots: `| Before | After |` in a French PR: `| Avant | Après |`")
     return miss
 
 
@@ -418,6 +437,14 @@ def prose(text):
     return out
 
 
+def chain_fix(line, parts):
+    """How to fix a `→` chain, by kind of line (reference/phrasing.md → To test)."""
+    if re.match(r"\s*[-*] \[[ xX]\]", line):
+        return " · fix: one `→` a check, the steps before it as a sentence (`Cocher 2 exos, puis taper `Créer` → …`)"
+    long = next(p.strip() for p in parts if len(p.split()) > 5)
+    return f" · fix: `{long[:40]}` is a sentence, not a screen: one `→` a line, or a sentence under the path"
+
+
 def wording(text, where):
     """Banned words, and `→` chains whose parts are sentences (one arrow a sentence)."""
     miss, words = [], banned_words()
@@ -428,7 +455,7 @@ def wording(text, where):
                 miss.append(f"{where}: banned word `{w}` (voice → Tics): {l.strip()[:60]}")
         parts = l.split("→")
         if len(parts) > 2 and any(len(p.split()) > 5 for p in parts):
-            miss.append(f"{where}: several `→` in a sentence (voice → Human style): {l.strip()[:60]}")
+            miss.append(f"{where}: several `→` in a sentence (voice → Human style): {l.strip()[:60]}" + chain_fix(l, parts))
     return miss
 
 

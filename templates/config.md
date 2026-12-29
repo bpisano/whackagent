@@ -8,6 +8,8 @@ ui_strings_language: en        # user-facing strings
 pr_language: ""                # PR titles + bodies. Empty → discussion_language
 pr_title_prefix: false         # true → PR title starts with the commit prefix (`fix: …`): squash
                                # merges then keep conventional commits on main. Not asked at setup.
+pr_title_tags: ""              # "<path>=<tag>, …": tag added in front of the PR title when the branch
+                               # touches that path, e.g. "app/ios/=[iOS], app/android/=[Android]".
 pr_screenshots:                # screenshots of changed screens, components, behaviors in PR, at /wa-close.
                                # Ignore verify.mode: taken even under autopilot / off.
                                # Width set per surface (surfaces:).
@@ -33,7 +35,7 @@ paths:                         # WHERE whackagent keep each kind of file. Skills
                                # paths, so must sit at known spot.
                                # Move path after setup → move files too; nothing back-fill.
 
-tasks:                         # WHERE tasks live. See wa-board → Task store.
+tasks:                         # WHERE tasks live. See reference/store-*.md.
   backend: files               # files  — one .md per task in {tasks}, order in {backlog}. Default.
                                # github — one issue per task on a GitHub Project board. Task file
                                #   {tasks}/<n>-<slug>.md lives on the task branch (truth); the issue
@@ -41,24 +43,23 @@ tasks:                         # WHERE tasks live. See wa-board → Task store.
                                #   cards from pushes and merges, no GitHub Actions. Locks stop two
                                #   people grilling or coding one task. Every round commits + pushes;
                                #   one draft PR per task. {backlog} unused. Needs `gh` with `project`
-                               #   scope. See wa-board → Task store.
+                               #   scope. See reference/store-*.md.
                                # plane  — same flow, one work item per task on a Plane project (cloud
                                #   or self-hosted). Code, branches, PRs stay on GitHub. Needs env
                                #   WA_PLANE_TOKEN (Plane API key).
   project: ""                  # github: <owner>/<number> of the board · plane: project URL. Set by /wa-setup.
                                #   One board per repo, owned by whackagent.
 
-review:                        # one wa-verifier pass, at /wa-close, over whole diff. /wa-close
-                               # refuse task the verifier never saw.
-  inline_micro_fixes: true     # /wa-feedback may apply MICRO-fix itself instead of spawn
-                               # implementer (~50k tokens context for one-liner). Bounded: ≤2 files,
-                               # ≤~20 lines, no new file/type/folder, no layer or public-API change.
-                               # Bigger, or any doubt → wa-implementer.
-                               # false → every change go through implementer, whatever size.
-  autofix: true                # /wa-close review re-dispatch implementer until clean
+review:                        # one review pass, at /wa-close, over whole diff, by the session itself.
+  inline_micro_fixes: true     # kept for old projects, unused: /wa-feedback always fixes in the session.
+  autofix: true                # /wa-close fixes 🔴 / 🟠 findings before it records the review
   public_doc: true             # require doc on public API — flip false per company
+  sensitive: ""                # "auth/, payment/, Migrations/": a task touching these paths gets the careful close
+  quick_files: 3               # quick close (no review pass) up to this many files changed …
+  quick_lines: 80              # … and lines, no new file, size quickwin or medium
+  careful_files: 15            # careful close (fresh Opus reviewer) past this many files, or size large
   modules: [style.md, elegance.md, swiftui.md, testing.md, architecture-global.md, architecture-app.md]
-                               # what single wa-verifier load before judging. Setup drop
+                               # what the /wa-close review load before judging. Setup drop
                                # swiftui.md if no SwiftUI, and swap architecture-app.md for
                                # architecture-package.md. Paths relative to {conventions}.
                                # Setup add apple.md when it exported Xcode's own SwiftUI
@@ -70,11 +71,6 @@ review:                        # one wa-verifier pass, at /wa-close, over whole 
                                # rules, project voice set at setup).
                                # Setup add project.md too (every project: your own rules, win
                                # over base modules; /wa-update never rewrite it).
-                               # ONE verifier, not one per lens: isolated agent cost ~50k tokens
-                               # context before reading a line, and every lens judge same diff
-                               # against same rulebook — splitting pay twice, leave duplicate
-                               # findings to dedupe. It sweep style, elegance, structure and
-                               # correctness in one pass and report which ran.
 
 build:                         # how THIS project build — project win over plugin default
   command: ""                  # e.g. "ign app", "make build", "./scripts/build.sh". Empty → XcodeBuildMCP
@@ -96,7 +92,7 @@ archtest:                      # architecture rules as unit tests: violation = b
 verify:                        # runtime check — implementer drive app it just built
   mode: autopilot              # WHO exercise app after green build:
                                #   autopilot — agent drive it in /wa-autopilot only (nobody there
-                               #     to test); attended /wa-code + /wa-feedback stop at build + tests and
+                               #     to test); /wa-feedback stops at build + tests and
                                #     YOU validate by testing app yourself. Default for app targets.
                                #   always — agent drive it every run, attended or not.
                                #   off — agent never drive it; build + tests whole proof.
@@ -129,30 +125,19 @@ commit:
                                # of the machine running it. Never "Claude", never Co-Authored-By.
 
 branch:
-  per_task: false              # /wa-code work on own branch per task instead of current one
+  per_task: false              # own branch per task instead of the current one (/wa-autopilot: always)
                                # PR flow: always true
   prefix: "wa/"                # branch name: <prefix><key> → wa/add-apple-login (github: wa/42-add-apple-login)
   base: current                # fork point: current | main | <branch name>
-  sprint_prefix: "sprint/"     # task carrying `sprint:` branch off SPRINT branch, not base:
-                               #   sprint/login-refacto   ← kebab of sprint "Login refacto",
-                               #                            created from base: on first task
-                               #   wa/add-apple-login     ← forked from it, merged back by /wa-close
-                               #   (github backend: wa/42-add-apple-login)
-                               # So task 3 of sprint see task 1 work — same screen, no blind conflict.
-                               # Created by whoever need it first: /wa-code step 0 or /wa-autopilot
-                               # wave setup. Empty string → sprint get no branch, tasks use base:.
-                               #   sprint/login-refacto-test ← LOCAL test branch: sprint + every
-                               #                            delivered task, rebuilt and checked out after
-                               #                            each delivery and at end of /wa-autopilot.
-                               #                            Launch project there, test whole sprint.
-                               #                            Never pushed, never landed.
+  sprint_prefix: ""            # off by default: every task, sprint or not, forks from base: and
+                               # lands there. Set it (e.g. "sprint/") only to want a SPRINT branch:
+                               #   sprint/login-refacto ← created from base: on first task, each task
+                               #   forks from it and /wa-close merges back into it.
   checkout_next: true          # after /wa-close commit, hop onto next task branch
                                # (only when per_task AND commit.auto_commit_after_validation)
 
-close:                         # WHERE work land when /wa-close finish a task. Task in a sprint
-                               # always merge into its sprint branch first — this block say what
-                               # happen to branch that has nowhere left to go (standalone task,
-                               # or sprint branch itself once its last task close).
+close:                         # WHERE work goes when /wa-close finish a task (sprint_prefix set:
+                               # a sprint task merges into its sprint branch first).
   strategy: nothing            # nothing — /wa-close stop after commit, branch left alone.
                                #   YOU open the PR. Safest, and default.
                                # pr     — push branch + open PR onto target: (`gh pr create`).
@@ -160,7 +145,8 @@ close:                         # WHERE work land when /wa-close finish a task. T
                                # merge  — merge branch into target: locally, no push.
                                # PR flow: ignored — task already has its draft PR;
                                #   /wa-close rebase, push, mark it ready. YOU merge.
-  target: main                 # where pr/merge land. Ignored by `nothing`.
+  target: main                 # where pr/merge go. Ignored by `nothing`.
+                               # `base` = each task's own base (its fork point).
   delete_branch: auto          # auto   — delete only once code live elsewhere (merged into sprint
                                #   branch, or merged into target). `pr` and `nothing` keep it:
                                #   PR need its branch, and so do you.
@@ -181,35 +167,12 @@ worktree:                      # worktrees the plugin builds in: /wa-autopilot, 
                                # Missing in main checkout → skipped; already in worktree → kept.
                                # /wa-setup and /wa-update propose ignored folders over 100 MB.
 
-models:                        # /wa-autopilot, /wa-feedback, /wa-close: model per role of scripts/wa-run.
-                               # Empty → default in comment. sonnet | opus | haiku | full model id.
-  planner: ""                  # opus   — splits a task into detailed bricks before coding
-  coder: ""                    # sonnet — codes the bricks. Empty → implementer: below
-  implementer: ""              # sonnet — autofix rounds at /wa-close
-  verifier: ""                 # opus   — the review
-  triage: ""                   # sonnet — sorts /wa-feedback notes
-  wiki: ""                     # sonnet — wiki pages at /wa-close
-  commit-split: ""             # sonnet — build steps at /wa-close (commit.steps: on)
-  pr-writer: ""                # sonnet — PR title + body
-  effort: ""                   # --effort of every role: low | medium | high | xhigh. Empty → medium
-  effort_planner: ""           # one per role, wins over effort:. Empty → effort:
-  effort_coder: ""
-  effort_implementer: ""
-  effort_verifier: ""
-  effort_triage: ""
-  effort_wiki: ""
-  effort_commit-split: ""
-  effort_pr-writer: ""
-                               # env WA_RUN_MODELS="planner=sonnet,…" / WA_RUN_EFFORT win over both.
-
-steps:                         # rules wa-run decides by, no model
-  split_min_files: 2           # /wa-close skips the commit split: code files ≤ this (tests,
-  split_min_lines: 150         #   .whackagent/ aside), or lines ≤ this, or one Changes line
-  feedback_plan_files: 2       # /wa-feedback: triaged files ≤ this → coder direct, else planner first
+parallel:
+  max: 3                       # /wa-autopilot: coder agents at once, one per task in its own worktree
 
 yagni: strict
 compress_wiki: true            # caveman-compress config + wiki pages to save re-read tokens
-                               # (at /wa-setup and after every /wa-wiki update; .original backups removed).
+                               # (at /wa-setup and after every /wa-close wiki update; .original backups removed).
                                # /wa-close: wiki pages written compressed, voice-check --ai green
 ---
 

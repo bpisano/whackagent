@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""PR screenshots on iOS, end to end, no agent in the loop: the agent writes ShotsTests.swift, this runs it.
+
+  wa-shots-ios run <json>      the detached worker (started by `wa shots run`)
+
+<json>: {"key", "root", "state", "tests", "out", "sides": [{"side", "folder", "udid"}], "only": [methods],
+"nav": [wa, args…]}. `folder` = the side's checkout root (worktree). Per side, in parallel:
+Generated/ filled (tests + wiki navigation), `build-for-testing` of `<App>Screenshots` under the folder's
+build lock, `test-without-building` on the side's own simulator (booted, status bar 9:41, app kept
+installed: its login stays), attachments → `<out>/<snap>-<side>.png`, a failed test's UI tree →
+`<out>/<method>-<side>-tree.txt`. Generated/ removed after; the after side's navigation pushed to the
+wiki when it ran green. The `before` side runs in the kept `base` worktree (~/.whackagent/worktrees/<repo>/base), one close at a
+time (`<common>/whackagent/base.lock`). State + result: `state` path, JSON.
+"""
+import contextlib
+import fcntl
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+loader = importlib.machinery.SourceFileLoader("wa_build", os.path.join(HERE, "wa-build"))
+wa_build = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa_build", loader))
+loader.exec_module(wa_build)
+SEED = os.path.join(HERE, "wa-worktree-seed")
+SHAKE = os.path.join(HERE, "wa-shake")
+BUILD_TIMEOUT, RUN_TIMEOUT = 1200, 1200
+
+
+def sh(argv, cwd=None, log=None, timeout=None):
+    if log:
+        with open(log, "a") as out:
+            out.write(f"\n$ {' '.join(argv)}\n")
+            out.flush()
+            try:
+                return subprocess.run(argv, cwd=cwd, stdout=out, stderr=out, timeout=timeout).returncode
+            except subprocess.TimeoutExpired:
+                out.write(f"\n⏱ killed after {timeout}s\n")
+                return 124
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+
+
+def git(cwd, *args):
+    done = sh(["git", *args], cwd=cwd)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def shots_target(ios):
+    """(container argv, scheme, Generated dir) of the `<App>Screenshots` target under the iOS root."""
+    for support in sorted(glob.glob(os.path.join(ios, "*Screenshots", "Support", "ShotCase.swift"))):
+        target = os.path.dirname(os.path.dirname(support))
+        return os.path.basename(target), os.path.join(target, "Generated")
+    return None, None
+
+
+@contextlib.contextmanager
+def file_lock(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def location(xcresult, test_id):
+    """`File.swift:12 ← File.swift:8`: where the failure was raised, innermost first."""
+    done = sh(["xcrun", "xcresulttool", "get", "test-results", "test-details", "--test-id", test_id, "--path", xcresult])
+    places = re.findall(r'"filePath"\s*:\s*"([^"]+)",\s*"lineNumber"\s*:\s*(\d+)', done.stdout)
+    return " ← ".join(f"{os.path.basename(f)}:{n}" for f, n in dict.fromkeys(places))
+
+
+def failures(xcresult):
+    """[(method, message)] of the failed tests in a result bundle."""
+    done = sh(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", xcresult])
+    try:
+        nodes = json.loads(done.stdout).get("testNodes", [])
+    except ValueError:
+        return []
+    found = []
+
+    def walk(node):
+        if node.get("nodeType") == "Test Case" and node.get("result") == "Failed":
+            notes = [c.get("name", "") for c in node.get("children", []) if c.get("nodeType") == "Failure Message"]
+            where = location(xcresult, node.get("nodeIdentifier", ""))
+            found.append((node.get("name", "").split("(")[0], (" · ".join(notes)[:400] or "failed") + (f" · at {where}" if where else "")))
+        for child in node.get("children", []):
+            walk(child)
+    for node in nodes:
+        walk(node)
+    return found
+
+
+def extract(xcresult, out, side):
+    """Attachments → PNGs `<snap>-<side>.png`, trees `<method>-<side>-tree.txt`. Returns (shots, trees)."""
+    tmp = tempfile.mkdtemp(prefix="wa-shots-")
+    sh(["xcrun", "xcresulttool", "export", "attachments", "--path", xcresult, "--output-path", tmp])
+    shots, trees = [], {}
+    try:
+        manifest = json.load(open(os.path.join(tmp, "manifest.json")))
+    except (OSError, ValueError):
+        manifest = []
+    for test in manifest:
+        method = test.get("testIdentifier", "").split("/")[-1].split("(")[0]
+        for item in test.get("attachments", []):
+            name = (item.get("suggestedHumanReadableName") or "").rsplit("_", 3)[0].rsplit(".", 1)[0]
+            source = os.path.join(tmp, item.get("exportedFileName", ""))
+            if not os.path.isfile(source):
+                continue
+            if name != "tree" and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):  # Xcode's own (UI Snapshot, Screen Recording…)
+                continue
+            if name == "tree" or source.endswith(".txt"):
+                target = os.path.join(out, f"{method}-{side}-tree.txt")
+                trees[method] = target
+            else:
+                target = os.path.join(out, f"{name}-{side}.png")
+                shots.append(target)
+            shutil.copy(source, target)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return shots, trees
+
+
+def prepare_base(job, side, log):
+    """The kept base worktree, detached at the merge-base, seeded."""
+    place = side["folder"]
+    if os.path.isdir(place):
+        sh(["git", "checkout", "-q", "--detach", side["point"]], cwd=place, log=log)
+        sh(["git", "clean", "-fdq"], cwd=place, log=log)
+    else:
+        sh(["git", "worktree", "add", "--detach", place, side["point"]], cwd=job["root"], log=log)
+    sh([SEED, "seed", place], log=log)
+
+
+def run_side(job, side, result):
+    name, log = side["side"], os.path.join(job["logs"], f"shots-{job['key']}-{side['side']}.log")
+    open(log, "w").close()
+    started = time.monotonic()
+    report = result[name] = {"ok": False, "shots": [], "failed": [], "log": log}
+    lock = os.path.join(job["common"], "whackagent", "base.lock") if name == "before" else None
+    with file_lock(lock) if lock else contextlib.nullcontext():
+        if name == "before":
+            prepare_base(job, side, log)
+        ios = os.path.join(side["folder"], job["ios_root"])
+        scheme, generated = shots_target(ios)
+        if not scheme:
+            report["error"] = "no <App>Screenshots target with Support/ShotCase.swift on this side"
+            return
+        shutil.rmtree(generated, ignore_errors=True)
+        os.makedirs(generated)
+        shutil.copy(job["tests"], os.path.join(generated, "ShotsTests.swift"))
+        sh([*job["nav"], "pull", job["key"] if name == "after" else f"{job['key']}-before", "ios", generated], cwd=job["root"], log=log)
+        git_dir = git(side["folder"], "rev-parse", "--path-format=absolute", "--git-dir")
+        argv = wa_build.xcodebuild("build-for-testing", ios, git_dir)
+        argv[argv.index("-scheme") + 1] = scheme
+        argv[argv.index("-destination") + 1] = f"platform=iOS Simulator,id={side['udid']}"
+        argv.remove("-showBuildTimingSummary")
+        try:
+            code = sh([os.path.join(HERE, "wa-build"), "lock", ios, "--", *argv], cwd=ios, log=log, timeout=BUILD_TIMEOUT)
+            report["build_s"] = round(time.monotonic() - started)
+            if code != 0:
+                report["error"] = "build red: " + " · ".join(wa_build.error_lines(log)[:3] or ["see log"])
+                return
+            sh(["xcrun", "simctl", "boot", side["udid"]])
+            sh(["xcrun", "simctl", "bootstatus", side["udid"], "-b"])
+            sh(["xcrun", "simctl", "status_bar", side["udid"], "override", "--time", "9:41", "--batteryState", "charged",
+                "--batteryLevel", "100", "--cellularBars", "4", "--wifiBars", "3"])
+            xcresult = os.path.join(job["logs"], f"shots-{job['key']}-{name}.xcresult")  # kept until the next run: inspectable
+            shutil.rmtree(xcresult, ignore_errors=True)
+            test = [a if a != "build-for-testing" else "test-without-building" for a in argv]
+            test += ["-resultBundlePath", xcresult, "-parallel-testing-enabled", "NO"]
+            test += [f"-only-testing:{scheme}/ShotsTests/{m}" for m in job.get("only", [])]
+            sh([os.path.join(HERE, "wa-build"), "lock", ios, "--", SHAKE, "--", *test], cwd=ios, log=log, timeout=RUN_TIMEOUT)
+            report["shots"], trees = extract(xcresult, job["out"], name)
+            report["failed"] = [{"test": m, "why": why, "tree": trees.get(m)} for m, why in failures(xcresult)]
+            report["ok"] = not report["failed"] and os.path.isdir(xcresult)
+            if not os.path.isdir(xcresult):
+                report["error"] = "test run produced no result: " + " · ".join(wa_build.error_lines(log)[:3] or ["see log"])
+            if name == "after" and report["ok"]:
+                sh([*job["nav"], "push", job["key"]], cwd=job["root"], log=log)
+        finally:
+            shutil.rmtree(generated, ignore_errors=True)
+            report["s"] = round(time.monotonic() - started)
+
+
+def worker(path):
+    job = json.load(open(path))
+    state = job["state"]
+    result, started = {}, time.monotonic()
+    json.dump({"state": "running", "pid": os.getpid(), "job": job}, open(state, "w"))
+    os.makedirs(job["out"], exist_ok=True)
+    threads = [threading.Thread(target=guarded, args=(job, side, result)) for side in job["sides"]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    json.dump({"state": "done", "job": job, "sides": result, "s": round(time.monotonic() - started)}, open(state, "w"), indent=1)
+
+
+def guarded(job, side, result):
+    try:
+        run_side(job, side, result)
+    except Exception as e:  # a crash is a red side with its reason, never a hung run
+        result.setdefault(side["side"], {"ok": False, "shots": [], "failed": []})["error"] = f"crash: {e}"
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["run"] and len(sys.argv) == 3:
+        worker(sys.argv[2])
+    else:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)

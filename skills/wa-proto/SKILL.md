@@ -30,7 +30,7 @@ Read: voice, components, tasks, store
 6. **Ask** once: `Proto OK, or changes?` + own doubt as recommendation (**components → Question**).
    - Notes → edit, republish, ask again.
 7. **Link** — task in play → `proto: [[protos/<file>]] · <artifact link>` in `## Context / Decisions` (**store → write sections**). Decision the proto settled → note it there too.
-8. **Resume** — called inside a skill (grill, feedback, pitch) → back to its open step, the question where it stopped.
+8. **Resume** — called inside a skill (grill, feedback) → back to its open step, the question where it stopped.
 
 ## Musts
 

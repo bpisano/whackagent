@@ -54,6 +54,9 @@ How sentences are built in a PR body: overview, folds, To test. On top of **voic
 - **Check** = an action, then what the screen shows. Never an untestable negation.
   - ❌ `Challenge à 2 passages ou plus → « N passages dans le mois »` · `Aucun chemin ne retire une carte`
   - ✅ `Ouvrir un challenge à 2 passages → la carte affiche « 2 passages dans le mois »`
+- **One `→` a check**: steps before it, as a sentence.
+  - ❌ `- [ ] Ajouter + → Circuit → cocher 2 exos → Créer → la sheet s'ouvre`
+  - ✅ `- [ ] Cocher 2 exos, puis taper Créer → la sheet s'ouvre`
 - **Prerequisite** (account, data) → own sentence, under the path line.
   - ❌ `Accueil → Ton challenge en cours, compte avec un challenge mensuel à 1 passage`
   - ✅ `Accueil → Ton challenge en cours` then `Il faut un compte avec un challenge mensuel à 1 passage.`

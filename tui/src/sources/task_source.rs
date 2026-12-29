@@ -66,13 +66,22 @@ pub enum SourceError {
     },
 }
 
-/// Where a project's task states live: task files, a GitHub board, a Plane project.
+/// Where a project's task states live: task files, a GitHub board.
 pub trait TaskSource: Send + Sync {
     /// The tasks of the project checked out at `checkouts`.
     ///
     /// # Errors
     /// [`SourceError`] when the source can't be read: the caller keeps its last tasks.
     fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError>;
+
+    /// [`Self::list`], or none when the source answers as it did on the last call: nothing to
+    /// merge.
+    ///
+    /// # Errors
+    /// [`SourceError`] as [`Self::list`].
+    fn list_changed(&self, checkouts: &Checkouts) -> Result<Option<Vec<Listed>>, SourceError> {
+        self.list(checkouts).map(Some)
+    }
 }
 
 #[cfg(test)]

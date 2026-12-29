@@ -27,4 +27,10 @@ pub struct PullRequest {
     /// When it was merged, when `gh` says.
     #[serde(default)]
     pub merged_at: Option<SystemTime>,
+    /// The branch it brings in, `wa/42-add-login`.
+    #[serde(default)]
+    pub head: String,
+    /// The branch it lands on, `main`.
+    #[serde(default)]
+    pub base: String,
 }

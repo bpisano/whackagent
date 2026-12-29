@@ -14,9 +14,8 @@ use ratatui::{
 use whackagent::{
     app::{App, Flow, Msg, update},
     domain::{
-        AgentId, AutopilotProgress, Backend, LinkEvent, LockPhase, PrState, Project, PullRequest,
-        Session, SessionId, SessionKind, SessionLink, SessionStatus, Tabs, Task, TaskId, TaskKey,
-        TaskState, TitleSource,
+        AutopilotProgress, Backend, PrState, Project, PullRequest, Session, SessionId, SessionKind,
+        SessionStatus, Tabs, Task, TaskId, TaskKey, TaskState, TitleSource,
     },
     screens::{ActiveScreen, ScreenState},
 };
@@ -27,11 +26,16 @@ const FRAME: Duration = Duration::from_millis(30);
 const TICK: Duration = Duration::from_millis(100);
 
 fn main() -> Result<()> {
+    let projects = projects(SystemTime::now());
     let mut app = App::loading().with_tabs(Tabs {
+        order: projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .collect(),
         open: Some(root("acme-shop")),
         ..Tabs::default()
     });
-    update(&mut app, Msg::Projects(projects(SystemTime::now())));
+    update(&mut app, Msg::Projects(projects));
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, app);
     ratatui::restore();
@@ -99,6 +103,8 @@ fn with_pr(task: Task, number: u32, state: PrState) -> Task {
             state,
             url: format!("https://github.com/acme/acme-shop/pull/{number}"),
             merged_at: None,
+            head: String::new(),
+            base: String::new(),
         }),
         ..task
     }
@@ -120,25 +126,11 @@ fn session(id: &str, title: &str, status: SessionStatus, project: &str) -> Sessi
         kind: SessionKind::Request,
         command: None,
         request: None,
+        asked: Vec::new(),
         last_message: None,
         question: None,
         ended: false,
         named_tasks: Vec::new(),
-    }
-}
-
-/// The autopilot `session` runs: its agent `agent` took task `number`'s lock at `at`.
-fn claim(session: &str, agent: &str, number: u32, at: SystemTime) -> SessionLink {
-    SessionLink {
-        task: TaskKey::Number(TaskId(number)),
-        session: SessionId(session.to_owned()),
-        agent: Some(AgentId(agent.to_owned())),
-        phase: LockPhase::Coding,
-        event: LinkEvent::Claim,
-        change: None,
-        cwd: root("acme-shop"),
-        at,
-        running: None,
     }
 }
 
@@ -192,11 +184,6 @@ fn acme_shop(now: SystemTime) -> Project {
         ],
     );
     acme.backend = Backend::Github;
-    acme.links = vec![
-        claim("s1", "a41", 41, now - Duration::from_mins(18)),
-        claim("s1", "a42", 42, now - Duration::from_mins(10)),
-        claim("s1", "a43", 43, now - Duration::from_mins(9)),
-    ];
     acme
 }
 

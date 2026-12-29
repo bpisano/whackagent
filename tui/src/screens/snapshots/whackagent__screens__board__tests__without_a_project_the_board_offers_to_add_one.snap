@@ -1,0 +1,12 @@
+---
+source: src/screens/board.rs
+expression: "snapshot(&app, 80, 8)?"
+---
+"(･ᴥ･)  whackagent                                                               "
+"                                                                                "
+" +                                                                              "
+"                                                                                "
+"Aucun projet.                                                                   "
+"+ ajouter un projet                                                             "
+"                                                                                "
+"+ ajouter un projet   ? aide                                                    "

@@ -1,13 +1,12 @@
 ---
 source: src/screens/board.rs
-assertion_line: 1168
 expression: "snapshot(&app, 80, 8)?"
 ---
 "(･ᴥ･)  whackagent                                                               "
 "                                                                                "
-" weathr                                                                         "
+" weathr    +                                                                    "
 "                                                                                "
 "    ↻  Mettre à jour whackagent → 0.42.1                                        "
 "                                                                                "
 "                                                                                "
-"↵ mettre à jour   n nouvelle demande   s sprint   x annuler   p projet   ? aide "
+"↵ mettre à jour   n nouvelle demande   s sprint   x annuler   ? aide            "

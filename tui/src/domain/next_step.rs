@@ -10,7 +10,7 @@ const MERGE_LABEL: &str = "merger";
 pub enum Launch {
     /// `/wa-task`: grill this draft.
     Grill(TaskKey),
-    /// `/wa-code`: code this task.
+    /// `/wa-autopilot`: code this task.
     Code(TaskKey),
     /// `/wa-autopilot`: code these tasks, one after the other.
     Autopilot(Vec<TaskKey>),
@@ -44,7 +44,7 @@ impl fmt::Display for Launch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Grill(task) => write!(f, "/wa-task {task}"),
-            Self::Code(task) => write!(f, "/wa-code {task}"),
+            Self::Code(task) => write!(f, "/wa-autopilot {task}"),
             Self::Autopilot(tasks) => write!(f, "/wa-autopilot {}", joined(tasks)),
             Self::Close(tasks) => write!(f, "/wa-close {}", joined(tasks)),
         }
@@ -124,6 +124,15 @@ impl NextStep {
         (!self.launches.is_empty()).then(|| Self {
             launches: self.launches,
             merges: Vec::new(),
+        })
+    }
+
+    /// Its merges without its sessions to start, none when it merges nothing.
+    #[must_use]
+    pub fn only_merges(self) -> Option<Self> {
+        (!self.merges.is_empty()).then(|| Self {
+            launches: Vec::new(),
+            merges: self.merges,
         })
     }
 
@@ -214,6 +223,8 @@ mod tests {
                 state,
                 url: format!("https://github.com/acme/weathr/pull/{number}"),
                 merged_at: None,
+                head: String::new(),
+                base: String::new(),
             }),
             ..task
         }
@@ -256,7 +267,7 @@ mod tests {
         let step = NextStep::of(&[task(12, TaskState::Todo)]);
         assert_eq!(
             step.as_ref().map(commands),
-            Some(vec!["/wa-code #12".to_owned()])
+            Some(vec!["/wa-autopilot #12".to_owned()])
         );
         assert_eq!(step.and_then(|step| step.label()), Some("coder"));
     }
@@ -304,6 +315,17 @@ mod tests {
         assert_eq!(step.map(|step| step.merges().to_vec()), Some(Vec::new()));
         let merging = NextStep::of(&[merge]);
         assert_eq!(merging.and_then(NextStep::without_merges), None);
+    }
+
+    #[test]
+    fn only_merges_keeps_only_the_pull_requests_to_merge() {
+        let merge = with_pr(task(41, TaskState::ToClose), 57, PrState::Open);
+        let tasks = [task(12, TaskState::ToTest), merge];
+        let step = NextStep::of(&tasks).and_then(NextStep::only_merges);
+        assert_eq!(step.as_ref().map(commands), Some(Vec::new()));
+        assert_eq!(step.map(|step| step.merges().to_vec()), Some(vec![57]));
+        let closing = NextStep::of(&[task(12, TaskState::ToTest)]);
+        assert_eq!(closing.and_then(NextStep::only_merges), None);
     }
 
     #[test]
@@ -393,7 +415,7 @@ mod tests {
         let step = NextStep::of(&tasks);
         assert_eq!(
             step.map(|step| commands(&step)),
-            Some(vec!["/wa-code #12".to_owned()])
+            Some(vec!["/wa-autopilot #12".to_owned()])
         );
     }
 

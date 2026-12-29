@@ -3,21 +3,26 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::Deserialize;
 
 use super::{
     Processes,
+    file_cache::FileCache,
     transcript::{self, Transcript, TranscriptScan},
 };
 use crate::domain::{
-    AutopilotProgress, JobId, RECENTS_KEPT, Running, Session, SessionId, SessionKind, SessionStatus,
-    TitleSource, command_name,
+    AutopilotProgress, JobId, Session, SessionId, SessionKind, SessionStatus, TitleSource,
+    command_name,
 };
 
 const AGENT_ACTIVE: Duration = Duration::from_mins(10);
+/// How long an ended session stays listed.
+const ENDED_KEPT: Duration = Duration::from_hours(7 * 24);
+/// How long the ended sessions are kept as listed while no live one ends.
+const ENDED_READ_EVERY: Duration = Duration::from_secs(10);
 const TRANSCRIPT: &str = ".jsonl";
 const AGENT_TRANSCRIPT: &str = "agent-";
 const AGENT_META: &str = ".meta.json";
@@ -26,7 +31,7 @@ const AUTOPILOT: &str = "wa-autopilot";
 const BACKGROUND: &str = "bg";
 
 /// A session file of `~/.claude/sessions`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionFile {
     pid: u32,
@@ -36,26 +41,23 @@ struct SessionFile {
     status: String,
     #[serde(default)]
     kind: String,
+    #[serde(default)]
+    job_id: Option<JobId>,
     #[serde(skip)]
     modified: Option<SystemTime>,
 }
 
 impl SessionFile {
-    fn running(&self) -> Running {
-        match self.job() {
-            Some(job) => Running::Background { job },
-            None => Running::Terminal { pid: self.pid },
-        }
-    }
-
-    /// The id `claude attach` takes, none for a session in a terminal tab.
+    /// The id `claude attach` takes, none for a session in a terminal tab. `/clear` changes the
+    /// session's id, not its job's.
     fn job(&self) -> Option<JobId> {
-        (self.kind == BACKGROUND).then(|| self.session_id.job())
+        (self.kind == BACKGROUND)
+            .then(|| self.job_id.clone().unwrap_or_else(|| self.session_id.job()))
     }
 }
 
 /// The meta file of an agent a session runs.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentMeta {
     #[serde(default)]
@@ -70,6 +72,26 @@ impl AgentMeta {
     /// Whether the agent still works: as its meta says, else as its transcript moving lately.
     fn is_running(&self, active: bool) -> bool {
         self.finished.map_or(active, |finished| !finished)
+    }
+}
+
+/// What the last turns of a transcript say, kept in place of the turns themselves.
+#[derive(Debug, Clone, Default)]
+struct TailFacts {
+    asks_user: bool,
+    says_blocked: bool,
+    last_message: Option<String>,
+    question: Option<String>,
+}
+
+impl TailFacts {
+    fn of(transcript: &Transcript) -> Self {
+        Self {
+            asks_user: transcript.asks_user(),
+            says_blocked: transcript.says_blocked(),
+            last_message: transcript.last_message(),
+            question: transcript.question(),
+        }
     }
 }
 
@@ -116,6 +138,12 @@ pub struct SessionsSource {
     processes: Arc<dyn Processes>,
     scans: HashMap<PathBuf, TranscriptScan>,
     ended: HashMap<PathBuf, EndedTranscript>,
+    /// When the ended sessions were last listed, and which ones were live then.
+    ended_listed: Option<(Instant, HashSet<SessionId>)>,
+    files: FileCache<Option<SessionFile>>,
+    metas: FileCache<Option<AgentMeta>>,
+    tails: FileCache<TailFacts>,
+    ended_reads: usize,
 }
 
 impl SessionsSource {
@@ -127,6 +155,11 @@ impl SessionsSource {
             processes,
             scans: HashMap::new(),
             ended: HashMap::new(),
+            ended_listed: None,
+            files: FileCache::default(),
+            metas: FileCache::default(),
+            tails: FileCache::default(),
+            ended_reads: 0,
         }
     }
 
@@ -151,9 +184,14 @@ impl SessionsSource {
             let project = project_of(&file.cwd);
             let folder = transcript::folder(&self.claude_home, &file.cwd);
             let transcript_path = folder.join(format!("{}.jsonl", file.session_id.0));
-            let transcript = read_tail(&transcript_path)?;
-            let status = status_of(&file.status, &transcript);
-            let agents = agents(&folder.join(&file.session_id.0).join("subagents"), now)?;
+            let tail = self.tails.get(&transcript_path, read_tail_facts)?.clone();
+            let status = status_of(&file.status, &tail);
+            let agents = agents(
+                &folder.join(&file.session_id.0).join("subagents"),
+                now,
+                &mut self.metas,
+                &mut self.tails,
+            )?;
             let last_active = modified(&transcript_path).or(file.modified);
             let long_idle = last_active.is_some_and(|at| is_old(at, now));
             if status == SessionStatus::Idle && agents.active.is_empty() && long_idle {
@@ -190,6 +228,7 @@ impl SessionsSource {
                         kind: SessionKind::Request,
                         command: None,
                         request: None,
+                        asked: Vec::new(),
                         last_message: None,
                         question: None,
                         ended: false,
@@ -218,13 +257,16 @@ impl SessionsSource {
                 kind,
                 command: scan.first_command().map(short_command),
                 request: scan.request().map(str::to_owned),
-                last_message: transcript.last_message(),
-                question: transcript.question(),
+                asked: scan.asked(),
+                last_message: tail.last_message,
+                question: tail.question,
                 ended: false,
                 named_tasks: scan.tasks().to_vec(),
             });
         }
         self.scans.retain(|path, _| scanned.contains(path));
+        self.metas.sweep();
+        self.tails.sweep();
         sessions.extend(self.ended(&live, now)?.into_iter().map(|session| Session {
             project: project_of(&session.cwd),
             ..session
@@ -232,7 +274,8 @@ impl SessionsSource {
         Ok(sessions)
     }
 
-    /// The sessions not in `live` whose transcript moved in the last [`RECENTS_KEPT`], as of `now`.
+    /// The sessions not in `live` whose transcript moved in the last [`ENDED_KEPT`], as of `now`,
+    /// the last active first.
     /// An ended session's transcript no longer changes: each is read once. One that can't be
     /// read, deleted mid-list say, is left out rather than failing the live sessions with it.
     fn ended(
@@ -240,9 +283,35 @@ impl SessionsSource {
         live: &HashSet<SessionId>,
         now: SystemTime,
     ) -> Result<Vec<Session>, SessionError> {
+        let fresh = self
+            .ended_listed
+            .as_ref()
+            .is_some_and(|(at, then)| at.elapsed() < ENDED_READ_EVERY && then == live);
+        if !fresh {
+            self.read_ended(live, now)?;
+            self.ended_listed = Some((Instant::now(), live.clone()));
+        }
+        let mut sessions: Vec<Session> = self
+            .ended
+            .values()
+            .filter_map(|ended| ended.session.clone())
+            .collect();
+        // The same list every time, whatever order the map gives: one unchanged redraws nothing.
+        sessions.sort_by(|a, b| {
+            (b.last_active.cmp(&a.last_active)).then_with(|| a.id.0.cmp(&b.id.0))
+        });
+        Ok(sessions)
+    }
+
+    /// Reads the transcripts [`Self::ended`] lists.
+    fn read_ended(
+        &mut self,
+        live: &HashSet<SessionId>,
+        now: SystemTime,
+    ) -> Result<(), SessionError> {
         let Some(folders) = paths_ending(&self.claude_home.join("projects"), "")? else {
             self.ended.clear();
-            return Ok(Vec::new());
+            return Ok(());
         };
         let mut read = HashMap::new();
         for folder in folders.iter().filter(|folder| folder.is_dir()) {
@@ -267,6 +336,7 @@ impl SessionsSource {
                 let ended = match self.ended.remove(&path) {
                     Some(known) if known.modified == modified => known,
                     _ => {
+                        self.ended_reads += 1;
                         let Ok(session) = ended_session(&path, id, modified) else {
                             continue;
                         };
@@ -277,39 +347,13 @@ impl SessionsSource {
             }
         }
         self.ended = read;
-        Ok(self
-            .ended
-            .values()
-            .filter_map(|ended| ended.session.clone())
-            .collect())
+        Ok(())
     }
 
-    /// Every session whose process still runs here, idle for days or not, and how it runs.
-    ///
-    /// # Errors
-    /// [`SessionError::Read`] when the sessions folder can't be read.
-    pub fn running(&self) -> Result<HashMap<SessionId, Running>, SessionError> {
-        Ok(self
-            .session_files()?
-            .into_iter()
-            .filter(|file| self.processes.is_alive(file.pid))
-            .map(|file| {
-                let running = file.running();
-                (file.session_id, running)
-            })
-            .collect())
-    }
-
-    /// The session of the background `job`, none before Claude writes its session file.
-    ///
-    /// # Errors
-    /// [`SessionError::Read`] when the sessions folder can't be read.
-    pub fn of_job(&self, job: &JobId) -> Result<Option<SessionId>, SessionError> {
-        Ok(self
-            .session_files()?
-            .into_iter()
-            .find(|file| file.job().as_ref() == Some(job))
-            .map(|file| file.session_id))
+    /// Files parsed since this source was made: a scan with nothing changed adds none.
+    #[must_use]
+    pub fn parses(&self) -> usize {
+        self.files.parses() + self.metas.parses() + self.tails.parses() + self.ended_reads
     }
 
     /// What the transcript at `path` says about its conversation, read since the last list.
@@ -324,23 +368,42 @@ impl SessionsSource {
             })
     }
 
-    fn session_files(&self) -> Result<Vec<SessionFile>, SessionError> {
+    fn session_paths(&self) -> Result<Vec<PathBuf>, SessionError> {
         let folder = self.claude_home.join("sessions");
-        let Some(paths) = paths_ending(&folder, ".json")? else {
-            return Ok(Vec::new());
-        };
-        Ok(paths
-            .iter()
-            .filter_map(|path| {
-                let text = fs::read_to_string(path).ok()?;
-                let file: SessionFile = serde_json::from_str(&text).ok()?;
-                Some(SessionFile {
-                    modified: modified(path),
-                    ..file
-                })
-            })
-            .collect())
+        Ok(paths_ending(&folder, ".json")?.unwrap_or_default())
     }
+
+    fn session_files(&mut self) -> Result<Vec<SessionFile>, SessionError> {
+        let mut files = Vec::new();
+        for path in self.session_paths()? {
+            // One that can't be read now is left out of this list alone.
+            if let Ok(file) = self.files.get(&path, read_session_file) {
+                files.extend(file.clone());
+            }
+        }
+        self.files.sweep();
+        Ok(files)
+    }
+}
+
+/// The session file at `path`, none when its text is no session.
+fn read_session_file(path: &Path) -> io::Result<Option<SessionFile>> {
+    let text = fs::read(path)?;
+    Ok(serde_json::from_slice(&text)
+        .ok()
+        .map(|file: SessionFile| SessionFile {
+            modified: modified(path),
+            ..file
+        }))
+}
+
+/// The agent meta file at `path`, none when its text is no agent meta.
+fn read_agent_meta(path: &Path) -> io::Result<Option<AgentMeta>> {
+    Ok(serde_json::from_slice(&fs::read(path)?).ok())
+}
+
+fn read_tail_facts(path: &Path) -> Result<TailFacts, SessionError> {
+    read_tail(path).map(|transcript| TailFacts::of(&transcript))
 }
 
 /// The session `id` whose transcript at `path` was last written at `modified`, its process
@@ -367,7 +430,7 @@ fn ended_session(
         id,
         title,
         title_source,
-        status: status_of("", &transcript),
+        status: status_of("", &TailFacts::of(&transcript)),
         pid: 0,
         project: cwd.clone(),
         cwd,
@@ -378,6 +441,7 @@ fn ended_session(
         kind: SessionKind::of_command(scan.first_command()),
         command: scan.first_command().map(short_command),
         request: scan.request().map(str::to_owned),
+        asked: scan.asked(),
         last_message: transcript.last_message(),
         question: transcript.question(),
         ended: true,
@@ -392,7 +456,7 @@ fn short_command(command: &str) -> String {
 
 /// Whether `at` is longer ago than a session shows, as of `now`.
 fn is_old(at: SystemTime, now: SystemTime) -> bool {
-    now.duration_since(at).is_ok_and(|age| age > RECENTS_KEPT)
+    now.duration_since(at).is_ok_and(|age| age > ENDED_KEPT)
 }
 
 /// When `path` last changed, none when it can't be told.
@@ -413,10 +477,10 @@ fn folder_name(cwd: &Path) -> String {
 /// `waiting` or a question in the transcript → question; `BLOCKED` → blocked; `idle` or none →
 /// idle; any other status (`busy`, `shell`…) → running, so a status Claude adds later never hides
 /// a session at work.
-fn status_of(claude_status: &str, transcript: &Transcript) -> SessionStatus {
-    if claude_status == "waiting" || transcript.asks_user() {
+fn status_of(claude_status: &str, tail: &TailFacts) -> SessionStatus {
+    if claude_status == "waiting" || tail.asks_user {
         SessionStatus::Question
-    } else if transcript.says_blocked() {
+    } else if tail.says_blocked {
         SessionStatus::Blocked
     } else if matches!(claude_status, "idle" | "") {
         SessionStatus::Idle
@@ -427,12 +491,17 @@ fn status_of(claude_status: &str, transcript: &Transcript) -> SessionStatus {
 
 /// Agents not finished whose transcript moved in the last minutes, `(id, description, status)`,
 /// and every implementer the session ran.
-fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
-    let Some(metas) = paths_ending(folder, AGENT_META)? else {
+fn agents(
+    folder: &Path,
+    now: SystemTime,
+    metas: &mut FileCache<Option<AgentMeta>>,
+    tails: &mut FileCache<TailFacts>,
+) -> Result<Agents, SessionError> {
+    let Some(paths) = paths_ending(folder, AGENT_META)? else {
         return Ok(Agents::default());
     };
     let mut agents = Agents::default();
-    for meta in metas {
+    for meta in paths {
         let Some(id) = meta
             .file_name()
             .and_then(|name| name.to_str()?.strip_suffix(AGENT_META))
@@ -447,10 +516,8 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
         let written = fs::metadata(&meta)
             .and_then(|metadata| metadata.modified())
             .ok();
-        let Some(meta) = fs::read_to_string(&meta)
-            .ok()
-            .and_then(|text| serde_json::from_str::<AgentMeta>(&text).ok())
-        else {
+        // One that can't be read now is left out of this list alone.
+        let Ok(Some(meta)) = metas.get(&meta, read_agent_meta).cloned() else {
             continue;
         };
         if let Some(written) = written
@@ -467,7 +534,7 @@ fn agents(folder: &Path, now: SystemTime) -> Result<Agents, SessionError> {
         if !meta.is_running(active) {
             continue;
         }
-        let status = if read_tail(&log)?.says_blocked() {
+        let status = if tails.get(&log, read_tail_facts)?.says_blocked {
             SessionStatus::Blocked
         } else {
             SessionStatus::Running
@@ -537,7 +604,7 @@ fn read_tail(path: &Path) -> Result<Transcript, SessionError> {
 mod tests {
     use super::*;
     use crate::sources::testing::AllAlive;
-    use std::time::UNIX_EPOCH;
+    use std::{io::Write, time::UNIX_EPOCH};
 
     fn now_ms() -> anyhow::Result<u128> {
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())
@@ -558,23 +625,147 @@ mod tests {
         Ok(SessionsSource::new(home, Arc::new(AllAlive)).list(|_| PathBuf::from("/repo"))?)
     }
 
+    /// Fifty live sessions, each running one agent.
+    fn fixture_50(home: &Path) -> anyhow::Result<()> {
+        const LINE: &str =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Je code."}]}}"#;
+        fs::create_dir_all(home.join("sessions"))?;
+        for i in 0..50 {
+            fs::write(
+                home.join(format!("sessions/{i}.json")),
+                format!(
+                    r#"{{"pid": {i}, "sessionId": "s{i}", "cwd": "/wt/{i}", "status": "busy"}}"#
+                ),
+            )?;
+            let folder = transcript::folder(home, Path::new(&format!("/wt/{i}")));
+            let agents = folder.join(format!("s{i}/subagents"));
+            fs::create_dir_all(&agents)?;
+            fs::write(folder.join(format!("s{i}.jsonl")), format!("{LINE}\n"))?;
+            fs::write(
+                agents.join(format!("agent-a{i}.meta.json")),
+                r#"{"description": "d", "agentType": "wa-implementer"}"#,
+            )?;
+            fs::write(
+                agents.join(format!("agent-a{i}.jsonl")),
+                format!("{LINE}\n"),
+            )?;
+        }
+        Ok(())
+    }
+
     #[test]
-    fn a_background_job_names_its_session() -> anyhow::Result<()> {
+    fn an_unchanged_scan_parses_nothing() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
-        fs::create_dir_all(home.path().join("sessions"))?;
-        fs::write(
+        fixture_50(home.path())?;
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        let first = source.list(|_| PathBuf::from("/repo"))?;
+        let before = source.parses();
+        let second = source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(source.parses(), before);
+        assert_eq!(first.len(), 100);
+        assert_eq!(second, first);
+        Ok(())
+    }
+
+    #[test]
+    fn ended_sessions_keep_their_order_the_last_active_first() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = transcript::folder(home.path(), Path::new("/repo"));
+        fs::create_dir_all(&folder)?;
+        let now = SystemTime::now();
+        for (id, minutes) in [("c", 5), ("a", 9), ("e", 5), ("b", 1), ("d", 7)] {
+            let path = folder.join(format!("{id}.jsonl"));
+            fs::write(&path, "{\"type\":\"user\",\"cwd\":\"/repo\"}\n")?;
+            fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(now - Duration::from_mins(minutes))?;
+        }
+        // Each source has its own map, in its own order.
+        for _ in 0..5 {
+            let ids: Vec<String> = list(home.path())?
+                .into_iter()
+                .map(|session| session.id.0)
+                .collect();
+            assert_eq!(ids, ["b", "c", "e", "d", "a"]);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_could_not_be_read_once_is_read_again() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        fixture_50(home.path())?;
+        let closed = [
             home.path().join("sessions/7.json"),
-            r#"{"pid": 7, "sessionId": "bf7a0cc4-1d2e-4f5a", "cwd": "/repo", "kind": "bg"}"#,
+            transcript::folder(home.path(), Path::new("/wt/8"))
+                .join("s8/subagents/agent-a8.meta.json"),
+        ];
+        let allow = |mode: u32| {
+            closed
+                .iter()
+                .try_for_each(|path| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
+        };
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        let shown = |sessions: &[Session], id: &str| {
+            sessions
+                .iter()
+                .any(|session| session.id.0 == id && !session.ended)
+        };
+        allow(0o000)?;
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert!(shown(&sessions, "s8") && !shown(&sessions, "s7"));
+        assert!(!shown(&sessions, "agent-a8"));
+        allow(0o644)?;
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert!(shown(&sessions, "s7") && shown(&sessions, "agent-a8"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rewritten_agent_meta_is_parsed_again() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fixture_50(home.path())?;
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        source.list(|_| PathBuf::from("/repo"))?;
+        let before = source.parses();
+        fs::write(
+            transcript::folder(home.path(), Path::new("/wt/0"))
+                .join("s0/subagents/agent-a0.meta.json"),
+            r#"{"description": "d", "agentType": "wa-implementer", "finished": true}"#,
         )?;
-        let source = SessionsSource::new(home.path(), Arc::new(AllAlive));
-        assert_eq!(
-            source.of_job(&SessionId("bf7a0cc4".to_owned()).job())?,
-            Some(SessionId("bf7a0cc4-1d2e-4f5a".to_owned()))
-        );
-        assert_eq!(
-            source.of_job(&SessionId("c0fb7be2".to_owned()).job())?,
-            None
-        );
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(source.parses(), before + 1);
+        assert!(sessions.iter().all(|session| session.id.0 != "agent-a0"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_grown_transcript_shows_its_new_question() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        session_file(home.path(), "busy", now_ms()?)?;
+        let folder = transcript::folder(home.path(), Path::new("/wt/10-x"));
+        fs::create_dir_all(&folder)?;
+        let path = folder.join("abc.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Je code."}]}}"#,
+                "\n"
+            ),
+        )?;
+        let mut source = SessionsSource::new(home.path(), Arc::new(AllAlive));
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(sessions[0].status, SessionStatus::Running);
+        writeln!(
+            fs::File::options().append(true).open(&path)?,
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"On garde ?"}}]}}}}"#
+        )?;
+        let sessions = source.list(|_| PathBuf::from("/repo"))?;
+        assert_eq!(sessions[0].status, SessionStatus::Question);
+        assert_eq!(sessions[0].question.as_deref(), Some("On garde ?"));
         Ok(())
     }
 
@@ -602,7 +793,7 @@ mod tests {
                 "\n",
                 r#"{"type":"ai-title","aiTitle":"Add TUI inbox","sessionId":"e1"}"#,
                 "\n",
-                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a thread stay while it waits?"}]}}"#,
+                r#"{"type":"assistant","cwd":"/repo","message":{"content":[{"type":"text","text":"Does a workspace stay while it waits?"}]}}"#,
                 "\n",
             ),
         )?;
@@ -626,7 +817,7 @@ mod tests {
         assert_eq!(session.status, SessionStatus::Question);
         assert_eq!(
             session.question.as_deref(),
-            Some("Does a thread stay while it waits?")
+            Some("Does a workspace stay while it waits?")
         );
         assert!(session.ended);
         Ok(())
@@ -692,6 +883,7 @@ mod tests {
                 kind: SessionKind::Request,
                 command: None,
                 request: None,
+                asked: Vec::new(),
                 last_message: None,
                 question: None,
                 ended: false,
@@ -787,6 +979,22 @@ mod tests {
             .map(|session| session.status)
             .collect();
         assert_eq!(statuses, vec![SessionStatus::Idle]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cleared_session_keeps_its_job() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("sessions"))?;
+        fs::write(
+            home.path().join("sessions/42.json"),
+            r#"{"pid": 42, "sessionId": "1449302a-4f8f", "jobId": "894d6b70", "kind": "bg", "cwd": "/wt/10-x"}"#,
+        )?;
+        let jobs: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.job)
+            .collect();
+        assert_eq!(jobs, [Some(SessionId("894d6b70".to_owned()).job())]);
         Ok(())
     }
 
@@ -1014,36 +1222,6 @@ mod tests {
                 since: UNIX_EPOCH + Duration::from_mins(5),
             })
         );
-    }
-
-    #[test]
-    fn a_session_idle_for_days_still_runs() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        session_file(home.path(), "idle", 0)?;
-        let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
-        assert_eq!(
-            running.get(&SessionId("abc".to_owned())),
-            Some(&Running::Terminal { pid: 42 })
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_background_session_runs_in_the_background() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        fs::create_dir_all(home.path().join("sessions"))?;
-        fs::write(
-            home.path().join("sessions/7.json"),
-            r#"{"pid": 7, "sessionId": "bg", "cwd": "/wt", "kind": "bg"}"#,
-        )?;
-        let running = SessionsSource::new(home.path(), Arc::new(AllAlive)).running()?;
-        assert_eq!(
-            running.get(&SessionId("bg".to_owned())),
-            Some(&Running::Background {
-                job: SessionId("bg".to_owned()).job()
-            })
-        );
-        Ok(())
     }
 
     #[test]

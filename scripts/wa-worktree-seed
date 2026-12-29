@@ -12,13 +12,15 @@ has checked out is cloned from there (local, no network), then its remote is res
 Source missing or target present → skipped silently. A failed clone only warns: the build
 still runs, from scratch. Stdout: `seeded <path>` per clone. Exit 2 on bad usage or outside a repo.
 DerivedData lives in each checkout's git dir (`<git-dir>/whackagent/DerivedData`), where wa-build
-points `-derivedDataPath`: removing the worktree removes it.
+points `-derivedDataPath`: removing the worktree removes it. No wa-build DerivedData in the main checkout (the
+user builds in Xcode) → the Swift packages come from Xcode's own DerivedData of this repo (`SourcePackages`).
 
 `detect` prints `<path>\t<size>`, biggest first, sized by apparent size: folders as git reports
 them ignored (`--directory`), deepest only; one with child folders over 100 MB lists those
 children instead, one level down.
 """
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -109,6 +111,7 @@ def seed(worktree):
     if os.path.realpath(root) == os.path.realpath(worktree):
         return
     submodules(root, worktree)
+    local_files(root, worktree)
     for path in share_paths(root):
         if not safe(path):
             print(f"wa-worktree-seed: skipped {path}: outside the repo", file=sys.stderr)
@@ -116,6 +119,50 @@ def seed(worktree):
         clone(os.path.join(root, path), os.path.join(worktree, path), path)
     git_dir = git(worktree, "rev-parse", "--path-format=absolute", "--git-dir").strip()
     clone(os.path.join(common_dir(worktree), DERIVED_DATA), os.path.join(git_dir, DERIVED_DATA), "DerivedData")
+    packages = os.path.join(git_dir, DERIVED_DATA, "SourcePackages")
+    if not os.path.lexists(packages):  # the user builds in Xcode: its cache holds the packages, no network
+        source = xcode_packages(root)
+        if source:
+            clone(source, packages, "SourcePackages from Xcode")
+
+
+def xcode_packages(root, home=None):
+    """`SourcePackages` of the user's own Xcode build of this repo (newest), else None: a fresh worktree
+    resolves its Swift packages from it instead of the network."""
+    base = os.path.join(home or os.path.expanduser("~"), "Library", "Developer", "Xcode", "DerivedData")
+    found = []
+    for name in os.listdir(base) if os.path.isdir(base) else []:
+        folder = os.path.join(base, name)
+        packages = os.path.join(folder, "SourcePackages")
+        if not os.path.isdir(os.path.join(packages, "checkouts")):
+            continue
+        try:
+            with open(os.path.join(folder, "info.plist"), "rb") as f:
+                workspace = plistlib.load(f).get("WorkspacePath", "")
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            continue
+        if workspace and os.path.realpath(workspace).startswith(os.path.realpath(root) + os.sep):
+            found.append((os.path.getmtime(packages), packages))
+    return max(found)[1] if found else None
+
+
+LOCAL_MAX = 1024 * 1024
+
+
+def local_files(root, worktree):
+    """Every small git-ignored file of the main checkout, outside ignored folders: the local config a build
+    needs and git never carries (`local.properties`, `.env`, `versions.properties`, `GoogleService-Info.plist`).
+    Ignored folders are build outputs or caches: `share_paths` and DerivedData handle those. Never overwrites."""
+    out = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory")
+    for path in out.splitlines():
+        if path.endswith("/") or not safe(path) or path.startswith(".whackagent/"):
+            continue
+        source, target = os.path.join(root, path), os.path.join(worktree, path)
+        if not os.path.isfile(source) or os.path.islink(source) or os.path.getsize(source) > LOCAL_MAX \
+                or os.path.lexists(target):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def submodules(root, worktree):

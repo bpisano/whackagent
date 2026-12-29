@@ -25,6 +25,19 @@ class ShotCase: XCTestCase {
         add(shot)
     }
 
+    /// Shakes the simulator (a debug menu behind a shake): `wa-shake` around the run does it.
+    @MainActor
+    func shake() {
+        let udid = ProcessInfo.processInfo.environment["SIMULATOR_UDID"] ?? "any"
+        let flag = "/tmp/wa-shake/\(udid)"
+        FileManager.default.createFile(atPath: flag, contents: nil)
+        let deadline = Date().addingTimeInterval(10)
+        while FileManager.default.fileExists(atPath: flag), Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: flag), "no shake: run the tests through wa-shake")
+    }
+
     /// On failure, attaches the app's UI tree: what was on screen instead.
     override func tearDownWithError() throws {
         guard testRun?.hasSucceeded == false else { return }

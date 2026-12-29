@@ -1,0 +1,12 @@
+---
+source: src/screens/board.rs
+expression: "snapshot(&app, 90, 8)?"
+---
+"(･ᴥ･)  whackagent                                                                         "
+"                                                                                          "
+" weathr    +                                                                              "
+"                                                                                          "
+"    ⚙︎  Configurer whackagent                                                              "
+"                                                                                          "
+"                                                                                          "
+"↵ configurer   n nouvelle demande   s sprint   x annuler   + ajouter un projet   ? aide   "

@@ -3,8 +3,10 @@
 mod badge;
 mod dialog;
 mod empty_state;
+mod found;
 mod link;
 mod list;
+mod muted;
 mod nav_bar;
 mod panel;
 mod progress;
@@ -17,12 +19,15 @@ mod tab_bar;
 mod text_field;
 mod toolbar;
 mod viewport;
+mod wrap;
 
 pub use badge::Badge;
 pub use dialog::Dialog;
 pub use empty_state::EmptyState;
+pub use found::Found;
 pub use link::{Link, PlacedLink};
 pub use list::{List, ListLine, ListMove};
+pub use muted::Muted;
 pub use nav_bar::NavBar;
 pub use panel::Panel;
 pub use progress::Progress;
@@ -35,6 +40,7 @@ pub use tab_bar::{TabBar, TabScroll};
 pub use text_field::{Edit, TextField, TextInput};
 pub use toolbar::Toolbar;
 pub use viewport::Viewport;
+pub use wrap::wrap;
 
 use ratatui::text::{Line, Span};
 

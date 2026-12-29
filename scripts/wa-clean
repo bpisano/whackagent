@@ -30,10 +30,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import session_links
+import git_tools
+import wa_config  # noqa: E402
 from wa_config import config_value
 
-git = session_links.git
+git = git_tools.git
 SETTLED = {"done", "canceled"}
 TOTALS = ("branches", "worktrees", "derived_data", "bytes")
 
@@ -41,17 +42,17 @@ TOTALS = ("branches", "worktrees", "derived_data", "bytes")
 class Repo:
     def __init__(self, cwd):
         self.cwd = os.path.realpath(cwd)
-        self.main = session_links.main_checkout(cwd)  # git runs here: never the worktree it may remove
+        self.main = git_tools.main_checkout(cwd)  # git runs here: never the worktree it may remove
         text = (Path(self.main) / ".whackagent" / "config.md").read_text()
         self.backend = config_value(text, "tasks", "backend", "files")
         self.prefix = config_value(text, "branch", "prefix", "wa/")
-        self.sprint_prefix = config_value(text, "branch", "sprint_prefix", "sprint/")
+        self.sprint_prefix = config_value(text, "branch", "sprint_prefix", "")
         base = config_value(text, "branch", "base", "current")
         if base in ("current", ""):
             head = git(self.main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
             base = head.removeprefix("origin/") if head else "main"
         self.base = base
-        self.wa_worktrees = Path(self.main).parent / ".wa-worktrees"
+        self.wa_worktrees = [Path(wa_config.worktrees_dir(self.main)), Path(wa_config.old_worktrees_dir(self.main))]
 
     def ok(self, *args):
         return subprocess.run(["git", *args], cwd=self.main, capture_output=True).returncode == 0
@@ -166,7 +167,7 @@ class Cleanup:
 
         checked_out = {}
         for path, branch in self.worktrees():
-            inside = Path(path).parent == repo.wa_worktrees
+            inside = wa_config.is_wa_worktree(repo.main, path)
             split = re.match(r"split-(\d+)-", Path(path).name)
             split_state = split and states.get(int(split.group(1)))
             label = dead.get(branch) or (split_state if split_state in SETTLED else None)
@@ -184,14 +185,14 @@ class Cleanup:
                     self.removed["branches"] += 1
                 else:
                     self.errors.append(f"git branch -D {branch} failed")
-            elif Path(where).parent != repo.wa_worktrees:
+            elif not wa_config.is_wa_worktree(repo.main, where):
                 command = f"git switch {repo.base}" if where == repo.main else f"git -C {where} switch {repo.base}"
                 self.keep(branch, f"{dead[branch]}, you're on it", command)
 
         self.clean_derived_data()
 
     def remove_worktree(self, path, label):
-        name = f".wa-worktrees/{Path(path).name}"
+        name = f"worktree {Path(path).name}"
         if (self.repo.cwd + "/").startswith(os.path.realpath(path) + "/"):
             self.keep(name, f"{label}, your session is in it", f"git worktree remove {path}")
             return False
@@ -210,7 +211,7 @@ class Cleanup:
         base = derived_data_base()
         if not base.is_dir():
             return
-        roots = {str(self.repo.wa_worktrees) + "/", os.path.realpath(self.repo.wa_worktrees) + "/"}
+        roots = {f"{d}/" for w in self.repo.wa_worktrees for d in (str(w), os.path.realpath(w))}
         for folder in base.iterdir():
             try:
                 with open(folder / "info.plist", "rb") as plist:

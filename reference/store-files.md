@@ -18,4 +18,4 @@
 
 ## Legacy
 
-Old states (`in-progress`, `review`, `validated`), a `grilled:` field, or French headings (`## Contexte / Décisions`…) → don't guess, don't alias. → `→ next: /wa-update`, stop.
+Old states (`in-progress`, `review`, `validated`), a `grilled:` field, or French headings (`## Contexte / Décisions`…) → don't guess, don't alias: **Question** `/wa-update now?`, yes recommended, yes → run it.

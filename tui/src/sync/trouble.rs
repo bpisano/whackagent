@@ -14,8 +14,8 @@ const LOGGED_OUT: [&str; 8] = [
     "missing required scope",
     "insufficient_scopes",
 ];
-/// What `gh`, `git` and the plane script say when the network is down, lowercased.
-const OFFLINE: [&str; 11] = [
+/// What `gh`, `git` and the board script say when the network is down, lowercased.
+const OFFLINE: [&str; 10] = [
     "could not resolve host",
     "error connecting to",
     "dial tcp",
@@ -26,7 +26,6 @@ const OFFLINE: [&str; 11] = [
     "connection refused",
     "name resolution",
     "nodename nor servname",
-    "unreachable (",
 ];
 
 /// Why the board or `gh pr list` failed, from what the command printed on its standard error.
@@ -90,8 +89,8 @@ mod tests {
                 "fatal: unable to access 'https://github.com/me/weathr.git/': Could not resolve host: github.com",
             ),
             (
-                "plane-board",
-                "plane-board: plane https://api.plane.so: unreachable (<urlopen error [Errno 8] nodename nor servname provided, or not known>)",
+                "git",
+                "ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known",
             ),
         ] {
             assert_eq!(
@@ -106,8 +105,8 @@ mod tests {
     fn any_other_failure_is_a_failed_board() {
         assert_eq!(
             trouble_of(&failed(
-                "plane-board",
-                r#"plane-board: plane GET /workspaces/me/projects/: 500 {"error": "Internal Server Error"}"#
+                "github-board",
+                r#"github-board: gh api graphql: HTTP 502 {"message": "Server Error"}"#
             )),
             SyncTrouble::BoardFailed
         );

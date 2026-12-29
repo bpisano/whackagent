@@ -1,4 +1,4 @@
-use crate::domain::{JobId, LockPhase, NextStep, TaskId, TaskKey};
+use crate::domain::{JobId, LockPhase, NextStep, TaskId, TaskKey, TaskState};
 
 /// What the user asks for on tasks of the open project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,8 +14,11 @@ pub enum Action {
     Cancel {
         /// The tasks to cancel.
         tasks: Vec<TaskKey>,
-        /// Why, as the user typed it.
-        reason: String,
+    },
+    /// Put these canceled tasks back, each in its state: a cancel undone.
+    Restore {
+        /// The tasks, each with the state it goes back to.
+        tasks: Vec<(TaskKey, TaskState)>,
     },
     /// Release the orphan lock of this task, on the board.
     Release {
@@ -33,11 +36,29 @@ pub enum Action {
 }
 
 impl Action {
+    /// The tasks it changes that the screen already shows changed, waiting for its answer:
+    /// none for an action shown once done.
+    #[must_use]
+    pub fn shown_ahead(&self) -> Option<Vec<TaskKey>> {
+        match self {
+            Self::Cancel { tasks } => Some(tasks.clone()),
+            Self::Restore { tasks } => Some(tasks.iter().map(|(task, _)| task.clone()).collect()),
+            Self::SetSprint { .. }
+            | Self::Release { .. }
+            | Self::Next(_)
+            | Self::Update
+            | Self::Stop(_) => None,
+        }
+    }
+
     /// Whether it changes task states, which then need a fresh read.
     #[must_use]
     pub fn changes_board(&self) -> bool {
         match self {
-            Self::SetSprint { .. } | Self::Cancel { .. } | Self::Release { .. } => true,
+            Self::SetSprint { .. }
+            | Self::Cancel { .. }
+            | Self::Restore { .. }
+            | Self::Release { .. } => true,
             Self::Next(step) => !step.merges().is_empty(),
             Self::Update | Self::Stop(_) => false,
         }

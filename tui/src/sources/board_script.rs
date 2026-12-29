@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
@@ -13,8 +13,6 @@ use crate::domain::{Backend, Holder, Lock, LockPhase, Task, TaskId, TaskKey, Tas
 const LISTED_STATES: &str = "draft,grilling,todo,coding,to-test,to-close,done";
 /// Board script of a GitHub Project.
 pub(super) const GITHUB: &str = "github-board";
-/// Board script of a Plane project.
-pub(super) const PLANE: &str = "plane-board";
 
 /// One ticket of `<backend>-board list`.
 #[derive(Debug, Deserialize)]
@@ -62,11 +60,13 @@ impl Ticket {
     }
 }
 
-/// A plugin board script (`scripts/github-board`, `scripts/plane-board`): both print the same list.
+/// A plugin board script: `scripts/github-board`.
 #[derive(Clone)]
 pub(crate) struct BoardScript {
     runner: Arc<dyn Runner>,
     path: PathBuf,
+    /// What the script last printed that parsed.
+    last_output: Arc<Mutex<Option<String>>>,
 }
 
 impl BoardScript {
@@ -75,6 +75,7 @@ impl BoardScript {
         Self {
             runner,
             path: plugin_root.join("scripts").join(name),
+            last_output: Arc::default(),
         }
     }
 
@@ -87,7 +88,6 @@ impl BoardScript {
         let name = match backend {
             Backend::Files => return None,
             Backend::Github => GITHUB,
-            Backend::Plane => PLANE,
         };
         Some(Self::new(runner, plugin_root, name))
     }
@@ -119,6 +119,26 @@ impl BoardScript {
         Ok(())
     }
 
+    /// Puts the canceled `task` back in `state`, its issue reopened, run from the project at
+    /// `root`.
+    ///
+    /// # Errors
+    /// [`RunError`] when the script fails.
+    pub(crate) fn restore(
+        &self,
+        task: TaskId,
+        state: TaskState,
+        root: &Path,
+    ) -> Result<(), RunError> {
+        let number = task.0.to_string();
+        self.runner.run(
+            &self.path,
+            &["set-state", &number, state.name(), "--reopen"],
+            root,
+        )?;
+        Ok(())
+    }
+
     /// Releases the `phase` lock on `task` for `reason`, run from the project at `root`.
     ///
     /// # Errors
@@ -141,19 +161,46 @@ impl BoardScript {
 
     /// The board's live and done tasks, stamped with the time they were fetched.
     pub(super) fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError> {
-        let output = self.runner.run(
+        parse(&self.output(checkouts)?)
+    }
+
+    /// [`Self::list`], or none when the script prints what it printed on the last call.
+    pub(super) fn list_changed(
+        &self,
+        checkouts: &Checkouts,
+    ) -> Result<Option<Vec<Listed>>, SourceError> {
+        let output = self.output(checkouts)?;
+        // A lock poisoned by a panic holds nothing to trust: the answer counts as changed.
+        if let Ok(last) = self.last_output.lock()
+            && last.as_ref() == Some(&output)
+        {
+            return Ok(None);
+        }
+        let listed = parse(&output)?;
+        if let Ok(mut last) = self.last_output.lock() {
+            *last = Some(output);
+        }
+        Ok(Some(listed))
+    }
+
+    fn output(&self, checkouts: &Checkouts) -> Result<String, RunError> {
+        self.runner.run(
             &self.path,
             &["list", "--state", LISTED_STATES, "--owners"],
             &checkouts.root,
-        )?;
-        let tickets: Vec<Ticket> = serde_json::from_str(&output)?;
-        let changed_at = SystemTime::now();
-        Ok(tickets
-            .into_iter()
-            .filter_map(Ticket::into_task)
-            .map(|task| Listed { task, changed_at })
-            .collect())
+        )
     }
+}
+
+/// The numbered tickets of the script's `output`.
+fn parse(output: &str) -> Result<Vec<Listed>, SourceError> {
+    let tickets: Vec<Ticket> = serde_json::from_str(output)?;
+    let changed_at = SystemTime::now();
+    Ok(tickets
+        .into_iter()
+        .filter_map(Ticket::into_task)
+        .map(|task| Listed { task, changed_at })
+        .collect())
 }
 
 /// `2026-12-02T10:30:00Z`, as GitHub dates commits.
@@ -165,7 +212,10 @@ fn utc(text: &str) -> Option<SystemTime> {
 mod tests {
     use super::*;
     use crate::sources::{RunError, testing::FakeRunner};
-    use std::time::Duration;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
 
     const LIST: &str = r#"[
         {"number": 10, "title": "Add conversation and task collection", "state": "coding",
@@ -221,15 +271,63 @@ mod tests {
         Ok(())
     }
 
+    /// A runner printing each of `outputs` in turn, then the last one again.
+    fn printing(outputs: &'static [&'static str]) -> FakeRunner {
+        let call = AtomicUsize::new(0);
+        FakeRunner::with(move |_| {
+            let at = call.fetch_add(1, Ordering::Relaxed).min(outputs.len() - 1);
+            Ok(outputs[at].to_owned())
+        })
+    }
+
+    #[test]
+    fn an_identical_answer_is_not_parsed_again() -> anyhow::Result<()> {
+        let runner = Arc::new(FakeRunner::answering(LIST));
+        let script = BoardScript::new(runner.clone(), Path::new("/plugin"), "github-board");
+        let first = script.list_changed(&Checkouts::sample())?;
+        assert_eq!(first.map(|listed| listed.len()), Some(3));
+        assert_eq!(script.list_changed(&Checkouts::sample())?, None);
+        assert_eq!(runner.calls().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_answer_is_parsed() -> anyhow::Result<()> {
+        let script = script(printing(&[
+            LIST,
+            r#"[{"number": 11, "title": "Show the board", "state": "todo"}]"#,
+        ]));
+        script.list_changed(&Checkouts::sample())?;
+        let listed = script.list_changed(&Checkouts::sample())?;
+        assert_eq!(
+            listed.map(|listed| listed.into_iter().map(|listed| listed.task.state).collect()),
+            Some(vec![TaskState::Todo])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_parse_is_tried_again() -> anyhow::Result<()> {
+        let script = script(printing(&["not json", "not json", LIST]));
+        for _ in 0..2 {
+            assert!(matches!(
+                script.list_changed(&Checkouts::sample()),
+                Err(SourceError::Parse(_))
+            ));
+        }
+        assert!(script.list_changed(&Checkouts::sample())?.is_some());
+        Ok(())
+    }
+
     #[test]
     fn asks_the_script_for_live_states_in_the_project() -> anyhow::Result<()> {
         let runner = Arc::new(FakeRunner::answering("[]"));
-        let script = BoardScript::new(runner.clone(), Path::new("/plugin"), "plane-board");
+        let script = BoardScript::new(runner.clone(), Path::new("/plugin"), GITHUB);
         script.list(&Checkouts::sample())?;
         assert_eq!(
             runner.calls(),
             vec![format!(
-                "/plugin/scripts/plane-board list --state {LISTED_STATES} --owners @ /repo"
+                "/plugin/scripts/github-board list --state {LISTED_STATES} --owners @ /repo"
             )]
         );
         Ok(())
@@ -258,12 +356,12 @@ mod tests {
     #[test]
     fn sets_a_sprint_in_the_project() -> anyhow::Result<()> {
         let runner = Arc::new(FakeRunner::answering("{}"));
-        let script = BoardScript::of(runner.clone(), Path::new("/plugin"), Backend::Plane)
-            .ok_or_else(|| anyhow::anyhow!("a Plane project has a script"))?;
+        let script = BoardScript::of(runner.clone(), Path::new("/plugin"), Backend::Github)
+            .ok_or_else(|| anyhow::anyhow!("a GitHub project has a script"))?;
         script.set_sprint(TaskId(12), "Login", Path::new("/repo"))?;
         assert_eq!(
             runner.calls(),
-            ["/plugin/scripts/plane-board set-field 12 sprint Login @ /repo"]
+            ["/plugin/scripts/github-board set-field 12 sprint Login @ /repo"]
         );
         Ok(())
     }

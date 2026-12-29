@@ -35,7 +35,7 @@ One **Plan** (package, rules, baseline, draft). Existing `Architecture/` → kee
 1. **Copy** from `swift/`:
    - `.harmonize.yaml` → repo root. `Package.swift` → `Architecture/`, plus `build-phase.sh` for an Xcode app. `Architecture/.build/` → `.gitignore`.
    - `Support/` + `global/*` + `<kind>/*` → `Architecture/Tests/ArchitectureTests/` (`app` → `app/`, else `package/`). Subject folders merge.
-2. **Run** `archtest.command`. Build error → stop, report the first.
+2. **Run** `archtest.command`. Build error → fix it, run again. Red twice → **Question**, first error shown.
 3. **Baseline** each failing rule: the violation's type name (file name for `FileTree/` rules) → `ArchBaseline.entries["<id>"]`. Edit that dictionary only. Re-run: green.
    - Anything frozen → draft `Clear architecture baseline` (**store → create**), summary = count per rule.
 4. **Wire** into the build, as **lint → Setup** 2:
@@ -51,7 +51,7 @@ One **Plan** (package, rules, baseline, draft). Existing `Architecture/` → kee
 - Template rule new to a project → its violations join the baseline, as setup.
 - Baseline shrinks only: an entry that passes or matches nothing fails the run → the fix deletes it, same change.
 - Any architecture tool wired into a project fails its build: native build block (Xcode phase, `build.rs`, `prebuild`…), else `build.command` prefix. A tool for a new stack wires its own the same way.
-- Review runs it too: `wa-verifier`, once per round. Failures = findings, fixed like any other.
+- Review runs it too, at `/wa-close`. Failures = findings, fixed like any other.
 - Agents never touch `Architecture/`, `.harmonize.yaml` or the wiring — no edit, no new baseline entry, no `.disabled`, no phase or prefix removed — except deleting a stale entry. Rule unmeetable → `BLOCKED:`.
 - A rule changes through a task: module section + test, same commit.
-- Each archtest-backed module section carries `arch: <rule ids>`. The tests prove it; the verifier runs them, never judges it by eye.
+- Each archtest-backed module section carries `arch: <rule ids>`. The tests prove it; review runs them, never judges it by eye.

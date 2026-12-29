@@ -21,6 +21,8 @@ struct GhPullRequest {
     state: String,
     is_draft: bool,
     head_ref_name: String,
+    #[serde(default)]
+    base_ref_name: String,
     url: String,
     merged_at: Option<String>,
 }
@@ -30,6 +32,7 @@ impl GhPullRequest {
     /// `prefix`.
     fn into_pair(self, prefix: &str) -> Option<(TaskKey, PullRequest)> {
         let key = TaskKey::from_stem(self.head_ref_name.strip_prefix(prefix)?);
+        let head = self.head_ref_name;
         let state = match (self.state.as_str(), self.is_draft) {
             ("MERGED", _) => PrState::Merged,
             ("CLOSED", _) => PrState::Closed,
@@ -43,6 +46,8 @@ impl GhPullRequest {
                 state,
                 url: self.url,
                 merged_at: self.merged_at.as_deref().and_then(merge_date),
+                head,
+                base: self.base_ref_name,
             },
         ))
     }
@@ -110,7 +115,7 @@ impl PullRequests {
                 "--limit",
                 LIMIT,
                 "--json",
-                "number,state,isDraft,headRefName,url,mergedAt",
+                "number,state,isDraft,headRefName,baseRefName,url,mergedAt",
             ],
             root,
         )?;
@@ -158,13 +163,19 @@ impl PullRequests {
         Ok(merged.into_iter().next().map(|merged| merged.base_ref_name))
     }
 
-    /// Moves the pull request `pr` onto `base`.
+    /// Moves the pull request `pr` onto `base`. GitHub moves it there by itself when the branch
+    /// it was on is deleted at its merge, then refuses the same move: already there is done.
     ///
     /// # Errors
-    /// [`SourceError`] when `gh` refuses.
+    /// [`SourceError`] when `gh` refuses and `pr` isn't on `base`.
     pub fn retarget(&self, pr: u32, base: &str, root: &Path) -> Result<(), SourceError> {
-        self.gh(&["pr", "edit", &pr.to_string(), "--base", base], root)?;
-        Ok(())
+        let Err(refused) = self.gh(&["pr", "edit", &pr.to_string(), "--base", base], root) else {
+            return Ok(());
+        };
+        match self.branches(pr, root) {
+            Ok(now) if now.base_ref_name == base => Ok(()),
+            _ => Err(refused),
+        }
     }
 
     /// Merges the pull request `pr` with a merge commit.
@@ -203,7 +214,7 @@ mod tests {
     #[test]
     fn keys_each_pull_request_by_its_task_branch() -> anyhow::Result<()> {
         let output = r#"[
-            {"number": 31, "state": "OPEN", "isDraft": true, "headRefName": "wa/10-add-collection", "url": "u31", "mergedAt": null},
+            {"number": 31, "state": "OPEN", "isDraft": true, "headRefName": "wa/10-add-collection", "baseRefName": "main", "url": "u31", "mergedAt": null},
             {"number": 30, "state": "MERGED", "isDraft": false, "headRefName": "wa/10-add-collection", "url": "u30"},
             {"number": 29, "state": "OPEN", "isDraft": false, "headRefName": "wa/add-login", "url": "u29", "mergedAt": "0001-01-01T00:00:00Z"}
         ]"#;
@@ -218,6 +229,8 @@ mod tests {
                         state: PrState::Draft,
                         url: "u31".to_owned(),
                         merged_at: None,
+                        head: "wa/10-add-collection".to_owned(),
+                        base: "main".to_owned(),
                     }
                 ),
                 (
@@ -227,6 +240,8 @@ mod tests {
                         state: PrState::Open,
                         url: "u29".to_owned(),
                         merged_at: None,
+                        head: "wa/add-login".to_owned(),
+                        base: String::new(),
                     }
                 ),
             ]
