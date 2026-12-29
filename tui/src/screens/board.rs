@@ -11,7 +11,7 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
+    ADD_PROJECT, BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
     RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
 };
 use sections::Sections;
@@ -20,7 +20,7 @@ use task_list::TaskList;
 use super::{Inbox, ScreenState, prompt::Prompt, search};
 use crate::{
     actions::{Action, INSTALL_STEPS},
-    app::{App, BoardRow, Field, Focus, Msg, Purpose, ReleaseMsg, Search, Side, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, ImportMsg, Msg, Purpose, ReleaseMsg, Search, Side, UpdateProgress},
     components::{
         Badge, EmptyState, Found, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
         TabState,
@@ -29,7 +29,8 @@ use crate::{
     theme::{Tone, glyphs, spacing},
 };
 
-const TITLE: &str = "whackagent";
+/// The nav bar's title while no other screen covers the board.
+pub(super) const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
 const INSTALL_LABEL: &str = "Mise à jour";
 /// The key installing a newer release, shown in its offer: `u` undoes.
@@ -37,7 +38,10 @@ pub(super) const INSTALL_KEY: char = 'U';
 
 const EMPTY: EmptyState =
     EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
+const NO_PROJECT: EmptyState = EmptyState::new("Aucun projet.").with_next(ADD_PROJECT);
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
+/// `+`: opens the view adding a project.
+const ADD: Msg = Msg::Import(ImportMsg::Open);
 /// The key fetching every source now: `r` redoes.
 pub(super) const REFRESH_KEY: &str = "ctrl+r";
 const RETRY: Shortcut = Shortcut::new(REFRESH_KEY, "pour réessayer");
@@ -111,6 +115,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('p') => (self.app.focus() == Focus::Board)
                 .then(|| self.project_details())
                 .flatten(),
+            KeyCode::Char('+') => (self.app.focus() == Focus::Board).then_some(ADD),
             KeyCode::Char('s') => self
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
@@ -129,7 +134,7 @@ impl<'a> Board<'a> {
     }
 
     /// The message `key` asks for while the project tabs have the keys: ←/→ or [/] open the next
-    /// project, (/) move it, x removes it, ↓ goes back to the area the keys came from.
+    /// project, (/) move it, x removes it, + adds one, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
         if let Some(msg) = shared_key(key) {
@@ -148,6 +153,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('p') => self.project_details(),
             KeyCode::Char('x') => self.app.open_project().map(|_| Msg::RemoveProject),
+            KeyCode::Char('+') => Some(ADD),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -436,10 +442,12 @@ impl StatefulWidget for Board<'_> {
             .new_release()
             .map(|tag| format!("{tag} disponible · {INSTALL_KEY} installer"));
         self.nav_bar(offer.as_deref()).render(nav, buf);
-        TabBar::new(&self.tabs(), self.app.open()).render(tabs, buf, &mut state.tabs);
+        TabBar::new(&self.tabs(), self.app.open())
+            .with_add(glyphs::ADD_TAB)
+            .render(tabs, buf, &mut state.tabs);
         match self.app.open_project().zip(self.sections.as_ref()) {
             _ if self.app.is_loading() => LOADING.render(body, buf),
-            None => EMPTY.render(body, buf),
+            None => NO_PROJECT.render(body, buf),
             Some((project, _)) if is_empty(project) => match project.trouble {
                 Some(trouble) => {
                     let reason = troubled_reason(trouble);

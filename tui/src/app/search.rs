@@ -1,4 +1,4 @@
-use super::{App, BoardRow, Focus, PanelRow, TasksCursor};
+use super::{App, BoardRow, Focus, ImportRow, Mode, PanelRow, TasksCursor};
 use crate::{
     components::{Edit, TextInput},
     domain::Task,
@@ -35,6 +35,8 @@ pub enum SearchHit {
     Inbox(PanelRow),
     /// A row of the conversation's panel.
     Panel(TasksCursor),
+    /// A row of the import view.
+    Import(ImportRow),
 }
 
 /// A search open over the screen: the query being typed, or kept while its matches are walked.
@@ -150,6 +152,9 @@ impl App {
             SearchMsg::TypeAgain => search.type_again(),
             SearchMsg::Close => self.search = None,
         }
+        if self.search.is_none() && self.mode == Mode::Import {
+            self.import.reveal_cursor();
+        }
     }
 
     /// The cursor on `hit`, the keys to its list.
@@ -164,6 +169,7 @@ impl App {
                 self.panel_cursor = Some(row);
             }
             SearchHit::Panel(row) => self.tasks_cursor = Some(row),
+            SearchHit::Import(row) => self.import.select(row),
         }
     }
 }

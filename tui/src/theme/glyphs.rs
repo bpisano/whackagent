@@ -67,6 +67,10 @@ pub const DIVIDER: &str = "┆";
 pub const TREE_BRANCH: &str = "├─";
 /// Before the last agent listed under its session.
 pub const TREE_LAST: &str = "└─";
+/// Each level above a folder of a tree, more rows below that level.
+pub const TREE_RAIL: &str = "│  ";
+/// Each level above a folder of a tree, that level the last one of its parent.
+pub const TREE_SPACE: &str = "   ";
 /// A row two levels deep, more rows below it and below its parent.
 pub const TREE_RAIL_BRANCH: &str = "│  ├─";
 /// The last row two levels deep, more rows below its parent.

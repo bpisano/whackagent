@@ -42,6 +42,8 @@ pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conv
 pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "nouvelle demande");
 /// `p`: shows the open project's details and hue. Not offered on the inbox.
 pub(in crate::screens) const PROJECT: Shortcut = Shortcut::new("p", "projet");
+/// `+`: opens the view adding a project. Not offered on the inbox.
+pub(in crate::screens) const ADD_PROJECT: Shortcut = Shortcut::new("+", "ajouter un projet");
 /// `o`: shows the done steps of the cursor's plan, or hides them.
 pub(in crate::screens) const PLAN: Shortcut = Shortcut::new("o", "plan");
 /// `espace`: picks the cursor's task, or puts it back.

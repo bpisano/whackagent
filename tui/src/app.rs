@@ -9,10 +9,12 @@ use std::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 
 mod field;
+mod import;
 mod release;
 mod search;
 
 pub use field::{Field, Purpose};
+pub use import::{Import, ImportMsg, ImportRow};
 pub use release::ReleaseMsg;
 pub use search::{Search, SearchHit, SearchMsg};
 
@@ -52,6 +54,8 @@ pub enum Mode {
     ProjectDetails,
     /// Where to move tasks, over the board.
     MoveTasks,
+    /// The view adding a project.
+    Import,
     /// A task's conversation, attached under the nav bar.
     Conversation,
 }
@@ -110,6 +114,7 @@ enum LoneGrill {
 struct Screen {
     open: Option<PathBuf>,
     conversation: Option<SubjectKey>,
+    importing: bool,
 }
 
 /// A row the cursor of a board can stand on.
@@ -339,6 +344,8 @@ pub enum Msg {
     MoveTab(Side),
     /// Open the project at this tab index, counted from 0. None past the last tab.
     OpenTab(usize),
+    /// Changes the view adding a project.
+    Import(ImportMsg),
     /// Take the open project out of the tabs, its files and sessions left as they are.
     RemoveProject,
     /// Put the cursor of the open project on this row.
@@ -540,6 +547,9 @@ pub enum Flow {
     Acts(Vec<Change>),
     /// Run this action away from the UI thread, then draw.
     Act(Request),
+    /// Read the folders of the home away from the UI thread, told as [`ImportMsg::Listed`] then
+    /// [`ImportMsg::Scanned`], then draw.
+    ScanFolders,
     /// Install the release with this tag away from the UI thread, then draw.
     Install(String),
     /// Restore the terminal and start the TUI again, on the release just installed.
@@ -634,6 +644,7 @@ pub struct App {
     new_release: Option<String>,
     installing: Option<usize>,
     install_failure: Option<String>,
+    import: Import,
     search: Option<Search>,
     /// The queries searched since launch, oldest first, each once.
     searches: Vec<String>,
@@ -698,6 +709,7 @@ impl App {
             new_release: None,
             installing: None,
             install_failure: None,
+            import: Import::default(),
             search: None,
             searches: Vec::new(),
         }
@@ -794,9 +806,13 @@ impl App {
 
     /// Whether something on screen moves: the first sync after launch or a refresh, a task in
     /// progress on the open board, its lock held here included, or the `?` of a session waiting.
-    /// Under a conversation, only its workspace's tasks in progress or asking move.
+    /// Under a conversation, only its workspace's tasks in progress or asking move; nothing does
+    /// in the view adding a project.
     #[must_use]
     pub fn is_animating(&self) -> bool {
+        if self.mode == Mode::Import {
+            return false;
+        }
         if self.mode == Mode::Conversation {
             return self.workspace_tasks().iter().any(|task| {
                 task.is_in_progress() || task.pending.is_some() || task.mark == Some(Mark::Asking)
@@ -2292,6 +2308,7 @@ impl App {
         Screen {
             open: self.open.clone(),
             conversation: self.conversation.clone(),
+            importing: self.mode == Mode::Import,
         }
     }
 
@@ -2588,7 +2605,7 @@ impl App {
 }
 
 /// Applies `msg` to `app`. Opening something, going back or switching project ends the
-/// search.
+/// search, and so does going to the import view or leaving it.
 pub fn update(app: &mut App, msg: Msg) -> Flow {
     let before = app.screen();
     let flow = apply(app, msg);
@@ -2679,6 +2696,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::ActIn(root, action) => return app.act_in(&root, action, LoneGrill::Opens),
         Msg::OpenIn(root, key) => return app.open_task_in(root, key),
         Msg::Search(msg) => app.search_changed(msg),
+        Msg::Import(msg) => return app.import_changed(msg),
         Msg::ActionFailed(why) => app.notice = Some(why),
         msg @ (Msg::Cancel(_)
         | Msg::RemoveProject

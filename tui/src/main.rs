@@ -30,7 +30,7 @@ use whackagent::{
         self, Action, Actions, Answer, BoardQueue, Change, ReleaseInstaller, Request,
         WorkspaceLauncher,
     },
-    app::{App, Flow, Mode, Msg, ReleaseMsg, update},
+    app::{App, Flow, ImportMsg, Mode, Msg, ReleaseMsg, update},
     cli::{self, Command},
     domain::{
         Machine, Project, Reversible, SessionTarget, Tabs, TaskKey, WorkspaceId,
@@ -400,6 +400,7 @@ fn apply(
             }
             Flow::Act(request) => act(actions, app, request, (*outbox).clone()),
             Flow::Acts(changes) => change(app, changes, io),
+            Flow::ScanFolders => scan_home((*outbox).clone()),
             Flow::Install(tag) => install(installer, tag, (*outbox).clone()),
             Flow::Detach => detach(app, conversation),
             Flow::DetachThen(request) => {
@@ -535,6 +536,20 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }
+    });
+}
+
+/// Reads the folders of the home on its own thread, never blocking a frame: they come back as
+/// [`ImportMsg::Listed`], a few at a time, then [`ImportMsg::Scanned`].
+fn scan_home(outbox: Sender<Msg>) {
+    thread::spawn(move || {
+        let tell = |msg| outbox.send(Msg::Import(msg)).is_ok();
+        // Sessions name their project by its real path. Without a home there is nothing to list.
+        if let Some(home) = home().ok().and_then(|home| home.canonicalize().ok()) {
+            sources::scan_folders(&home, |found| tell(ImportMsg::Listed(found)));
+        }
+        // The inbox only closes once the user quits: nobody is left to tell.
+        tell(ImportMsg::Scanned);
     });
 }
 

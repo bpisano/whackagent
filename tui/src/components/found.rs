@@ -16,11 +16,13 @@ impl<'a> Found<'a> {
     pub const fn new(query: &'a str) -> Self {
         Self { query }
     }
-}
 
-impl Widget for Found<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    /// Marks where the query shows in `area`, the other text left as it is.
+    pub fn mark(self, area: Rect, buf: &mut Buffer) {
         let query: Vec<String> = self.query.chars().map(|c| c.to_lowercase().collect()).collect();
+        if query.is_empty() {
+            return;
+        }
         for y in area.top()..area.bottom() {
             // A wide glyph's second cell holds no symbol: it is no letter to match.
             let cells: Vec<(u16, String)> = (area.left()..area.right())
@@ -29,12 +31,7 @@ impl Widget for Found<'_> {
                     (!symbol.is_empty()).then(|| (x, symbol.to_lowercase()))
                 })
                 .collect();
-            Muted.render(Rect::new(area.x, y, area.width, 1), buf);
-            if query.is_empty() || cells.len() < query.len() {
-                continue;
-            }
-            for start in 0..=cells.len() - query.len() {
-                let here = &cells[start..start + query.len()];
+            for here in cells.windows(query.len()) {
                 if here.iter().map(|(_, symbol)| symbol).eq(query.iter()) {
                     for (x, _) in here {
                         buf[(*x, y)].set_style(styles::FOUND);
@@ -42,6 +39,13 @@ impl Widget for Found<'_> {
                 }
             }
         }
+    }
+}
+
+impl Widget for Found<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        Muted.render(area, buf);
+        self.mark(area, buf);
     }
 }
 
@@ -72,6 +76,16 @@ mod tests {
         }
         assert!(styled(&buf[(3, 0)], Style::new().fg(colors::DIM)));
         assert!(!buf[(3, 0)].modifier.contains(ratatui::style::Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_mark_alone_leaves_the_other_text_as_it_is() {
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buf = Buffer::empty(area);
+        Line::styled("Timeline", Tone::Strong).render(area, &mut buf);
+        Found::new("line").mark(area, &mut buf);
+        assert!(styled(&buf[(0, 0)], Tone::Strong));
+        assert!(styled(&buf[(4, 0)], styles::FOUND));
     }
 
     #[test]
