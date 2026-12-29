@@ -201,6 +201,7 @@ impl Workspaces {
                 self.note_state(&event);
                 self.advance(event, false);
             }
+            JournalEvent::LaunchFailed { ws } => self.take_back_launch(&ws),
             JournalEvent::Job { ws, job } => self.run_by(ws, job),
             JournalEvent::Resume { ws, from } => self.resume(&ws, from, at),
             JournalEvent::Move { task, from, to } => {
@@ -263,6 +264,24 @@ impl Workspaces {
         workspace.command.clone_from(&run.command);
         workspace.session.clone_from(&run.session);
         workspace.timeline.push(run);
+    }
+
+    /// Drops the latest run of the workspace `id`, which never started: one before it stands
+    /// again. A run that did something, or the only one, stays.
+    fn take_back_launch(&mut self, id: &WorkspaceId) {
+        let Some(workspace) = self.by_id.get_mut(id) else {
+            return;
+        };
+        let [.., before, last] = workspace.timeline.as_slice() else {
+            return;
+        };
+        if !last.jobs.is_empty() || !last.tasks.is_empty() {
+            return;
+        }
+        workspace.kind = before.kind;
+        workspace.command.clone_from(&before.command);
+        workspace.session.clone_from(&before.session);
+        workspace.timeline.pop();
     }
 
     /// The job `job` runs the conversation of the latest run of the workspace `id`.
@@ -541,6 +560,14 @@ mod tests {
         assert_eq!(w1.timeline.len(), 2);
         assert_eq!(w1.timeline[1].tasks[0].path, [TaskState::ToClose]);
         Ok(())
+    }
+
+    #[test]
+    fn a_failed_launch_leaves_the_workspace_as_it_was() {
+        let close = r#"{"event":"launch","ws":"W1","command":"/wa-close","project":"/p"}"#;
+        let failed = r#"{"event":"launch-failed","ws":"W1"}"#;
+        assert_eq!(fold(&[RUN, &[close, failed]].concat()), fold(RUN));
+        assert_eq!(fold(&[RUN, &[failed]].concat()), fold(RUN));
     }
 
     #[test]
