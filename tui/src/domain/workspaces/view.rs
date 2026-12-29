@@ -169,6 +169,12 @@ impl Workspaces {
                     ),
                     None => (run.jobs.iter().collect(), None),
                 };
+                // Several commands can run in one conversation: what it asks once the next one
+                // is sent is that one's.
+                let until = workspace.timeline[line + 1..]
+                    .iter()
+                    .find(|next| next.jobs.iter().any(|job| jobs.contains(&job)))
+                    .and_then(|next| next.at);
                 let sessions: Vec<&Session> = jobs
                     .iter()
                     .filter_map(|job| session_of(project, |session| session.job_id() == **job))
@@ -177,6 +183,7 @@ impl Workspaces {
                     .iter()
                     .flat_map(|session| &session.asked)
                     .filter(|question| since.is_none_or(|since| question.at >= since))
+                    .filter(|question| until.is_none_or(|until| question.at < until))
                     .filter(|question| asked.insert((&question.question, question.at)))
                     .collect();
                 questions.sort_by_key(|question| question.at);
@@ -347,6 +354,27 @@ mod tests {
         );
         assert_eq!(view.entries[0].tasks[0].title, "Show timeline");
         assert_eq!(view.entries[0].questions, [&asked("Keep it?", 70)]);
+        Ok(())
+    }
+
+    #[test]
+    fn each_command_of_one_conversation_shows_its_own_questions() -> anyhow::Result<()> {
+        let close = r#"{"event":"launch","ws":"W1","command":"/wa-close #199","project":"/repo","at":120}
+{"event":"job","ws":"W1","job":"s1"}"#;
+        let workspaces = Workspaces::fold(&format!("{RUN}\n{close}"));
+        let mut project = project(TaskState::ToTest);
+        project.sessions = vec![session("s1", vec![asked("Where?", 70), asked("Merge?", 130)])];
+        let projects = [project];
+        let view = workspaces.view(&id("W1"), &projects).context("no view")?;
+        let questions: Vec<Vec<&str>> = view
+            .entries
+            .iter()
+            .map(|entry| {
+                let questions = entry.questions.iter();
+                questions.map(|asked| asked.question.as_str()).collect()
+            })
+            .collect();
+        assert_eq!(questions, [["Merge?"], ["Where?"]]);
         Ok(())
     }
 
