@@ -31,6 +31,7 @@ mod tests {
             order: vec![PathBuf::from("/repo/weathr"), PathBuf::from("/repo/api")],
             open: Some(PathBuf::from("/repo/api")),
             hues: BTreeMap::from([(PathBuf::from("/repo/api"), "Pêche".to_owned())]),
+            chosen: true,
         };
         preferences.save(&tabs)?;
         assert_eq!(preferences.load()?, Some(tabs));
@@ -38,7 +39,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_a_file_saved_before_hues_keeping_its_order() -> anyhow::Result<()> {
+    fn loads_a_file_of_an_older_build_keeping_its_order() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join(TABS);
         fs::create_dir_all(file.parent().unwrap_or(dir.path()))?;
@@ -53,6 +54,7 @@ mod tests {
                 order: vec![PathBuf::from("/repo/weathr"), PathBuf::from("/repo/api")],
                 open: Some(PathBuf::from("/repo/api")),
                 hues: BTreeMap::new(),
+                chosen: false,
             })
         );
         Ok(())

@@ -2,7 +2,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-use super::{Board, Conversation, Inbox};
+use super::{Board, Conversation, ImportProject, Inbox};
 use crate::{
     app::{App, Focus, Mode, Msg, Search, SearchHit, SearchMsg, ConversationFocus},
     components::Edit,
@@ -59,24 +59,31 @@ pub(super) fn found(app: &App, search: &Search) -> usize {
     scope(app, search).iter().filter(|(_, found)| *found).count()
 }
 
-/// Where a search applies: the board and the inbox, or a conversation's panel while it has
-/// the keys.
+/// Where a search applies: the board and the inbox, the import view, or a conversation's panel
+/// while it has the keys.
 fn searchable(app: &App) -> bool {
     match app.mode() {
-        Mode::Board => true,
+        Mode::Board | Mode::Import => true,
         Mode::Conversation => app.conversation_focus() == ConversationFocus::Tasks,
         Mode::Help | Mode::ProjectDetails | Mode::MoveTasks => false,
     }
 }
 
 /// The rows the search walks on screen in reading order, each with whether `search` finds it:
-/// the board then the inbox, or the conversation's panel.
+/// the board then the inbox, the import view, or the conversation's panel.
 fn scope(app: &App, search: &Search) -> Vec<(SearchHit, bool)> {
     if app.mode() == Mode::Conversation {
         return Conversation::new(app, None)
             .search_rows(search)
             .into_iter()
             .map(|(row, found)| (SearchHit::Panel(row), found))
+            .collect();
+    }
+    if app.mode() == Mode::Import {
+        return ImportProject::new(app)
+            .search_rows(search)
+            .into_iter()
+            .map(|(row, found)| (SearchHit::Import(row), found))
             .collect();
     }
     let board = Board::new(app)
@@ -100,6 +107,7 @@ fn here(app: &App) -> Option<SearchHit> {
         (Mode::Conversation, _) => Conversation::new(app, None)
             .cursor_row()
             .map(SearchHit::Panel),
+        (Mode::Import, _) => ImportProject::new(app).cursor().map(SearchHit::Import),
         (_, Focus::Sessions) => Inbox::new(app).cursor_row().map(SearchHit::Inbox),
         _ => Board::new(app).cursor().map(SearchHit::Board),
     }

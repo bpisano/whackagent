@@ -1,12 +1,11 @@
 ---
 source: src/screens/search.rs
-assertion_line: 219
 expression: backend
 ---
 "                                                                                                      "
 " (･ᴥ･)  whackagent                                                                                    "
 "                                                                                                      "
-"  repo                                                             ┆  Inbox                           "
+"  repo    +                                                        ┆  Inbox                           "
 "                                                                   ┆                                  "
 "     ○  #1 Add timeline                                            ┆    Speed up timing       repo   "
 "     ○  #2 Fix login                                               ┆                                  "

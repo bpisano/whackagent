@@ -37,6 +37,7 @@ const TO_INBOX: Shortcut = Shortcut::new("esc", "inbox");
 const WALK_ENTRIES: Shortcut = Shortcut::new(glyphs::UP_DOWN, "historique");
 const STARTING: &str = "démarrage de la session…";
 const NEW: &str = "nouvelle conversation";
+const SETUP: &str = "configuration";
 const NO_TASKS: &str = "Aucune tâche";
 /// Blank lines between a workspace's tasks and its timeline.
 const TIMELINE_GAP: u16 = 2 * spacing::SECTION_GAP;
@@ -333,6 +334,7 @@ impl StatefulWidget for Conversation<'_> {
             Subject::Task(task) => format!("{} {}", task.key, task.title),
             Subject::Session(session) => session.title.clone(),
             Subject::New => NEW.to_owned(),
+            Subject::Setup => SETUP.to_owned(),
         });
         let cursor = self.cursor_row();
         let next = match &cursor {

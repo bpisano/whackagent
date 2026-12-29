@@ -5,7 +5,7 @@ expression: "render::to_text(&common::proto_app(), Size::new(150, 40))"
 
  (･ᴥ･)  whackagent
 
-  Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    whackagent                ┆  Inbox
+  Courriel    french-map    MacSnow    Vue    RPN-Calculator    weathr    whackagent    +           ┆  Inbox
                                                                                                     ┆
  ┌─ 1.9                                                                                             ┆  ✗  Fusionner les boîtes                  Vue
  │     #194 Ajouter les badges de jours de visite                                        PR #195   ┆     ⠋ #3 Lire les vidéos HDR
@@ -40,4 +40,4 @@ expression: "render::to_text(&common::proto_app(), Size::new(150, 40))"
                                                                                                     ┆
                                                                                                     ┆
 
- ↵ conversation   ⇥ merger   n nouvelle demande   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   ⇥ merger   n nouvelle demande   s sprint   x annuler   + ajouter un projet   p projet   ? aide

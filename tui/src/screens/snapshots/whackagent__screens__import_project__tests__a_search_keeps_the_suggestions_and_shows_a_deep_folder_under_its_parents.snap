@@ -1,0 +1,28 @@
+---
+source: src/screens/import_project.rs
+expression: backend
+---
+"                                                                      "
+" (･ᴥ･)  whackagent  Ajouter un projet                                 "
+"                                                                      "
+" Suggestions                                                          "
+"                                                                      "
+"   Courriel     ~/Dev/Apps                                            "
+"   whackagent   ~/Dev                                                 "
+"                                                                      "
+"                                                                      "
+" Dossiers                                                             "
+"                                                                      "
+"   ▾ Dev                                                              "
+"   └─ ▾ Apps                                                          "
+"      ├─   Courriel                                       .whackagent "
+"      └─ ▾ MacSnow                                                    "
+"         └─   Sources                                                 "
+"                                                                      "
+"                                                                      "
+"                                                                      "
+"                                                                      "
+"                                                                      "
+" Search : our    3 résultats                                          "
+" ↵ parcourir   esc effacer                                            "
+"                                                                      "

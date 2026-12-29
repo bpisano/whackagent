@@ -40,6 +40,8 @@ pub const ROW_INDENT: u16 = 2;
 pub const ICON_GAP: u16 = 2;
 /// Between words of one row: reference, title, badges.
 pub const WORD_GAP: u16 = 1;
+/// Between the names of a column and the paths after them.
+pub const PATH_GAP: u16 = 3;
 /// Blank line between two steps of a task list, and between its sprints.
 pub const STEP_GAP: u16 = 1;
 /// Width of the rail column of a sprint bracket, rail included.

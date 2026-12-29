@@ -68,11 +68,38 @@ impl<'a> Group<'a> {
     }
 }
 
-/// A project's tasks in board order, after the whackagent update it is offered: the live ones by
+/// What tops the board of a project whose whackagent isn't up to date.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Offer<'a> {
+    /// Setting it up: the project has no config.
+    Setup,
+    /// Updating it.
+    Update(UpdateOffer<'a>),
+}
+
+impl<'a> Offer<'a> {
+    /// What `project` is offered, none once it is up to date.
+    pub(super) fn of(project: &'a Project) -> Option<Self> {
+        if project.needs_setup {
+            return Some(Self::Setup);
+        }
+        project.update_offer().map(Self::Update)
+    }
+
+    /// Its row.
+    pub(super) const fn row(self) -> BoardRow {
+        match self {
+            Self::Setup => BoardRow::Setup,
+            Self::Update(_) => BoardRow::Update,
+        }
+    }
+}
+
+/// A project's tasks in board order, after the setup or the update of whackagent it is offered: the live ones by
 /// sprint and step, then the done ones.
 #[derive(Debug)]
 pub(super) struct Sections<'a> {
-    pub(super) update: Option<UpdateOffer<'a>>,
+    pub(super) offer: Option<Offer<'a>>,
     pub(super) live: Group<'a>,
     pub(super) done: Group<'a>,
     pub(super) done_count: usize,
@@ -90,7 +117,7 @@ impl<'a> Sections<'a> {
             .sprints
             .sort_by_key(|sprint| Reverse(sprint.last_done()));
         Self {
-            update: project.update_offer(),
+            offer: Offer::of(project),
             live: Group::new(&live, sprint_steps, by_step),
             done: done_group,
             done_count: done.len(),
@@ -100,7 +127,7 @@ impl<'a> Sections<'a> {
     /// The rows the cursor goes through, top to bottom: the done tasks only when `unfolded`.
     pub(super) fn rows(&self, unfolded: bool) -> Vec<BoardRow> {
         let task_row = |task: &Task| BoardRow::Task(task.key.clone());
-        let mut rows: Vec<BoardRow> = self.update.map(|_| BoardRow::Update).into_iter().collect();
+        let mut rows: Vec<BoardRow> = self.offer.map(Offer::row).into_iter().collect();
         rows.extend(self.live.tasks().map(task_row));
         if self.done_count > 0 {
             rows.push(BoardRow::DoneSection);
@@ -193,6 +220,13 @@ mod tests {
         let project = behind(project(vec![task(1, TaskState::Todo)]));
         let sections = Sections::of(&project);
         assert_eq!(sections.rows(false), [BoardRow::Update, row(1)]);
+    }
+
+    #[test]
+    fn a_project_without_config_is_offered_its_setup_never_the_update() {
+        let mut project = behind(project(Vec::new()));
+        project.needs_setup = true;
+        assert_eq!(Sections::of(&project).rows(false), [BoardRow::Setup]);
     }
 
     #[test]

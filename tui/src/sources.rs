@@ -1,5 +1,5 @@
-//! Where the data comes from: task files, boards, pull requests, git, Claude sessions and the
-//! workspace journal.
+//! Where the data comes from: task files, boards, pull requests, git, Claude sessions, the
+//! workspace journal and the folders of the user's home.
 //! I/O only, run on worker threads, never on the UI thread.
 
 mod backlog;
@@ -8,6 +8,7 @@ mod board_stamp;
 mod branches;
 mod file_cache;
 mod files;
+mod folder_scan;
 mod git;
 mod github;
 mod installed_plugin;
@@ -15,7 +16,6 @@ mod plan_file;
 mod plugin_root;
 mod processes;
 mod project_config;
-mod projects;
 mod pull_requests;
 mod releases;
 mod runner;
@@ -32,14 +32,14 @@ pub(crate) use board_script::BoardScript;
 pub use board_stamp::github_stamp;
 pub use branches::TaskBranches;
 pub use files::{Copies, FilesSource};
+pub use folder_scan::scan_folders;
 pub use git::{Checkouts, Git, Ref, Worktree};
 pub use github::GithubSource;
 pub use installed_plugin::InstalledPlugin;
 pub use plan_file::{is_plan_file, is_plan_folder, plan_folder, read_plans};
 pub use plugin_root::PluginRoots;
 pub use processes::{Processes, SystemProcesses};
-pub use project_config::{ConfigError, ProjectConfig};
-pub use projects::ProjectFinder;
+pub use project_config::{ConfigError, ProjectConfig, is_configured};
 pub use pull_requests::{PrBranches, PullRequests};
 pub use releases::{REPO_URL, Releases};
 pub use runner::{RunError, Runner, SystemRunner};

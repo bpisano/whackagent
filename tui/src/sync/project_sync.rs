@@ -108,6 +108,8 @@ pub(super) struct ProjectSync {
     /// The plugin folder its board script is taken from, none when no folder holds it.
     plugin_root: Option<PathBuf>,
     branches: Option<TaskBranches>,
+    /// Its config as it was tracked with, none without a usable one.
+    config: Option<ProjectConfig>,
     /// Why its config can't be used, none once it can.
     config_trouble: Option<SyncTrouble>,
     local_error: Option<SourceError>,
@@ -139,6 +141,7 @@ impl ProjectSync {
             Err(ConfigError::Read { .. }) => Some(SyncTrouble::ConfigUnreadable),
             Ok(_) => None,
         };
+        let needs_setup = matches!(config, Ok(None));
         let config = config.ok().flatten();
         let versions = config.as_ref().map(|config| PluginVersions {
             stamp: config.version.clone(),
@@ -153,6 +156,7 @@ impl ProjectSync {
             Some((cached, _)) => (cached, Merge::default()),
             None => (Project::new(root), Merge::default()),
         };
+        project.needs_setup = needs_setup;
         if let Some(config) = &config {
             project.backend = config.backend;
             project.board.clone_from(&config.board);
@@ -168,6 +172,7 @@ impl ProjectSync {
             branches: config
                 .as_ref()
                 .map(|config| TaskBranches::new(git.clone(), &config.branch_prefix, &config.tasks)),
+            config: config.clone(),
             local: config.map(|config| {
                 let copies = match config.backend {
                     Backend::Files => Copies::Everywhere,
@@ -250,9 +255,24 @@ impl ProjectSync {
         }
     }
 
-    /// Whether its config couldn't be read when it was tracked.
-    pub(super) const fn config_failed(&self) -> bool {
-        self.config_trouble.is_some()
+    /// Whether `read`, its config as it is now, asks to track it again: written since, usable at
+    /// last, or changed beyond its version. One gone or unusable keeps the last one.
+    pub(super) fn is_reconfigured_by(
+        &self,
+        read: &Result<Option<ProjectConfig>, ConfigError>,
+    ) -> bool {
+        match (read, &self.config) {
+            (Ok(Some(read)), Some(known)) => {
+                let known = ProjectConfig {
+                    version: read.version.clone(),
+                    ..known.clone()
+                };
+                *read != known
+            }
+            (Ok(Some(_)), None) => true,
+            (Ok(None), _) => self.config_trouble.is_some(),
+            (Err(_), _) => false,
+        }
     }
 
     /// Re-reads the version its config is stamped with: `/wa-update` moves it. A config that
@@ -391,6 +411,7 @@ impl ProjectSync {
         let mut project = Project::new(self.project.root());
         project.backend = self.project.backend;
         project.board.clone_from(&self.project.board);
+        project.needs_setup = self.project.needs_setup;
         project.sessions = sessions
             .iter()
             .filter(|session| session.project == project.root())

@@ -1,12 +1,12 @@
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Flex, Layout, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{StatefulWidget, Widget},
 };
 
-use super::{Tab, gap};
+use super::{Tab, gap, width_of};
 use crate::theme::{Tone, glyphs, spacing};
 
 /// The project tabs on one line, whole tabs only. Drawn as a [`StatefulWidget`], it scrolls from
@@ -16,6 +16,7 @@ use crate::theme::{Tone, glyphs, spacing};
 pub struct TabBar<'a> {
     tabs: &'a [Tab<'a>],
     open: Option<usize>,
+    add: Option<&'a str>,
 }
 
 /// The first tab a [`TabBar`] shows, kept from one frame to the next.
@@ -28,7 +29,37 @@ impl<'a> TabBar<'a> {
     /// A bar showing `tabs`, left to right, kept in view around the tab at `open`.
     #[must_use]
     pub const fn new(tabs: &'a [Tab<'a>], open: Option<usize>) -> Self {
-        Self { tabs, open }
+        Self {
+            tabs,
+            open,
+            add: None,
+        }
+    }
+
+    /// The same bar ending with `add`, secondary: the key that adds a tab, always in sight.
+    #[must_use]
+    pub const fn with_add(self, add: &'a str) -> Self {
+        Self {
+            add: Some(add),
+            ..self
+        }
+    }
+
+    /// What ends the bar: the key adding a tab, a gap before it once there are tabs.
+    fn ending(&self) -> Line<'a> {
+        let Some(add) = self.add else {
+            return Line::default();
+        };
+        let before = if self.tabs.is_empty() {
+            0
+        } else {
+            spacing::TAB_GAP
+        };
+        Line::from(vec![
+            gap(before + spacing::TAB_PADDING),
+            Span::styled(add, Tone::Dim),
+            gap(spacing::TAB_PADDING),
+        ])
     }
 
     /// End, past the last tab, of the tabs that fit whole in `width` from `first`, chevrons
@@ -79,29 +110,10 @@ impl StatefulWidget for TabBar<'_> {
     type State = TabScroll;
 
     fn render(self, area: Rect, buf: &mut Buffer, scroll: &mut Self::State) {
-        let first = self.scroll(scroll, area.width);
-        let end = self
-            .end(first, area.width)
-            .max(first + 1)
-            .min(self.tabs.len());
-        let chevron = |hidden: bool| {
-            Constraint::Length(if hidden {
-                spacing::TAB_CHEVRON_WIDTH
-            } else {
-                0
-            })
-        };
-        let [left, middle, right] = Layout::horizontal([
-            chevron(first > 0),
-            Constraint::Fill(1),
-            chevron(end < self.tabs.len()),
-        ])
-        .areas(area);
-        let tone = Style::from(Tone::Strong);
-        Line::styled(glyphs::CHEVRON_LEFT, tone).render(left, buf);
-        Line::styled(glyphs::CHEVRON_RIGHT, tone)
-            .right_aligned()
-            .render(right, buf);
+        let ending = self.ending();
+        let width = area.width.saturating_sub(width_of(&ending));
+        let first = self.scroll(scroll, width);
+        let end = self.end(first, width).max(first + 1).min(self.tabs.len());
         let mut line = Line::default();
         for (index, tab) in self.tabs.iter().enumerate().take(end).skip(first) {
             if index > first {
@@ -109,7 +121,33 @@ impl StatefulWidget for TabBar<'_> {
             }
             line.spans.extend(tab.into_line().spans);
         }
+        let chevron = |hidden: bool| {
+            Constraint::Length(if hidden {
+                spacing::TAB_CHEVRON_WIDTH
+            } else {
+                0
+            })
+        };
+        let tabs = if end < self.tabs.len() {
+            Constraint::Fill(1)
+        } else {
+            Constraint::Max(width_of(&line))
+        };
+        let [left, middle, right, after] = Layout::horizontal([
+            chevron(first > 0),
+            tabs,
+            chevron(end < self.tabs.len()),
+            Constraint::Length(width_of(&ending)),
+        ])
+        .flex(Flex::Start)
+        .areas(area);
+        let tone = Style::from(Tone::Strong);
+        Line::styled(glyphs::CHEVRON_LEFT, tone).render(left, buf);
+        Line::styled(glyphs::CHEVRON_RIGHT, tone)
+            .right_aligned()
+            .render(right, buf);
         line.render(middle, buf);
+        ending.render(after, buf);
     }
 }
 
@@ -223,6 +261,23 @@ mod tests {
             firsts,
             [0, 0, 0, 1, 2, 3, 4, 6, 6, 6, 6, 6, 6, 5, 4, 3, 2, 1, 0, 0]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_key_adding_a_tab_follows_the_last_one_or_stands_alone() -> anyhow::Result<()> {
+        let shown = |tabs: &[Tab], width: u16| -> anyhow::Result<String> {
+            let mut terminal = Terminal::new(TestBackend::new(width, 1))?;
+            terminal.draw(|frame| {
+                let bar = TabBar::new(tabs, Some(0)).with_add("+");
+                frame.render_stateful_widget(bar, frame.area(), &mut TabScroll::default());
+            })?;
+            let buffer = terminal.backend().buffer();
+            Ok((0..width).map(|x| buffer[(x, 0)].symbol()).collect())
+        };
+        assert_eq!(shown(&TABS[..2], 30)?, " Courriel    weathr    +      ");
+        assert_eq!(shown(&TABS, 21)?, " Courriel      ›   + ");
+        assert_eq!(shown(&[], 6)?, " +    ");
         Ok(())
     }
 

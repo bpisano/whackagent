@@ -10,7 +10,7 @@ use super::{
     UpdateOffer,
 };
 
-/// A repo with whackagent tasks or Claude sessions, shown as one tab.
+/// A folder the user added, with its whackagent tasks and Claude sessions, shown as one tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     name: String,
@@ -32,6 +32,9 @@ pub struct Project {
     /// The whackagent version it is on and the one installed, none without a whackagent config.
     #[serde(default)]
     pub versions: Option<PluginVersions>,
+    /// Whether it has no whackagent config: its board offers to set it up.
+    #[serde(default)]
+    pub needs_setup: bool,
 }
 
 impl Project {
@@ -52,6 +55,7 @@ impl Project {
             sessions: Vec::new(),
             trouble: None,
             versions: None,
+            needs_setup: false,
         }
     }
 

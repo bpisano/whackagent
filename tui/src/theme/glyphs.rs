@@ -37,6 +37,8 @@ pub const RUNNING: &str = SPINNER[0];
 pub const READY: &str = "○";
 /// Idea not yet a task.
 pub const IDEA: &str = "✎";
+/// Setup of a project offered: a gear, drawn as text.
+pub const SETUP: &str = "⚙\u{fe0e}";
 /// Plugin update offered.
 pub const UPDATE: &str = "↻";
 /// Task done: no glyph, its dim title says it.
@@ -67,6 +69,10 @@ pub const DIVIDER: &str = "┆";
 pub const TREE_BRANCH: &str = "├─";
 /// Before the last agent listed under its session.
 pub const TREE_LAST: &str = "└─";
+/// Each level above a folder of a tree, more rows below that level.
+pub const TREE_RAIL: &str = "│  ";
+/// Each level above a folder of a tree, that level the last one of its parent.
+pub const TREE_SPACE: &str = "   ";
 /// A row two levels deep, more rows below it and below its parent.
 pub const TREE_RAIL_BRANCH: &str = "│  ├─";
 /// The last row two levels deep, more rows below its parent.
@@ -75,6 +81,8 @@ pub const TREE_RAIL_LAST: &str = "│  └─";
 pub const TREE_SPACE_BRANCH: &str = "   ├─";
 /// The last row two levels deep, its parent the last of its level.
 pub const TREE_SPACE_LAST: &str = "   └─";
+/// Adds a project, after the last tab.
+pub const ADD_TAB: &str = "+";
 /// More on the left: project tabs hidden, the previous hue.
 pub const CHEVRON_LEFT: &str = "‹";
 /// More on the right: project tabs hidden, the next hue.

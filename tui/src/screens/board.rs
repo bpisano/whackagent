@@ -11,16 +11,16 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
-    RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
+    ADD_PROJECT, BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK,
+    PLAN, PROJECT, RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
 };
-use sections::Sections;
+use sections::{Offer, Sections};
 use task_list::TaskList;
 
 use super::{Inbox, ScreenState, prompt::Prompt, search};
 use crate::{
     actions::{Action, INSTALL_STEPS},
-    app::{App, BoardRow, Field, Focus, Msg, Purpose, ReleaseMsg, Search, Side, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, ImportMsg, Msg, Purpose, ReleaseMsg, Search, Side, JobProgress},
     components::{
         Badge, EmptyState, Found, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
         TabState,
@@ -29,7 +29,8 @@ use crate::{
     theme::{Tone, glyphs, spacing},
 };
 
-const TITLE: &str = "whackagent";
+/// The nav bar's title while no other screen covers the board.
+pub(super) const TITLE: &str = "whackagent";
 const SYNC_LABEL: &str = "synchro";
 const INSTALL_LABEL: &str = "Mise à jour";
 /// The key installing a newer release, shown in its offer: `u` undoes.
@@ -37,7 +38,10 @@ pub(super) const INSTALL_KEY: char = 'U';
 
 const EMPTY: EmptyState =
     EmptyState::new("Rien en cours.").with_next(Shortcut::new("n", "pour ouvrir une conversation"));
+const NO_PROJECT: EmptyState = EmptyState::new("Aucun projet.").with_next(ADD_PROJECT);
 const LOADING: EmptyState = EmptyState::new("Chargement des projets…");
+/// `+`: opens the view adding a project.
+const ADD: Msg = Msg::Import(ImportMsg::Open);
 /// The key fetching every source now: `r` redoes.
 pub(super) const REFRESH_KEY: &str = "ctrl+r";
 const RETRY: Shortcut = Shortcut::new(REFRESH_KEY, "pour réessayer");
@@ -92,10 +96,11 @@ impl<'a> Board<'a> {
             KeyCode::Enter => self.cursor().and_then(|row| match row {
                 BoardRow::Task(task) => Some(Msg::Open(task)),
                 BoardRow::DoneSection => Some(Msg::ToggleDone),
+                BoardRow::Setup => Some(Msg::SetUp),
                 BoardRow::Update => match self.app.update_progress() {
                     None => Some(Msg::Act(Action::Update)),
-                    Some(UpdateProgress::Running) => None,
-                    Some(UpdateProgress::Asking(session)) => {
+                    Some(JobProgress::Running) => None,
+                    Some(JobProgress::Asking(session)) => {
                         Some(Msg::OpenSession(session.clone()))
                     }
                 },
@@ -111,6 +116,7 @@ impl<'a> Board<'a> {
             KeyCode::Char('p') => (self.app.focus() == Focus::Board)
                 .then(|| self.project_details())
                 .flatten(),
+            KeyCode::Char('+') => (self.app.focus() == Focus::Board).then_some(ADD),
             KeyCode::Char('s') => self
                 .changeable_targets()
                 .map(|tasks| Msg::OpenField(Purpose::Sprint(tasks))),
@@ -129,7 +135,7 @@ impl<'a> Board<'a> {
     }
 
     /// The message `key` asks for while the project tabs have the keys: ←/→ or [/] open the next
-    /// project, (/) move it, ↓ goes back to the area the keys came from.
+    /// project, (/) move it, x removes it, + adds one, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
         if let Some(msg) = shared_key(key) {
@@ -147,6 +153,8 @@ impl<'a> Board<'a> {
             }
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('p') => self.project_details(),
+            KeyCode::Char('x') => self.app.open_project().map(|_| Msg::RemoveProject),
+            KeyCode::Char('+') => Some(ADD),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,
@@ -208,7 +216,7 @@ impl<'a> Board<'a> {
         }
         let on_board = self.app.focus() == Focus::Board;
         Footer::new(self.app, self.release_purpose().is_some())
-            .on_update(on_board && self.cursor() == Some(BoardRow::Update))
+            .on_board(on_board.then(|| self.cursor()).flatten())
             .with_next(next)
             .with_plan(on_board && self.cursor_task().is_some_and(|task| task.plan.is_some()))
     }
@@ -435,10 +443,12 @@ impl StatefulWidget for Board<'_> {
             .new_release()
             .map(|tag| format!("{tag} disponible · {INSTALL_KEY} installer"));
         self.nav_bar(offer.as_deref()).render(nav, buf);
-        TabBar::new(&self.tabs(), self.app.open()).render(tabs, buf, &mut state.tabs);
+        TabBar::new(&self.tabs(), self.app.open())
+            .with_add(glyphs::ADD_TAB)
+            .render(tabs, buf, &mut state.tabs);
         match self.app.open_project().zip(self.sections.as_ref()) {
             _ if self.app.is_loading() => LOADING.render(body, buf),
-            None => EMPTY.render(body, buf),
+            None => NO_PROJECT.render(body, buf),
             Some((project, _)) if is_empty(project) => match project.trouble {
                 Some(trouble) => {
                     let reason = troubled_reason(trouble);
@@ -465,7 +475,7 @@ impl StatefulWidget for Board<'_> {
                 )
                 .with_selection(concerned.as_ref().or(self.app.selection()))
                 .with_unfolded_plans(self.app.unfolded_plans())
-                .with_update_progress(self.app.update_progress())
+                .with_offer_progress(self.app.offer_progress())
                 .render(body, buf, state);
             }
         }
@@ -575,7 +585,7 @@ fn troubled_reason(trouble: SyncTrouble) -> String {
 }
 
 fn is_empty(project: &Project) -> bool {
-    project.tasks.is_empty() && project.update_offer().is_none()
+    project.tasks.is_empty() && Offer::of(project).is_none()
 }
 
 #[cfg(test)]
@@ -1371,9 +1381,49 @@ mod tests {
     fn a_pending_update_spins_and_takes_no_enter() -> anyhow::Result<()> {
         let mut app = weathr_behind();
         press_all(&mut app, &[KeyCode::Enter]);
-        assert_eq!(app.update_progress(), Some(UpdateProgress::Running));
+        assert_eq!(app.update_progress(), Some(JobProgress::Running));
         assert!(app.is_animating());
         assert_eq!(press(&app, KeyCode::Enter), None);
+        insta::assert_snapshot!(snapshot(&app, 80, 8)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_without_config_offers_its_setup_until_it_asks() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.needs_setup = true;
+        let mut app = App::new(vec![project]);
+        assert_eq!(press(&app, KeyCode::Enter), Some(Msg::SetUp));
+        insta::assert_snapshot!(snapshot(&app, 90, 8)?);
+        press_all(&mut app, &[KeyCode::Enter]);
+        crate::app::update(&mut app, Msg::Detach);
+        assert!(app.is_animating());
+        let screen = format!("{}", snapshot(&app, 90, 8)?);
+        assert!(screen.contains("⠋  Configurer whackagent"), "{screen}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_focused_tabs_offer_their_own_keys() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        press_all(&mut app, &[KeyCode::Up]);
+        assert_eq!(app.focus(), Focus::Projects);
+        let screen = format!("{}", snapshot(&app, 90, 8)?);
+        assert!(screen.contains("← → projet   x retirer   + ajouter un projet"), "{screen}");
+        assert_eq!(
+            crate::screens::ActiveScreen::new(&app).on_key(KeyCode::Char('x').into()),
+            Some(Msg::RemoveProject)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_project_the_board_offers_to_add_one() -> anyhow::Result<()> {
+        let app = App::new(Vec::new());
+        assert_eq!(
+            press(&app, KeyCode::Char('+')),
+            Some(Msg::Import(ImportMsg::Open))
+        );
         insta::assert_snapshot!(snapshot(&app, 80, 8)?);
         Ok(())
     }
@@ -1411,7 +1461,7 @@ mod tests {
     #[test]
     fn a_running_update_session_spins_and_takes_no_enter() {
         let (app, _) = weathr_updating(crate::domain::SessionStatus::Running);
-        assert_eq!(app.update_progress(), Some(UpdateProgress::Running));
+        assert_eq!(app.update_progress(), Some(JobProgress::Running));
         assert_eq!(press(&app, KeyCode::Enter), None);
     }
 
@@ -1422,7 +1472,7 @@ mod tests {
         let session = crate::domain::Session::sample().id;
         assert_eq!(
             app.update_progress(),
-            Some(UpdateProgress::Asking(&session))
+            Some(JobProgress::Asking(&session))
         );
         assert_eq!(
             press(&app, KeyCode::Enter),
@@ -1475,14 +1525,14 @@ mod tests {
         let session = crate::domain::Session::sample().id;
         assert_eq!(
             app.update_progress(),
-            Some(UpdateProgress::Asking(&session))
+            Some(JobProgress::Asking(&session))
         );
     }
 
     #[test]
     fn an_update_session_idle_before_its_prompt_stays_pending() {
         let (mut app, _) = weathr_updating(crate::domain::SessionStatus::Idle);
-        assert_eq!(app.update_progress(), Some(UpdateProgress::Running));
+        assert_eq!(app.update_progress(), Some(JobProgress::Running));
         assert_eq!(press(&app, KeyCode::Enter), None);
         with_status(&mut app, crate::domain::SessionStatus::Running);
         with_status(&mut app, crate::domain::SessionStatus::Idle);

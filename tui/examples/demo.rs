@@ -26,11 +26,16 @@ const FRAME: Duration = Duration::from_millis(30);
 const TICK: Duration = Duration::from_millis(100);
 
 fn main() -> Result<()> {
+    let projects = projects(SystemTime::now());
     let mut app = App::loading().with_tabs(Tabs {
+        order: projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .collect(),
         open: Some(root("acme-shop")),
         ..Tabs::default()
     });
-    update(&mut app, Msg::Projects(projects(SystemTime::now())));
+    update(&mut app, Msg::Projects(projects));
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, app);
     ratatui::restore();

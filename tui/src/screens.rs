@@ -3,6 +3,7 @@
 mod board;
 mod conversation;
 mod help;
+mod import_project;
 mod inbox;
 mod move_tasks;
 mod project_details;
@@ -13,6 +14,7 @@ mod workspace_timeline;
 pub use board::Board;
 pub use conversation::Conversation;
 pub use help::Help;
+pub use import_project::ImportProject;
 pub use inbox::{Inbox, PanelKey};
 pub use move_tasks::MoveTasks;
 pub use project_details::ProjectDetails;
@@ -40,6 +42,7 @@ pub struct ScreenState {
     tasks: Scroll,
     sessions: Scroll,
     panel: Scroll,
+    import: Scroll,
 }
 
 /// The screen the app's mode asks for.
@@ -105,6 +108,7 @@ impl<'a> ActiveScreen<'a> {
                 },
                 Focus::Projects => Board::new(self.app).on_tabs_key(key),
             },
+            Mode::Import => ImportProject::new(self.app).on_key(key),
             Mode::Help => Help.on_key(key),
             Mode::ProjectDetails => ProjectDetails::new(self.app).on_key(key),
             Mode::MoveTasks => MoveTasks::new(self.app).on_key(key),
@@ -122,9 +126,14 @@ impl StatefulWidget for ActiveScreen<'_> {
             state.links.clear();
             return;
         }
+        if self.app.mode() == Mode::Import {
+            ImportProject::new(self.app).render(area, buf, &mut state.import);
+            state.links.clear();
+            return;
+        }
         Board::new(self.app).render(area, buf, state);
         match self.app.mode() {
-            Mode::Board | Mode::Conversation => {}
+            Mode::Board | Mode::Conversation | Mode::Import => {}
             Mode::Help => {
                 Help.render(above_toolbar(area), buf);
                 state.links.clear();

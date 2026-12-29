@@ -1,7 +1,7 @@
 //! App state, the messages that change it, and the one `update` applying them.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
@@ -9,19 +9,21 @@ use std::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 
 mod field;
+mod import;
 mod release;
 mod search;
 
 pub use field::{Field, Purpose};
+pub use import::{Import, ImportMsg, ImportRow};
 pub use release::ReleaseMsg;
 pub use search::{Search, SearchHit, SearchMsg};
 
 use crate::{
-    actions::{Action, Change, Request},
+    actions::{self, Action, Change, Request},
     components::Edit,
     domain::{
         Backend, ChangeId, Conversations, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
-        PendingTask, Project, Reversible, Selection, Session, SessionId, SessionStatus,
+        PendingTask, Project, ProjectTab, Reversible, Selection, Session, SessionId, SessionStatus,
         SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoId, UndoStack, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
     },
@@ -52,6 +54,8 @@ pub enum Mode {
     ProjectDetails,
     /// Where to move tasks, over the board.
     MoveTasks,
+    /// The view adding a project.
+    Import,
     /// A task's conversation, attached under the nav bar.
     Conversation,
 }
@@ -110,6 +114,7 @@ enum LoneGrill {
 struct Screen {
     open: Option<PathBuf>,
     conversation: Option<SubjectKey>,
+    importing: bool,
 }
 
 /// A row the cursor of a board can stand on.
@@ -119,6 +124,8 @@ pub enum BoardRow {
     Task(TaskKey),
     /// The header of the done tasks.
     DoneSection,
+    /// The offer to set whackagent up, alone on the board of a project without a config.
+    Setup,
     /// The offer to update whackagent, above the sprints.
     Update,
 }
@@ -132,9 +139,9 @@ pub enum PanelRow {
     Task(PathBuf, TaskKey),
 }
 
-/// Where the open project's update stands, once asked here.
+/// Where the setup or the update of the open project stands, once asked here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateProgress<'a> {
+pub enum JobProgress<'a> {
     /// Its job runs, or isn't seen yet.
     Running,
     /// Its session asks the user something, or stopped on a blocker.
@@ -159,6 +166,8 @@ pub enum Subject<'a> {
     Session(&'a Session),
     /// A new conversation in the open project, on no task.
     New,
+    /// The setup of a project without a config, its session not known yet.
+    Setup,
 }
 
 /// What a conversation was opened on, by key.
@@ -167,6 +176,8 @@ enum SubjectKey {
     Task(TaskKey),
     Session(SessionId),
     New,
+    /// The setup of the project at this root.
+    Setup(PathBuf),
 }
 
 /// The session the conversation on screen shows, or how to find it.
@@ -214,7 +225,7 @@ struct NewRequest {
     sent: bool,
 }
 
-/// A background job this TUI started for a task, until the sync shows it ended.
+/// A background job this TUI started for a task or a setup, until the sync shows it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartedJob {
     /// Not yet among the sync's sessions.
@@ -347,6 +358,10 @@ pub enum Msg {
     MoveTab(Side),
     /// Open the project at this tab index, counted from 0. None past the last tab.
     OpenTab(usize),
+    /// Changes the view adding a project.
+    Import(ImportMsg),
+    /// Take the open project out of the tabs, its files and sessions left as they are.
+    RemoveProject,
     /// Put the cursor of the open project on this row.
     Select(BoardRow),
     /// Fold or unfold the done tasks of the open project.
@@ -391,6 +406,8 @@ pub enum Msg {
     Open(TaskKey),
     /// Start a new conversation in the open project, on no task, and show it.
     NewConversation,
+    /// Show the conversation setting the open project up, started when none runs.
+    SetUp,
     /// Opening a session failed: why, in the user's words.
     OpenFailed(String),
     /// The background job running `target` is known: `claude attach <job>` next.
@@ -528,7 +545,7 @@ pub enum Flow {
     Continue,
     /// Ask the sync to fetch every source now, then draw.
     Refresh,
-    /// Save [`App::tabs`], then draw.
+    /// Save [`App::tabs`], keep their projects alone up to date, then draw.
     SaveTabs,
     /// Write these workspaces as archived in the journal, then draw.
     Archive(Vec<WorkspaceId>),
@@ -558,6 +575,9 @@ pub enum Flow {
     Acts(Vec<Change>),
     /// Run this action away from the UI thread, then draw.
     Act(Request),
+    /// Read the folders of the home away from the UI thread, told as [`ImportMsg::Listed`] then
+    /// [`ImportMsg::Scanned`], then draw.
+    ScanFolders,
     /// Install the release with this tag away from the UI thread, then draw.
     Install(String),
     /// Restore the terminal and start the TUI again, on the release just installed.
@@ -643,6 +663,9 @@ pub struct App {
     left_unstarted: Vec<NewRequest>,
     dropped_jobs: BTreeSet<JobId>,
     updates: BTreeMap<PathBuf, UpdateJob>,
+    /// The setups asked here by project, until its config is written: none while their job isn't
+    /// named yet.
+    setups: BTreeMap<PathBuf, Option<StartedJob>>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
     pending: BTreeMap<(PathBuf, TaskKey), PendingTask>,
     move_dialog: Option<MoveDialog>,
@@ -654,6 +677,7 @@ pub struct App {
     new_release: Option<String>,
     installing: Option<usize>,
     install_failure: Option<String>,
+    import: Import,
     search: Option<Search>,
     /// The queries searched since launch, oldest first, each once.
     searches: Vec<String>,
@@ -664,6 +688,10 @@ impl App {
     #[must_use]
     pub fn new(projects: Vec<Project>) -> Self {
         let mut app = Self::loading();
+        app.tab_order = projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .collect();
         app.set_projects(projects, Instant::now());
         app
     }
@@ -706,6 +734,7 @@ impl App {
             left_unstarted: Vec::new(),
             dropped_jobs: BTreeSet::new(),
             updates: BTreeMap::new(),
+            setups: BTreeMap::new(),
             launched: BTreeMap::new(),
             pending: BTreeMap::new(),
             move_dialog: None,
@@ -715,13 +744,14 @@ impl App {
             new_release: None,
             installing: None,
             install_failure: None,
+            import: Import::default(),
             search: None,
             searches: Vec::new(),
         }
     }
 
-    /// The same app with the tabs as the user left them: their order, the open one once its
-    /// project shows up, and the hues picked. A hue name no hue has any more is dropped.
+    /// The same app with the tabs as the user left them: the projects they added, the one open,
+    /// and the hues picked. A hue name no hue has any more is dropped.
     #[must_use]
     pub fn with_tabs(self, tabs: Tabs) -> Self {
         let hues = tabs
@@ -763,7 +793,7 @@ impl App {
     pub const fn conversation_task(&self) -> Option<&TaskKey> {
         match &self.conversation {
             Some(SubjectKey::Task(key)) => Some(key),
-            Some(SubjectKey::Session(_) | SubjectKey::New) | None => None,
+            Some(SubjectKey::Session(_) | SubjectKey::New | SubjectKey::Setup(_)) | None => None,
         }
     }
 
@@ -811,9 +841,13 @@ impl App {
 
     /// Whether something on screen moves: the first sync after launch or a refresh, a task in
     /// progress on the open board, its lock held here included, or the `?` of a session waiting.
-    /// Under a conversation, only its workspace's tasks in progress or asking move.
+    /// Under a conversation, only its workspace's tasks in progress or asking move; nothing does
+    /// in the view adding a project.
     #[must_use]
     pub fn is_animating(&self) -> bool {
+        if self.mode == Mode::Import {
+            return false;
+        }
         if self.mode == Mode::Conversation {
             return self.workspace_tasks().iter().any(|task| {
                 task.is_in_progress() || task.pending.is_some() || task.mark == Some(Mark::Asking)
@@ -821,7 +855,7 @@ impl App {
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
-            || self.update_progress() == Some(UpdateProgress::Running)
+            || self.offer_progress() == Some(JobProgress::Running)
             || self.installing.is_some()
             || self
                 .open_project()
@@ -864,10 +898,10 @@ impl App {
     }
 
     /// Whether a pulsing `?` shows: a workspace asking in the inbox, a task of the open
-    /// board, or the update row.
+    /// board, or the setup or update row.
     fn shows_a_question(&self) -> bool {
         self.panel_shows(Urgency::Question)
-            || matches!(self.update_progress(), Some(UpdateProgress::Asking(_)))
+            || matches!(self.offer_progress(), Some(JobProgress::Asking(_)))
             || self.open_project().is_some_and(|project| {
                 project
                     .tasks
@@ -879,27 +913,49 @@ impl App {
     /// Where the open project's update stands when it was asked here and is still offered: its
     /// row follows its session until its task shows, or its session ends or idles without one.
     #[must_use]
-    pub fn update_progress(&self) -> Option<UpdateProgress<'_>> {
+    pub fn update_progress(&self) -> Option<JobProgress<'_>> {
         let project = self.open_project()?;
         project.update_offer()?;
         let job = self.updates.get(project.root())?.id();
-        let session = job.and_then(|job| {
-            self.projects()
-                .iter()
-                .flat_map(|project| &project.sessions)
-                .find(|session| session.job.as_ref() == Some(job))
-        });
-        Some(match session {
+        Some(match job.and_then(|job| self.session_of(job)) {
             Some(session)
                 if matches!(
                     session.status,
                     SessionStatus::Question | SessionStatus::Blocked
                 ) =>
             {
-                UpdateProgress::Asking(&session.id)
+                JobProgress::Asking(&session.id)
             }
-            _ => UpdateProgress::Running,
+            _ => JobProgress::Running,
         })
+    }
+
+    /// Where the open project's setup stands when it was asked here and its config isn't written
+    /// yet. A session whose turn ended before that waits on the user, whatever it said last.
+    #[must_use]
+    pub fn setup_progress(&self) -> Option<JobProgress<'_>> {
+        let project = self.open_project().filter(|project| project.needs_setup)?;
+        let job = self.setups.get(project.root())?.as_ref();
+        Some(match job.and_then(|job| self.session_of(job.id())) {
+            Some(session) if session.status != SessionStatus::Running => {
+                JobProgress::Asking(&session.id)
+            }
+            _ => JobProgress::Running,
+        })
+    }
+
+    /// Where the setup or the update the open project's board offers stands, once asked here.
+    #[must_use]
+    pub fn offer_progress(&self) -> Option<JobProgress<'_>> {
+        self.setup_progress().or_else(|| self.update_progress())
+    }
+
+    /// The session running the background job `job`, none before the sync lists it.
+    fn session_of(&self, job: &JobId) -> Option<&Session> {
+        self.projects()
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .find(|session| session.parent.is_none() && session.job.as_ref() == Some(job))
     }
 
     /// Whether the terminal is wide enough for the inbox beside the board.
@@ -959,31 +1015,18 @@ impl App {
         inbox
     }
 
-    /// The tabs to restore at the next launch. Once every project answered, roots no project
-    /// has any more are dropped.
+    /// The tabs to restore at the next launch: only the user adds one or takes one out.
     #[must_use]
     pub fn tabs(&self) -> Tabs {
-        let order = match self.launch {
-            Launch::Syncing(_) => self.tab_order.clone(),
-            Launch::Synced => self
-                .tab_order
-                .iter()
-                .filter(|root| {
-                    self.projects()
-                        .iter()
-                        .any(|project| project.root() == *root)
-                })
-                .cloned()
-                .collect(),
-        };
         Tabs {
-            order,
+            order: self.tab_order.clone(),
             open: self.open.clone(),
             hues: self
                 .hues
                 .iter()
                 .map(|(root, hue)| (root.clone(), hue.name().to_owned()))
                 .collect(),
+            chosen: true,
         }
     }
 
@@ -1114,6 +1157,7 @@ impl App {
             SubjectKey::Task(key) => Some((self.open_project()?, Subject::Task(self.task(key)?))),
             SubjectKey::Session(_) => None,
             SubjectKey::New => Some((self.open_project()?, Subject::New)),
+            SubjectKey::Setup(root) => Some((self.project_at(root)?, Subject::Setup)),
         }
     }
 
@@ -1223,19 +1267,17 @@ impl App {
             .find(|task| task.key == *key)
     }
 
-    /// Takes the sync's `projects` at `now`: a task still waiting for its launch to show keeps
+    /// Takes the sync's `projects` at `now`, those with a tab: a task still waiting for its launch to show keeps
     /// showing in progress. [`Flow::Archive`] when a dropped request's workspace leaves.
     fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) -> Flow {
-        for project in &projects {
-            if !self.tab_order.iter().any(|root| root == project.root()) {
-                self.tab_order.push(project.root().to_path_buf());
-            }
-        }
-        projects.sort_by_key(|project| {
-            self.tab_order
-                .iter()
-                .position(|root| root == project.root())
-        });
+        // A project taken out, or not read again yet, says nothing of the jobs started in it.
+        let told: BTreeSet<PathBuf> = projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .filter(|root| self.is_added(root))
+            .collect();
+        projects.extend(self.projects.take().unwrap_or_default());
+        projects = self.in_tabs(projects);
         self.selections.retain(|root, selection| {
             let Some(project) = projects.iter().find(|project| project.root() == root) else {
                 return false;
@@ -1266,7 +1308,24 @@ impl App {
             .collect();
         self.updates = std::mem::take(&mut self.updates)
             .into_iter()
-            .filter_map(|(root, job)| job.after_sync(&live, &idle).map(|job| (root, job)))
+            .filter_map(|(root, job)| {
+                if !told.contains(&root) {
+                    return Some((root, job));
+                }
+                job.after_sync(&live, &idle).map(|job| (root, job))
+            })
+            .collect();
+        let waits_for_its_config = |root: &Path| {
+            let project = projects.iter().find(|project| project.root() == root);
+            project.is_some_and(|project| project.needs_setup)
+        };
+        self.setups = std::mem::take(&mut self.setups)
+            .into_iter()
+            .filter(|(root, _)| !told.contains(root) || waits_for_its_config(root))
+            .filter_map(|(root, job)| match job {
+                Some(job) if told.contains(&root) => job.after_sync(&live).map(|job| (root, Some(job))),
+                job => Some((root, job)),
+            })
             .collect();
         self.launched.retain(|(root, key), launched| {
             let Some(task) = projects
@@ -1294,6 +1353,59 @@ impl App {
                 .map(|project| project.root().to_path_buf());
         }
         self.archive_dropped()
+    }
+
+    /// One project for each tab, in their order: the first of `known` with its root, else an
+    /// empty one until the sync reads it.
+    fn in_tabs(&self, mut known: Vec<Project>) -> Vec<Project> {
+        let project_of = |root: &PathBuf| {
+            known
+                .iter()
+                .position(|project| project.root() == root)
+                .map_or_else(|| Project::new(root), |index| known.remove(index))
+        };
+        self.tab_order.iter().map(project_of).collect()
+    }
+
+    /// Takes the open project out of the tabs, kept for `u`.
+    fn remove_project(&mut self) -> Flow {
+        let (Some(at), Some(root)) = (self.open(), self.open.clone()) else {
+            return Flow::Continue;
+        };
+        self.notice = None;
+        self.run(Reversible::RemoveProject(ProjectTab { root, at }))
+    }
+
+    /// Takes the tab of the project at `root` out. The next one opens in its place, the last
+    /// one when it was the last; without any left, the keys go to the board.
+    fn take_out_tab(&mut self, root: &Path) {
+        let at = self.open().unwrap_or_default();
+        self.tab_order.retain(|tab| tab != root);
+        self.selections.remove(root);
+        if let Some(projects) = &mut self.projects {
+            projects.retain(|project| project.root() != root);
+        }
+        if self.open_project().is_none() {
+            let next = self.projects().get(at).or_else(|| self.projects().last());
+            self.open = next.map(|project| project.root().to_path_buf());
+        }
+        if self.open.is_none() {
+            self.move_focus(Focus::Board);
+        }
+    }
+
+    /// Gives the project of `tab` its tab, unless it has one, and opens it. A conversation on
+    /// screen keeps its project.
+    fn put_in_tab(&mut self, tab: &ProjectTab) {
+        if !self.tab_order.contains(&tab.root) {
+            let at = tab.at.min(self.tab_order.len());
+            self.tab_order.insert(at, tab.root.clone());
+            let known = self.projects.take().unwrap_or_default();
+            self.projects = Some(self.in_tabs(known));
+        }
+        if self.mode != Mode::Conversation {
+            self.open = Some(tab.root.clone());
+        }
     }
 
     /// Archives the workspaces of the new requests left without a message once the journal
@@ -1384,12 +1496,7 @@ impl App {
             return;
         };
         projects.swap(open, target);
-        let shown: Vec<PathBuf> = projects
-            .iter()
-            .map(|project| project.root().to_path_buf())
-            .collect();
-        self.tab_order.retain(|root| !shown.contains(root));
-        self.tab_order.splice(0..0, shown);
+        self.tab_order.swap(open, target);
     }
 
     fn select(&mut self, row: BoardRow) {
@@ -1769,6 +1876,9 @@ impl App {
                 self.owning_session(id)?.target()
             }
             (_, SubjectKey::Task(key)) => self.target(key)?,
+            (_, SubjectKey::Setup(root)) => SessionTarget::Attach {
+                job: self.setups.get(root)?.as_ref()?.id().clone(),
+            },
             (_, SubjectKey::New) => return None,
         };
         target.takes_terminal().then_some(target)
@@ -1806,6 +1916,36 @@ impl App {
             job: None,
             sent: false,
         });
+        Flow::Open(target)
+    }
+
+    /// Shows the conversation setting the open project up: the one running when there is one,
+    /// else a new one. Leaving it never stops it.
+    fn set_up(&mut self) -> Flow {
+        let Some(root) = self
+            .open_project()
+            .filter(|project| project.needs_setup)
+            .map(|project| project.root().to_path_buf())
+        else {
+            return Flow::Continue;
+        };
+        self.notice = None;
+        let asked = self.setups.entry(root.clone());
+        let (target, is_starting) = match asked {
+            Entry::Occupied(asked) => match asked.get() {
+                Some(job) => (SessionTarget::Attach { job: job.id().clone() }, false),
+                None => (setup_target(&root), true),
+            },
+            Entry::Vacant(asked) => {
+                asked.insert(None);
+                (setup_target(&root), false)
+            }
+        };
+        self.enter_conversation(&target, SubjectKey::Setup(root));
+        if is_starting {
+            // Its job was asked for already: it attaches once named.
+            return Flow::Continue;
+        }
         Flow::Open(target)
     }
 
@@ -1932,6 +2072,12 @@ impl App {
     /// while its conversation is still on screen: it then binds to `job`'s session, not
     /// the newest in its folder. A new request already left has `job` stopped.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
+        if let SessionTarget::Start { cwd, .. } = target
+            && *target == setup_target(cwd)
+        {
+            let started = StartedJob::Starting(job.clone());
+            self.setups.insert(cwd.clone(), Some(started));
+        }
         let shown = self.is_starting();
         let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
             return self.stop_left_unstarted(target, job);
@@ -1952,7 +2098,7 @@ impl App {
                 }
                 self.new_request = request;
             }
-            SubjectKey::Session(_) => {}
+            SubjectKey::Session(_) | SubjectKey::Setup(_) => {}
         }
         if shown {
             if matches!(self.lookup, Some(SessionLookup::Started { .. })) {
@@ -2176,6 +2322,17 @@ impl App {
     /// loop, task by task. It runs the action `entry` of the undo stack, or takes it back when
     /// `undoing`.
     fn apply(&mut self, action: Reversible, entry: UndoId, undoing: bool, now: Instant) -> Flow {
+        match &action {
+            Reversible::RemoveProject(tab) => {
+                self.take_out_tab(&tab.root);
+                return Flow::SaveTabs;
+            }
+            Reversible::AddProject(tab) => {
+                self.put_in_tab(tab);
+                return Flow::SaveTabs;
+            }
+            _ => {}
+        }
         self.workspaces.ahead(action.journal());
         let Some((tasks, canceled)) = action.changed_tasks() else {
             self.picked_workspaces
@@ -2333,6 +2490,7 @@ impl App {
         Screen {
             open: self.open.clone(),
             conversation: self.conversation.clone(),
+            importing: self.mode == Mode::Import,
         }
     }
 
@@ -2414,19 +2572,26 @@ impl App {
         Flow::Open(target)
     }
 
-    /// Keeps the exit `code` of a failed `claude attach` on screen, the job of the task it was
-    /// opened on forgotten.
+    /// Keeps the exit `code` of a failed `claude attach` on screen, the job of the task or the
+    /// setup it was opened on forgotten.
     fn attach_ended(&mut self, code: u32) {
-        if let Some(SubjectKey::Task(key)) = &self.conversation {
-            self.jobs.remove(key);
+        match &self.conversation {
+            Some(SubjectKey::Task(key)) => {
+                self.jobs.remove(key);
+            }
+            Some(SubjectKey::Setup(root)) => {
+                self.setups.remove(root);
+            }
+            Some(SubjectKey::Session(_) | SubjectKey::New) | None => {}
         }
         self.attach_failed = Some(code);
     }
 
     /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
-    /// its draft back, a new request that never started is forgotten.
+    /// its draft back, a new request or a setup that never started is forgotten.
     fn open_failed(&mut self, why: String) {
         self.notice = Some(why);
+        self.setups.retain(|_, job| job.is_some());
         self.leave_conversation();
         if self
             .starting
@@ -2576,6 +2741,14 @@ impl App {
     }
 }
 
+/// What starts the setup of the project at `root`.
+fn setup_target(root: &Path) -> SessionTarget {
+    SessionTarget::Start {
+        cwd: root.to_path_buf(),
+        prompt: Some(actions::SETUP.to_owned()),
+    }
+}
+
 /// What ↵ says on a lock held here that no known session holds: the way out.
 fn no_session_known(key: &TaskKey) -> String {
     let task = match key {
@@ -2603,6 +2776,7 @@ impl App {
     fn reversibly(&mut self, msg: Msg) -> Flow {
         match msg {
             Msg::Cancel(tasks) => return self.cancel(&tasks),
+            Msg::RemoveProject => return self.remove_project(),
             Msg::MoveTasks(tasks, to) => return self.move_tasks(&tasks, to.as_ref()),
             Msg::ShowMoveDialog(tasks) => self.show_move_dialog(tasks),
             Msg::PickMoveChoice(at) => {
@@ -2631,7 +2805,7 @@ impl App {
 }
 
 /// Applies `msg` to `app`. Opening something, going back or switching project ends the
-/// search.
+/// search, and so does going to the import view or leaving it.
 pub fn update(app: &mut App, msg: Msg) -> Flow {
     let before = app.screen();
     let flow = apply(app, msg);
@@ -2694,6 +2868,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::SelectTasksCursor(row) => app.tasks_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
+        Msg::SetUp => return app.set_up(),
         Msg::OpenFailed(why) => app.open_failed(why),
         Msg::Attached { target, job } => return app.attached(&target, job),
         Msg::Input(key) if app.attach_failed.is_none() => {
@@ -2723,8 +2898,10 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::ActIn(root, action) => return app.act_in(&root, action, LoneGrill::Opens),
         Msg::OpenIn(root, key) => return app.open_task_in(root, key),
         Msg::Search(msg) => app.search_changed(msg),
+        Msg::Import(msg) => return app.import_changed(msg),
         Msg::ActionFailed(why) => app.notice = Some(why),
         msg @ (Msg::Cancel(_)
+        | Msg::RemoveProject
         | Msg::MoveTasks(..)
         | Msg::ShowMoveDialog(_)
         | Msg::PickMoveChoice(_)
@@ -2927,6 +3104,103 @@ mod tests {
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Attach { job })
         );
+    }
+
+    /// `/repo` without a config, `sessions` running in it.
+    fn without_config(sessions: Vec<Session>) -> Project {
+        let mut project = Project::new("/repo");
+        project.needs_setup = true;
+        project.sessions = sessions;
+        project
+    }
+
+    /// The session of the setup's job, at `status`.
+    fn setting_up(status: SessionStatus) -> Session {
+        Session {
+            job: Some(new_job()),
+            status,
+            ..Session::sample()
+        }
+    }
+
+    fn setup_started() -> (App, SessionTarget) {
+        let mut app = App::new(vec![without_config(Vec::new())]);
+        let target = setup_target(Path::new("/repo"));
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Open(target.clone()));
+        assert_eq!(app.mode(), Mode::Conversation);
+        (app, target)
+    }
+
+    #[test]
+    fn a_setup_left_before_the_end_spins_then_asks_and_opens_again() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::Detach);
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        // Its job isn't named yet: no second one starts.
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Continue);
+        assert!(app.is_starting());
+        let job = new_job();
+        let attached = Msg::Attached {
+            target,
+            job: job.clone(),
+        };
+        assert_eq!(update(&mut app, attached), Flow::Attach(job.clone()));
+        update(&mut app, Msg::Detach);
+        let running = without_config(vec![setting_up(SessionStatus::Running)]);
+        update(&mut app, Msg::Projects(vec![running]));
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        let asking = without_config(vec![setting_up(SessionStatus::Question)]);
+        update(&mut app, Msg::Projects(vec![asking]));
+        let session = Session::sample().id;
+        assert_eq!(app.setup_progress(), Some(JobProgress::Asking(&session)));
+        assert_eq!(
+            update(&mut app, Msg::SetUp),
+            Flow::Open(SessionTarget::Attach { job })
+        );
+    }
+
+    #[test]
+    fn a_setup_ends_once_the_config_is_written() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::Detach);
+        update(&mut app, Msg::Attached { target, job: new_job() });
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        update(&mut app, Msg::Projects(vec![Project::new("/repo")]));
+        assert_eq!(app.setup_progress(), None);
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Continue);
+    }
+
+    #[test]
+    fn a_setup_goes_on_while_its_project_is_taken_out() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::Detach);
+        let job = new_job();
+        let attached = Msg::Attached {
+            target,
+            job: job.clone(),
+        };
+        update(&mut app, attached);
+        let running = without_config(vec![setting_up(SessionStatus::Running)]);
+        update(&mut app, Msg::Projects(vec![running.clone()]));
+        update(&mut app, Msg::RemoveProject);
+        update(&mut app, Msg::Projects(Vec::new()));
+        update(&mut app, Msg::Undo);
+        // A round started before the project came back.
+        update(&mut app, Msg::Projects(Vec::new()));
+        update(&mut app, Msg::Projects(vec![running]));
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        assert_eq!(
+            update(&mut app, Msg::SetUp),
+            Flow::Open(SessionTarget::Attach { job })
+        );
+    }
+
+    #[test]
+    fn a_setup_that_could_not_start_is_offered_again() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::OpenFailed("claude introuvable".to_owned()));
+        assert_eq!(app.setup_progress(), None);
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Open(target));
     }
 
     /// A new request in `/repo`, its job `5f0c1d2e` attached.
@@ -3213,25 +3487,10 @@ mod tests {
 
     #[test]
     fn the_first_projects_end_the_loading() {
-        let mut app = App::loading();
-        update(&mut app, Msg::Projects(vec![Project::new("weathr")]));
+        let mut app = App::loading().with_tabs(tabs_of(&["/repo/weathr"]));
+        update(&mut app, Msg::Projects(vec![Project::new("/repo/weathr")]));
         assert!(!app.is_loading());
         assert_eq!(app.open(), Some(0));
-    }
-
-    #[test]
-    fn new_projects_keep_the_open_tab() {
-        let mut app = App::new(vec![Project::new("weathr"), Project::new("whackagent")]);
-        update(&mut app, Msg::SwitchTab(Side::Right));
-        update(
-            &mut app,
-            Msg::Projects(vec![
-                Project::new("api"),
-                Project::new("weathr"),
-                Project::new("whackagent"),
-            ]),
-        );
-        assert_eq!(app.open_project().map(Project::name), Some("whackagent"));
     }
 
     #[test]
@@ -3308,6 +3567,15 @@ mod tests {
         assert_eq!(app.progress(), None);
     }
 
+    /// The tabs of the projects at `roots`, as saved.
+    fn tabs_of(roots: &[&str]) -> Tabs {
+        Tabs {
+            order: roots.iter().map(PathBuf::from).collect(),
+            chosen: true,
+            ..Tabs::default()
+        }
+    }
+
     fn three_projects() -> App {
         App::new(vec![
             Project::new("/repo/api"),
@@ -3360,14 +3628,10 @@ mod tests {
     }
 
     #[test]
-    fn saved_tabs_order_and_open_the_projects() {
+    fn saved_tabs_order_and_open_the_projects_the_others_never_show() {
         let tabs = Tabs {
-            order: vec![
-                PathBuf::from("/repo/whackagent"),
-                PathBuf::from("/repo/api"),
-            ],
             open: Some(PathBuf::from("/repo/api")),
-            hues: BTreeMap::new(),
+            ..tabs_of(&["/repo/whackagent", "/repo/api"])
         };
         let mut app = App::loading().with_tabs(tabs);
         update(
@@ -3378,7 +3642,7 @@ mod tests {
                 Project::new("/repo/whackagent"),
             ]),
         );
-        assert_eq!(names(&app), ["whackagent", "api", "weathr"]);
+        assert_eq!(names(&app), ["whackagent", "api"]);
         assert_eq!(app.open_project().map(Project::name), Some("api"));
     }
 
@@ -3389,7 +3653,7 @@ mod tests {
                 (PathBuf::from("/repo/api"), "Olive".to_owned()),
                 (PathBuf::from("/repo/weathr"), "Fuchsia".to_owned()),
             ]),
-            ..Tabs::default()
+            ..tabs_of(&["/repo/api", "/repo/weathr"])
         };
         let mut app = App::loading().with_tabs(tabs);
         update(
@@ -3421,31 +3685,54 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_order_appends_new_projects_and_drops_gone_ones_once_synced() {
-        let tabs = Tabs {
-            order: vec![PathBuf::from("/repo/gone"), PathBuf::from("/repo/api")],
-            open: None,
-            hues: BTreeMap::new(),
-        };
-        let mut app = App::loading().with_tabs(tabs);
-        update(&mut app, Msg::Projects(vec![Project::new("/repo/weathr")]));
-        let partial = app.tabs().order;
-        assert_eq!(
-            partial[..2],
-            [PathBuf::from("/repo/gone"), PathBuf::from("/repo/api")]
-        );
-        update(
-            &mut app,
-            Msg::Projects(vec![
-                Project::new("/repo/weathr"),
-                Project::new("/repo/api"),
-            ]),
-        );
+    fn a_tab_the_sync_has_not_read_yet_shows_and_stays() {
+        let mut app = App::loading().with_tabs(tabs_of(&["/repo/api", "/repo/new"]));
+        update(&mut app, Msg::Projects(vec![Project::new("/repo/api")]));
         update(&mut app, Msg::Progress(None));
-        assert_eq!(
-            app.tabs().order,
-            [PathBuf::from("/repo/api"), PathBuf::from("/repo/weathr")]
-        );
+        assert_eq!(names(&app), ["api", "new"]);
+        assert_eq!(app.tabs().order, tabs_of(&["/repo/api", "/repo/new"]).order);
+    }
+
+    #[test]
+    fn a_removed_project_leaves_and_undo_puts_it_back_at_its_place() {
+        let mut app = three_projects();
+        let synced = app.projects().to_vec();
+        update(&mut app, Msg::OpenTab(1));
+        assert_eq!(update(&mut app, Msg::RemoveProject), Flow::SaveTabs);
+        assert_eq!(names(&app), ["api", "whackagent"]);
+        assert_eq!(app.open(), Some(1));
+        // The sync's last round, started before the removal.
+        update(&mut app, Msg::Projects(synced));
+        assert_eq!(names(&app), ["api", "whackagent"]);
+        assert_eq!(update(&mut app, Msg::Undo), Flow::SaveTabs);
+        assert_eq!(names(&app), ["api", "weathr", "whackagent"]);
+        assert_eq!(app.open(), Some(1));
+        assert_eq!(update(&mut app, Msg::Redo), Flow::SaveTabs);
+        assert_eq!(app.tabs().order, tabs_of(&["/repo/api", "/repo/whackagent"]).order);
+    }
+
+    #[test]
+    fn a_removed_project_takes_its_workspaces_out_of_the_inbox() {
+        let mut app = with_task_14(vec![Session::sample()]);
+        let journal = r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"claim","ws":"W1","task":14}"#;
+        update(&mut app, Msg::Workspaces(Workspaces::fold(journal)));
+        assert_eq!(app.inbox().len(), 1);
+        let synced = app.projects().to_vec();
+        update(&mut app, Msg::RemoveProject);
+        assert_eq!(app.inbox().len(), 0);
+        update(&mut app, Msg::Undo);
+        update(&mut app, Msg::Projects(synced));
+        assert_eq!(app.inbox().len(), 1);
+    }
+
+    #[test]
+    fn the_keys_go_to_the_board_once_the_last_project_is_removed() {
+        let mut app = App::new(vec![Project::new("/repo")]);
+        update(&mut app, Msg::Focus(Focus::Projects));
+        update(&mut app, Msg::RemoveProject);
+        assert_eq!((app.open(), app.focus()), (None, Focus::Board));
+        assert_eq!(update(&mut app, Msg::RemoveProject), Flow::Continue);
     }
 
     #[test]

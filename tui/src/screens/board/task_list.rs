@@ -8,22 +8,24 @@ use ratatui::{
 
 use super::{
     super::ScreenState,
-    sections::{Group, Sections, Sprint},
+    sections::{Group, Offer, Sections, Sprint},
 };
 use crate::{
-    app::{BoardRow, UpdateProgress},
+    app::{BoardRow, JobProgress},
     components::{Badge, Emphasis, List, ListLine, PlacedLink, Row, SprintBracket},
     domain::{Blockers, Project, Selection, Task, TaskKey, UpdateOffer},
     domain_components::{Columns, TaskRow, picked_emphasis, state_badge},
     theme::{Tone, glyphs, spacing},
 };
 
+const SETUP_LABEL: &str = "Configurer whackagent";
 const DONE_TITLE: &str = "Terminés";
 static FOLDED: BTreeSet<TaskKey> = BTreeSet::new();
 
 /// One block of the list, a blank line between two.
 enum Block<'a> {
-    Update(UpdateOffer<'a>, Option<UpdateProgress<'a>>),
+    /// The setup or the update offered, and where it stands once asked.
+    Offer(Offer<'a>, Option<JobProgress<'a>>),
     /// A sprint, its steps numbered while `numbered`.
     Sprint {
         sprint: &'a Sprint<'a>,
@@ -40,7 +42,7 @@ impl Block<'_> {
     /// Its lines as drawn, the tasks keyed in `unfolded` showing their whole plan.
     fn lines(&self, unfolded: &BTreeSet<TaskKey>) -> Vec<ListLine<BoardRow>> {
         match self {
-            Self::Update(..) => vec![ListLine::Row(BoardRow::Update)],
+            Self::Offer(offer, _) => vec![ListLine::Row(offer.row())],
             Self::Sprint { sprint, .. } => std::iter::once(ListLine::Text)
                 .chain(task_lines(sprint.steps.iter().flatten(), unfolded))
                 .chain(std::iter::once(ListLine::Text))
@@ -87,7 +89,7 @@ pub struct TaskList<'a> {
     selection: Option<&'a Selection>,
     unfolded: bool,
     unfolded_plans: &'a BTreeSet<TaskKey>,
-    update_progress: Option<UpdateProgress<'a>>,
+    offer_progress: Option<JobProgress<'a>>,
     frame: usize,
     columns: Columns,
 }
@@ -110,7 +112,7 @@ impl<'a> TaskList<'a> {
             selection: None,
             unfolded,
             unfolded_plans: &FOLDED,
-            update_progress: None,
+            offer_progress: None,
             frame,
             columns: Columns::of(project.tasks.iter()),
         }
@@ -131,11 +133,11 @@ impl<'a> TaskList<'a> {
         }
     }
 
-    /// The same list, its update row showing where that update stands.
+    /// The same list, the row of its setup or update showing where that one stands.
     #[must_use]
-    pub const fn with_update_progress(self, update_progress: Option<UpdateProgress<'a>>) -> Self {
+    pub const fn with_offer_progress(self, offer_progress: Option<JobProgress<'a>>) -> Self {
         Self {
-            update_progress,
+            offer_progress,
             ..self
         }
     }
@@ -156,15 +158,15 @@ pub(super) fn list(
     ))
 }
 
-/// The blocks of `sections`, the update offer's at `progress`, the done tasks' while `unfolded`.
+/// The blocks of `sections`, the offer's at `progress`, the done tasks' while `unfolded`.
 fn blocks<'a>(
     sections: &'a Sections<'a>,
     unfolded: bool,
-    progress: Option<UpdateProgress<'a>>,
+    progress: Option<JobProgress<'a>>,
 ) -> Vec<Block<'a>> {
     let mut blocks: Vec<Block> = sections
-        .update
-        .map(|offer| Block::Update(offer, progress))
+        .offer
+        .map(|offer| Block::Offer(offer, progress))
         .into_iter()
         .collect();
     blocks.extend(group_blocks(&sections.live, true));
@@ -196,7 +198,7 @@ impl StatefulWidget for TaskList<'_> {
     type State = ScreenState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let blocks = blocks(self.sections, self.unfolded, self.update_progress);
+        let blocks = blocks(self.sections, self.unfolded, self.offer_progress);
         let list = list(self.sections, self.unfolded, Some(self.unfolded_plans));
         let mut page = Page {
             buffer: list.page(area),
@@ -257,15 +259,24 @@ impl Page<'_> {
 
     fn draw_block(&mut self, block: &Block, area: Rect) {
         match block {
-            Block::Update(offer, progress) => {
-                let label = update_label(offer);
+            Block::Offer(offer, progress) => {
+                let (label, glyph) = match offer {
+                    Offer::Setup => (
+                        SETUP_LABEL.to_owned(),
+                        Badge::new(glyphs::SETUP, Tone::Running),
+                    ),
+                    Offer::Update(update) => (
+                        update_label(update),
+                        Badge::new(glyphs::UPDATE, Tone::Warning),
+                    ),
+                };
                 let badge = match progress {
-                    None => Badge::new(glyphs::UPDATE, Tone::Warning),
-                    Some(UpdateProgress::Running) => state_badge::running(self.frame),
-                    Some(UpdateProgress::Asking(_)) => state_badge::question(self.frame),
+                    None => glyph,
+                    Some(JobProgress::Running) => state_badge::running(self.frame),
+                    Some(JobProgress::Asking(_)) => state_badge::question(self.frame),
                 };
                 let mut row = Row::new(badge, &label);
-                if self.is_cursor(&BoardRow::Update) {
+                if self.is_cursor(&offer.row()) {
                     row = row.selected();
                 }
                 StatefulWidget::render(row, inset(area), &mut self.buffer, &mut self.links);

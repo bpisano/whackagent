@@ -50,6 +50,7 @@ One precise screen. Team names, in the discussion language. UI projects only.
 | Name | Also | Code | Means |
 |---|---|---|---|
 | Web board | web UI | `whackagent web` | board + agents panel in the browser → [[protos/web-board]] |
+| Import view | | `Mode::Import` | `+`: add a project, from suggestions or home tree → [[tui]] |
 | Workspace view | thread view | `workspace` | `↵` on a workspace: conversation left, tasks + timeline right |
 
 ## Parts
@@ -58,6 +59,7 @@ A named piece of UI, reused or talked about on its own. UI projects only.
 
 | Name | Also | Code | On | Means |
 |---|---|---|---|---|
+| Project tab | | `Tabs` | TUI board | one added project in the top bar → [[tui]] |
 | Selection box | action bar | | Web board | floating box of actions on picked tasks |
 | Modale projet | project dialog | `project_details` | TUI board | `p`: open project's details + color picker → [[protos/141-add-project-color-picker]] |
 | Brick | | | | one build step of the planner's plan, coded in order |

@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Field, Focus, Msg, PanelRow, Purpose, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, Msg, PanelRow, Purpose, JobProgress},
     components::{Badge, Edit, Shortcut, TextField, Toolbar},
     domain::{NextStep, Selection},
     screens::prompt::Prompt,
@@ -42,6 +42,8 @@ pub(in crate::screens) const OPEN: Shortcut = Shortcut::new(glyphs::ENTER, "conv
 pub(in crate::screens) const NEW_CONVERSATION: Shortcut = Shortcut::new("n", "nouvelle demande");
 /// `p`: shows the open project's details and hue. Not offered on the inbox.
 pub(in crate::screens) const PROJECT: Shortcut = Shortcut::new("p", "projet");
+/// `+`: opens the view adding a project. Not offered on the inbox.
+pub(in crate::screens) const ADD_PROJECT: Shortcut = Shortcut::new("+", "ajouter un projet");
 /// `o`: shows the done steps of the cursor's plan, or hides them.
 pub(in crate::screens) const PLAN: Shortcut = Shortcut::new("o", "plan");
 /// `espace`: picks the cursor's task, or puts it back.
@@ -49,15 +51,24 @@ pub(in crate::screens) const PICK: Shortcut = Shortcut::new("espace", "sélectio
 /// `esc`: empties the selection.
 pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "vider");
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
+const SET_UP: Shortcut = Shortcut::new(glyphs::ENTER, "configurer");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
-const SHORTCUTS: [Slot; 7] = [
+const SHORTCUTS: [Slot; 8] = [
     Slot::Key(OPEN),
     Slot::Next,
     Slot::Plan,
     Slot::Key(NEW_CONVERSATION),
     Slot::Key(SPRINT),
     Slot::Key(CANCEL),
+    Slot::Key(ADD_PROJECT),
     Slot::Key(PROJECT),
+];
+/// While the project tabs have the keys.
+const TABS_SHORTCUTS: [Shortcut; 4] = [
+    Shortcut::new("← →", "projet"),
+    Shortcut::new("x", "retirer"),
+    ADD_PROJECT,
+    Shortcut::new("u", "annuler"),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [Slot; 4] = [
@@ -94,7 +105,7 @@ const COMPLETE: Shortcut = Shortcut::new(glyphs::TAB, "compléter");
 pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
-    on_update: bool,
+    board_row: Option<BoardRow>,
     inbox_row: Option<PanelRow>,
     next: Option<&'a NextStep>,
     planned: bool,
@@ -107,7 +118,7 @@ impl<'a> Footer<'a> {
         Self {
             app,
             releasable,
-            on_update: false,
+            board_row: None,
             inbox_row: None,
             next: None,
             planned: false,
@@ -120,10 +131,14 @@ impl<'a> Footer<'a> {
         Self { prompt, ..self }
     }
 
-    /// The same footer, ↵ updating whackagent when `on_update`: the cursor is on its row. No ↵
-    /// while that update runs, ↵ replying while it asks.
-    pub(super) fn on_update(self, on_update: bool) -> Self {
-        Self { on_update, ..self }
+    /// The same footer, the board's cursor on `row`: ↵ sets whackagent up or updates it on their
+    /// rows. Once asked, ↵ replies while it asks; until then it opens the setup, never the
+    /// update.
+    pub(super) fn on_board(self, row: Option<BoardRow>) -> Self {
+        Self {
+            board_row: row,
+            ..self
+        }
     }
 
     /// The same footer, the inbox's cursor on `row`.
@@ -196,6 +211,20 @@ impl<'a> Footer<'a> {
                     && matches!(self.inbox_row, Some(PanelRow::Workspace(_))))
     }
 
+    /// What ↵ does on the row under the cursor, none while it does nothing.
+    fn enter(&self) -> Option<Shortcut<'static>> {
+        let (offer, running) = match self.board_row {
+            Some(BoardRow::Setup) => (SET_UP, Some(OPEN)),
+            Some(BoardRow::Update) => (UPDATE, None),
+            _ => return Some(OPEN),
+        };
+        match self.app.offer_progress() {
+            None => Some(offer),
+            Some(JobProgress::Running) => running,
+            Some(JobProgress::Asking(_)) => Some(REPLY),
+        }
+    }
+
     fn shortcuts<'b>(&self, next: Option<&'b str>) -> Vec<Shortcut<'b>> {
         let on_panel = self.on_panel();
         let on_workspaces = self.on_workspaces();
@@ -211,16 +240,16 @@ impl<'a> Footer<'a> {
                 Slot::Plan => self.planned.then_some(PLAN),
                 Slot::Key(CANCEL) if on_workspaces => Some(HIDE),
                 Slot::Key(SPRINT) if on_workspaces => None,
-                Slot::Key(PROJECT) if on_panel => None,
-                Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
-                    None => Some(UPDATE),
-                    Some(UpdateProgress::Running) => None,
-                    Some(UpdateProgress::Asking(_)) => Some(REPLY),
-                },
+                Slot::Key(PROJECT | ADD_PROJECT) if on_panel => None,
+                Slot::Key(OPEN) => self.enter(),
                 Slot::Key(shortcut) => Some(shortcut),
             })
             .collect();
-        if self.releasable {
+        if self.app.focus() == Focus::Projects {
+            offered = TABS_SHORTCUTS.to_vec();
+        } else if self.app.open_project().is_none() && !on_panel {
+            offered = vec![ADD_PROJECT];
+        } else if self.releasable {
             let after_cancel = offered
                 .iter()
                 .position(|&shortcut| shortcut == CANCEL)

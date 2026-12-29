@@ -21,9 +21,9 @@ use crate::{
     app::{Msg, ReleaseMsg, SyncProgress},
     domain::{Backend, Mark, Project, PullRequest, Session, TaskKey, Workspaces},
     sources::{
-        Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed,
-        ProjectConfig, ProjectFinder, PullRequests, Releases, RunError, Runner, SessionsSource,
-        SourceError, TaskSource, Watch, github_stamp, is_plan_file, is_plan_folder, plan_folder,
+        Change, ConfigError, Git, GithubSource, InstalledPlugin, Listed, ProjectConfig,
+        PullRequests, Releases, RunError, Runner, SessionsSource, SourceError, TaskSource, Watch,
+        github_stamp, is_plan_file, is_plan_folder, plan_folder,
     },
 };
 
@@ -53,6 +53,8 @@ pub(super) enum Event {
     Fetched(PathBuf, Result<(), RunError>),
     Release(Result<Option<String>, RunError>),
     Files(Change),
+    /// Keep these projects up to date, and only them.
+    Track(Vec<PathBuf>),
     Refresh,
 }
 
@@ -64,10 +66,9 @@ pub(super) struct Collector {
     watch: Watch,
     git: Git,
     sessions_source: SessionsSource,
-    finder: ProjectFinder,
     pull_requests: PullRequests,
     releases: Releases,
-    /// The whackagent installs, read again at each discovery.
+    /// The whackagent installs, read again with every project.
     installed: InstalledPlugin,
     roots: Roots,
     projects: BTreeMap<PathBuf, ProjectSync>,
@@ -82,7 +83,8 @@ pub(super) struct Collector {
     /// Projects whose board was stamped, with when their board is fetched.
     stamped: BTreeMap<PathBuf, Instant>,
     progress: SyncProgress,
-    /// Whether the user asked for a refresh the next round runs.
+    /// Whether the next round tells the UI where its fetches stand: the first one, and those the
+    /// user asked for.
     refreshing: bool,
     local_files: LocalFiles,
     reads: LocalReads,
@@ -111,7 +113,6 @@ impl Collector {
                 &config.claude_home,
                 Arc::clone(&config.processes),
             ),
-            finder: ProjectFinder::new(&config.claude_home),
             pull_requests: PullRequests::new(Arc::clone(&config.runner)),
             releases: Releases::new(Arc::clone(&config.runner)),
             installed: InstalledPlugin::default(),
@@ -126,11 +127,12 @@ impl Collector {
             workspaces: Workspaces::default(),
             touched: BTreeMap::new(),
             progress: SyncProgress { done: 0, total: 0 },
-            refreshing: false,
+            refreshing: true,
             local_files,
             reads: LocalReads::new(),
             release_checked_at: None,
-            changed: false,
+            // The UI waits for the first projects, even when there is none.
+            changed: true,
             saved_at: None,
             unsaved: false,
         }
@@ -161,12 +163,16 @@ impl Collector {
         }
     }
 
-    /// Sends the cached snapshot. False when the UI is gone.
+    /// Sends the projects of the cached snapshot the user still has. False when the UI is gone.
     fn load_snapshot(&mut self) -> bool {
         // A snapshot from an older build can't be read: the next save replaces it.
         let Ok(Some(mut snapshot)) = self.config.cache.load() else {
             return true;
         };
+        let added = &self.config.projects;
+        snapshot
+            .projects
+            .retain(|project| added.iter().any(|root| root == project.root()));
         let saved_at = snapshot.saved_at;
         self.cached = snapshot
             .projects
@@ -220,7 +226,7 @@ impl Collector {
         match self.reads.take_sessions(ttls.pull_requests) {
             Some(SessionsRead::Everything) => self.rescan(),
             Some(SessionsRead::Sweep) => self.sweep(),
-            Some(SessionsRead::Sessions) => self.look_again(),
+            Some(SessionsRead::Sessions) => self.read_sessions(),
             None => {}
         }
         self.reread_touched();
@@ -242,12 +248,13 @@ impl Collector {
         }
     }
 
-    /// Discovers every project and reads each one again.
+    /// Reads the sessions, then every project the user added.
     fn rescan(&mut self) {
         self.roots.retry_failed();
         self.installed = self.config.plugins.installed();
         self.local_files.watch(&mut self.watch);
-        self.discover();
+        self.read_sessions();
+        self.track_added();
         let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
         for root in roots {
             self.refresh_project(&root);
@@ -256,22 +263,22 @@ impl Collector {
         self.touched.clear();
     }
 
-    /// Reads the sessions again, tracking the projects they are new in.
-    fn look_again(&mut self) {
-        self.read_sessions();
-        let roots = self.session_roots();
-        for root in self.track_new(roots) {
-            self.refresh_project(&root);
-        }
-    }
-
-    /// Reads again what no watched file tells: a killed process, a project whose sessions all
-    /// ended, a change the watcher missed, what a project shows aging.
+    /// Reads again what no watched file tells: a killed process, a change the watcher missed, a
+    /// config written meanwhile, what a project shows aging.
     fn sweep(&mut self) {
         self.roots.retry_failed();
         self.local_files.watch(&mut self.watch);
-        for root in self.discover() {
-            self.refresh_project(&root);
+        self.read_sessions();
+        let without_config: Vec<PathBuf> = self
+            .projects
+            .iter()
+            .filter(|(_, sync)| sync.project.needs_setup)
+            .map(|(root, _)| root.clone())
+            .collect();
+        for root in without_config {
+            if self.reconfigure(&root) {
+                self.refresh_project(&root);
+            }
         }
         self.reread_hanging();
         self.read_workspaces();
@@ -310,6 +317,7 @@ impl Collector {
     }
 
     fn refresh_project(&mut self, root: &Path) {
+        self.reconfigure(root);
         self.repoint(root);
         if let Some(sync) = self.projects.get_mut(root) {
             sync.set_installed(self.installed.version_for(root));
@@ -318,30 +326,35 @@ impl Collector {
         self.reread(root);
     }
 
-    /// Tracks the projects of the sessions and of the recent transcripts: returns the new ones.
-    fn discover(&mut self) -> Vec<PathBuf> {
-        self.read_sessions();
-        let mut roots = self.session_roots();
-        // A transcripts folder that can't be listed leaves the projects found from sessions.
-        if let Ok(recent) = self.finder.recent() {
-            let (git, known) = (&self.git, &mut self.roots);
-            roots.extend(recent.iter().map(|cwd| known.of(git, cwd)));
+    /// Keeps up to date the projects at `roots`, and only them. One taken out keeps what it
+    /// showed: added again, it starts from there.
+    fn track_only(&mut self, roots: Vec<PathBuf>) {
+        self.config.projects = roots;
+        let gone: Vec<PathBuf> = self
+            .projects
+            .keys()
+            .filter(|root| !self.config.projects.contains(root))
+            .cloned()
+            .collect();
+        for root in gone {
+            if let Some(sync) = self.projects.remove(&root) {
+                self.cached.insert(root, (sync.project, sync.merge));
+                self.changed = true;
+            }
         }
-        self.track_new(roots)
+        let new = self.track_added();
+        if !new.is_empty() {
+            self.read_sessions();
+        }
+        for root in new {
+            self.refresh_project(&root);
+        }
     }
 
-    /// The project of each session.
-    fn session_roots(&self) -> Vec<PathBuf> {
-        self.sessions
-            .iter()
-            .map(|session| session.project.clone())
-            .collect()
-    }
-
-    /// Tracks the projects at `roots` not tracked yet: returns them.
-    fn track_new(&mut self, roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    /// Tracks the projects the user added not tracked yet: returns them.
+    fn track_added(&mut self) -> Vec<PathBuf> {
         let mut new = Vec::new();
-        for root in roots {
+        for root in self.config.projects.clone() {
             if !self.projects.contains_key(&root) {
                 let config = ProjectConfig::read(&root);
                 self.track(root.clone(), config);
@@ -384,25 +397,22 @@ impl Collector {
         self.changed = true;
     }
 
-    /// Tracks again each project whose config couldn't be read and now can, from the tasks it
-    /// shows.
-    fn retry_configs(&mut self) {
-        let failed: Vec<PathBuf> = self
-            .projects
-            .iter()
-            .filter(|(_, sync)| sync.config_failed())
-            .map(|(root, _)| root.clone())
-            .collect();
-        for root in failed {
-            let config = ProjectConfig::read(&root);
-            if config.is_err() {
-                continue;
-            }
-            if let Some(sync) = self.projects.remove(&root) {
-                self.cached.insert(root.clone(), (sync.project, sync.merge));
-                self.track(root, config);
-            }
+    /// Tracks the project at `root` again when its config changed since it was tracked, from the
+    /// tasks it shows: `/wa-setup` just wrote it, or it can be read at last. Whether it did.
+    fn reconfigure(&mut self, root: &Path) -> bool {
+        let config = ProjectConfig::read(root);
+        let Some(sync) = self.projects.get(root) else {
+            return false;
+        };
+        if !sync.is_reconfigured_by(&config) {
+            return false;
         }
+        if let Some(sync) = self.projects.remove(root) {
+            self.cached
+                .insert(root.to_path_buf(), (sync.project, sync.merge));
+            self.track(root.to_path_buf(), config);
+        }
+        true
     }
 
     fn refresh_checkouts(&mut self, root: &Path) {
@@ -411,6 +421,10 @@ impl Collector {
         };
         sync.read_checkouts(&self.git);
         sync.read_unpushed(&self.git);
+        if sync.project.needs_setup {
+            // Sees `.whackagent` made by a setup.
+            self.watch.add_shallow(root, root).ok();
+        }
         // Sees a task folder made after its checkout was read, and the config rewritten.
         let worktrees = sync.checkouts.worktrees.iter();
         for checkout in std::iter::once(root).chain(worktrees.map(|tree| tree.path.as_path())) {
@@ -447,10 +461,17 @@ impl Collector {
     }
 
     fn read_sessions(&mut self) {
-        let (git, roots) = (&self.git, &mut self.roots);
-        let listed = self
-            .sessions_source
-            .list(|cwd| roots.of(git, cwd));
+        let (git, roots, added) = (&self.git, &mut self.roots, &self.config.projects);
+        let listed = self.sessions_source.list(|cwd| {
+            let checkout = roots.of(git, cwd);
+            // A linked worktree or a folder added inside a repo has the sessions running under it.
+            added
+                .iter()
+                .filter(|root| cwd.starts_with(root) && roots.of(git, root) == checkout)
+                .max_by_key(|root| root.components().count())
+                .cloned()
+                .unwrap_or(checkout)
+        });
         // Unreadable session files keep the sessions last seen.
         let Ok(sessions) = listed else {
             return;
@@ -604,10 +625,10 @@ impl Collector {
                     self.path_changed(path);
                 }
             }
+            Event::Track(roots) => self.track_only(roots),
             Event::Files(Change::Unknown) => self.reads.ask_everything(),
             Event::Refresh => {
                 self.refreshing = true;
-                self.retry_configs();
                 self.reads.ask_everything();
                 for sync in self.projects.values_mut() {
                     sync.board.last = None;
@@ -670,11 +691,22 @@ impl Collector {
     /// Re-reads each project touched since the last call, once: a push writes a burst of refs.
     fn reread_touched(&mut self) {
         for (root, refs_moved) in std::mem::take(&mut self.touched) {
-            if refs_moved {
+            if self.reconfigure(&root) {
+                self.refresh_project(&root);
+                continue;
+            }
+            if refs_moved || self.shows_setup(&root) {
                 self.refresh_checkouts(&root);
             }
             self.reread(&root);
         }
+    }
+
+    /// Whether the project at `root` has no config: its `.whackagent` may just have been made.
+    fn shows_setup(&self, root: &Path) -> bool {
+        self.projects
+            .get(root)
+            .is_some_and(|sync| sync.project.needs_setup)
     }
 
     fn fetch_done(&mut self) {
@@ -887,6 +919,7 @@ mod tests {
             runner: Arc<FakeRunner>,
         ) -> anyhow::Result<(Collector, Receiver<Event>, Receiver<Msg>)> {
             let config = SyncConfig {
+                projects: vec![self.root.clone()],
                 claude_home: self.claude_home(),
                 cache: Cache::in_home(self.home.path()),
                 plugins,
