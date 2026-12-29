@@ -1,6 +1,6 @@
 ---
 issue: 235
-status: todo
+status: to-test
 wiki: "[[tui]]"
 note:
 created: 2026-12-29
@@ -69,8 +69,33 @@ Validated proto: `.whackagent/wiki/protos/235-add-project-import.html` (untracke
 
 ## Implementation
 
+- Files: `README.md`, `tui/examples/demo.rs`, `tui/src/actions.rs`, `tui/src/app.rs`, `tui/src/app/import.rs`, `tui/src/app/search.rs`, `tui/src/components/found.rs`, `tui/src/components/tab_bar.rs`, `tui/src/domain.rs`, `tui/src/domain/folders.rs`, `tui/src/domain/project.rs`, `tui/src/domain/tabs.rs`, `tui/src/domain/undo.rs`, `tui/src/main.rs`, `tui/src/preferences.rs`, `tui/src/screens.rs`, `tui/src/screens/board.rs`, `tui/src/screens/board/footer.rs`, `tui/src/screens/board/sections.rs`, `tui/src/screens/board/task_list.rs`, `tui/src/screens/conversation.rs`, `tui/src/screens/help.rs`, `tui/src/screens/import_project.rs`, `tui/src/screens/search.rs`, `tui/src/screens/snapshots/whackagent__screens__board__tests__a_mixed_selection_offers_its_next_step_with_a_count.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__a_newer_release_shows_its_offer_and_shift_u_installs_it.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__a_pending_update_spins_and_takes_no_enter.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__a_project_without_config_offers_its_setup_until_it_asks.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__an_update_session_asking_shows_a_question_and_enter_opens_it.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__no_newer_release_shows_no_offer_and_shift_u_does_nothing.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__r_asks_to_release_an_orphan_lock-2.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__r_asks_to_release_an_orphan_lock.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__task_files_offer_sprint_and_cancel-2.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__task_files_offer_sprint_and_cancel.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_install_shows_its_step_in_place_of_the_sync.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_merge_confirm_starts_the_rest_and_asks_in_the_toolbar.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_sprint_field_sits_above_its_keys.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_toolbar_counts_the_picked_tasks.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__the_update_row_tops_the_board_and_enter_runs_it.snap`, `tui/src/screens/snapshots/whackagent__screens__board__tests__without_a_project_the_board_offers_to_add_one.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__closes_up_its_sections_when_the_screen_is_short.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__marks_the_cut_and_keeps_the_close_key_when_nothing_fits.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__moves_the_fewest_sections_under_the_states_when_shorter.snap`, `tui/src/screens/snapshots/whackagent__screens__help__tests__shows_the_states_left_and_every_key_right.snap`, `tui/src/screens/snapshots/whackagent__screens__import_project__tests__a_search_keeps_the_suggestions_and_shows_a_deep_folder_under_its_parents.snap`, `tui/src/screens/snapshots/whackagent__screens__import_project__tests__enter_unfolds_a_folder_under_wires_then_folds_it.snap`, `tui/src/screens/snapshots/whackagent__screens__import_project__tests__plus_opens_the_view_on_the_first_suggestion.snap`, `tui/src/screens/snapshots/whackagent__screens__search__tests__slash_opens_the_search_with_no_count_until_a_query_finds_rows.snap`, `tui/src/sources.rs`, `tui/src/sources/folder_scan.rs`, `tui/src/sources/project_config.rs`, `tui/src/sources/projects.rs`, `tui/src/sync/collector.rs`, `tui/src/sync/config.rs`, `tui/src/sync/project_sync.rs`, `tui/src/sync/worker.rs`, `tui/src/theme/glyphs.rs`, `tui/src/theme/spacing.rs`, `tui/tests/common/mod.rs`, `tui/tests/snapshots/render__a_launched_task_to_do_spins_among_the_coded.snap`, `tui/tests/snapshots/render__a_project_without_plugin_says_to_reinstall.snap`, `tui/tests/snapshots/render__empty_board_shows_the_nav_bar_and_toolbar.snap`, `tui/tests/snapshots/render__empty_project_opens_its_tab.snap`, `tui/tests/snapshots/render__help_shows_the_legend_over_the_board.snap`, `tui/tests/snapshots/render__launched_tasks_to_test_spin_in_place.snap`, `tui/tests/snapshots/render__loading_board_waits_for_the_first_projects.snap`, `tui/tests/snapshots/render__narrow_screen_hides_the_agents.snap`, `tui/tests/snapshots/render__proto_board_at_120_columns.snap`, `tui/tests/snapshots/render__proto_board_at_150_columns.snap`, `tui/tests/snapshots/render__proto_board_at_80_columns.snap`, `tui/tests/snapshots/render__stale_project_keeps_its_tasks_with_a_notice.snap`, `tui/tests/snapshots/render__unfolded_done_tasks_go_by_sprint.snap`, `tui/tests/snapshots/render__unreachable_project_offers_a_retry.snap`, `tui/tests/snapshots/render__wide_screen_shows_every_agent_beside_the_board.snap`
+- Build: ✅ wa check green
+- App not run (verify off): build, tests and screen snapshots are the proof
+- A setup whose turn ended without a config shows `?`: it waits on the user
+- Only a removal is undone by `u`, not an addition: `x` does it
+- Folder names skipped: node_modules, target, build, dist, DerivedData, Pods, venv, __pycache__
+- `sprint/workspaces` merged in after #238 landed, conflicts in `README.md` and `tui/src/app.rs` imports
+- Two sync worker tests on pushed deliveries timed out in two early runs, cause not found, then green in every run since
+
 ## Review
 
 ## Verification
+
+- Session in a project not added: the sync tracks the `tabs.json` roots only, transcript discovery deleted
+- First launch with old tabs: `Tabs::into_chosen` keeps the roots with a `.whackagent/config.md`, saved at once with a `chosen` marker, runs once
+- `+` on the board: `Mode::Import`, cursor on the first suggestion
+- Suggestions come from the folder scan, not from activity; added projects and linked worktrees (`.git` is a file) left out
+- Suggestion paths start after the widest suggested name
+- `↵` toggles a folder, its subfolders drawn under wires
+- `/` searches every folder scanned, shows what it finds under its parents, unfolded and highlighted
+- Suggestions stay in place while a search is typed, `n`/`b` walk them, then the tree
+- The scan runs on its own thread, answers in batches: the view takes keys with nothing listed yet
+- `+` on a folder closes the view, opens the new tab, saves `tabs.json`
+- `+` on a folder marked `ajouté` opens its tab, no duplicate
+- No config: gear row `Configurer whackagent`; one offer at most, setup or update
+- `↵` on it opens the `/wa-setup` conversation; row gone once the config is written
+- `x` on a tab takes it and its workspaces out, `u` puts them back at the same place
+- No project left: the empty state offers `+`
 
 ## Feedback
