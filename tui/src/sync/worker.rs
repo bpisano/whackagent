@@ -435,6 +435,32 @@ mod tests {
     }
 
     #[test]
+    fn an_added_linked_worktree_has_the_sessions_running_in_it() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        let worktree = tempfile::tempdir()?;
+        let worktree = worktree.path().canonicalize()?;
+        // Git answers the main checkout's `.git` in the worktree too.
+        fs::write(worktree.join(".git"), "gitdir: elsewhere")?;
+        let sessions = fixture.home.path().join(".claude/sessions");
+        fs::create_dir_all(&sessions)?;
+        fs::write(
+            sessions.join("1.json"),
+            format!(
+                r#"{{"pid":1,"sessionId":"s1","cwd":"{}","kind":"interactive"}}"#,
+                worktree.display()
+            ),
+        )?;
+        let (worker, inbox) = fixture.start(fixture.runner(answer("coding")), ttls(LONG))?;
+        worker.track(vec![fixture.repo.clone(), worktree.clone()]);
+        let shown = wait_for(&inbox, |projects| {
+            projects.iter().any(|project| !project.sessions.is_empty() && project.root() == worktree)
+        })?;
+        let main = shown.iter().find(|project| project.root() == fixture.repo);
+        assert!(main.is_some_and(|project| project.sessions.is_empty()));
+        Ok(())
+    }
+
+    #[test]
     fn without_any_project_the_first_sync_still_ends() -> anyhow::Result<()> {
         let empty = tempfile::tempdir()?;
         let (sender, inbox) = mpsc::channel();

@@ -464,10 +464,10 @@ impl Collector {
         let (git, roots, added) = (&self.git, &mut self.roots, &self.config.projects);
         let listed = self.sessions_source.list(|cwd| {
             let checkout = roots.of(git, cwd);
-            // A folder added inside a repo has the sessions running under it.
+            // A linked worktree or a folder added inside a repo has the sessions running under it.
             added
                 .iter()
-                .filter(|root| cwd.starts_with(root) && root.starts_with(&checkout))
+                .filter(|root| cwd.starts_with(root) && roots.of(git, root) == checkout)
                 .max_by_key(|root| root.components().count())
                 .cloned()
                 .unwrap_or(checkout)
