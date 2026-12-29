@@ -1,6 +1,6 @@
 ---
 issue: 236
-status: to-test
+status: to-close
 wiki: "[[tui]]"
 note: "solo dot of the running conversation animation is centered, the others sit at the bottom"
 created: 2026-12-29
@@ -28,6 +28,12 @@ created: 2026-12-29
 - 3 render snapshots updated, only the first dot changed. verify.mode off: no runtime check, build + tests are the proof.
 
 ## Review
+
+validation · 2026-12-29
+
+✅ review clean
+
+diff: e595611a0173
 
 ## Verification
 

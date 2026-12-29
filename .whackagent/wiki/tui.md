@@ -23,7 +23,7 @@ Root workspaces of all projects. No section labels, 2 blank lines between groups
 2. **Running**.
 3. **Waiting**.
 
-- Row: kind icon (autopilot, code, request, grill, close), title, project right in its hue. Session working → growing dots `·` `‥` `…` replace icon; title never pulses.
+- Row: kind icon (autopilot, code, request, grill, close), title, project right in its hue. Session working → growing dots `.` `‥` `…` (all on baseline) replace icon; title never pulses.
 - Under it, tasks tight (`○ #201 title`); task coded alone shows its plan tree `▸`. Question → under its task, `▎` faint.
 - Every task done or canceled + idle → workspace goes to **Archive** at once. `x` archives by hand (picked workspaces, else cursor). No `Récents`, no day grouping.
 - Archive = archived workspaces: out of inbox, found by search (last group). Undo brings one back.
