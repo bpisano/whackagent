@@ -20,7 +20,7 @@ use crate::{
     actions::{Action, Change, Request},
     components::Edit,
     domain::{
-        Backend, ChangeId, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
+        Backend, ChangeId, Conversations, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
         PendingTask, Project, Reversible, Selection, Session, SessionId, SessionStatus,
         SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoId, UndoStack, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
@@ -1806,6 +1806,20 @@ impl App {
             .filter(|session| busy.contains(&session.id))
             .map(Session::job_id)
             .collect()
+    }
+
+    /// The conversations as the last sync saw them.
+    #[must_use]
+    pub fn conversations(&self) -> Conversations {
+        Conversations {
+            sessions: self
+                .projects()
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .cloned()
+                .collect(),
+            busy: self.busy_jobs(),
+        }
     }
 
     /// Notes that the user pressed `key` in the conversation on screen.

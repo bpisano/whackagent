@@ -69,16 +69,16 @@ impl Workspaces {
 
     /// What follows once the conversation of the workspace `id` runs its command as `job`: an
     /// archived workspace is back in the inbox.
-    pub(crate) fn sent(&self, id: &WorkspaceId, job: Option<&JobId>) -> Vec<JournalEvent> {
-        let job = job.map(|job| JournalEvent::Job {
+    pub(crate) fn sent(&self, id: &WorkspaceId, job: &JobId) -> Vec<JournalEvent> {
+        let job = JournalEvent::Job {
             ws: id.clone(),
             job: job.clone(),
-        });
+        };
         let unarchive = self
             .get(id)
             .is_some_and(|workspace| workspace.archived)
             .then(|| JournalEvent::Unarchive { ws: id.clone() });
-        job.into_iter().chain(unarchive).collect()
+        std::iter::once(job).chain(unarchive).collect()
     }
 
     /// What follows once the session of `opening` runs as `job`: it takes its tasks, and each

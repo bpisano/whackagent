@@ -61,8 +61,9 @@ pub fn attach(
 }
 
 /// The background job running `target`, as `claude --bg` names it for an ended or new
-/// session; none for a tab, focused through `runner`. A new session starts in a new workspace of
-/// `launcher` holding `tasks`, an ended one resumes in its own. Slow: `claude --bg` waits for
+/// session; none for a tab, focused through `runner`. A command goes to the idle conversation
+/// holding `tasks`, else a new session starts in a new workspace of `launcher` holding them; an
+/// ended one resumes in its own. Slow: `claude --bg` waits for
 /// its session to start.
 ///
 /// # Errors
@@ -93,9 +94,7 @@ pub fn background_job(
         SessionTarget::Start {
             cwd,
             prompt: Some(prompt),
-        } => launcher.start(cwd, prompt, tasks, |workspace| {
-            background::start(runner, prompt, cwd, workspace)
-        }),
+        } => launcher.run(runner, cwd, prompt, tasks),
     }?;
     background::job_of(&printed)
         .ok_or(OpenError::NoJob)
