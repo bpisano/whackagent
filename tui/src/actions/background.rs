@@ -51,6 +51,26 @@ pub(super) fn resume(
     run(runner, &["--resume", &session.0], cwd, workspace)
 }
 
+/// Continues the ended `session` in the background in `cwd`, running `command`; what
+/// `claude --bg` printed. A session that ran in the background `keeps_options` it started with,
+/// its workspace among them: giving any again would start a copy of it.
+pub(super) fn send(
+    runner: &dyn Runner,
+    command: &str,
+    session: &SessionId,
+    cwd: &Path,
+    workspace: &WorkspaceId,
+    keeps_options: bool,
+) -> Result<String, RunError> {
+    let args = ["--resume", &session.0, command];
+    if keeps_options {
+        let args = [&[BACKGROUND][..], &args].concat();
+        runner.run(Path::new(CLAUDE), &args, cwd)
+    } else {
+        run(runner, &args, cwd, Some(workspace))
+    }
+}
+
 /// Stops the background `job`, its Claude process with it.
 pub(super) fn stop(runner: &dyn Runner, job: &JobId, cwd: &Path) -> Result<(), RunError> {
     runner

@@ -20,7 +20,7 @@ use crate::{
     actions::{Action, Change, Request},
     components::Edit,
     domain::{
-        Backend, ChangeId, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
+        Backend, ChangeId, Conversations, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
         PendingTask, Project, Reversible, Selection, Session, SessionId, SessionStatus,
         SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoId, UndoStack, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
@@ -241,6 +241,14 @@ impl StartedJob {
     }
 }
 
+/// A step of the project at `root` that stops the conversation of `job` to send it a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Interrupting {
+    root: PathBuf,
+    step: NextStep,
+    job: JobId,
+}
+
 /// An update this TUI asked for a project, until the sync shows it ended or idled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UpdateJob {
@@ -398,9 +406,12 @@ pub enum Msg {
     Paste(String),
     /// The mouse, for the conversation.
     Mouse(MouseEvent),
-    /// Back to the board: the conversation was left, or its `claude attach` ended. Its job
-    /// keeps running. Forgets the views it was opened from.
+    /// Back to the board: the user left the conversation. Its job keeps running. Forgets the
+    /// views it was opened from.
     Detach,
+    /// The conversation's `claude attach` ended: back to the board, unless a step stopped it to
+    /// send it a command.
+    AttachClosed,
     /// Back one view: the picks emptied first, else the conversation this one was opened
     /// from, else the board.
     Back,
@@ -473,6 +484,15 @@ pub enum Msg {
         step: NextStep,
         /// Why, part by part, in the user's words.
         why: Vec<String>,
+    },
+    /// The next `step` of the project at `root` ended, failed or not.
+    StepEnded {
+        /// The project it ran on.
+        root: PathBuf,
+        /// What ⇥ ran.
+        step: NextStep,
+        /// The job it started, when it started a single one.
+        job: Option<JobId>,
     },
     /// The update of the project at `root` runs as `job`. None when it didn't start, or Claude
     /// didn't name its job.
@@ -616,6 +636,8 @@ pub struct App {
     back: Vec<ConversationView>,
     starting: Option<(SessionTarget, SubjectKey)>,
     attach_failed: Option<u32>,
+    /// The step sending a command to the conversation on screen, which stops first.
+    interrupting: Option<Interrupting>,
     jobs: BTreeMap<TaskKey, StartedJob>,
     new_request: Option<NewRequest>,
     left_unstarted: Vec<NewRequest>,
@@ -678,6 +700,7 @@ impl App {
             back: Vec::new(),
             starting: None,
             attach_failed: None,
+            interrupting: None,
             jobs: BTreeMap::new(),
             new_request: None,
             left_unstarted: Vec::new(),
@@ -1808,6 +1831,20 @@ impl App {
             .collect()
     }
 
+    /// The conversations as the last sync saw them.
+    #[must_use]
+    pub fn conversations(&self) -> Conversations {
+        Conversations {
+            sessions: self
+                .projects()
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .cloned()
+                .collect(),
+            busy: self.busy_jobs(),
+        }
+    }
+
     /// Notes that the user pressed `key` in the conversation on screen.
     fn pressed(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Enter
@@ -1816,6 +1853,54 @@ impl App {
         {
             request.sent = true;
         }
+    }
+
+    /// The `claude attach` on screen ended: its conversation leaves the screen, unless a step
+    /// stopped it to send it a command. It then shows as starting until the step ended.
+    fn attach_closed(&mut self) -> Flow {
+        let target = self.interrupting.as_ref().map(|by| SessionTarget::Attach {
+            job: by.job.clone(),
+        });
+        match (target, &self.conversation) {
+            (Some(target), Some(subject)) if self.shows(&target) => {
+                self.starting = Some((target, subject.clone()));
+                Flow::Detach
+            }
+            _ => self.detach(),
+        }
+    }
+
+    /// Shows again the conversation `step` stopped in the project at `root`, running as `job`
+    /// from now on, else as before.
+    fn step_ended(&mut self, root: &Path, step: &NextStep, job: Option<JobId>) -> Flow {
+        let Some(by) = self
+            .interrupting
+            .take_if(|by| by.root == root && by.step == *step)
+        else {
+            return Flow::Continue;
+        };
+        let target = SessionTarget::Attach {
+            job: by.job.clone(),
+        };
+        self.attached(&target, job.unwrap_or(by.job))
+    }
+
+    /// The conversation on screen, when `step` of the project at `root` sends it a command.
+    fn interrupted_by(&self, root: &Path, step: &NextStep) -> Option<Interrupting> {
+        let seen = self.conversations();
+        step.launches()
+            .iter()
+            .filter_map(|launch| {
+                self.workspaces
+                    .idle_conversation(root, launch.tasks(), &seen)
+            })
+            .map(|(_, session)| session.job_id())
+            .find(|job| self.shows(&SessionTarget::Attach { job: job.clone() }))
+            .map(|job| Interrupting {
+                root: root.to_path_buf(),
+                step: step.clone(),
+                job,
+            })
     }
 
     /// Leaves the conversation on screen: a new request whose job runs and the user sent nothing
@@ -2301,6 +2386,9 @@ impl App {
         }
         let mut opened = None;
         if let Action::Next(step) = &request.action {
+            self.interrupting = self
+                .interrupted_by(&request.root, step)
+                .or_else(|| self.interrupting.take());
             self.launch(&request.root, step, Instant::now());
             opened = step
                 .lone_grill()
@@ -2621,6 +2709,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::Aged | Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
+        Msg::AttachClosed => return app.attach_closed(),
         Msg::Back => return app.go_back(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
@@ -2646,6 +2735,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         | Msg::Redo
         | Msg::Settled { .. }) => return app.reversibly(msg),
         Msg::StepFailed { root, step, why } => app.step_failed(&root, &step, &why),
+        Msg::StepEnded { root, step, job } => return app.step_ended(&root, &step, job),
         Msg::UpdateStarted { root, job } => app.update_started(root, job),
     }
     Flow::Continue
@@ -2720,6 +2810,78 @@ mod tests {
                 job: SessionId("5f0c1d2e".to_owned()).job(),
             },
         )
+    }
+
+    /// The step coding #14, run while the conversation of its idle workspace W1 is on screen.
+    fn sent_to_the_conversation_on_screen() -> anyhow::Result<(App, NextStep, JobId)> {
+        let idle = Session {
+            id: SessionId("aaaaaaaa-1d2e".to_owned()),
+            job: Some(SessionId("aaaaaaaa".to_owned()).job()),
+            status: SessionStatus::Idle,
+            last_active: Some(SystemTime::now()),
+            ..Session::sample()
+        };
+        let mut app = with_task_14(vec![idle.clone()]);
+        let journal = r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"claim","ws":"W1","task":14}
+{"event":"job","ws":"W1","job":"aaaaaaaa"}"#;
+        update(&mut app, Msg::Workspaces(Workspaces::fold(journal)));
+        update(&mut app, Msg::OpenSession(idle.id.clone()));
+        let step = app
+            .task(&task_14())
+            .and_then(|task| NextStep::of([task]))
+            .ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let flow = update(&mut app, Msg::Act(Action::Next(step.clone())));
+        assert!(matches!(flow, Flow::Act(_)));
+        Ok((app, step, idle.job_id()))
+    }
+
+    #[test]
+    fn a_conversation_sent_a_command_stays_on_screen() -> anyhow::Result<()> {
+        let (mut app, step, job) = sent_to_the_conversation_on_screen()?;
+        assert_eq!(update(&mut app, Msg::AttachClosed), Flow::Detach);
+        assert_eq!(app.mode(), Mode::Conversation);
+        assert!(app.is_starting());
+        let ended = Msg::StepEnded {
+            root: PathBuf::from("/repo"),
+            step,
+            job: Some(job.clone()),
+        };
+        assert_eq!(update(&mut app, ended), Flow::Attach(job));
+        assert!(!app.is_starting());
+        assert_eq!(update(&mut app, Msg::AttachClosed), Flow::Detach);
+        assert_eq!(app.mode(), Mode::Board);
+        Ok(())
+    }
+
+    #[test]
+    fn a_conversation_left_while_sent_a_command_stays_closed() -> anyhow::Result<()> {
+        let (mut app, step, _) = sent_to_the_conversation_on_screen()?;
+        update(&mut app, Msg::AttachClosed);
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert_eq!(app.mode(), Mode::Board);
+        let ended = Msg::StepEnded {
+            root: PathBuf::from("/repo"),
+            step,
+            job: None,
+        };
+        assert_eq!(update(&mut app, ended), Flow::Continue);
+        Ok(())
+    }
+
+    #[test]
+    fn ctrl_z_leaves_a_conversation_about_to_be_stopped() -> anyhow::Result<()> {
+        let (mut app, step, job) = sent_to_the_conversation_on_screen()?;
+        assert_eq!(update(&mut app, Msg::Detach), Flow::Detach);
+        assert_eq!(app.mode(), Mode::Board);
+        let ended = Msg::StepEnded {
+            root: PathBuf::from("/repo"),
+            step,
+            job: Some(job),
+        };
+        assert_eq!(update(&mut app, ended), Flow::Continue);
+        assert_eq!(app.mode(), Mode::Board);
+        Ok(())
     }
 
     #[test]

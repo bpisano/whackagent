@@ -29,7 +29,7 @@ When a branch ends up in a state git can't finalize (its stacked base merged and
 
 If you run several tasks at once, `whackagent` in a terminal shows all your projects on one screen: which task is being coded, which one waits for you, which PR is ready. A task being coded shows its plan: how many steps, and the one running. Press `↵` on a task to jump into its Claude session.
 
-On the right, the inbox lists your workspaces: each conversation you start from here, with the tasks it works on, the steps left on the one being coded, and the question it asks you. The ones waiting on you come first, then the running ones, whose icon turns into moving dots. Press `n` to send a new request. A workspace leaves for the archive once all its tasks are done; `x` sends one there early.
+On the right, the inbox lists your workspaces: each conversation you start from here, with the tasks it works on, the steps left on the one being coded, and the question it asks you. The ones waiting on you come first, then the running ones, whose icon turns into moving dots. Press `n` to send a new request. A command you run on a task goes to the conversation holding it, or opens a new one when that one is busy. A workspace leaves for the archive once all its tasks are done; `x` sends one there early.
 
 Press `↵` on a workspace to open its conversation, with its tasks on the right. Under them, the timeline shows what happened, newest first: each command that ran, the tasks it moved from one state to the next, the questions Claude asked and your answers. A PR merged on GitHub shows too. `shift+tab` moves between Claude and the tasks, `esc` goes back to where you were, `ctrl+z` takes you back to the inbox.
 
