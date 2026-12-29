@@ -1270,6 +1270,12 @@ impl App {
     /// Takes the sync's `projects` at `now`, those with a tab: a task still waiting for its launch to show keeps
     /// showing in progress. [`Flow::Archive`] when a dropped request's workspace leaves.
     fn set_projects(&mut self, mut projects: Vec<Project>, now: Instant) -> Flow {
+        // A project taken out, or not read again yet, says nothing of the jobs started in it.
+        let told: BTreeSet<PathBuf> = projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .filter(|root| self.is_added(root))
+            .collect();
         projects.extend(self.projects.take().unwrap_or_default());
         projects = self.in_tabs(projects);
         self.selections.retain(|root, selection| {
@@ -1302,7 +1308,12 @@ impl App {
             .collect();
         self.updates = std::mem::take(&mut self.updates)
             .into_iter()
-            .filter_map(|(root, job)| job.after_sync(&live, &idle).map(|job| (root, job)))
+            .filter_map(|(root, job)| {
+                if !told.contains(&root) {
+                    return Some((root, job));
+                }
+                job.after_sync(&live, &idle).map(|job| (root, job))
+            })
             .collect();
         let waits_for_its_config = |root: &Path| {
             let project = projects.iter().find(|project| project.root() == root);
@@ -1310,10 +1321,10 @@ impl App {
         };
         self.setups = std::mem::take(&mut self.setups)
             .into_iter()
-            .filter(|(root, _)| waits_for_its_config(root))
+            .filter(|(root, _)| !told.contains(root) || waits_for_its_config(root))
             .filter_map(|(root, job)| match job {
-                Some(job) => job.after_sync(&live).map(|job| (root, Some(job))),
-                None => Some((root, None)),
+                Some(job) if told.contains(&root) => job.after_sync(&live).map(|job| (root, Some(job))),
+                job => Some((root, job)),
             })
             .collect();
         self.launched.retain(|(root, key), launched| {
@@ -3157,6 +3168,31 @@ mod tests {
         update(&mut app, Msg::Projects(vec![Project::new("/repo")]));
         assert_eq!(app.setup_progress(), None);
         assert_eq!(update(&mut app, Msg::SetUp), Flow::Continue);
+    }
+
+    #[test]
+    fn a_setup_goes_on_while_its_project_is_taken_out() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::Detach);
+        let job = new_job();
+        let attached = Msg::Attached {
+            target,
+            job: job.clone(),
+        };
+        update(&mut app, attached);
+        let running = without_config(vec![setting_up(SessionStatus::Running)]);
+        update(&mut app, Msg::Projects(vec![running.clone()]));
+        update(&mut app, Msg::RemoveProject);
+        update(&mut app, Msg::Projects(Vec::new()));
+        update(&mut app, Msg::Undo);
+        // A round started before the project came back.
+        update(&mut app, Msg::Projects(Vec::new()));
+        update(&mut app, Msg::Projects(vec![running]));
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        assert_eq!(
+            update(&mut app, Msg::SetUp),
+            Flow::Open(SessionTarget::Attach { job })
+        );
     }
 
     #[test]
