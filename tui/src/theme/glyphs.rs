@@ -37,6 +37,8 @@ pub const RUNNING: &str = SPINNER[0];
 pub const READY: &str = "○";
 /// Idea not yet a task.
 pub const IDEA: &str = "✎";
+/// Setup of a project offered: a gear, drawn as text.
+pub const SETUP: &str = "⚙\u{fe0e}";
 /// Plugin update offered.
 pub const UPDATE: &str = "↻";
 /// Task done: no glyph, its dim title says it.

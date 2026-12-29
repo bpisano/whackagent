@@ -45,6 +45,8 @@ use set_aside::{Hold, close_reason, listed, notes, reason, task_of};
 const RELEASE_REASON: &str = "released from the TUI";
 /// Why the TUI cancels a task, as the board's comment and the task file say it.
 const CANCEL_REASON: &str = "canceled from the TUI";
+/// The skill that writes a project's whackagent config.
+pub(crate) const SETUP: &str = "/wa-setup";
 /// The skill that brings a project to the installed plugin version.
 const UPDATE: &str = "/wa-update";
 /// The command that prints today's local date.

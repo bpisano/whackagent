@@ -1,7 +1,7 @@
 //! App state, the messages that change it, and the one `update` applying them.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
@@ -19,7 +19,7 @@ pub use release::ReleaseMsg;
 pub use search::{Search, SearchHit, SearchMsg};
 
 use crate::{
-    actions::{Action, Change, Request},
+    actions::{self, Action, Change, Request},
     components::Edit,
     domain::{
         Backend, ChangeId, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
@@ -124,6 +124,8 @@ pub enum BoardRow {
     Task(TaskKey),
     /// The header of the done tasks.
     DoneSection,
+    /// The offer to set whackagent up, alone on the board of a project without a config.
+    Setup,
     /// The offer to update whackagent, above the sprints.
     Update,
 }
@@ -137,9 +139,9 @@ pub enum PanelRow {
     Task(PathBuf, TaskKey),
 }
 
-/// Where the open project's update stands, once asked here.
+/// Where the setup or the update of the open project stands, once asked here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateProgress<'a> {
+pub enum JobProgress<'a> {
     /// Its job runs, or isn't seen yet.
     Running,
     /// Its session asks the user something, or stopped on a blocker.
@@ -164,6 +166,8 @@ pub enum Subject<'a> {
     Session(&'a Session),
     /// A new conversation in the open project, on no task.
     New,
+    /// The setup of a project without a config, its session not known yet.
+    Setup,
 }
 
 /// What a conversation was opened on, by key.
@@ -172,6 +176,8 @@ enum SubjectKey {
     Task(TaskKey),
     Session(SessionId),
     New,
+    /// The setup of the project at this root.
+    Setup(PathBuf),
 }
 
 /// The session the conversation on screen shows, or how to find it.
@@ -219,7 +225,7 @@ struct NewRequest {
     sent: bool,
 }
 
-/// A background job this TUI started for a task, until the sync shows it ended.
+/// A background job this TUI started for a task or a setup, until the sync shows it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartedJob {
     /// Not yet among the sync's sessions.
@@ -392,6 +398,8 @@ pub enum Msg {
     Open(TaskKey),
     /// Start a new conversation in the open project, on no task, and show it.
     NewConversation,
+    /// Show the conversation setting the open project up, started when none runs.
+    SetUp,
     /// Opening a session failed: why, in the user's words.
     OpenFailed(String),
     /// The background job running `target` is known: `claude attach <job>` next.
@@ -633,6 +641,9 @@ pub struct App {
     left_unstarted: Vec<NewRequest>,
     dropped_jobs: BTreeSet<JobId>,
     updates: BTreeMap<PathBuf, UpdateJob>,
+    /// The setups asked here by project, until its config is written: none while their job isn't
+    /// named yet.
+    setups: BTreeMap<PathBuf, Option<StartedJob>>,
     launched: BTreeMap<(PathBuf, TaskKey), Launched>,
     pending: BTreeMap<(PathBuf, TaskKey), PendingTask>,
     move_dialog: Option<MoveDialog>,
@@ -700,6 +711,7 @@ impl App {
             left_unstarted: Vec::new(),
             dropped_jobs: BTreeSet::new(),
             updates: BTreeMap::new(),
+            setups: BTreeMap::new(),
             launched: BTreeMap::new(),
             pending: BTreeMap::new(),
             move_dialog: None,
@@ -758,7 +770,7 @@ impl App {
     pub const fn conversation_task(&self) -> Option<&TaskKey> {
         match &self.conversation {
             Some(SubjectKey::Task(key)) => Some(key),
-            Some(SubjectKey::Session(_) | SubjectKey::New) | None => None,
+            Some(SubjectKey::Session(_) | SubjectKey::New | SubjectKey::Setup(_)) | None => None,
         }
     }
 
@@ -820,7 +832,7 @@ impl App {
         }
         matches!(self.launch, Launch::Syncing(_))
             || self.refresh.is_some()
-            || self.update_progress() == Some(UpdateProgress::Running)
+            || self.offer_progress() == Some(JobProgress::Running)
             || self.installing.is_some()
             || self
                 .open_project()
@@ -863,10 +875,10 @@ impl App {
     }
 
     /// Whether a pulsing `?` shows: a workspace asking in the inbox, a task of the open
-    /// board, or the update row.
+    /// board, or the setup or update row.
     fn shows_a_question(&self) -> bool {
         self.panel_shows(Urgency::Question)
-            || matches!(self.update_progress(), Some(UpdateProgress::Asking(_)))
+            || matches!(self.offer_progress(), Some(JobProgress::Asking(_)))
             || self.open_project().is_some_and(|project| {
                 project
                     .tasks
@@ -878,27 +890,49 @@ impl App {
     /// Where the open project's update stands when it was asked here and is still offered: its
     /// row follows its session until its task shows, or its session ends or idles without one.
     #[must_use]
-    pub fn update_progress(&self) -> Option<UpdateProgress<'_>> {
+    pub fn update_progress(&self) -> Option<JobProgress<'_>> {
         let project = self.open_project()?;
         project.update_offer()?;
         let job = self.updates.get(project.root())?.id();
-        let session = job.and_then(|job| {
-            self.projects()
-                .iter()
-                .flat_map(|project| &project.sessions)
-                .find(|session| session.job.as_ref() == Some(job))
-        });
-        Some(match session {
+        Some(match job.and_then(|job| self.session_of(job)) {
             Some(session)
                 if matches!(
                     session.status,
                     SessionStatus::Question | SessionStatus::Blocked
                 ) =>
             {
-                UpdateProgress::Asking(&session.id)
+                JobProgress::Asking(&session.id)
             }
-            _ => UpdateProgress::Running,
+            _ => JobProgress::Running,
         })
+    }
+
+    /// Where the open project's setup stands when it was asked here and its config isn't written
+    /// yet. A session whose turn ended before that waits on the user, whatever it said last.
+    #[must_use]
+    pub fn setup_progress(&self) -> Option<JobProgress<'_>> {
+        let project = self.open_project().filter(|project| project.needs_setup)?;
+        let job = self.setups.get(project.root())?.as_ref();
+        Some(match job.and_then(|job| self.session_of(job.id())) {
+            Some(session) if session.status != SessionStatus::Running => {
+                JobProgress::Asking(&session.id)
+            }
+            _ => JobProgress::Running,
+        })
+    }
+
+    /// Where the setup or the update the open project's board offers stands, once asked here.
+    #[must_use]
+    pub fn offer_progress(&self) -> Option<JobProgress<'_>> {
+        self.setup_progress().or_else(|| self.update_progress())
+    }
+
+    /// The session running the background job `job`, none before the sync lists it.
+    fn session_of(&self, job: &JobId) -> Option<&Session> {
+        self.projects()
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .find(|session| session.parent.is_none() && session.job.as_ref() == Some(job))
     }
 
     /// Whether the terminal is wide enough for the inbox beside the board.
@@ -1100,6 +1134,7 @@ impl App {
             SubjectKey::Task(key) => Some((self.open_project()?, Subject::Task(self.task(key)?))),
             SubjectKey::Session(_) => None,
             SubjectKey::New => Some((self.open_project()?, Subject::New)),
+            SubjectKey::Setup(root) => Some((self.project_at(root)?, Subject::Setup)),
         }
     }
 
@@ -1245,6 +1280,18 @@ impl App {
         self.updates = std::mem::take(&mut self.updates)
             .into_iter()
             .filter_map(|(root, job)| job.after_sync(&live, &idle).map(|job| (root, job)))
+            .collect();
+        let waits_for_its_config = |root: &Path| {
+            let project = projects.iter().find(|project| project.root() == root);
+            project.is_some_and(|project| project.needs_setup)
+        };
+        self.setups = std::mem::take(&mut self.setups)
+            .into_iter()
+            .filter(|(root, _)| waits_for_its_config(root))
+            .filter_map(|(root, job)| match job {
+                Some(job) => job.after_sync(&live).map(|job| (root, Some(job))),
+                None => Some((root, None)),
+            })
             .collect();
         self.launched.retain(|(root, key), launched| {
             let Some(task) = projects
@@ -1795,6 +1842,9 @@ impl App {
                 self.owning_session(id)?.target()
             }
             (_, SubjectKey::Task(key)) => self.target(key)?,
+            (_, SubjectKey::Setup(root)) => SessionTarget::Attach {
+                job: self.setups.get(root)?.as_ref()?.id().clone(),
+            },
             (_, SubjectKey::New) => return None,
         };
         target.takes_terminal().then_some(target)
@@ -1832,6 +1882,36 @@ impl App {
             job: None,
             sent: false,
         });
+        Flow::Open(target)
+    }
+
+    /// Shows the conversation setting the open project up: the one running when there is one,
+    /// else a new one. Leaving it never stops it.
+    fn set_up(&mut self) -> Flow {
+        let Some(root) = self
+            .open_project()
+            .filter(|project| project.needs_setup)
+            .map(|project| project.root().to_path_buf())
+        else {
+            return Flow::Continue;
+        };
+        self.notice = None;
+        let asked = self.setups.entry(root.clone());
+        let (target, is_starting) = match asked {
+            Entry::Occupied(asked) => match asked.get() {
+                Some(job) => (SessionTarget::Attach { job: job.id().clone() }, false),
+                None => (setup_target(&root), true),
+            },
+            Entry::Vacant(asked) => {
+                asked.insert(None);
+                (setup_target(&root), false)
+            }
+        };
+        self.enter_conversation(&target, SubjectKey::Setup(root));
+        if is_starting {
+            // Its job was asked for already: it attaches once named.
+            return Flow::Continue;
+        }
         Flow::Open(target)
     }
 
@@ -1896,6 +1976,12 @@ impl App {
     /// while its conversation is still on screen: it then binds to `job`'s session, not
     /// the newest in its folder. A new request already left has `job` stopped.
     fn attached(&mut self, target: &SessionTarget, job: JobId) -> Flow {
+        if let SessionTarget::Start { cwd, .. } = target
+            && *target == setup_target(cwd)
+        {
+            let started = StartedJob::Starting(job.clone());
+            self.setups.insert(cwd.clone(), Some(started));
+        }
         let shown = self.is_starting();
         let Some((_, subject)) = self.starting.take_if(|(started, _)| started == target) else {
             return self.stop_left_unstarted(target, job);
@@ -1916,7 +2002,7 @@ impl App {
                 }
                 self.new_request = request;
             }
-            SubjectKey::Session(_) => {}
+            SubjectKey::Session(_) | SubjectKey::Setup(_) => {}
         }
         if shown {
             if matches!(self.lookup, Some(SessionLookup::Started { .. })) {
@@ -2387,19 +2473,26 @@ impl App {
         Flow::Open(target)
     }
 
-    /// Keeps the exit `code` of a failed `claude attach` on screen, the job of the task it was
-    /// opened on forgotten.
+    /// Keeps the exit `code` of a failed `claude attach` on screen, the job of the task or the
+    /// setup it was opened on forgotten.
     fn attach_ended(&mut self, code: u32) {
-        if let Some(SubjectKey::Task(key)) = &self.conversation {
-            self.jobs.remove(key);
+        match &self.conversation {
+            Some(SubjectKey::Task(key)) => {
+                self.jobs.remove(key);
+            }
+            Some(SubjectKey::Setup(root)) => {
+                self.setups.remove(root);
+            }
+            Some(SubjectKey::Session(_) | SubjectKey::New) | None => {}
         }
         self.attach_failed = Some(code);
     }
 
     /// Says `why` the session being opened failed, back on the board. A grill ⇥ opened puts
-    /// its draft back, a new request that never started is forgotten.
+    /// its draft back, a new request or a setup that never started is forgotten.
     fn open_failed(&mut self, why: String) {
         self.notice = Some(why);
+        self.setups.retain(|_, job| job.is_some());
         self.leave_conversation();
         if self
             .starting
@@ -2549,6 +2642,14 @@ impl App {
     }
 }
 
+/// What starts the setup of the project at `root`.
+fn setup_target(root: &Path) -> SessionTarget {
+    SessionTarget::Start {
+        cwd: root.to_path_buf(),
+        prompt: Some(actions::SETUP.to_owned()),
+    }
+}
+
 /// What ↵ says on a lock held here that no known session holds: the way out.
 fn no_session_known(key: &TaskKey) -> String {
     let task = match key {
@@ -2668,6 +2769,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::SelectTasksCursor(row) => app.tasks_cursor = Some(row),
         Msg::Open(key) => return app.open_task(key),
         Msg::NewConversation => return app.new_conversation(),
+        Msg::SetUp => return app.set_up(),
         Msg::OpenFailed(why) => app.open_failed(why),
         Msg::Attached { target, job } => return app.attached(&target, job),
         Msg::Input(key) if app.attach_failed.is_none() => {
@@ -2829,6 +2931,79 @@ mod tests {
             update(&mut app, Msg::Open(task_14())),
             Flow::Open(SessionTarget::Attach { job })
         );
+    }
+
+    /// `/repo` without a config, `sessions` running in it.
+    fn without_config(sessions: Vec<Session>) -> Project {
+        Project {
+            needs_setup: true,
+            sessions,
+            ..Project::new("/repo")
+        }
+    }
+
+    /// The session of the setup's job, at `status`.
+    fn setting_up(status: SessionStatus) -> Session {
+        Session {
+            job: Some(new_job()),
+            status,
+            ..Session::sample()
+        }
+    }
+
+    fn setup_started() -> (App, SessionTarget) {
+        let mut app = App::new(vec![without_config(Vec::new())]);
+        let target = setup_target(Path::new("/repo"));
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Open(target.clone()));
+        assert_eq!(app.mode(), Mode::Conversation);
+        (app, target)
+    }
+
+    #[test]
+    fn a_setup_left_before_the_end_spins_then_asks_and_opens_again() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::Detach);
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        // Its job isn't named yet: no second one starts.
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Continue);
+        assert!(app.is_starting());
+        let job = new_job();
+        let attached = Msg::Attached {
+            target,
+            job: job.clone(),
+        };
+        assert_eq!(update(&mut app, attached), Flow::Attach(job.clone()));
+        update(&mut app, Msg::Detach);
+        let running = without_config(vec![setting_up(SessionStatus::Running)]);
+        update(&mut app, Msg::Projects(vec![running]));
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        let asking = without_config(vec![setting_up(SessionStatus::Question)]);
+        update(&mut app, Msg::Projects(vec![asking]));
+        let session = Session::sample().id;
+        assert_eq!(app.setup_progress(), Some(JobProgress::Asking(&session)));
+        assert_eq!(
+            update(&mut app, Msg::SetUp),
+            Flow::Open(SessionTarget::Attach { job })
+        );
+    }
+
+    #[test]
+    fn a_setup_ends_once_the_config_is_written() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::Detach);
+        update(&mut app, Msg::Attached { target, job: new_job() });
+        assert_eq!(app.setup_progress(), Some(JobProgress::Running));
+        update(&mut app, Msg::Projects(vec![Project::new("/repo")]));
+        assert_eq!(app.setup_progress(), None);
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Continue);
+    }
+
+    #[test]
+    fn a_setup_that_could_not_start_is_offered_again() {
+        let (mut app, target) = setup_started();
+        update(&mut app, Msg::OpenFailed("claude introuvable".to_owned()));
+        assert_eq!(app.setup_progress(), None);
+        assert_eq!(update(&mut app, Msg::SetUp), Flow::Open(target));
     }
 
     /// A new request in `/repo`, its job `5f0c1d2e` attached.

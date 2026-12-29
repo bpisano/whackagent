@@ -14,13 +14,13 @@ pub(super) use footer::{
     ADD_PROJECT, BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
     RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
 };
-use sections::Sections;
+use sections::{Offer, Sections};
 use task_list::TaskList;
 
 use super::{Inbox, ScreenState, prompt::Prompt, search};
 use crate::{
     actions::{Action, INSTALL_STEPS},
-    app::{App, BoardRow, Field, Focus, ImportMsg, Msg, Purpose, ReleaseMsg, Search, Side, UpdateProgress},
+    app::{App, BoardRow, Field, Focus, ImportMsg, Msg, Purpose, ReleaseMsg, Search, Side, JobProgress},
     components::{
         Badge, EmptyState, Found, ListMove, Muted, NavBar, Panel, Progress, Shortcut, Tab, TabBar,
         TabState,
@@ -96,10 +96,11 @@ impl<'a> Board<'a> {
             KeyCode::Enter => self.cursor().and_then(|row| match row {
                 BoardRow::Task(task) => Some(Msg::Open(task)),
                 BoardRow::DoneSection => Some(Msg::ToggleDone),
+                BoardRow::Setup => Some(Msg::SetUp),
                 BoardRow::Update => match self.app.update_progress() {
                     None => Some(Msg::Act(Action::Update)),
-                    Some(UpdateProgress::Running) => None,
-                    Some(UpdateProgress::Asking(session)) => {
+                    Some(JobProgress::Running) => None,
+                    Some(JobProgress::Asking(session)) => {
                         Some(Msg::OpenSession(session.clone()))
                     }
                 },
@@ -215,7 +216,7 @@ impl<'a> Board<'a> {
         }
         let on_board = self.app.focus() == Focus::Board;
         Footer::new(self.app, self.release_purpose().is_some())
-            .on_update(on_board && self.cursor() == Some(BoardRow::Update))
+            .on_board(on_board.then(|| self.cursor()).flatten())
             .with_next(next)
             .with_plan(on_board && self.cursor_task().is_some_and(|task| task.plan.is_some()))
     }
@@ -474,7 +475,7 @@ impl StatefulWidget for Board<'_> {
                 )
                 .with_selection(concerned.as_ref().or(self.app.selection()))
                 .with_unfolded_plans(self.app.unfolded_plans())
-                .with_update_progress(self.app.update_progress())
+                .with_offer_progress(self.app.offer_progress())
                 .render(body, buf, state);
             }
         }
@@ -584,7 +585,7 @@ fn troubled_reason(trouble: SyncTrouble) -> String {
 }
 
 fn is_empty(project: &Project) -> bool {
-    project.tasks.is_empty() && project.update_offer().is_none()
+    project.tasks.is_empty() && Offer::of(project).is_none()
 }
 
 #[cfg(test)]
@@ -1380,9 +1381,35 @@ mod tests {
     fn a_pending_update_spins_and_takes_no_enter() -> anyhow::Result<()> {
         let mut app = weathr_behind();
         press_all(&mut app, &[KeyCode::Enter]);
-        assert_eq!(app.update_progress(), Some(UpdateProgress::Running));
+        assert_eq!(app.update_progress(), Some(JobProgress::Running));
         assert!(app.is_animating());
         assert_eq!(press(&app, KeyCode::Enter), None);
+        insta::assert_snapshot!(snapshot(&app, 80, 8)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_without_config_offers_its_setup_until_it_asks() -> anyhow::Result<()> {
+        let mut project = Project::new("/Users/me/Dev/weathr");
+        project.needs_setup = true;
+        let mut app = App::new(vec![project]);
+        assert_eq!(press(&app, KeyCode::Enter), Some(Msg::SetUp));
+        insta::assert_snapshot!(snapshot(&app, 90, 8)?);
+        press_all(&mut app, &[KeyCode::Enter]);
+        crate::app::update(&mut app, Msg::Detach);
+        assert!(app.is_animating());
+        let screen = format!("{}", snapshot(&app, 90, 8)?);
+        assert!(screen.contains("⠋  Configurer whackagent"), "{screen}");
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_project_the_board_offers_to_add_one() -> anyhow::Result<()> {
+        let app = App::new(Vec::new());
+        assert_eq!(
+            press(&app, KeyCode::Char('+')),
+            Some(Msg::Import(ImportMsg::Open))
+        );
         insta::assert_snapshot!(snapshot(&app, 80, 8)?);
         Ok(())
     }
@@ -1420,7 +1447,7 @@ mod tests {
     #[test]
     fn a_running_update_session_spins_and_takes_no_enter() {
         let (app, _) = weathr_updating(crate::domain::SessionStatus::Running);
-        assert_eq!(app.update_progress(), Some(UpdateProgress::Running));
+        assert_eq!(app.update_progress(), Some(JobProgress::Running));
         assert_eq!(press(&app, KeyCode::Enter), None);
     }
 
@@ -1431,7 +1458,7 @@ mod tests {
         let session = crate::domain::Session::sample().id;
         assert_eq!(
             app.update_progress(),
-            Some(UpdateProgress::Asking(&session))
+            Some(JobProgress::Asking(&session))
         );
         assert_eq!(
             press(&app, KeyCode::Enter),
@@ -1484,14 +1511,14 @@ mod tests {
         let session = crate::domain::Session::sample().id;
         assert_eq!(
             app.update_progress(),
-            Some(UpdateProgress::Asking(&session))
+            Some(JobProgress::Asking(&session))
         );
     }
 
     #[test]
     fn an_update_session_idle_before_its_prompt_stays_pending() {
         let (mut app, _) = weathr_updating(crate::domain::SessionStatus::Idle);
-        assert_eq!(app.update_progress(), Some(UpdateProgress::Running));
+        assert_eq!(app.update_progress(), Some(JobProgress::Running));
         assert_eq!(press(&app, KeyCode::Enter), None);
         with_status(&mut app, crate::domain::SessionStatus::Running);
         with_status(&mut app, crate::domain::SessionStatus::Idle);
