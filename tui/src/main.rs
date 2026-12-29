@@ -130,9 +130,10 @@ fn main() -> Result<()> {
 fn synced_app(project: Option<&str>) -> Result<App> {
     let home = home()?;
     let mut tabs = saved_tabs(&Preferences::in_home(&home))?;
+    // The sync reads every project: the snapshot it saves is the one the next launch shows.
+    let config = sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME)), &tabs);
     tabs.order
         .retain(|root| project.is_none_or(|name| Project::new(root).name() == name));
-    let config = sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME)), &tabs);
     let (sender, inbox) = mpsc::channel();
     let _worker = Worker::spawn(config, sender).context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
