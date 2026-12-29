@@ -197,14 +197,30 @@ impl<'a> Board<'a> {
         next_step(self.app, self.cursor_task())
     }
 
+    /// The footer of the area that has the keys: the inbox's row under the cursor, or the
+    /// board's. `next` is what ⇥ runs there.
+    fn footer<'b>(&'b self, next: Option<&'b NextStep>) -> Footer<'b> {
+        if self.app.focus() == Focus::Sessions {
+            let inbox = Inbox::new(self.app);
+            return Footer::new(self.app, inbox.release().is_some())
+                .on_inbox(inbox.cursor_row())
+                .with_next(next);
+        }
+        let on_board = self.app.focus() == Focus::Board;
+        Footer::new(self.app, self.release_purpose().is_some())
+            .on_update(on_board && self.cursor() == Some(BoardRow::Update))
+            .with_next(next)
+            .with_plan(on_board && self.cursor_task().is_some_and(|task| task.plan.is_some()))
+    }
+
     /// The [`Self::targets`] the project can change: every one in task files, only the
     /// numbered ones on a board, whose script knows no slug.
     fn changeable_targets(&self) -> Option<Vec<TaskKey>> {
-        let has_board = self.app.open_project()?.backend.has_board();
+        let project = self.app.open_project()?;
         let tasks: Vec<TaskKey> = self
             .targets()?
             .into_iter()
-            .filter(|task| !has_board || matches!(task, TaskKey::Number(_)))
+            .filter(|task| can_change(project, task))
             .collect();
         (!tasks.is_empty()).then_some(tasks)
     }
@@ -227,28 +243,18 @@ impl<'a> Board<'a> {
         ))
     }
 
-    /// Releasing the cursor task's lock, only when it is orphan and the board has a script.
+    /// Releasing the cursor task's lock, when it can be.
     fn release_purpose(&self) -> Option<Purpose> {
-        let has_board = self
-            .app
-            .open_project()
-            .is_some_and(|project| project.backend.has_board());
-        let task = self
-            .cursor_task()
-            .filter(|task| has_board && matches!(task.mark, Some(Mark::Orphan(_))))?;
-        Some(Purpose::Release {
-            task: task.id()?,
-            phase: task.lock.as_ref()?.phase,
-        })
+        release_of(self.app.open_project()?, self.cursor_task()?)
     }
 
-    /// The tasks of the open project whose pull request the merge confirm merges, in merge
+    /// The tasks of the field's project whose pull request the merge confirm merges, in merge
     /// order; none while it doesn't show.
     fn merged_tasks(&self) -> Option<Vec<&'a Task>> {
         let Some(Purpose::Next(step)) = self.app.field().map(Field::purpose) else {
             return None;
         };
-        let tasks = &self.app.open_project()?.tasks;
+        let tasks = &self.app.field_project()?.tasks;
         Some(
             step.merges()
                 .iter()
@@ -377,8 +383,11 @@ impl StatefulWidget for Board<'_> {
     type State = ScreenState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let on_update = self.app.focus() == Focus::Board && self.cursor() == Some(BoardRow::Update);
-        let next_step = self.next_step();
+        let next_step = if self.app.focus() == Focus::Sessions {
+            Inbox::new(self.app).next_step()
+        } else {
+            self.next_step()
+        };
         let merged = self.merged_tasks();
         let searching = self.app.search();
         let prompt = merged
@@ -393,22 +402,18 @@ impl StatefulWidget for Board<'_> {
                     found: search::found(self.app, search),
                 })
             });
-        // While the merge confirm waits, its tasks stand out as if picked.
+        // While the merge confirm waits, its tasks stand out as if picked: none of the board's
+        // when they are another project's.
+        let on_board = self.app.field_project().map(Project::root)
+            == self.app.open_project().map(Project::root);
         let concerned = merged.as_ref().map(|tasks| {
             let mut concerned = Selection::default();
-            for task in tasks {
+            for task in tasks.iter().filter(|_| on_board) {
                 concerned.toggle(task.key.clone());
             }
             concerned
         });
-        let footer = Footer::new(self.app, self.release_purpose().is_some())
-            .with_prompt(prompt)
-            .on_update(on_update)
-            .with_next(next_step.as_ref())
-            .with_plan(
-                self.app.focus() == Focus::Board
-                    && self.cursor_task().is_some_and(|task| task.plan.is_some()),
-            );
+        let footer = self.footer(next_step.as_ref()).with_prompt(prompt);
         let [nav, _, content, _, footer_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(spacing::SECTION_GAP),
@@ -493,14 +498,35 @@ fn targets(app: &App, cursor: Option<&Task>) -> Option<Vec<TaskKey>> {
 /// What ⇥ runs on the [`targets`] of `cursor` in the open project, none when none of them has
 /// a next step.
 pub(super) fn next_step(app: &App, cursor: Option<&Task>) -> Option<NextStep> {
-    let project = app.open_project()?;
-    let targets = targets(app, cursor)?;
+    next_step_of(app.open_project()?, &targets(app, cursor)?)
+}
+
+/// What ⇥ runs on the tasks of `project` keyed in `targets`, none when none of them has a next
+/// step.
+pub(super) fn next_step_of(project: &Project, targets: &[TaskKey]) -> Option<NextStep> {
     NextStep::of(
         project
             .tasks
             .iter()
             .filter(|task| targets.contains(&task.key)),
     )
+}
+
+/// Whether `project` can change the state or the sprint of its task `key`: every one in task
+/// files, only a numbered one on a board, whose script knows no slug.
+pub(super) fn can_change(project: &Project, key: &TaskKey) -> bool {
+    !project.backend.has_board() || matches!(key, TaskKey::Number(_))
+}
+
+/// Releasing the lock of `task` of `project`, only when it is orphan and the board has a script.
+pub(super) fn release_of(project: &Project, task: &Task) -> Option<Purpose> {
+    if !project.backend.has_board() || !matches!(task.mark, Some(Mark::Orphan(_))) {
+        return None;
+    }
+    Some(Purpose::Release {
+        task: task.id()?,
+        phase: task.lock.as_ref()?.phase,
+    })
 }
 
 /// What ⇥ sends to run `step`: a step merging pull requests asks first.
@@ -518,7 +544,6 @@ pub(super) fn pick(task: Option<&Task>) -> Option<Msg> {
         .map(|task| Msg::ToggleSelection(task.key.clone()))
 }
 
-/// Tab index of a digit key, `1` being the first tab.
 /// The keys the board, the project tabs and the workspace panel share: `u` undoes, `r` redoes,
 /// `ctrl+r` fetches every source now.
 pub(super) fn shared_key(key: KeyEvent) -> Option<Msg> {
@@ -530,6 +555,7 @@ pub(super) fn shared_key(key: KeyEvent) -> Option<Msg> {
     }
 }
 
+/// Tab index of a digit key, `1` being the first tab.
 fn tab_index(digit: char) -> Option<usize> {
     digit
         .to_digit(10)
@@ -972,6 +998,34 @@ mod tests {
         let mut project = fixture::weathr();
         project.backend = Backend::Github;
         App::new(vec![project])
+    }
+
+    #[test]
+    fn a_canceled_task_spins_in_its_place_until_its_board_answers() -> anyhow::Result<()> {
+        let mut app = weathr_on_github();
+        let root = std::path::PathBuf::from("/Users/me/Dev/weathr");
+        let line_of = |app: &App, text: &str| -> anyhow::Result<Option<(u16, String)>> {
+            let (buffer, _) = draw(app, 100, 30)?;
+            let line = |y: u16| -> String { (0..100).map(|x| buffer[(x, y)].symbol()).collect() };
+            Ok((0..30).map(|y| (y, line(y))).find(|(_, line)| line.contains(text)))
+        };
+        let before = line_of(&app, "#232")?.map(|(y, _)| y);
+        let canceled = vec![(root.clone(), TaskKey::Number(TaskId(232)))];
+        update(&mut app, Msg::Cancel(canceled));
+        let (y, line) = line_of(&app, "#232")?.unwrap_or_default();
+        assert_eq!(Some(y), before);
+        assert!(line.contains(glyphs::spinner(app.frame())), "{line}");
+        update(
+            &mut app,
+            Msg::Settled {
+                change: crate::domain::ChangeId(0),
+                root,
+                tasks: vec![TaskKey::Number(TaskId(232))],
+                failure: None,
+            },
+        );
+        assert_eq!(line_of(&app, "#232")?, None, "folded with the done tasks");
+        Ok(())
     }
 
     #[test]

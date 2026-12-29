@@ -1,65 +1,74 @@
 # TUI
 
-Rust terminal app (`tui/`): board of tasks left, inbox right third. Reads tasks per backend, sessions from Claude transcripts.
+Rust terminal app (`tui/`): board of tasks left, inbox right third. Backends `files`, `github`; `tasks.backend: plane` → one line "backend non supporté". Sync, caches, CPU → [[tui-sync]].
+
+## Workspace
+
+One TUI-launched session + its tasks, id `W15` (never shown). Truth = workspace journal, folded by `domain/workspaces.rs`; nothing inferred from sessions. Writers → [[scripts-and-hooks]].
+
+- Only TUI creates one: `n`, `⇥` on task, `↵` on task with no session, autopilot launch, `/wa-update`. `launch` event written first, then `claude --bg --settings` with `WA_WORKSPACE` in env, so `wa` and board scripts journal under it.
+- One task = one workspace. `⇥` on task held elsewhere → new workspace takes it; old one, if empty and idle, absorbed (alias kept, archived). Reopening absorbed one adds `reprise` entry.
+- Task claimed outside TUI → no workspace, never guessed.
+- Lone todo task launches `/wa-autopilot <task>`. `/wa-code` gone, kept only to read old sessions as history.
+- Idle = none of its sessions or agents working or waiting at last sync.
+- Session of task = session of its workspace. Ended session older than 7 days → `↵` starts new one.
+- New request left empty (nothing sent) → workspace archived.
+- Code: `domain/workspaces.rs`, `actions/workspace_launcher.rs`.
 
 ## Inbox
 
-Replaced agents panel (#148). Where user sends requests, follows what happens.
+Root workspaces of all projects. No section labels, 2 blank lines between groups, order:
 
-- **Thread** = one session user launched: request, `/wa-code`, `/wa-autopilot`, `/wa-task`. Task coded twice → two threads.
-- Row: kind icon (request bubble, code laptop, grill checklist), session title, project right. Under it:
-  - question → question text, question color
-  - autopilot → its tasks + state icons; coding task → plan tree `├─ ▸` current step, upcoming steps, no bar
-  - else → last message, faint when idle
-- Groups, 2 blank lines between, top = your action needed (#161):
-  1. **Action needed**, bright: question, blocked, held PR not opened yet (#159), or idle thread whose own session moved a task to `todo` / `to-test` / `to-close`, task still there. Any day, until task moves. Icon = most urgent state badge: `?` (pulses) > `✗` (blocked, held PR) > to-close > `●` > `○` (`ThreadAction`).
-  2. **Running**: dim text, state icons + project in color.
-  3. **Idle today**: all dim, newest first.
-- Thread only showing a task it didn't move stays dim. Merged → done → idle.
-- **Inbox zero**: only today's threads. Finished → `Récents` at midnight; action needed or running stays, archived → `Récents`. `x` archives early. `Récents` keeps 7 days, by day, folded.
-- `n` → new request in open project (`nouvelle demande`). Empty → `Inbox vide.`
-- Empty request left (no message sent) → job stopped, thread dropped: `dropped` flag in hidden sessions file, survives restart. Reopened existing thread left without message stays.
-- Request creating a task: `create` writes a session link (`scripts/session_links.py`), task shows under thread.
-- Ended sessions read from transcripts (7 days, cached per mtime); unreadable transcript skipped, rest stays. ↵ on ended thread resumes it.
-- Code: `screens/inbox.rs`, `domain/thread_place.rs` (today / Récents), shared plan tree `domain_components/plan_step.rs`.
+1. **Action needed**: question, blocked, held PR, to-test, to-close.
+2. **Running**.
+3. **Waiting**.
 
-## Thread view
+- Row: kind icon (autopilot, code, request, grill, close), title, project right in its hue. Session working → growing dots `·` `‥` `…` replace icon; title never pulses.
+- Under it, tasks tight (`○ #201 title`); task coded alone shows its plan tree `▸`. Question → under its task, `▎` faint.
+- Every task done or canceled + idle → workspace goes to **Archive** at once. `x` archives by hand (picked workspaces, else cursor). No `Récents`, no day grouping.
+- Archive = archived workspaces: out of inbox, found by search (last group). Undo brings one back.
+- Refused PR merge → notice with reason.
+- Stack merge: next PR retargeted first. GitHub already moved it (`gh pr edit` refused, base right) → merge goes on (`PullRequests::retarget`).
+- Empty → `Inbox vide.`
+- Code: `screens/inbox.rs`, `domain/workspaces/inbox.rs`, plan tree `domain_components/plan_step.rs`.
 
-`↵` on a thread (#149) → its Claude conversation embedded left (PTY), `Tâches` panel right: thread's tasks, state icons, plan tree, same look as inbox.
+## Workspace view
 
-- Thread tasks = `Project::thread_tasks`: autopilot batch, else linked tasks + tasks its `/wa-*` commands name at head of args (`#42`, `12,13`, slug; #187). Rest of args links nothing, unknown ref ignored. Works before any claim, on `files` too. Shared by inbox + thread view.
-- Every conversation is a thread (#160): inbox `↵`, `n`, `↵` on a board task → same view. Panel always shown at min width, conversation takes the rest. No task → `Aucune tâche`.
-- New session (`n`, task with no session) → panel empty, bound to the session its launch job starts, then fills like any thread.
-- `shift+tab` toggles focus conversation ↔ tasks; TUI takes it from Claude, never sent. `esc` closes from tasks only (in conversation it's Claude's). `ctrl+z` closes from both.
-- Reopened thread continues same session: live → attach, ended → resume, context kept.
-- Code: `screens/conversation.rs`, `screens/thread_tasks.rs`.
+`↵` on workspace or task in it: conversation left (PTY), panel right: tasks with plan, then timeline. Breadcrumb `Inbox › <title>`.
 
-## Thread history
+- Tasks: state badge, `#n` title, plan steps `▸`, upcoming dim, done hidden.
+- **Timeline** = one entry per command run, newest first: kind icon + command, tree `├─` `└─` of tasks with state path right (`○ → ◐ → ●`). States of one run stay on one line. Hand-typed `/wa-*` extends latest entry. PR merged outside Claude → own entry. No time, label, summary.
+- Under entry: question `▎` faint, answer `› ` bold, 3 lines max each. Question = `AskUserQuestion`, else last line ending `?` outside code; answer = picked option or next user message (`sources/transcript/asked.rs`).
+- One cursor walks tasks then entries; `↵` on entry opens its conversation.
+- `shift+tab` toggles conversation ↔ panel (TUI takes it). `ctrl+z` closes.
+- Panel acts on tasks like board: `espace` picks, `⇥` next step; merges stay on board.
+- Code: `screens/conversation.rs`, `screens/workspace_timeline.rs`.
 
-Thread view right panel, under the thread's tasks (#150): one entry per session that touched one of its tasks, newest first.
+## Navigation
 
-- Entry: kind icon + command (`/wa-task`, `/wa-code`, `/wa-feedback`, `/wa-close`…); request or feedback adds its summary in gray.
-- Under it: `├─` / `└─` tree of tasks touched, state icons `from → to` far right. No state change → no icon. `done` → gray `✓`.
-- `↑↓` walks the history, `↵` opens the entry's conversation.
-- Source: session links (`links.json`, cache, no migration) + `gh` + each session's first message. Merge outside Claude → PR entry, no conversation. → [[scripts-and-hooks]]
-- Held PRs at merge pass (#159) go to their thread, not a global notice:
-  - conflict (+ PRs stacked on it) → reason rides in `/wa-close` args (`/wa-close #131 PR #140 en conflit`), history line shows it.
-  - refused, task known → thread event (`thread-events.json`) on the thread whose last `/wa-close` touched the task: line `PR #140 non mergée : <reason>`, thread in Action needed, icon `✗`, until opened. Events kept as long as `Récents` (7 days).
-  - no thread (not tried, no task, `/wa-close` failed to start) → global notice as before.
+One back stack of views. `esc` pops it, clearing selection first. Cursor kept per list by item id (task, workspace, entry), never index: back lands on same item.
 
-## Task selection in threads
+- Same keys per object: `↵` open, `⇥` next step, `espace` pick, `x` cancel/archive, `m` move, `u` / `r` undo / redo, `?` help.
+- Typed multi-select: first pick sets type; other type → status `sélection : tâches seulement`. `espace` never moves cursor.
+- `←` `→` board ↔ inbox. `↑` on first board row → project tabs; `←` `→` / `[` `]` switch.
+- `ctrl+c` quits from anywhere.
+- Lists (board, inbox, panel) share `components/list.rs`: `↑↓` `jk` row by row, `{` `}` section to section, cursor on rows only, 2 lines off edge.
 
-Thread panel acts on its tasks like the board (#155).
+## Hint bar, prompt, search
 
-- One cursor walks tasks and history entries (`ThreadCursor`).
-- `shift+tab` into the panel opens the thread's project: board selection, `Open`, `Act` work on its tasks. Board picks outside the thread dropped on entry.
-- `espace` picks (shared `board::pick`), `⇥` runs the next step (shared `board::run_next`). Merges stay on the board: `⇥` on picks with a PR to merge starts the rest only.
+- **Hint bar** (`components::Toolbar`): bottom line, keys of what has cursor, status after. Failures and refusals speak there; successes silent.
+- **Prompt** (`screens/prompt.rs`): line above it, only while something waits on user. Everything dim except tasks concerned.
+  - Merge confirm, the only one (costly, no undo): `? Merger PR #210 branch → main`; several → `Merger 3 PR #210 #211 #212 → main`. `↵` merges, `esc` cancels.
+  - Search `/`: `Search : <query>█` + `N résultats` (none while empty). Matches yellow underlined, rest secondary.
+- Search scope: board then inbox, top left first; in workspace view its panel. Archive included. `↵` focuses first match, `n` next, `b` previous. `esc` while browsing → typing; `esc` again closes. `↑` `↓` while typing → earlier searches (session only). Changing screen closes it. Code: `app/search.rs`, `screens/search.rs`.
 
-## Lists
+## Undo and optimistic actions
 
-Board, inbox, thread panel scroll + jump alike (#185): shared `components/list.rs`.
+Local actions (cancel, archive, move, next step, answer) show at once, spinner on task until real call (board script, `gh`) settles. Call fails → reverted, error in hint bar.
 
-- `List` of lines: blank, text, row. Cursor stands on rows only. Blank line = section edge.
-- `↑↓` / `jk` row by row, `{` `}` section to section (`ListMove::from_key`). Board: task blocks. Inbox: thread to thread. Thread panel: tasks ↔ history entries.
-- Scroll keeps cursor 2 lines off edges, like board always did.
-- Thread panel = one page: tasks, then history. `↓` past tasks scrolls them away.
+- `u` undo, `r` redo: one in-memory stack for TUI (`domain/undo.rs`): cancel, archive, move, state change. Undo = inverse journal event + board call.
+- Undoing a cancel also unarchives the workspace; sync leaves it there while restore is pending.
+- Board changes of one project run one after the other; each task settles alone.
+- Picks of several projects: `m`, `⇥`, `s` refuse, `sélection : un seul projet à la fois`.
+- `m` → move dialog (`screens/move_tasks.rs`): picked tasks, else cursor task, to a workspace or out of any.
+- Only external events lag: GitHub merge shows at next `gh` poll.

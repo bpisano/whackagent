@@ -97,6 +97,14 @@ impl WorkspaceLauncher {
         Ok(printed)
     }
 
+    /// Writes `events` about a change of task states already made, or refused.
+    pub(super) fn note(&self, events: Vec<JournalEvent>) -> Result<(), JournalError> {
+        match &self.journal {
+            Some(journal) if !events.is_empty() => journal.write(|_| (events, ())),
+            _ => Ok(()),
+        }
+    }
+
     /// Notes that the conversation running as `job` was reopened.
     pub(super) fn reopen(&self, job: &JobId) -> Result<(), JournalError> {
         let Some(journal) = &self.journal else {

@@ -74,7 +74,7 @@ impl Workspaces {
     /// launched on it, absorbed ones standing for the one that absorbed them.
     #[must_use]
     pub fn of_session<'a>(&'a self, session: &'a Session) -> Option<&'a WorkspaceId> {
-        self.workspace_of_job(&job_of(session))
+        self.workspace_of_job(&session.job_id())
             .or_else(|| {
                 self.iter()
                     .find(|workspace| workspace.session.as_ref() == Some(&session.id))
@@ -139,7 +139,7 @@ impl Workspaces {
             .filter(|session| self.of_session(session) == Some(id))
             .max_by_key(|session| {
                 (
-                    self.workspace_of_job(&job_of(session)) == Some(id),
+                    self.workspace_of_job(&session.job_id()) == Some(id),
                     session.status != SessionStatus::Idle,
                     session.last_active,
                 )
@@ -171,7 +171,7 @@ impl Workspaces {
                 };
                 let sessions: Vec<&Session> = jobs
                     .iter()
-                    .filter_map(|job| session_of(project, |session| job_of(session) == **job))
+                    .filter_map(|job| session_of(project, |session| session.job_id() == **job))
                     .collect();
                 let mut questions: Vec<&AskedQuestion> = sessions
                     .iter()
@@ -265,11 +265,6 @@ fn merges<'a>(
         }
     }
     merges
-}
-
-/// The background job `session` runs in, or ran in once ended.
-fn job_of(session: &Session) -> JobId {
-    session.job.clone().unwrap_or_else(|| session.id.job())
 }
 
 /// The conversation of `project` that `is` picks, an agent never.

@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, Field, Focus, Msg, Purpose, UpdateProgress},
+    app::{App, Field, Focus, Msg, PanelRow, Purpose, UpdateProgress},
     components::{Badge, Edit, Shortcut, TextField, Toolbar},
     domain::{NextStep, Selection},
     screens::prompt::Prompt,
@@ -31,8 +31,8 @@ enum Slot {
 pub(in crate::screens) const SPRINT: Shortcut = Shortcut::new("s", "sprint");
 /// `x`: cancels the targets.
 pub(in crate::screens) const CANCEL: Shortcut = Shortcut::new("x", "annuler");
-/// `x` while the inbox has the keys: hides the picked sessions, else the cursor's.
-/// Takes the place of [`CANCEL`] there.
+/// `x` on a workspace of the inbox: hides the picked ones, else the cursor's. Takes the place
+/// of [`CANCEL`] there.
 pub(in crate::screens) const HIDE: Shortcut = Shortcut::new("x", "archiver");
 /// `R`: releases the cursor's lock.
 pub(in crate::screens) const RELEASE: Shortcut = Shortcut::new("R", "libérer");
@@ -95,6 +95,7 @@ pub(super) struct Footer<'a> {
     app: &'a App,
     releasable: bool,
     on_update: bool,
+    inbox_row: Option<PanelRow>,
     next: Option<&'a NextStep>,
     planned: bool,
     prompt: Option<Prompt<'a>>,
@@ -107,6 +108,7 @@ impl<'a> Footer<'a> {
             app,
             releasable,
             on_update: false,
+            inbox_row: None,
             next: None,
             planned: false,
             prompt: None,
@@ -122,6 +124,14 @@ impl<'a> Footer<'a> {
     /// while that update runs, ↵ replying while it asks.
     pub(super) fn on_update(self, on_update: bool) -> Self {
         Self { on_update, ..self }
+    }
+
+    /// The same footer, the inbox's cursor on `row`.
+    pub(super) fn on_inbox(self, row: Option<PanelRow>) -> Self {
+        Self {
+            inbox_row: row,
+            ..self
+        }
     }
 
     /// The same footer, offering ⇥ to run `next`.
@@ -178,8 +188,17 @@ impl<'a> Footer<'a> {
         self.app.focus() == Focus::Sessions
     }
 
+    /// Whether the keys act on workspaces: those picked, else the inbox's under the cursor.
+    fn on_workspaces(&self) -> bool {
+        self.on_panel()
+            && (!self.app.picked_workspaces().is_empty()
+                || self.app.picked_tasks() == 0
+                    && matches!(self.inbox_row, Some(PanelRow::Workspace(_))))
+    }
+
     fn shortcuts<'b>(&self, next: Option<&'b str>) -> Vec<Shortcut<'b>> {
         let on_panel = self.on_panel();
+        let on_workspaces = self.on_workspaces();
         let slots: &[Slot] = if self.picked_count().is_some() {
             &SELECTION_SHORTCUTS
         } else {
@@ -190,7 +209,8 @@ impl<'a> Footer<'a> {
             .filter_map(|&slot| match slot {
                 Slot::Next => next.map(|label| Shortcut::new(glyphs::TAB, label)),
                 Slot::Plan => self.planned.then_some(PLAN),
-                Slot::Key(CANCEL) if on_panel => Some(HIDE),
+                Slot::Key(CANCEL) if on_workspaces => Some(HIDE),
+                Slot::Key(SPRINT) if on_workspaces => None,
                 Slot::Key(PROJECT) if on_panel => None,
                 Slot::Key(OPEN) if self.on_update => match self.app.update_progress() {
                     None => Some(UPDATE),

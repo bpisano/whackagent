@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use super::{Merge, trouble::trouble_of, unpushed::Unpushed, worktree_list::WorktreeList};
+use super::{
+    Merge, Ttls, trouble::trouble_of, unpushed::Unpushed, worktree_list::WorktreeList,
+};
 use crate::{
     domain::{
         Backend, Local, Machine, Mark, Plan, PluginVersions, Project, PullRequest, Session,
@@ -50,8 +52,19 @@ impl Fetch {
 
     /// Whether a new fetch should start: none running, and none since `ttl`.
     pub(super) fn is_due(&self, ttl: Duration) -> bool {
+        self.due_at(ttl).is_some_and(|at| at <= Instant::now())
+    }
+
+    /// When a new fetch should start, none while one runs.
+    fn due_at(&self, ttl: Duration) -> Option<Instant> {
         matches!(self.state, FetchState::Idle | FetchState::Failed)
-            && self.last.is_none_or(|last| last.elapsed() >= ttl)
+            .then(|| self.last.map_or_else(Instant::now, |last| last + ttl))
+    }
+
+    /// Whether one started more than `ttl` ago still runs: its answer may never come.
+    pub(super) fn hangs(&self, ttl: Duration) -> bool {
+        matches!(self.state, FetchState::Running | FetchState::Retrying)
+            && self.last.is_some_and(|last| last.elapsed() > ttl)
     }
 
     pub(super) fn start(&mut self) {
@@ -83,7 +96,7 @@ pub(super) struct ProjectSync {
     pub(super) merge: Merge,
     /// The workspaces, as the journal tells them: which session works on each task.
     pub(super) workspaces: Workspaces,
-    /// Branches whose worktree has work not pushed.
+    /// Branches whose worktree has commits not pushed.
     pub(super) unpushed: Vec<String>,
     worktree_list: WorktreeList,
     /// What `git` last said of each worktree.
@@ -187,6 +200,20 @@ impl ProjectSync {
         sync
     }
 
+    /// When the next of its remote fetches is due, none while each one runs or has no source.
+    pub(super) fn next_fetch(&self, ttls: Ttls) -> Option<Instant> {
+        let board = self
+            .remote
+            .as_ref()
+            .and_then(|_| self.board.due_at(ttls.board));
+        let local = self.local.as_ref().and_then(|_| {
+            let fetch = self.git_fetch.due_at(ttls.board);
+            let pull_requests = self.pull_requests.due_at(ttls.pull_requests);
+            fetch.into_iter().chain(pull_requests).min()
+        });
+        board.into_iter().chain(local).min()
+    }
+
     /// The plugin folder its board script is taken from.
     pub(super) fn plugin_root(&self) -> Option<&Path> {
         self.plugin_root.as_deref()
@@ -247,7 +274,7 @@ impl ProjectSync {
         }
     }
 
-    /// Re-reads, through `git`, which task branches have work not pushed in their worktree. A
+    /// Re-reads, through `git`, which task branches have commits not pushed in their worktree. A
     /// worktree on no task branch shows no mark: it isn't read.
     pub(super) fn read_unpushed(&mut self, git: &Git) {
         let prefix = self.local.as_ref().map(FilesSource::prefix);

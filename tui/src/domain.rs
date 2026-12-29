@@ -32,7 +32,7 @@ pub use blockers::Blockers;
 pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
-pub use pending_task::PendingTask;
+pub use pending_task::{ChangeId, PendingTask};
 pub use plan::{Plan, PlanStep};
 pub use plugin_versions::{PluginVersions, UpdateOffer};
 pub use project::Project;
@@ -48,7 +48,7 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
-pub use undo::{Reversible, TaskMove, UndoStack};
+pub use undo::{Reversible, TaskMove, UndoId, UndoStack};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
     EntryId, EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,

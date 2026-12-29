@@ -6,8 +6,8 @@ use std::{
 
 use crate::sources::{Git, Worktree};
 
-/// How long a worktree whose branch didn't move keeps its answer: only an edit not committed can
-/// change it.
+/// How long a worktree whose branch didn't move keeps its answer: [`Tips`] doesn't show an upstream
+/// of another name, nor its commits reaching a remote through another branch.
 const KEPT: Duration = Duration::from_secs(30);
 /// Most worktrees read again at once because their answer is old: they take turns.
 const OLD_AT_ONCE: usize = 4;
@@ -27,7 +27,7 @@ struct Answer {
     unpushed: bool,
 }
 
-/// Which worktrees have work not pushed. `git status` runs in one only when its branch moved, or
+/// Which worktrees have commits not pushed. `git status` runs in one only when its branch moved, or
 /// when its answer is old.
 #[derive(Debug, Default)]
 pub(super) struct Unpushed {

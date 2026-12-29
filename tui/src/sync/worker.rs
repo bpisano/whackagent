@@ -46,7 +46,10 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState},
+        domain::{
+            Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState,
+            Workspaces,
+        },
         sources::{
             PluginRoots, RunError, Runner, SystemRunner, WorkspaceJournal,
             testing::{self, AllAlive, FakeRunner, GitRepo},
@@ -59,6 +62,7 @@ mod tests {
         path::{Path, PathBuf},
         sync::{
             Arc, Mutex, PoisonError,
+            atomic::{AtomicUsize, Ordering},
             mpsc::{Receiver, RecvTimeoutError},
         },
         time::{Duration, Instant, SystemTime},
@@ -74,6 +78,7 @@ mod tests {
     struct BoardOverGit {
         board: BoardAnswer,
         prs: String,
+        git_runs: Arc<AtomicUsize>,
     }
 
     impl Runner for BoardOverGit {
@@ -85,6 +90,7 @@ mod tests {
             input: Option<&str>,
         ) -> Result<String, RunError> {
             if program == Path::new("git") && args.first() != Some(&"ls-remote") {
+                self.git_runs.fetch_add(1, Ordering::SeqCst);
                 return SystemRunner.run_with_input(program, args, cwd, input);
             }
             if program == Path::new("gh") {
@@ -112,6 +118,7 @@ mod tests {
         origin: TempDir,
         worktree: PathBuf,
         _worktrees: TempDir,
+        git_runs: Arc<AtomicUsize>,
     }
 
     impl Delivery {
@@ -150,6 +157,7 @@ mod tests {
                 origin,
                 worktree,
                 _worktrees: worktrees,
+                git_runs: Arc::default(),
             })
         }
 
@@ -178,6 +186,7 @@ mod tests {
                 runner: Arc::new(BoardOverGit {
                     board: Arc::clone(board),
                     prs: prs.to_owned(),
+                    git_runs: Arc::clone(&self.git_runs),
                 }),
                 processes: Arc::new(AllAlive),
                 journal: WorkspaceJournal::in_home(self.home.path()),
@@ -352,12 +361,10 @@ mod tests {
         }
     }
 
-    fn ttls(board: Duration, git: Duration) -> Ttls {
+    fn ttls(board: Duration) -> Ttls {
         Ttls {
             board,
             pull_requests: LONG,
-            git,
-            sessions: Duration::from_millis(50),
             release: LONG,
         }
     }
@@ -398,7 +405,7 @@ mod tests {
         fixture
             .cache()
             .save(std::slice::from_ref(&cached), &BTreeMap::new())?;
-        let (_worker, inbox) = fixture.start(FakeRunner::answering("[]"), ttls(LONG, LONG))?;
+        let (_worker, inbox) = fixture.start(FakeRunner::answering("[]"), ttls(LONG))?;
         cached.trouble = None;
         assert_eq!(inbox.recv_timeout(WAIT)?, Msg::Projects(vec![cached]));
         Ok(())
@@ -416,7 +423,7 @@ mod tests {
         let saved = fs::read_to_string(&path)?.replace(r#""backend""#, r#""stale":true,"backend""#);
         fs::write(&path, saved)?;
         let board = Arc::new(Mutex::new(Ok(board_json("coding"))));
-        let (_worker, inbox) = fixture.start(fixture.runner(board), ttls(LONG, LONG))?;
+        let (_worker, inbox) = fixture.start(fixture.runner(board), ttls(LONG))?;
         let deadline = Instant::now() + WAIT;
         let mut answered = false;
         while !answered {
@@ -441,7 +448,7 @@ mod tests {
     fn a_worktree_status_change_shows_within_a_second() -> anyhow::Result<()> {
         let fixture = Fixture::new("files")?;
         let runner = fixture.runner(Arc::new(Mutex::new(Ok("[]".to_owned()))));
-        let (_worker, inbox) = fixture.start(runner, ttls(LONG, LONG))?;
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG))?;
         wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::Coding)
         })?;
@@ -459,12 +466,57 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_line_shows_within_a_second() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        let runner = fixture.runner(answer("coding"));
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG))?;
+        wait_for(&inbox, |projects| state_of(projects).is_some())?;
+        let journal = fixture
+            .home
+            .path()
+            .join(".cache/whackagent/workspaces.jsonl");
+        let written = Instant::now();
+        fs::write(
+            journal,
+            "{\"event\":\"launch\",\"ws\":\"W1\",\"kind\":\"Code\",\"project\":\"/p\",\"at\":1}\n",
+        )?;
+        loop {
+            let left = WAIT.saturating_sub(written.elapsed());
+            if let Msg::Workspaces(workspaces) = inbox.recv_timeout(left)? {
+                assert_ne!(workspaces, Workspaces::default());
+                break;
+            }
+        }
+        assert!(
+            written.elapsed() < Duration::from_secs(1),
+            "shown after {:?}",
+            written.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_folder_made_after_launch_shows_its_tasks() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        fs::remove_dir_all(fixture.repo.join(".whackagent/tasks"))?;
+        let runner = fixture.runner(answer("coding"));
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG))?;
+        wait_for(&inbox, |projects| !projects.is_empty())?;
+        fs::create_dir_all(fixture.repo.join(".whackagent/tasks"))?;
+        fixture.write_task("to-test")?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::ToTest)
+        })?;
+        Ok(())
+    }
+
+    #[test]
     fn a_board_move_shows_within_its_ttl() -> anyhow::Result<()> {
         let fixture = Fixture::new("github")?;
         let board = Arc::new(Mutex::new(Ok(board_json("coding"))));
         let ttl = Duration::from_millis(200);
         let (_worker, inbox) =
-            fixture.start(fixture.runner(Arc::clone(&board)), ttls(ttl, LONG))?;
+            fixture.start(fixture.runner(Arc::clone(&board)), ttls(ttl))?;
         wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::Coding)
         })?;
@@ -490,7 +542,7 @@ mod tests {
         let ttl = Duration::from_millis(200);
         let fast_prs = Ttls {
             pull_requests: ttl,
-            ..ttls(LONG, LONG)
+            ..ttls(LONG)
         };
         let runner = || fixture.runner_with_prs(Arc::clone(&board), Arc::clone(&prs));
         let (worker, inbox) = fixture.start(runner(), fast_prs)?;
@@ -514,7 +566,7 @@ mod tests {
         drop((worker, inbox));
 
         *prs.lock().unwrap_or_else(PoisonError::into_inner) = Err("offline".to_owned());
-        let (worker, inbox) = fixture.start(runner(), ttls(LONG, LONG))?;
+        let (worker, inbox) = fixture.start(runner(), ttls(LONG))?;
         let cached = wait_for(&inbox, |_| true)?;
         let restarted = after_refresh(&worker, &inbox, cached)?;
         assert_eq!(state_of(&restarted), Some(TaskState::Done));
@@ -551,7 +603,7 @@ mod tests {
         let offline = Arc::new(Mutex::new(Err(
             "error connecting to api.github.com".to_owned()
         )));
-        let (_worker, inbox) = fixture.start(fixture.runner(offline), ttls(LONG, LONG))?;
+        let (_worker, inbox) = fixture.start(fixture.runner(offline), ttls(LONG))?;
         let projects = wait_for(&inbox, |projects| {
             projects
                 .iter()
@@ -582,7 +634,7 @@ mod tests {
             processes: Arc::new(AllAlive),
             journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
-            ttls: ttls(LONG, LONG),
+            ttls: ttls(LONG),
         };
         let _worker = Worker::spawn(config, sender)?;
         wait_for(&inbox, |projects| {
@@ -643,7 +695,7 @@ mod tests {
                 Ok("[]".to_owned())
             }
         });
-        let (_worker, inbox) = fixture.start(runner, ttls(LONG, LONG))?;
+        let (_worker, inbox) = fixture.start(runner, ttls(LONG))?;
         let pr_of = |projects: &[Project]| {
             projects
                 .iter()
@@ -687,7 +739,7 @@ mod tests {
             processes: Arc::new(AllAlive),
             journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
-            ttls: ttls(LONG, LONG),
+            ttls: ttls(LONG),
         };
         let _worker = Worker::spawn(config, sender)?;
         wait_for(&inbox, |projects| {
@@ -719,10 +771,25 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_repo_runs_no_git() -> anyhow::Result<()> {
+        let delivery = Delivery::new()?;
+        let (_worker, inbox) = delivery.start(&answer("coding"), ttls(LONG))?;
+        wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        // The first fetch and the reads it causes.
+        thread::sleep(QUIET * 4);
+        let runs = delivery.git_runs.load(Ordering::SeqCst);
+        thread::sleep(QUIET * 4);
+        assert_eq!(delivery.git_runs.load(Ordering::SeqCst), runs);
+        Ok(())
+    }
+
+    #[test]
     fn a_pushed_delivery_shows_at_once_and_survives_a_restart() -> anyhow::Result<()> {
         let delivery = Delivery::new()?;
         let board = answer("coding");
-        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let (worker, inbox) = delivery.start(&board, ttls(LONG))?;
         wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::Coding)
         })?;
@@ -744,7 +811,7 @@ mod tests {
         );
         drop((worker, inbox));
 
-        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let (worker, inbox) = delivery.start(&board, ttls(LONG))?;
         let cached = wait_for(&inbox, |_| true)?;
         let restarted = after_refresh(&worker, &inbox, cached)?;
         assert_eq!(state_of(&restarted), Some(TaskState::ToTest));
@@ -761,7 +828,7 @@ mod tests {
     fn a_delivery_pushed_while_closed_shows_from_its_branch() -> anyhow::Result<()> {
         let delivery = Delivery::new()?;
         let board = answer("coding");
-        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let (worker, inbox) = delivery.start(&board, ttls(LONG))?;
         wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::Coding)
         })?;
@@ -772,7 +839,7 @@ mod tests {
         drop((worker, inbox));
         delivery.push_and_remove()?;
 
-        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let (worker, inbox) = delivery.start(&board, ttls(LONG))?;
         let cached = wait_for(&inbox, |_| true)?;
         let restarted = after_refresh(&worker, &inbox, cached)?;
         assert_eq!(
@@ -800,7 +867,7 @@ mod tests {
             {"number": 6, "title": "Add traits", "state": "done"},
             {"number": 10, "title": "Add collection", "state": "to-test"}]"#
             .to_owned())));
-        let (worker, inbox) = delivery.start(&board, ttls(LONG, LONG))?;
+        let (worker, inbox) = delivery.start(&board, ttls(LONG))?;
         let shown = wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::ToTest)
         })?;
@@ -852,7 +919,7 @@ mod tests {
             r#"[{{"number": 17, "state": "MERGED", "isDraft": false,
             "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "{merged_at}"}}]"#
         );
-        let (worker, inbox) = delivery.start_with_prs(&board, &prs, ttls(LONG, LONG))?;
+        let (worker, inbox) = delivery.start_with_prs(&board, &prs, ttls(LONG))?;
         let shown = wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::ToTest)
         })?;
@@ -901,7 +968,7 @@ mod tests {
         )?;
         let board = answer("coding");
         let ttl = Duration::from_millis(300);
-        let (_worker, inbox) = delivery.start(&board, ttls(ttl, LONG))?;
+        let (_worker, inbox) = delivery.start(&board, ttls(ttl))?;
         wait_for(&inbox, |projects| {
             state_of(projects) == Some(TaskState::Coding)
         })?;

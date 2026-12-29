@@ -156,10 +156,10 @@ fn screen_area(window: Rect) -> Rect {
 mod tests {
     use super::*;
     use crate::{
-        app::{PanelRow, Side, update},
+        app::{Flow, PanelRow, Side, update},
         components::{Link, Panel},
         domain::{
-            Backend, Project, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState,
+            Backend, PrState, Project, PullRequest, SessionId, SessionTarget, Task, TaskId, TaskKey, TaskState,
             WorkspaceId, Workspaces,
         },
     };
@@ -244,6 +244,11 @@ mod tests {
     #[test]
     fn the_field_opened_from_the_panel_gets_every_key() {
         let mut app = panel_focused_on_github();
+        let journal = r#"{"event":"launch","ws":"W1","project":"/repo"}
+{"event":"claim","ws":"W1","task":12}"#;
+        update(&mut app, Msg::Workspaces(Workspaces::fold(journal)));
+        let on_12 = PanelRow::Task("/repo".into(), TaskKey::Number(TaskId(12)));
+        update(&mut app, Msg::SelectPanel(on_12));
         let press = |app: &mut App, code: KeyCode| {
             let msg = ActiveScreen::new(app).on_key(KeyEvent::from(code));
             if let Some(msg) = msg.clone() {
@@ -263,6 +268,161 @@ mod tests {
             ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Enter)),
             Some(Msg::SubmitField)
         );
+    }
+
+    /// A GitHub project `root` with task #7 in `state`, held by the workspace `ws`, and the
+    /// journal lines telling it.
+    fn holding_7(root: &str, ws: &str, state: TaskState) -> (Project, String) {
+        let mut project = Project::new(root);
+        project.backend = Backend::Github;
+        project.tasks = vec![Task::new(TaskKey::Number(TaskId(7)), "Add login", state)];
+        let journal = format!(
+            "{{\"event\":\"launch\",\"ws\":\"{ws}\",\"project\":\"{root}\"}}\n\
+             {{\"event\":\"claim\",\"ws\":\"{ws}\",\"task\":7}}\n"
+        );
+        (project, journal)
+    }
+
+    /// `/a` open with its #7 to do in W1, `/b` with its #7 to test in W2, the inbox focused.
+    fn two_sevens() -> App {
+        let (a, in_a) = holding_7("/a", "W1", TaskState::Todo);
+        let (b, in_b) = holding_7("/b", "W2", TaskState::ToTest);
+        let mut app = App::new(vec![a, b]);
+        update(&mut app, Msg::Workspaces(Workspaces::fold(&(in_a + &in_b))));
+        update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
+        update(&mut app, Msg::Focus(Focus::Sessions));
+        app
+    }
+
+    fn seven_of(root: &str) -> (std::path::PathBuf, TaskKey) {
+        (root.into(), TaskKey::Number(TaskId(7)))
+    }
+
+    fn on_seven_of(root: &str) -> Msg {
+        let (root, key) = seven_of(root);
+        Msg::SelectPanel(PanelRow::Task(root, key))
+    }
+
+    fn asked(app: &App, code: KeyCode) -> Option<Msg> {
+        ActiveScreen::new(app).on_key(KeyEvent::from(code))
+    }
+
+    /// The bottom line of the screen of `app`.
+    fn hint_bar(app: &App) -> anyhow::Result<String> {
+        let mut terminal = Terminal::new(TestBackend::new(160, 20))?;
+        terminal.draw(|frame| {
+            let area = frame.area();
+            frame.render_stateful_widget(ActiveScreen::new(app), area, &mut ScreenState::default());
+        })?;
+        let buffer = terminal.backend().buffer();
+        let line = |y: u16| -> String { (0..160).map(|x| buffer[(x, y)].symbol()).collect() };
+        Ok((0..20).rev().map(line).find(|line| !line.trim().is_empty()).unwrap_or_default())
+    }
+
+    #[test]
+    fn tab_in_the_inbox_runs_the_step_of_its_cursor_in_its_own_project() -> anyhow::Result<()> {
+        let mut app = two_sevens();
+        update(&mut app, on_seven_of("/b"));
+        assert!(hint_bar(&app)?.contains("close"), "{}", hint_bar(&app)?);
+        let msg = asked(&app, KeyCode::Tab).ok_or_else(|| anyhow::anyhow!("no step"))?;
+        let Flow::Act(request) = update(&mut app, msg) else {
+            panic!("a step starts");
+        };
+        assert_eq!(request.root, std::path::Path::new("/b"));
+        let states = app.projects().iter().map(|project| project.tasks[0].is_in_progress());
+        assert_eq!(states.collect::<Vec<_>>(), [false, true]);
+        Ok(())
+    }
+
+    #[test]
+    fn on_a_workspace_of_the_inbox_the_task_keys_do_nothing() -> anyhow::Result<()> {
+        let mut app = two_sevens();
+        update(&mut app, Msg::SelectPanel(row("W2")));
+        for key in [KeyCode::Tab, KeyCode::Char('s'), KeyCode::Char('o'), KeyCode::Char('R')] {
+            assert_eq!(asked(&app, key), None, "{key}");
+        }
+        let hints = hint_bar(&app)?;
+        assert!(hints.contains("archiver"), "{hints}");
+        assert!(!hints.contains("annuler") && !hints.contains("sprint"), "{hints}");
+        for key in [KeyCode::Char('n'), KeyCode::Char('?'), KeyCode::Char('/'), KeyCode::Char('q')] {
+            assert!(asked(&app, key).is_some(), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_inbox_offers_to_cancel_a_task_and_picked_ones() -> anyhow::Result<()> {
+        let mut app = two_sevens();
+        update(&mut app, on_seven_of("/b"));
+        assert!(hint_bar(&app)?.contains("x annuler"), "{}", hint_bar(&app)?);
+        let (root, key) = seven_of("/b");
+        update(&mut app, Msg::ToggleTaskSelection(root, key));
+        update(&mut app, Msg::SelectPanel(row("W1")));
+        assert!(hint_bar(&app)?.contains("x annuler"), "{}", hint_bar(&app)?);
+        Ok(())
+    }
+
+    #[test]
+    fn tasks_picked_in_two_projects_neither_move_nor_start() {
+        let mut app = two_sevens();
+        for root in ["/a", "/b"] {
+            let (root, key) = seven_of(root);
+            update(&mut app, Msg::ToggleTaskSelection(root, key));
+        }
+        for key in [KeyCode::Char('m'), KeyCode::Tab, KeyCode::Char('s')] {
+            let msg = asked(&app, key);
+            assert_eq!(msg.map(|msg| update(&mut app, msg)), Some(Flow::Continue));
+            assert_eq!(app.notice(), Some("sélection : un seul projet à la fois"));
+            assert_eq!((app.mode(), app.move_dialog()), (Mode::Board, None));
+        }
+        let (root, key) = seven_of("/a");
+        update(&mut app, Msg::ToggleTaskSelection(root, key));
+        assert_eq!(app.notice(), None);
+    }
+
+    #[test]
+    fn a_merge_asked_from_the_inbox_merges_in_its_own_project() {
+        let mut app = two_sevens();
+        let mut projects = app.projects().to_vec();
+        projects[1].tasks[0].state = TaskState::ToClose;
+        projects[1].tasks[0].pr = Some(PullRequest {
+            number: 57,
+            state: PrState::Open,
+            url: String::new(),
+            merged_at: None,
+            head: String::new(),
+            base: String::new(),
+        });
+        update(&mut app, Msg::Projects(projects));
+        update(&mut app, on_seven_of("/b"));
+        let msg = asked(&app, KeyCode::Tab);
+        assert_eq!(msg.map(|msg| update(&mut app, msg)), Some(Flow::Continue));
+        let Flow::Act(request) = update(&mut app, Msg::SubmitField) else {
+            panic!("the merge runs");
+        };
+        assert_eq!(request.root, std::path::Path::new("/b"));
+    }
+
+    #[test]
+    fn enter_in_the_inbox_without_a_session_opens_the_task_or_says_so() {
+        let mut app = two_sevens();
+        let mut projects = app.projects().to_vec();
+        let start = SessionTarget::Start {
+            cwd: "/b".into(),
+            prompt: None,
+        };
+        projects[1].tasks[0].target = Some(start.clone());
+        update(&mut app, Msg::Projects(projects));
+        update(&mut app, Msg::SelectPanel(row("W2")));
+        let msg = asked(&app, KeyCode::Enter);
+        msg.map(|msg| update(&mut app, msg));
+        assert_eq!(app.notice(), Some("Aucune session connue"));
+        update(&mut app, on_seven_of("/b"));
+        let msg = asked(&app, KeyCode::Enter);
+        assert_eq!(msg.map(|msg| update(&mut app, msg)), Some(Flow::Open(start)));
+        assert_eq!(app.mode(), Mode::Conversation);
+        let shown = app.conversation().map(|(project, _)| project.name().to_owned());
+        assert_eq!(shown.as_deref(), Some("b"));
     }
 
     /// Workspaces `W1`, `W2` and `W3` of one project, the newest first in the panel, on a

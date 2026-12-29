@@ -2,7 +2,7 @@
 //! write it.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -53,6 +53,17 @@ pub(crate) enum JournalEvent {
         ws: WorkspaceId,
         into: WorkspaceId,
     },
+    /// The TUI asks the board to put this canceled task back: the workspace holding it is out of
+    /// the archive, and stays out until the task is in its state again.
+    Restoring {
+        task: JournalTask,
+        project: PathBuf,
+    },
+    /// The board refused to put this task back.
+    RestoreRefused {
+        task: JournalTask,
+        project: PathBuf,
+    },
     Create(TaskEvent),
     Claim(TaskEvent),
     Release(TaskEvent),
@@ -63,12 +74,16 @@ pub(crate) enum JournalEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct TaskEvent {
     /// None outside any workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) ws: Option<WorkspaceId>,
     pub(super) task: JournalTask,
-    /// The main checkout of the task's project, when the writer could tell it.
-    pub(super) project: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) from: Option<TaskState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) to: Option<TaskState>,
+    /// The main checkout of the project it belongs to, none when it couldn't be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) project: Option<PathBuf>,
 }
 
 /// A task as a line names it: its number, else the slug of a `files` task.
@@ -77,6 +92,36 @@ pub(crate) struct TaskEvent {
 pub(crate) enum JournalTask {
     Number(u32),
     Slug(String),
+}
+
+impl JournalEvent {
+    /// The TUI put the task `key` of the project at `project` in the state `to`, outside any
+    /// workspace: what a board script journals, for a project without one.
+    pub(crate) fn put_in(project: &Path, key: &TaskKey, to: TaskState) -> Self {
+        Self::State(TaskEvent {
+            ws: None,
+            task: key.into(),
+            from: None,
+            to: Some(to),
+            project: Some(project.to_path_buf()),
+        })
+    }
+
+    /// The TUI asks the board to put the task `key` of the project at `project` back.
+    pub(crate) fn restoring(project: &Path, key: &TaskKey) -> Self {
+        Self::Restoring {
+            task: key.into(),
+            project: project.to_path_buf(),
+        }
+    }
+
+    /// The board refused to put the task `key` of the project at `project` back.
+    pub(crate) fn restore_refused(project: &Path, key: &TaskKey) -> Self {
+        Self::RestoreRefused {
+            task: key.into(),
+            project: project.to_path_buf(),
+        }
+    }
 }
 
 impl From<&TaskKey> for JournalTask {

@@ -80,10 +80,11 @@ pub(super) struct Sections<'a> {
 
 impl<'a> Sections<'a> {
     /// The tasks of `project`, whatever order they come in: live sprints by name, their tasks by
-    /// dependency step, done sprints by their last done task.
+    /// dependency step, done sprints by their last done task. A task changed here keeps its place
+    /// until its board answers.
     pub(super) fn of(project: &'a Project) -> Self {
         let (live, done): (Vec<&Task>, Vec<&Task>) =
-            project.tasks.iter().partition(|task| task.state.is_live());
+            project.tasks.iter().partition(|task| task.placed_in().is_live());
         let mut done_group = Group::new(&done, newest_first, newest_first);
         done_group
             .sprints
@@ -139,10 +140,10 @@ fn newest_first(mut tasks: Vec<&Task>) -> Vec<Vec<&Task>> {
 }
 
 fn step(task: &Task) -> u8 {
-    if task.has_pr_to_merge() {
+    if task.placed_in() == TaskState::ToClose && task.has_open_pr() {
         return 0;
     }
-    match task.state {
+    match task.placed_in() {
         TaskState::ToClose => 1,
         TaskState::ToTest => 2,
         TaskState::Coding | TaskState::Grilling => 3,

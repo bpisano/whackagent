@@ -79,7 +79,7 @@ pub struct Task {
     /// Its board lock.
     #[serde(default)]
     pub lock: Option<Lock>,
-    /// Its worktree has commits not pushed or changes not committed.
+    /// Its branch has commits not pushed.
     #[serde(default)]
     pub unpushed: bool,
     /// What its row shows beside its state, computed from this machine's sessions.
@@ -94,9 +94,10 @@ pub struct Task {
     /// Its `id:`, set once by `wa ids`: what a `files` project shows it by.
     #[serde(default)]
     pub display_index: Option<usize>,
-    /// Changed here ahead of its board, which hasn't answered yet: it spins.
+    /// Changed here ahead of its board, which hasn't answered yet: it spins, its row among the
+    /// tasks in this state.
     #[serde(skip)]
-    pub pending: bool,
+    pub pending: Option<TaskState>,
 }
 
 impl Task {
@@ -119,7 +120,7 @@ impl Task {
             target: None,
             plan: None,
             display_index: None,
-            pending: false,
+            pending: None,
         }
     }
 
@@ -141,6 +142,12 @@ impl Task {
             .or_else(|| self.id().map(|id| id.to_string()))
     }
 
+    /// The state whose tasks its row goes among: its own, unless its board hasn't answered yet.
+    #[must_use]
+    pub fn placed_in(&self) -> TaskState {
+        self.pending.unwrap_or(self.state)
+    }
+
     /// Whether work on it goes on: grilled or coded, or its lock held here by a working session.
     #[must_use]
     pub fn is_in_progress(&self) -> bool {
@@ -151,8 +158,13 @@ impl Task {
     /// Whether its pull request waits for a merge: reviewed, still open.
     #[must_use]
     pub fn has_pr_to_merge(&self) -> bool {
-        self.state == TaskState::ToClose
-            && self.pr.as_ref().is_some_and(|pr| pr.state == PrState::Open)
+        self.state == TaskState::ToClose && self.has_open_pr()
+    }
+
+    /// Whether its branch has a pull request open.
+    #[must_use]
+    pub fn has_open_pr(&self) -> bool {
+        self.pr.as_ref().is_some_and(|pr| pr.state == PrState::Open)
     }
 }
 

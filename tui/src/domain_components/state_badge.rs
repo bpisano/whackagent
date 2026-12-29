@@ -50,7 +50,7 @@ pub(crate) const fn question(frame: usize) -> Badge<'static> {
 /// pull request ready to merge, else its state. A lock held here shows its session: spinning
 /// while it works, `?` on a question, `✗` on a blocker, `‖` otherwise.
 pub(crate) fn of_task(task: &Task, frame: usize) -> Badge<'static> {
-    if task.pending {
+    if task.pending.is_some() {
         return pending(frame);
     }
     let state = match task.state {
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn a_canceled_task_its_board_hasnt_confirmed_spins_faint() {
         let task = Task {
-            pending: true,
+            pending: Some(TaskState::Todo),
             ..Task::new(TaskKey::Number(TaskId(42)), "Add login", TaskState::Canceled)
         };
         assert_eq!(of_task(&task, 0), pending(0));

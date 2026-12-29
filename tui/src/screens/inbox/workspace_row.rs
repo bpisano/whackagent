@@ -2,12 +2,13 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
 
 use crate::{
     components::{Badge, Emphasis, Row},
-    domain::{InboxGroup, InboxWorkspace, SessionKind, SessionStatus, Urgency, command_name},
+    domain::{InboxGroup, InboxWorkspace, SessionKind, Urgency, command_name},
     domain_components::state_badge,
     theme::{Tone, colors, glyphs},
 };
 
-/// The title line of a workspace: the icon of its kind, else of what it waits on the user for,
+/// The title line of a workspace: growing dots while it works, else the icon of what it waits on
+/// the user for, else of its kind,
 /// its title, its project in its `hue`, or in the faintest gray while it waits.
 pub(super) struct WorkspaceRow<'a> {
     listed: &'a InboxWorkspace<'a>,
@@ -57,9 +58,8 @@ impl<'a> WorkspaceRow<'a> {
     /// Growing dots while its session works, so a thinking conversation never looks idle.
     fn thinking(&self) -> Option<Badge<'static>> {
         self.listed
-            .session
-            .filter(|session| session.status == SessionStatus::Running)
-            .map(|_| state_badge::thinking(self.frame))
+            .is_thinking()
+            .then(|| state_badge::thinking(self.frame))
     }
 
     fn kind_glyph(&self) -> &'static str {
@@ -85,8 +85,8 @@ impl Widget for WorkspaceRow<'_> {
             InboxGroup::Waiting => (Tone::Faint, Tone::Faint, colors::FAINT),
         };
         let icon = self
-            .action()
-            .or_else(|| self.thinking())
+            .thinking()
+            .or_else(|| self.action())
             .unwrap_or_else(|| Badge::new(self.kind_glyph(), icon_tone));
         let row = Row::new(icon, &self.listed.title)
             .flush()

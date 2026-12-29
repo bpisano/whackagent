@@ -111,7 +111,7 @@ impl<'a> Conversation<'a> {
         match (key.code, &cursor) {
             (KeyCode::Char(' '), TasksCursor::Task(key)) => board::pick(self.task(key)),
             (KeyCode::Tab, TasksCursor::Task(key)) => self.next_step(key).map(board::run_next),
-            (KeyCode::Enter, TasksCursor::Task(key)) => Some(Msg::Open(key.clone())),
+            (KeyCode::Enter, TasksCursor::Task(key)) => Some(self.open_task(key)),
             (KeyCode::Char('x'), TasksCursor::Task(key)) => self.cancel(key),
             (KeyCode::Enter, row @ TasksCursor::Entry(_)) => {
                 let entry = below.session(row)?;
@@ -162,15 +162,34 @@ impl<'a> Conversation<'a> {
         self.cursor(&Below::of(self.app))
     }
 
-    /// `x`: cancels the picked tasks, else the task `key`.
-    fn cancel(&self, key: &TaskKey) -> Option<Msg> {
-        let root = self.app.open_project()?.root();
-        let picked = self.app.picked_task_keys();
-        Some(Msg::Cancel(if picked.is_empty() {
-            vec![(root.to_path_buf(), key.clone())]
+    /// `↵`: opens the conversation of the task `key`, or gives it the keys when it is already on
+    /// screen.
+    fn open_task(&self, key: &TaskKey) -> Msg {
+        let on_screen = self
+            .app
+            .target(key)
+            .is_some_and(|target| self.app.shows(&target));
+        if on_screen {
+            Msg::ToggleConversationFocus
         } else {
-            picked
-        }))
+            Msg::Open(key.clone())
+        }
+    }
+
+    /// `x`: cancels the tasks picked in the panel's project, else the task `key`: those that
+    /// project can change.
+    fn cancel(&self, key: &TaskKey) -> Option<Msg> {
+        let project = self.app.open_project()?;
+        let mut tasks: Vec<TaskKey> = match self.app.selection() {
+            Some(selection) => selection.tasks().cloned().collect(),
+            None => vec![key.clone()],
+        };
+        tasks.retain(|task| board::can_change(project, task));
+        let root = project.root();
+        (!tasks.is_empty()).then(|| {
+            let tasks = tasks.into_iter().map(|task| (root.to_path_buf(), task));
+            Msg::Cancel(tasks.collect())
+        })
     }
 
     /// The task `key` of the open project: the workspace's, once its tasks took the keys.
@@ -1122,6 +1141,52 @@ mod tests {
         assert_eq!(
             Conversation::new(&app, None).on_key(ENTER),
             Some(Msg::Open(TaskKey::Number(TaskId(134))))
+        );
+    }
+
+    #[test]
+    fn enter_on_the_task_of_the_conversation_on_screen_gives_it_the_keys() {
+        let mut project = to_test_workspace().projects()[0].clone();
+        let job = project.sessions[0].job_id();
+        project.tasks[0].target = Some(SessionTarget::Attach { job });
+        let mut app = open_workspace(project, "t", &[134, 136]);
+        press(&mut app, SHIFT_TAB);
+        assert_eq!(
+            Conversation::new(&app, None).on_key(ENTER),
+            Some(Msg::ToggleConversationFocus)
+        );
+        press(&mut app, DOWN);
+        assert_eq!(
+            Conversation::new(&app, None).on_key(ENTER),
+            Some(Msg::Open(TaskKey::Number(TaskId(136))))
+        );
+    }
+
+    #[test]
+    fn x_cancels_the_picks_of_the_panels_project_only() {
+        let mut project = to_test_workspace().projects()[0].clone();
+        project.backend = Backend::Github;
+        let slug = TaskKey::Slug("add-login".to_owned());
+        project
+            .tasks
+            .push(Task::new(slug.clone(), "Add login", TaskState::Todo));
+        let root = project.root().to_path_buf();
+        let mut app = open_workspace(project, "t", &[134, 136]);
+        press(&mut app, SHIFT_TAB);
+        let number = |number| TaskKey::Number(TaskId(number));
+        update(&mut app, Msg::ToggleTaskSelection("/other".into(), number(1)));
+        let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(
+            Conversation::new(&app, None).on_key(x),
+            Some(Msg::Cancel(vec![(root.clone(), number(134))])),
+            "picks elsewhere leave the cursor's"
+        );
+        update(&mut app, Msg::ToggleSelection(number(136)));
+        update(&mut app, Msg::ToggleSelection(slug));
+        assert_eq!(
+            Conversation::new(&app, None).on_key(x),
+            Some(Msg::Cancel(vec![(root, number(136))])),
+            "the board's script knows no slug"
         );
     }
 

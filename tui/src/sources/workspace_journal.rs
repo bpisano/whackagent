@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::domain::{JournalEvent, Reversible, WorkspaceId, Workspaces};
+use crate::domain::{JournalEvent, Reversible, TaskKey, WorkspaceId, Workspaces};
 
 const JOURNAL: &str = ".cache/whackagent/workspaces.jsonl";
 
@@ -47,6 +47,12 @@ impl WorkspaceJournal {
     #[must_use]
     pub fn in_home(home: &Path) -> Self {
         Self::new(home.join(JOURNAL))
+    }
+
+    /// The journal file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// The workspaces the journal tells of, none before its first line.
@@ -92,6 +98,21 @@ impl WorkspaceJournal {
     /// [`JournalError`] when the file can't be read or written.
     pub fn record(&self, action: &Reversible) -> Result<(), JournalError> {
         self.write(|_| (action.journal(), ()))
+    }
+
+    /// Appends that the canceled `tasks` of the project at `project` are asked back, those no
+    /// workspace holds left out: their workspaces leave the archive until the board answers.
+    ///
+    /// # Errors
+    /// [`JournalError`] when the file can't be read or written.
+    pub fn restoring(&self, project: &Path, tasks: &[TaskKey]) -> Result<(), JournalError> {
+        self.write(|workspaces| {
+            let held = tasks
+                .iter()
+                .filter(|task| workspaces.holder(project, task).is_some());
+            let events = held.map(|task| JournalEvent::restoring(project, task));
+            (events.collect(), ())
+        })
     }
 
     /// Appends the events `decide` draws from the workspaces as they are, each stamped `at`. The
@@ -152,7 +173,7 @@ mod tests {
     use anyhow::Context;
 
     use super::*;
-    use crate::domain::{TaskId, TaskKey};
+    use crate::domain::TaskId;
 
     const WRITTEN: &str = r#"{"event":"launch","ws":"W1","kind":"Code","command":"/wa-code #42","session":"s1","project":"/p","at":1}
 {"event":"claim","task":42,"phase":"coding","from":"todo","to":"coding","ws":"W1","project":"/p","at":2}
@@ -178,6 +199,22 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&path)?.lines().count(), 3);
         assert_eq!(journal.read()?.get(&w1).map(|w1| w1.archived), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn a_task_asked_back_unarchives_its_workspace_one_outside_writes_nothing() -> anyhow::Result<()>
+    {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("workspaces.jsonl");
+        fs::write(&path, WRITTEN)?;
+        let journal = WorkspaceJournal::new(&path);
+        let w1 = WorkspaceId("W1".to_owned());
+        journal.archive(|_| vec![w1.clone()])?;
+        let tasks = [42, 43].map(|number| TaskKey::Number(TaskId(number)));
+        journal.restoring(Path::new("/p"), &tasks)?;
+        assert_eq!(journal.read()?.get(&w1).map(|w1| w1.archived), Some(false));
+        assert_eq!(fs::read_to_string(&path)?.lines().count(), 4);
         Ok(())
     }
 

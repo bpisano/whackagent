@@ -171,6 +171,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// The job it runs as, or ran as once ended: the start of its id in a terminal tab, as the
+    /// workspaces know it.
+    #[must_use]
+    pub fn job_id(&self) -> JobId {
+        self.job.clone().unwrap_or_else(|| self.id.job())
+    }
+
     /// Where going to it leads: its background job, else its terminal tab, else, once it
     /// ended, its conversation resumed.
     #[must_use]

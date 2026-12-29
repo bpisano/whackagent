@@ -17,22 +17,25 @@ pub use release::ReleaseMsg;
 pub use search::{Search, SearchHit, SearchMsg};
 
 use crate::{
-    actions::{Action, Request},
+    actions::{Action, Change, Request},
     components::Edit,
     domain::{
-        Backend, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
+        Backend, ChangeId, EntryId, InboxWorkspace, JobId, Launch as SkillLaunch, Launched, Mark, NextStep,
         PendingTask, Project, Reversible, Selection, Session, SessionId, SessionStatus,
-        SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoStack, Urgency, WorkspaceId,
+        SessionTarget, Tabs, Task, TaskKey, TaskMove, TaskState, UndoId, UndoStack, Urgency, WorkspaceId,
         WorkspaceView, Workspaces,
     },
     theme::{ProjectHue, spacing},
 };
 
-const NO_SESSION_KNOWN: &str = "Aucune session connue";
+/// Said when `↵` leads to no session the sync lists.
+pub(crate) const NO_SESSION_KNOWN: &str = "Aucune session connue";
 /// Said when `espace` would pick a workspace beside tasks.
 const TASKS_ONLY: &str = "sélection : tâches seulement";
 /// Said when `espace` would pick a task beside workspaces.
 const WORKSPACES_ONLY: &str = "sélection : workspaces seulement";
+/// Said when a key acts on one project's tasks and those picked are in several.
+pub(crate) const ONE_PROJECT_ONLY: &str = "sélection : un seul projet à la fois";
 /// Said when `u` finds nothing to undo.
 const NOTHING_TO_UNDO: &str = "rien à annuler";
 /// Said when `r` finds nothing to redo.
@@ -93,6 +96,15 @@ pub enum Side {
     Right,
 }
 
+/// What a step that only grills one draft does with its grill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoneGrill {
+    /// Its conversation fills the screen.
+    Opens,
+    /// It starts in the background, like several at once.
+    Background,
+}
+
 /// What tells one screen from another: a search ends when it changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Screen {
@@ -134,7 +146,6 @@ pub enum UpdateProgress<'a> {
 pub enum TasksCursor {
     /// One of its tasks.
     Task(TaskKey),
-    /// The entry of its history at this index, newest first.
     /// An entry of its workspace's timeline.
     Entry(EntryId),
 }
@@ -316,6 +327,8 @@ pub enum Msg {
     Quit,
     /// The projects as the sync sees them now: the cached snapshot first, then live data.
     Projects(Vec<Project>),
+    /// Time passed on what the projects show: the ages are drawn again.
+    Aged,
     /// Slow work in flight, none once it all landed.
     Progress(Option<SyncProgress>),
     /// News of the whackagent release newer than this TUI, or of its install.
@@ -398,8 +411,15 @@ pub enum Msg {
     ToggleSelection(TaskKey),
     /// Empty the open project's selection.
     ClearSelection,
-    /// Open a text field above the toolbar.
+    /// Run this action on the project at this root, open or not.
+    ActIn(PathBuf, Action),
+    /// Go to the session of this task of the project at this root, as [`Msg::Open`] does: its
+    /// project opens with it.
+    OpenIn(PathBuf, TaskKey),
+    /// Open a text field above the toolbar, for the open project.
     OpenField(Purpose),
+    /// Open a text field above the toolbar, for the project at this root, open or not.
+    OpenFieldIn(PathBuf, Purpose),
     /// Edit the open field's text.
     EditField(Edit),
     /// Fill the open field with the sprint its text starts.
@@ -427,9 +447,11 @@ pub enum Msg {
     Undo,
     /// Run again the last action undone.
     Redo,
-    /// The board answered for these tasks of the project at `root`, changed on screen ahead
-    /// of it: why it refused, none when it agreed.
+    /// The board answered the change `change` for these tasks of the project at `root`, changed
+    /// on screen ahead of it: why it refused, none when it agreed.
     Settled {
+        /// The change it answers, no other one of the same tasks.
+        change: ChangeId,
         /// The project's main checkout.
         root: PathBuf,
         /// The tasks changed.
@@ -511,14 +533,55 @@ pub enum Flow {
     /// Close the conversation's `claude attach`, then run this action away from the UI thread,
     /// then draw.
     DetachThen(Request),
-    /// Run these actions away from the UI thread, each on its own, then draw.
-    Acts(Vec<Request>),
+    /// Run these changes away from the UI thread, those of one project in order, then draw. The
+    /// journal is told first of the tasks asked back.
+    Acts(Vec<Change>),
     /// Run this action away from the UI thread, then draw.
     Act(Request),
     /// Install the release with this tag away from the UI thread, then draw.
     Install(String),
     /// Restore the terminal and start the TUI again, on the release just installed.
     Relaunch,
+}
+
+/// A reversible action sent to the boards, until they answered for each of its tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InFlight {
+    action: Reversible,
+    /// The action of the undo stack it runs, or takes back when `undoing`.
+    entry: UndoId,
+    undoing: bool,
+    waiting: BTreeSet<(PathBuf, TaskKey)>,
+    /// The tasks refused so far, by why.
+    refused: Vec<(String, Vec<TaskKey>)>,
+}
+
+impl InFlight {
+    /// The state it puts the task `key` of the project at `root` in.
+    fn state_of(&self, root: &Path, key: &TaskKey) -> Option<TaskState> {
+        let (tasks, canceled) = self.action.changed_tasks()?;
+        tasks
+            .iter()
+            .find(|(changed_in, task)| changed_in == root && task.key == *key)
+            .map(|(_, task)| if canceled { TaskState::Canceled } else { task.state })
+    }
+
+    /// Adds the task `key`, refused for `why`.
+    fn refuse(&mut self, key: &TaskKey, why: String) {
+        match self.refused.iter_mut().find(|(said, _)| *said == why) {
+            Some((_, tasks)) => tasks.push(key.clone()),
+            None => self.refused.push((why, vec![key.clone()])),
+        }
+    }
+
+    /// The tasks refused so far, each with why: `#12 #13 : gh injoignable`.
+    fn refusals(&self) -> String {
+        let said = self.refused.iter().map(|(why, tasks)| {
+            let refs: Vec<String> = tasks.iter().map(ToString::to_string).collect();
+            format!("{} : {why}", refs.join(" "))
+        });
+        said.collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// Everything the TUI shows, owned in one place.
@@ -533,6 +596,8 @@ pub struct App {
     unfolded_plans: BTreeMap<PathBuf, BTreeSet<TaskKey>>,
     selections: BTreeMap<PathBuf, Selection>,
     field: Option<Field>,
+    /// The project the open field acts on, none for the open one.
+    field_root: Option<PathBuf>,
     mode: Mode,
     launch: Launch,
     refresh: Option<Refresh>,
@@ -560,7 +625,9 @@ pub struct App {
     pending: BTreeMap<(PathBuf, TaskKey), PendingTask>,
     move_dialog: Option<MoveDialog>,
     /// The reversible actions sent to the boards, waiting for their answer.
-    in_flight: Vec<Reversible>,
+    in_flight: BTreeMap<ChangeId, InFlight>,
+    /// How many changes were sent to the boards.
+    changes: u64,
     undo: UndoStack,
     new_release: Option<String>,
     installing: Option<usize>,
@@ -592,6 +659,7 @@ impl App {
             unfolded_plans: BTreeMap::new(),
             selections: BTreeMap::new(),
             field: None,
+            field_root: None,
             mode: Mode::Board,
             launch: Launch::Syncing(None),
             refresh: None,
@@ -618,7 +686,8 @@ impl App {
             launched: BTreeMap::new(),
             pending: BTreeMap::new(),
             move_dialog: None,
-            in_flight: Vec::new(),
+            in_flight: BTreeMap::new(),
+            changes: 0,
             undo: UndoStack::default(),
             new_release: None,
             installing: None,
@@ -724,7 +793,7 @@ impl App {
     pub fn is_animating(&self) -> bool {
         if self.mode == Mode::Conversation {
             return self.workspace_tasks().iter().any(|task| {
-                task.is_in_progress() || task.pending || task.mark == Some(Mark::Asking)
+                task.is_in_progress() || task.pending.is_some() || task.mark == Some(Mark::Asking)
             });
         }
         matches!(self.launch, Launch::Syncing(_))
@@ -735,13 +804,28 @@ impl App {
                 .open_project()
                 .is_some_and(|project| project.tasks.iter().any(Task::is_in_progress))
             || self.panel_shows(Urgency::Running)
+            || self.panel_thinks()
             || self.shows_a_question()
             || self.is_waiting_for_a_board()
+            || self.asks_to_merge()
+    }
+
+    /// Whether the merge confirm shows: its `?` pulses.
+    fn asks_to_merge(&self) -> bool {
+        matches!(
+            self.field.as_ref().map(Field::purpose),
+            Some(Purpose::Next(_))
+        )
     }
 
     /// Whether a task changed here waits for its board to answer: it spins.
     fn is_waiting_for_a_board(&self) -> bool {
         self.pending.values().any(|pending| !pending.settled)
+    }
+
+    /// Whether the inbox shows a workspace whose own conversation works: its dots grow.
+    fn panel_thinks(&self) -> bool {
+        self.shows_sessions_panel() && self.inbox().iter().any(InboxWorkspace::is_thinking)
     }
 
     /// Whether the inbox shows a workspace or one of its tasks in `urgency`.
@@ -951,13 +1035,30 @@ impl App {
         self.field.as_ref()
     }
 
+    /// The project the text field acts on: the open one, unless the inbox asked for another.
+    #[must_use]
+    pub fn field_project(&self) -> Option<&Project> {
+        match &self.field_root {
+            Some(root) => self.project_at(root),
+            None => self.open_project(),
+        }
+    }
+
+    /// The project at `root`, none once the sync lists it no more.
+    #[must_use]
+    pub fn project_at(&self, root: &Path) -> Option<&Project> {
+        self.projects()
+            .iter()
+            .find(|project| project.root() == root)
+    }
+
     /// The sprint the open sprint field's text starts, to complete it.
     #[must_use]
     pub fn completion(&self) -> Option<&str> {
         let field = self.field.as_ref()?;
         match field.purpose() {
             Purpose::Sprint(_) => self
-                .open_project()?
+                .field_project()?
                 .sprint_completing(field.input().value()),
             Purpose::Release { .. } | Purpose::Next(_) => None,
         }
@@ -1124,6 +1225,7 @@ impl App {
             });
             !selection.is_empty()
         });
+        self.forget_refusal_without_picks();
         let live: BTreeSet<&JobId> = projects
             .iter()
             .flat_map(|project| &project.sessions)
@@ -1290,9 +1392,30 @@ impl App {
 
     /// Empties the inbox's selection once the keys left it.
     fn leave_panel(&mut self) {
-        if self.focus() != Focus::Sessions {
-            self.picked_workspaces.clear();
+        if self.focus() != Focus::Sessions && !self.picked_workspaces.is_empty() {
+            self.clear_workspaces();
         }
+    }
+
+    /// Takes out every workspace picked.
+    fn clear_workspaces(&mut self) {
+        self.picked_workspaces.clear();
+        self.forget_pick_refusal();
+    }
+
+    /// [`Self::forget_pick_refusal`] once the sync took the last pick out.
+    fn forget_refusal_without_picks(&mut self) {
+        if self.selections.is_empty() && self.picked_workspaces.is_empty() {
+            self.forget_pick_refusal();
+        }
+    }
+
+    /// Drops the notice refusing a pick, once another one went through or none is left: it hides
+    /// how many are picked. Any other notice stays.
+    fn forget_pick_refusal(&mut self) {
+        let refusals = [TASKS_ONLY, WORKSPACES_ONLY, ONE_PROJECT_ONLY];
+        self.notice
+            .take_if(|notice| refusals.contains(&notice.as_str()));
     }
 
     /// Takes the journal's `workspaces`: one archived since leaves the inbox's selection, a
@@ -1300,6 +1423,7 @@ impl App {
     fn set_workspaces(&mut self, workspaces: Workspaces) -> Flow {
         self.picked_workspaces
             .retain(|id| workspaces.get(id).is_some_and(|found| !found.archived));
+        self.forget_refusal_without_picks();
         self.workspaces = workspaces;
         self.archive_dropped()
     }
@@ -1307,7 +1431,7 @@ impl App {
     /// Archives the workspaces `ids` not archived yet on screen at once, the journal written
     /// next, kept for `u`, and empties the inbox's selection.
     fn archive_workspaces(&mut self, ids: Vec<WorkspaceId>) -> Flow {
-        self.picked_workspaces.clear();
+        self.clear_workspaces();
         let ids: Vec<WorkspaceId> = ids
             .into_iter()
             .filter(|id| self.workspaces.get(id).is_some_and(|found| !found.archived))
@@ -1315,15 +1439,14 @@ impl App {
         if ids.is_empty() {
             return Flow::Continue;
         }
-        let archive = Reversible::Archive(ids);
-        self.undo.record(archive.clone());
-        self.apply(archive, Instant::now())
+        self.run(Reversible::Archive(ids))
     }
 
     /// Gives `tasks`, each of the project at its root, to the workspace `to`, or to none, on
     /// screen at once, the journal written next, kept for `u`, and empties the picks.
     fn move_tasks(&mut self, tasks: &[(PathBuf, TaskKey)], to: Option<&WorkspaceId>) -> Flow {
         self.selections.clear();
+        self.forget_pick_refusal();
         let moves: Vec<TaskMove> = tasks
             .iter()
             .map(|(root, task)| TaskMove {
@@ -1336,21 +1459,23 @@ impl App {
         if moves.is_empty() {
             return Flow::Continue;
         }
-        let action = Reversible::Move(moves);
-        self.undo.record(action.clone());
-        self.apply(action, Instant::now())
+        self.run(Reversible::Move(moves))
     }
 
-    /// Opens the dialog asking where to move `tasks`: the workspaces of their project the inbox
-    /// lists, then none.
+    /// Opens the dialog asking where to move `tasks`: the workspaces of their project not
+    /// archived, then none. Tasks of several projects share no workspace: a notice says so.
     fn show_move_dialog(&mut self, tasks: Vec<(PathBuf, TaskKey)>) {
         let Some((root, _)) = tasks.first() else {
             return;
         };
+        if tasks.iter().any(|(other, _)| other != root) {
+            self.notice = Some(ONE_PROJECT_ONLY.to_owned());
+            return;
+        }
         let choices = self
             .inbox()
             .into_iter()
-            .filter(|listed| listed.project.root() == root)
+            .filter(|listed| listed.project.root() == root && !listed.workspace.archived)
             .map(|listed| Some(listed.workspace.id.clone()))
             .chain([None])
             .collect();
@@ -1403,6 +1528,7 @@ impl App {
         if !self.picked_workspaces.remove(&id) {
             self.picked_workspaces.insert(id);
         }
+        self.forget_pick_refusal();
     }
 
     fn toggle_done(&mut self) {
@@ -1446,6 +1572,48 @@ impl App {
             _ => self.back.clear(),
         }
         self.show_conversation(target, subject);
+    }
+
+    /// [`Self::enter_conversation`] on a task of the project at `root`, which opens with it: the
+    /// conversation of a task reads the open project.
+    fn enter_conversation_in(
+        &mut self,
+        root: PathBuf,
+        target: &SessionTarget,
+        subject: SubjectKey,
+    ) {
+        self.enter_conversation(target, subject);
+        self.open = Some(root);
+    }
+
+    /// Opens the conversation of the task `key` of the project at `root`, as ↵ on its board
+    /// does. The open project stays when nothing opens.
+    fn open_task_in(&mut self, root: PathBuf, key: TaskKey) -> Flow {
+        let open = self.open.replace(root);
+        let flow = self.open_task(key);
+        if self.mode != Mode::Conversation {
+            self.open = open;
+        }
+        flow
+    }
+
+    /// Whether the conversation on screen is the one `target` leads to, still running.
+    #[must_use]
+    pub fn shows(&self, target: &SessionTarget) -> bool {
+        if self.mode != Mode::Conversation || self.attach_failed.is_some() {
+            return false;
+        }
+        let shown = self.conversation_session().map(|(_, session)| session);
+        match (target, &self.lookup) {
+            (SessionTarget::Attach { job }, Some(SessionLookup::Job(shown))) => job == shown,
+            (SessionTarget::Attach { job }, _) => {
+                shown.is_some_and(|session| session.job_id() == *job)
+            }
+            (SessionTarget::Resume { session, .. }, Some(SessionLookup::Known(shown))) => {
+                session == shown
+            }
+            _ => false,
+        }
     }
 
     /// Shows the conversation of `subject` `target` opens inside the TUI.
@@ -1622,10 +1790,11 @@ impl App {
     /// stopped, its workspace isn't listed.
     #[must_use]
     pub fn is_dropped(&self, session: &Session) -> bool {
-        self.dropped_jobs.contains(&job_of(session))
+        self.dropped_jobs.contains(&session.job_id())
     }
 
-    /// The background jobs whose session, or one of its agents, works or waits on the user.
+    /// The jobs whose session, or one of its agents, works or waits on the user: the workspaces
+    /// tell a session opened in a terminal tab by its job too.
     #[must_use]
     pub fn busy_jobs(&self) -> BTreeSet<JobId> {
         let sessions = || self.projects().iter().flat_map(|project| &project.sessions);
@@ -1635,7 +1804,7 @@ impl App {
             .collect();
         sessions()
             .filter(|session| busy.contains(&session.id))
-            .filter_map(|session| session.job.clone())
+            .map(Session::job_id)
             .collect()
     }
 
@@ -1783,6 +1952,7 @@ impl App {
         if selection.is_empty() {
             self.clear_selection();
         }
+        self.forget_pick_refusal();
     }
 
     /// Picks the live task `key` of the project at `root` or takes it out, unless workspaces
@@ -1806,12 +1976,14 @@ impl App {
         if selection.is_empty() {
             self.selections.remove(root);
         }
+        self.forget_pick_refusal();
     }
 
     fn clear_selection(&mut self) {
         if let Some(open) = &self.open {
             self.selections.remove(open);
         }
+        self.forget_pick_refusal();
     }
 
     fn edit_field(&mut self, edit: Edit) {
@@ -1834,22 +2006,54 @@ impl App {
             return Flow::Continue;
         };
         self.field = None;
-        self.act(action)
+        match self.field_root.take() {
+            Some(root) => self.act_in(&root, action, LoneGrill::Opens),
+            None => self.act(action),
+        }
+    }
+
+    /// Closes the text field, dropping its text.
+    fn close_field(&mut self) {
+        self.field = None;
+        self.field_root = None;
+    }
+
+    /// Opens the project of the tab `index`, the first being 0; nothing when there is none.
+    fn open_tab(&mut self, index: usize) -> Flow {
+        let Some(project) = self.projects().get(index) else {
+            return Flow::Continue;
+        };
+        self.open = Some(project.root().to_path_buf());
+        Flow::SaveTabs
+    }
+
+    /// Opens a field asking for `purpose` on the project at `root`, the open one when none. The
+    /// next step starts its sessions at once and asks for its merges only.
+    fn open_field(&mut self, root: Option<PathBuf>, purpose: Purpose) -> Flow {
+        if let Purpose::Next(step) = purpose {
+            return self.ask_merge(root, step);
+        }
+        self.field = Some(Field::new(purpose));
+        self.field_root = root;
+        Flow::Continue
     }
 
     /// Cancels the live tasks among `tasks`, each of the project at its root, on screen at once,
-    /// kept for `u`, and empties the picks.
+    /// kept for `u`, and empties the picks. One just launched is kept as it was before its
+    /// launch, which no longer shows.
     fn cancel(&mut self, tasks: &[(PathBuf, TaskKey)]) -> Flow {
         let live: Vec<(PathBuf, Task)> = tasks
             .iter()
             .filter_map(|(root, key)| {
-                let task = self
+                let shown = self
                     .projects()
                     .iter()
                     .find(|project| project.root() == root)?
                     .tasks
                     .iter()
                     .find(|task| task.key == *key && task.state.is_live())?;
+                let launched = self.launched.get(&(root.clone(), key.clone()));
+                let task = launched.map_or(shown, |launched| &launched.real);
                 Some((root.clone(), task.clone()))
             })
             .collect();
@@ -1858,9 +2062,13 @@ impl App {
         if live.is_empty() {
             return Flow::Continue;
         }
-        let cancel = Reversible::Cancel(live);
-        self.undo.record(cancel.clone());
-        self.apply(cancel, Instant::now())
+        self.run(Reversible::Cancel(live))
+    }
+
+    /// Does `action` now, kept for `u`.
+    fn run(&mut self, action: Reversible) -> Flow {
+        let entry = self.undo.record(action.clone());
+        self.apply(action, entry, false, Instant::now())
     }
 
     /// Takes back the last reversible action, or runs again the last one undone when `redo`:
@@ -1871,28 +2079,27 @@ impl App {
         } else {
             (self.undo.undo(), NOTHING_TO_UNDO)
         };
-        let Some(action) = action else {
+        let Some((entry, action)) = action else {
             self.notice = Some(nothing.to_owned());
             return Flow::Continue;
         };
         self.notice = None;
-        self.apply(action, Instant::now())
+        self.apply(action, entry, !redo, Instant::now())
     }
 
     /// Shows `action` done from `now` on, and hands what tells it to the boards to the event
-    /// loop.
-    fn apply(&mut self, action: Reversible, now: Instant) -> Flow {
-        let (tasks, canceled) = match &action {
-            Reversible::Cancel(tasks) => (tasks, true),
-            Reversible::Restore(tasks) => (tasks, false),
-            Reversible::Archive(_) | Reversible::Unarchive(_) | Reversible::Move(_) => {
-                self.workspaces.ahead(action.journal());
-                self.picked_workspaces
-                    .retain(|id| self.workspaces.get(id).is_some_and(|found| !found.archived));
-                return Flow::Journal(action);
-            }
+    /// loop, task by task. It runs the action `entry` of the undo stack, or takes it back when
+    /// `undoing`.
+    fn apply(&mut self, action: Reversible, entry: UndoId, undoing: bool, now: Instant) -> Flow {
+        self.workspaces.ahead(action.journal());
+        let Some((tasks, canceled)) = action.changed_tasks() else {
+            self.picked_workspaces
+                .retain(|id| self.workspaces.get(id).is_some_and(|found| !found.archived));
+            return Flow::Journal(action);
         };
-        let mut requests: Vec<Request> = Vec::new();
+        let id = ChangeId(self.changes);
+        self.changes += 1;
+        let mut changes: Vec<Change> = Vec::new();
         for (root, task) in tasks {
             let state = if canceled {
                 TaskState::Canceled
@@ -1901,6 +2108,7 @@ impl App {
             };
             let key = (root.clone(), task.key.clone());
             let earlier = self.pending.remove(&key);
+            let launched = self.launched.remove(&key);
             let Some(project) = self
                 .projects
                 .iter_mut()
@@ -1910,84 +2118,97 @@ impl App {
                 continue;
             };
             let listed = project.tasks.iter().position(|shown| shown.key == task.key);
-            let pending = match (earlier, listed) {
-                // The board holds the earlier change, or soon will.
-                (Some(earlier), _) => {
-                    let real = Task {
-                        pending: false,
-                        ..earlier.shown()
-                    };
-                    PendingTask::new(real, earlier.listed, state, now)
-                }
-                (None, Some(index)) => {
-                    PendingTask::new(project.tasks[index].clone(), true, state, now)
-                }
-                (None, None) => PendingTask::new(task.clone(), false, state, now),
+            let (real, was_listed) = match (earlier, launched, listed) {
+                // The board holds the earlier change.
+                (Some(earlier), _, _) if earlier.settled => (earlier.shown(), earlier.listed),
+                // It may refuse it: its answer tells.
+                (Some(earlier), _, _) => (earlier.real, earlier.listed),
+                (None, Some(launched), Some(_)) => (launched.real, true),
+                (None, _, Some(index)) => (project.tasks[index].clone(), true),
+                (None, _, None) => (task.clone(), false),
             };
+            let pending = PendingTask::new(id, real, was_listed, state, now);
             match listed {
                 Some(index) => project.tasks[index] = pending.shown(),
                 None => project.tasks.push(pending.shown()),
             }
             self.pending.insert(key, pending);
-            let index = requests
-                .iter()
-                .position(|request| request.root == *root)
-                .unwrap_or_else(|| {
-                    requests.push(Request {
-                        root: root.clone(),
-                        backend: project.backend,
-                        action: if canceled {
-                            Action::Cancel { tasks: Vec::new() }
-                        } else {
-                            Action::Restore { tasks: Vec::new() }
-                        },
-                    });
-                    requests.len() - 1
-                });
-            match &mut requests[index].action {
-                Action::Cancel { tasks } => tasks.push(task.key.clone()),
-                Action::Restore { tasks } => tasks.push((task.key.clone(), state)),
-                _ => {}
-            }
+            let action = if canceled {
+                Action::Cancel {
+                    tasks: vec![task.key.clone()],
+                }
+            } else {
+                Action::Restore {
+                    tasks: vec![(task.key.clone(), state)],
+                }
+            };
+            changes.push(Change {
+                id,
+                request: Request {
+                    root: root.clone(),
+                    backend: project.backend,
+                    action,
+                },
+            });
         }
-        self.in_flight.push(action);
-        Flow::Acts(requests)
+        let waiting = tasks
+            .iter()
+            .map(|(root, task)| (root.clone(), task.key.clone()))
+            .filter(|task| self.pending.contains_key(task))
+            .collect();
+        let in_flight = InFlight {
+            entry,
+            undoing,
+            waiting,
+            refused: Vec::new(),
+            action,
+        };
+        self.in_flight.insert(id, in_flight);
+        Flow::Acts(changes)
     }
 
-    /// Takes the board's answer for `tasks` of the project at `root`: they spin no more; a
-    /// refusal puts them back as the sync last showed them, takes the action off the undo
-    /// stack, and says why.
-    fn settled(&mut self, root: &Path, tasks: &[TaskKey], failure: Option<String>) {
-        let ours = |action: &Reversible| match action {
-            Reversible::Cancel(changed) | Reversible::Restore(changed) => changed
-                .iter()
-                .any(|(changed_in, task)| changed_in == root && tasks.contains(&task.key)),
-            Reversible::Archive(_) | Reversible::Unarchive(_) | Reversible::Move(_) => false,
-        };
-        let action = self
-            .in_flight
-            .iter()
-            .position(ours)
-            .map(|index| self.in_flight.remove(index));
-        let Some(why) = failure else {
-            for key in tasks {
-                let shown = self.pending.get_mut(&(root.to_path_buf(), key.clone()));
-                if let Some(pending) = shown {
+    /// Takes the board's answer to `change` for `tasks` of the project at `root`: they spin no
+    /// more; a refusal puts them back as the sync last showed them, takes them alone off the
+    /// undo stack, and says why. A task changed again since keeps showing that newer change.
+    fn settled(
+        &mut self,
+        change: ChangeId,
+        root: &Path,
+        tasks: &[TaskKey],
+        failure: Option<&str>,
+    ) {
+        for key in tasks {
+            let task = (root.to_path_buf(), key.clone());
+            let pending = self.pending.get_mut(&task);
+            let is_last = pending.as_ref().is_some_and(|pending| pending.change == change);
+            let Some(in_flight) = self.in_flight.get_mut(&change) else {
+                continue;
+            };
+            in_flight.waiting.remove(&task);
+            let Some(why) = failure else {
+                let Some(pending) = pending else {
+                    continue;
+                };
+                if is_last {
                     pending.settled = true;
                     let shown = pending.shown();
                     self.show(root, shown);
+                } else if let Some(state) = in_flight.state_of(root, key) {
+                    // Where a refusal of the newer change puts it back.
+                    pending.real.state = state;
                 }
+                continue;
+            };
+            in_flight.refuse(key, why.to_owned());
+            self.notice = Some(in_flight.refusals());
+            self.undo
+                .refused(in_flight.entry, in_flight.undoing, root, key);
+            if is_last {
+                self.put_back(root, key);
             }
-            return;
-        };
-        for key in tasks {
-            self.put_back(root, key);
         }
-        if let Some(action) = action {
-            self.undo.failed(&action);
-        }
-        let refs: Vec<String> = tasks.iter().map(ToString::to_string).collect();
-        self.notice = Some(format!("{} : {why}", refs.join(" ")));
+        self.in_flight
+            .retain(|_, in_flight| !in_flight.waiting.is_empty());
     }
 
     /// Puts the task `key` of the project at `root`, changed ahead of its board, back as the
@@ -2030,21 +2251,41 @@ impl App {
         }
     }
 
-    /// Starts the sessions of `step` at once and asks before its merges, which have no undo.
-    fn ask_merge(&mut self, step: NextStep) -> Flow {
+    /// Starts the sessions of `step` at once, on the project at `root`, the open one when none,
+    /// and asks before its merges, which have no undo. Nothing it starts hides the question: a
+    /// lone grill goes to the background too.
+    fn ask_merge(&mut self, root: Option<PathBuf>, step: NextStep) -> Flow {
+        let merges = step.clone().only_merges();
+        let grill = if merges.is_some() {
+            LoneGrill::Background
+        } else {
+            LoneGrill::Opens
+        };
+        let on = root.clone().or_else(|| self.open.clone());
         let flow = step
-            .clone()
             .without_merges()
-            .map_or(Flow::Continue, |launches| self.act(Action::Next(launches)));
-        self.field = step.only_merges().map(|merges| Field::new(Purpose::Next(merges)));
+            .zip(on)
+            .map_or(Flow::Continue, |(launches, root)| {
+                self.act_in(&root, Action::Next(launches), grill)
+            });
+        self.field = merges.map(|merges| Field::new(Purpose::Next(merges)));
+        self.field_root = root;
         flow
     }
 
-    /// Hands `action` to the event loop for the open project, and empties its selection. An
-    /// update asked while one is pending does nothing; a step that only grills one draft opens
-    /// its grill instead.
+    /// Hands `action` to the event loop for the open project.
     fn act(&mut self, action: Action) -> Flow {
-        let Some(project) = self.open_project() else {
+        let Some(root) = self.open.clone() else {
+            return Flow::Continue;
+        };
+        self.act_in(&root, action, LoneGrill::Opens)
+    }
+
+    /// Hands `action` to the event loop for the project at `root`, and empties its selection. An
+    /// update asked while one is pending does nothing; a step that only grills one draft opens
+    /// its grill instead when `grill` says so.
+    fn act_in(&mut self, root: &Path, action: Action, grill: LoneGrill) -> Flow {
+        let Some(project) = self.project_at(root) else {
             return Flow::Continue;
         };
         let request = Request {
@@ -2058,26 +2299,30 @@ impl App {
             }
             self.updates.insert(request.root.clone(), UpdateJob::Asked);
         }
-        let mut grill = None;
+        let mut opened = None;
         if let Action::Next(step) = &request.action {
             self.launch(&request.root, step, Instant::now());
-            grill = step.lone_grill().cloned();
+            opened = step
+                .lone_grill()
+                .filter(|_| grill == LoneGrill::Opens)
+                .cloned();
         }
-        self.clear_selection();
+        self.selections.remove(root);
         self.notice = None;
-        match grill {
+        match opened {
             Some(task) => self.open_grill(request.root, task),
             None => Flow::Act(request),
         }
     }
 
-    /// Starts a new session grilling the draft `task` of the project at `root`, and shows it.
+    /// Starts a new session grilling the draft `task` of the project at `root`, and shows it,
+    /// its project open.
     fn open_grill(&mut self, root: PathBuf, task: TaskKey) -> Flow {
         let target = SessionTarget::Start {
-            cwd: root,
+            cwd: root.clone(),
             prompt: Some(SkillLaunch::Grill(task.clone()).to_string()),
         };
-        self.enter_conversation(&target, SubjectKey::Task(task));
+        self.enter_conversation_in(root, &target, SubjectKey::Task(task));
         Flow::Open(target)
     }
 
@@ -2243,11 +2488,6 @@ impl App {
     }
 }
 
-/// The background job `session` runs in, or ran in once ended.
-fn job_of(session: &Session) -> JobId {
-    session.job.clone().unwrap_or_else(|| session.id.job())
-}
-
 /// What ↵ says on a lock held here that no known session holds: the way out.
 fn no_session_known(key: &TaskKey) -> String {
     let task = match key {
@@ -2291,10 +2531,11 @@ impl App {
             Msg::Undo => return self.undo(false),
             Msg::Redo => return self.undo(true),
             Msg::Settled {
+                change,
                 root,
                 tasks,
                 failure,
-            } => self.settled(&root, &tasks, failure),
+            } => self.settled(change, &root, &tasks, failure.as_deref()),
             _ => {}
         }
         Flow::Continue
@@ -2331,13 +2572,7 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
             app.switch_tab(side);
             return Flow::SaveTabs;
         }
-        Msg::OpenTab(index) => {
-            let Some(project) = app.projects().get(index) else {
-                return Flow::Continue;
-            };
-            app.open = Some(project.root().to_path_buf());
-            return Flow::SaveTabs;
-        }
+        Msg::OpenTab(index) => return app.open_tab(index),
         Msg::MoveTab(side) => {
             app.move_tab(side);
             return Flow::SaveTabs;
@@ -2358,11 +2593,11 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::Workspaces(workspaces) => return app.set_workspaces(workspaces),
         Msg::ArchiveWorkspaces(ids) => return app.archive_workspaces(ids),
         Msg::ToggleWorkspaceSelection(id) => app.toggle_workspace_selection(id),
-        Msg::ClearWorkspaceSelection => app.picked_workspaces.clear(),
+        Msg::ClearWorkspaceSelection => app.clear_workspaces(),
         Msg::ToggleTaskSelection(root, key) => app.toggle_task_selection(&root, key),
         Msg::ClearPicks => {
-            app.picked_workspaces.clear();
             app.selections.clear();
+            app.clear_workspaces();
         }
         Msg::FocusWorkspace(id) => app.focus_workspace(id),
         Msg::OpenSession(id) => return app.open_session(&id),
@@ -2383,19 +2618,21 @@ fn apply(app: &mut App, msg: Msg) -> Flow {
         Msg::Paste(text) if app.mode == Mode::Conversation && app.attach_failed.is_none() => {
             return Flow::Paste(text);
         }
-        Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
+        Msg::Aged | Msg::Input(_) | Msg::Paste(_) | Msg::Mouse(_) => {}
         Msg::AttachFailed(code) => app.attach_ended(code),
         Msg::Detach => return app.detach(),
         Msg::Back => return app.go_back(),
         Msg::ToggleSelection(task) => app.toggle_selection(task),
         Msg::ClearSelection => app.clear_selection(),
-        Msg::OpenField(Purpose::Next(step)) => return app.ask_merge(step),
-        Msg::OpenField(purpose) => app.field = Some(Field::new(purpose)),
+        Msg::OpenField(purpose) => return app.open_field(None, purpose),
+        Msg::OpenFieldIn(root, purpose) => return app.open_field(Some(root), purpose),
         Msg::EditField(edit) => app.edit_field(edit),
         Msg::CompleteField => app.complete_field(),
-        Msg::CloseField => app.field = None,
+        Msg::CloseField => app.close_field(),
         Msg::SubmitField => return app.submit_field(),
         Msg::Act(action) => return app.act(action),
+        Msg::ActIn(root, action) => return app.act_in(&root, action, LoneGrill::Opens),
+        Msg::OpenIn(root, key) => return app.open_task_in(root, key),
         Msg::Search(msg) => app.search_changed(msg),
         Msg::ActionFailed(why) => app.notice = Some(why),
         msg @ (Msg::Cancel(_)
@@ -2443,7 +2680,7 @@ mod tests {
             TaskState::Todo,
         );
         let jobs = sessions.iter().map(|session| {
-            format!(r#"{{"event":"job","ws":"W1","job":"{}"}}"#, job_of(session).as_str())
+            format!(r#"{{"event":"job","ws":"W1","job":"{}"}}"#, session.job_id().as_str())
         });
         let journal: Vec<String> = [
             r#"{"event":"launch","ws":"W1","project":"/repo"}"#.to_owned(),
@@ -3183,6 +3420,18 @@ mod tests {
         assert!(!app.is_animating());
     }
 
+    #[test]
+    fn a_session_at_work_in_a_terminal_tab_is_busy_too() {
+        let in_a_tab = Session {
+            job: None,
+            ..Session::sample()
+        };
+        let mut project = Project::new("/repo");
+        project.sessions = vec![in_a_tab.clone()];
+        let app = App::new(vec![project]);
+        assert_eq!(app.busy_jobs(), BTreeSet::from([in_a_tab.id.job()]));
+    }
+
     fn wide() -> App {
         let mut app = App::new(Vec::new());
         update(&mut app, Msg::Resize(spacing::PANEL_MIN_SCREEN_WIDTH));
@@ -3791,6 +4040,53 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_grilled_beside_a_merge_leaves_the_confirm_on_screen() -> anyhow::Result<()> {
+        let mut projects = weathr(TaskState::Draft);
+        let mut merged = Task::new(task_14(), "Link sessions", TaskState::ToClose);
+        merged.pr = Some(crate::domain::PullRequest {
+            number: 57,
+            state: crate::domain::PrState::Open,
+            url: String::new(),
+            merged_at: None,
+            head: String::new(),
+            base: String::new(),
+        });
+        projects[0].tasks.push(merged);
+        let step =
+            NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        let flow = update(&mut app, Msg::OpenField(Purpose::Next(step)));
+        assert!(matches!(flow, Flow::Act(_)), "the grill starts in the background");
+        assert_eq!(app.mode(), Mode::Board);
+        assert!(app.field().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_merge_confirm_pulses_on_a_quiet_board() -> anyhow::Result<()> {
+        let mut projects = weathr(TaskState::ToClose);
+        projects[0].tasks[0].pr = Some(crate::domain::PullRequest {
+            number: 57,
+            state: crate::domain::PrState::Open,
+            url: String::new(),
+            merged_at: None,
+            head: String::new(),
+            base: String::new(),
+        });
+        let step =
+            NextStep::of(&projects[0].tasks).ok_or_else(|| anyhow::anyhow!("no next step"))?;
+        let mut app = App::new(projects);
+        update(&mut app, Msg::Progress(None));
+        assert!(!app.is_animating());
+        update(&mut app, Msg::OpenField(Purpose::Next(step)));
+        assert!(app.is_animating());
+        update(&mut app, Msg::CloseField);
+        assert!(!app.is_animating());
+        Ok(())
+    }
+
+    #[test]
     fn tab_on_a_draft_with_a_session_still_opens_a_new_grill() -> anyhow::Result<()> {
         let (_, flow) = grilled(Some(SessionTarget::Resume {
             session: SessionId("s1".to_owned()),
@@ -3977,11 +4273,13 @@ mod tests {
 
     /// The state #42 shows in, and whether it spins.
     fn state_42(app: &App) -> Option<(TaskState, bool)> {
-        shown_42(app).map(|task| (task.state, task.pending))
+        shown_42(app).map(|task| (task.state, task.pending.is_some()))
     }
 
-    fn settled_42(failure: Option<&str>) -> Msg {
+    /// The board's answer to the change number `change` of #42, counted from 0.
+    fn settled_42(change: u64, failure: Option<&str>) -> Msg {
         Msg::Settled {
+            change: ChangeId(change),
             root: PathBuf::from("/repo/weathr"),
             tasks: vec![task_42()],
             failure: failure.map(str::to_owned),
@@ -3998,11 +4296,14 @@ mod tests {
         (app, flow)
     }
 
-    fn told(action: Action) -> Flow {
-        Flow::Acts(vec![Request {
-            root: PathBuf::from("/repo/weathr"),
-            backend: Backend::Github,
-            action,
+    fn told(change: u64, action: Action) -> Flow {
+        Flow::Acts(vec![Change {
+            id: ChangeId(change),
+            request: Request {
+                root: PathBuf::from("/repo/weathr"),
+                backend: Backend::Github,
+                action,
+            },
         }])
     }
 
@@ -4011,7 +4312,7 @@ mod tests {
         let (app, flow) = canceled_42();
         assert_eq!(state_42(&app), Some((TaskState::Canceled, true)));
         assert!(app.is_animating());
-        assert_eq!(flow, told(Action::Cancel { tasks: vec![task_42()] }));
+        assert_eq!(flow, told(0, Action::Cancel { tasks: vec![task_42()] }));
     }
 
     #[test]
@@ -4024,7 +4325,7 @@ mod tests {
     #[test]
     fn a_cancel_the_board_agrees_to_says_nothing_and_stops_spinning() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(0, None));
         assert_eq!(state_42(&app), Some((TaskState::Canceled, false)));
         assert_eq!(app.notice(), None);
         // A board lists no canceled task.
@@ -4037,7 +4338,7 @@ mod tests {
     #[test]
     fn a_cancel_the_board_refuses_puts_the_task_back_and_says_why() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(Some("gh injoignable")));
+        update(&mut app, settled_42(0, Some("gh injoignable")));
         assert_eq!(state_42(&app), Some((TaskState::Todo, false)));
         assert_eq!(app.notice(), Some("#42 : gh injoignable"));
         assert_eq!(update(&mut app, Msg::Undo), Flow::Continue);
@@ -4047,7 +4348,7 @@ mod tests {
     #[test]
     fn u_puts_a_canceled_task_back_and_r_cancels_it_again() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(0, None));
         let mut synced = weathr_42();
         synced[0].tasks.clear();
         update(&mut app, Msg::Projects(synced));
@@ -4056,17 +4357,20 @@ mod tests {
         assert_eq!(state_42(&app), Some((TaskState::Todo, true)));
         assert_eq!(
             flow,
-            told(Action::Restore {
-                tasks: vec![(task_42(), TaskState::Todo)]
-            })
+            told(
+                1,
+                Action::Restore {
+                    tasks: vec![(task_42(), TaskState::Todo)]
+                }
+            )
         );
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(1, None));
         update(&mut app, Msg::Projects(weathr_42()));
         assert_eq!(state_42(&app), Some((TaskState::Todo, false)));
 
         let flow = update(&mut app, Msg::Redo);
         assert_eq!(state_42(&app), Some((TaskState::Canceled, true)));
-        assert_eq!(flow, told(Action::Cancel { tasks: vec![task_42()] }));
+        assert_eq!(flow, told(2, Action::Cancel { tasks: vec![task_42()] }));
         assert_eq!(update(&mut app, Msg::Redo), Flow::Continue);
         assert_eq!(app.notice(), Some(NOTHING_TO_REDO));
     }
@@ -4074,11 +4378,105 @@ mod tests {
     #[test]
     fn an_undo_the_board_refuses_can_be_tried_again() {
         let (mut app, _) = canceled_42();
-        update(&mut app, settled_42(None));
+        update(&mut app, settled_42(0, None));
         update(&mut app, Msg::Undo);
-        update(&mut app, settled_42(Some("gh injoignable")));
+        update(&mut app, settled_42(1, Some("gh injoignable")));
         assert_eq!(state_42(&app).map(|(state, _)| state), Some(TaskState::Canceled));
         assert_ne!(update(&mut app, Msg::Undo), Flow::Continue);
+    }
+
+    #[test]
+    fn the_answer_to_a_cancel_leaves_the_undo_after_it_spinning() {
+        let (mut app, _) = canceled_42();
+        update(&mut app, Msg::Undo);
+        update(&mut app, settled_42(0, None));
+        assert_eq!(state_42(&app), Some((TaskState::Todo, true)));
+        update(&mut app, settled_42(1, Some("gh injoignable")));
+        assert_eq!(
+            state_42(&app).map(|(state, _)| state),
+            Some(TaskState::Canceled),
+            "the board canceled it and refused to put it back"
+        );
+    }
+
+    #[test]
+    fn a_cancel_refused_after_its_undo_leaves_the_task_as_it_really_is() {
+        let (mut app, _) = canceled_42();
+        update(&mut app, Msg::Undo);
+        update(&mut app, settled_42(0, Some("gh injoignable")));
+        assert_eq!(state_42(&app), Some((TaskState::Todo, true)));
+        update(&mut app, settled_42(1, Some("gh injoignable")));
+        assert_eq!(state_42(&app), Some((TaskState::Todo, false)));
+        assert_eq!(update(&mut app, Msg::Redo), Flow::Continue);
+        assert_eq!(app.notice(), Some(NOTHING_TO_REDO));
+    }
+
+    #[test]
+    fn each_canceled_task_settles_on_its_own_and_only_the_refused_one_goes_back() {
+        let key = |number| TaskKey::Number(TaskId(number));
+        let root = PathBuf::from("/repo/weathr");
+        let mut projects = weathr_42();
+        projects[0]
+            .tasks
+            .push(Task::new(key(43), "Add logout", TaskState::ToTest));
+        let mut app = App::new(projects);
+        let picked = vec![(root.clone(), key(42)), (root.clone(), key(43))];
+        let Flow::Acts(changes) = update(&mut app, Msg::Cancel(picked)) else {
+            panic!("a cancel goes to the board");
+        };
+        assert_eq!(changes.len(), 2);
+        update(&mut app, settled_42(0, None));
+        let shown = |app: &App, number| {
+            let tasks = &app.projects()[0].tasks;
+            let task = tasks.iter().find(|task| task.key == key(number));
+            task.map(|task| (task.state, task.pending.is_some()))
+        };
+        assert_eq!(shown(&app, 42), Some((TaskState::Canceled, false)));
+        assert_eq!(shown(&app, 43), Some((TaskState::Canceled, true)));
+        update(
+            &mut app,
+            Msg::Settled {
+                change: ChangeId(0),
+                root,
+                tasks: vec![key(43)],
+                failure: Some("gh injoignable".to_owned()),
+            },
+        );
+        assert_eq!(shown(&app, 42), Some((TaskState::Canceled, false)));
+        assert_eq!(shown(&app, 43), Some((TaskState::ToTest, false)));
+        assert_eq!(app.notice(), Some("#43 : gh injoignable"));
+        update(&mut app, Msg::Undo);
+        assert_eq!(shown(&app, 42), Some((TaskState::Todo, true)));
+        assert_eq!(shown(&app, 43), Some((TaskState::ToTest, false)));
+    }
+
+    #[test]
+    fn a_task_canceled_just_after_its_launch_goes_back_to_what_it_was() -> anyhow::Result<()> {
+        let mut app = launched(TaskState::Todo)?;
+        let root = PathBuf::from("/repo/weathr");
+        let key = TaskKey::Number(TaskId(12));
+        update(&mut app, Msg::Cancel(vec![(root, key)]));
+        // Its launch expires without drawing it again.
+        app.end_launches(|_, _| true);
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Canceled));
+        update(&mut app, Msg::Undo);
+        assert_eq!(shown(&app).map(|task| task.state), Some(TaskState::Todo));
+        assert!(!shown(&app).is_some_and(Task::is_in_progress));
+        Ok(())
+    }
+
+    #[test]
+    fn undoing_a_cancel_takes_its_workspace_out_of_the_archive() {
+        let mut app = weathr_42_in_w16();
+        update(
+            &mut app,
+            Msg::Cancel(vec![(PathBuf::from("/repo/weathr"), task_42())]),
+        );
+        app.workspaces
+            .ahead(Reversible::Archive(vec![WorkspaceId("W16".to_owned())]).journal());
+        assert!(app.inbox().iter().all(|listed| listed.workspace.id.0 != "W16"));
+        update(&mut app, Msg::Undo);
+        assert!(app.inbox().iter().any(|listed| listed.workspace.id.0 == "W16"));
     }
 
     /// Weathr on GitHub with #42 to do in the workspace W16, and W17 beside it.

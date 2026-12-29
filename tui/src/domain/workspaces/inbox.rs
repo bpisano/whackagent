@@ -4,7 +4,7 @@
 use std::{borrow::Cow, cmp::Reverse};
 
 use super::{Workspace, WorkspaceId, Workspaces};
-use crate::domain::{JobId, Mark, Project, Session, SessionStatus, Task, TaskKey, TaskState};
+use crate::domain::{Mark, Project, Session, SessionStatus, Task, TaskKey, TaskState};
 
 /// How much a task or a workspace waits on the user, most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,6 +101,17 @@ pub struct InboxWorkspace<'a> {
     pub question: Option<InboxQuestion<'a>>,
 }
 
+impl InboxWorkspace<'_> {
+    /// Whether its conversation works, nothing in it waiting for an answer or on a blocker.
+    #[must_use]
+    pub fn is_thinking(&self) -> bool {
+        !matches!(self.urgency, Urgency::Question | Urgency::Blocked)
+            && self
+                .session
+                .is_some_and(|session| session.status == SessionStatus::Running)
+    }
+}
+
 impl Workspaces {
     /// The workspaces of `projects` not archived, those asking for an action first, then the
     /// running ones, then the rest, the newest first in each group. The sessions `is_dropped`
@@ -152,7 +163,8 @@ impl Workspaces {
     }
 
     /// The workspaces of `project` that leave to the archive: every task done or canceled,
-    /// every session idle. A task the project doesn't list keeps its workspace.
+    /// every session idle. A canceled task is one the journal tells canceled, the project listing
+    /// none, and not being put back. Any other task the project doesn't list keeps its workspace.
     pub(crate) fn finished(&self, project: &Project) -> Vec<WorkspaceId> {
         self.iter()
             .filter(|workspace| {
@@ -161,15 +173,28 @@ impl Workspaces {
                     && workspace.project == project.root()
             })
             .filter(|workspace| {
-                let tasks = tasks_of(workspace, project);
-                tasks.len() == workspace.tasks.len()
-                    && tasks.iter().all(|task| Urgency::of_task(task).is_none())
+                workspace
+                    .tasks
+                    .iter()
+                    .all(|task| self.is_closed(task, project))
                     && self
                         .sessions_of(workspace, project)
                         .all(|session| session.status == SessionStatus::Idle)
             })
             .map(|workspace| workspace.id.clone())
             .collect()
+    }
+
+    /// Whether the task `key` of `project` is done or canceled, and stays so.
+    fn is_closed(&self, key: &TaskKey, project: &Project) -> bool {
+        let task = (project.root().to_path_buf(), key.clone());
+        if self.restoring.contains(&task) {
+            return false;
+        }
+        match project.tasks.iter().find(|task| task.key == *key) {
+            Some(listed) => Urgency::of_task(listed).is_none(),
+            None => self.canceled.contains(&task),
+        }
     }
 
     /// The sessions of `project` that are `workspace`'s, their agents included.
@@ -181,7 +206,7 @@ impl Workspaces {
         project.sessions.iter().filter(move |session| {
             workspace.session.as_ref() == Some(&session.id)
                 || self
-                    .workspace_of_job(&job_of(session))
+                    .workspace_of_job(&session.job_id())
                     .is_some_and(|id| self.resolve(id) == &workspace.id)
         })
     }
@@ -204,7 +229,7 @@ impl Workspaces {
             .filter(|session| session.parent.is_none())
             .max_by_key(|session| {
                 (
-                    self.workspace_of_job(&job_of(session)) == Some(&workspace.id),
+                    self.workspace_of_job(&session.job_id()) == Some(&workspace.id),
                     session.status != SessionStatus::Idle,
                     session.last_active,
                 )
@@ -243,11 +268,6 @@ impl Workspaces {
             question,
         })
     }
-}
-
-/// The background job `session` runs in, or ran in once ended.
-fn job_of(session: &Session) -> JobId {
-    session.job.clone().unwrap_or_else(|| session.id.job())
 }
 
 fn project_of<'a>(projects: &'a [Project], workspace: &Workspace) -> Option<&'a Project> {
@@ -311,6 +331,44 @@ mod tests {
     fn a_task_the_project_does_not_list_keeps_its_workspace() {
         let workspaces = Workspaces::fold(JOURNAL);
         assert_eq!(workspaces.finished(&Project::new("/repo")), []);
+    }
+
+    /// Whether W1, at rest, leaves to the archive once `lines` follow its journal, #7 listed no
+    /// more.
+    fn leaves_after(lines: &[&str]) -> bool {
+        let journal = [&[JOURNAL], lines].concat().join("\n");
+        let mut project = project(TaskState::Todo, SessionStatus::Idle);
+        project.tasks.clear();
+        !Workspaces::fold(&journal).finished(&project).is_empty()
+    }
+
+    const CANCELED: &str = r#"{"event":"state","task":7,"to":"canceled","project":"/repo"}"#;
+    const BACK_TO_DO: &str = r#"{"event":"state","task":7,"to":"todo","project":"/repo"}"#;
+    const RESTORING: &str = r#"{"event":"restoring","task":7,"project":"/repo"}"#;
+
+    #[test]
+    fn a_canceled_task_the_project_lists_no_more_lets_its_workspace_go() {
+        assert!(leaves_after(&[CANCELED]));
+        assert!(!leaves_after(&[CANCELED, BACK_TO_DO]));
+        let twin = r#"{"event":"state","task":7,"to":"canceled","project":"/other"}"#;
+        assert!(!leaves_after(&[twin]));
+    }
+
+    #[test]
+    fn a_task_being_put_back_keeps_its_workspace_until_it_is() {
+        assert!(!leaves_after(&[CANCELED, RESTORING]));
+        assert!(!leaves_after(&[RESTORING, CANCELED]), "`u` before the cancel landed");
+        assert!(leaves_after(&[RESTORING, CANCELED, BACK_TO_DO, CANCELED]));
+        let refused = r#"{"event":"restore-refused","task":7,"project":"/repo"}"#;
+        assert!(leaves_after(&[CANCELED, RESTORING, refused]));
+    }
+
+    #[test]
+    fn a_task_asked_back_takes_its_workspace_out_of_the_archive() {
+        let archive = r#"{"event":"archive","ws":"W1"}"#;
+        let journal = [JOURNAL, CANCELED, archive, RESTORING].join("\n");
+        let workspaces = Workspaces::fold(&journal);
+        assert!(workspaces.iter().all(|workspace| !workspace.archived));
     }
 
     #[test]

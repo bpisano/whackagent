@@ -19,7 +19,7 @@ const TRANSCRIPT_EXTENSION: &str = "jsonl";
 #[derive(Debug, Clone, Default)]
 pub struct ProjectFinder {
     claude_home: PathBuf,
-    cwds: HashMap<PathBuf, Option<PathBuf>>,
+    cwds: HashMap<PathBuf, PathBuf>,
 }
 
 impl ProjectFinder {
@@ -62,10 +62,13 @@ impl ProjectFinder {
         Ok(fresh
             .into_iter()
             .filter_map(|transcripts| {
-                self.cwds
-                    .entry(transcripts)
-                    .or_insert_with_key(|transcripts| first_cwd(transcripts))
-                    .clone()
+                if let Some(cwd) = self.cwds.get(&transcripts) {
+                    return Some(cwd.clone());
+                }
+                // A folder just made names no cwd yet: it is read again at the next call.
+                let cwd = first_cwd(&transcripts)?;
+                self.cwds.insert(transcripts, cwd.clone());
+                Some(cwd)
             })
             .filter(|cwd| cwd.join(CONFIG).is_file())
             .collect())
