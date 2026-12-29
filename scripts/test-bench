@@ -15,9 +15,8 @@ trap 'chmod -R u+w "$TMP"; rm -rf "$TMP"' EXIT
 fail=0
 err() { echo "❌ $1"; fail=1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-export WA_LINKS_FILE="$TMP/links.json"
 mkdir -p "$TMP/scripts" "$TMP/bin" "$TMP/t"
-cp -R scripts/bench scripts/wa_config.py scripts/session_links.py scripts/bench-fixtures "$TMP/scripts/"
+cp -R scripts/bench scripts/wa_config.py scripts/git_tools.py scripts/bench-fixtures "$TMP/scripts/"
 export TMPDIR="$TMP/t"
 export HOME="$TMP/home"
 mkdir -p "$HOME"

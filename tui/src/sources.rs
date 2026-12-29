@@ -1,16 +1,16 @@
-//! Where the data comes from: task files, boards, pull requests, git, Claude sessions, the
-//! tasks they are linked to and the workspace journal.
+//! Where the data comes from: task files, boards, pull requests, git, Claude sessions and the
+//! workspace journal.
 //! I/O only, run on worker threads, never on the UI thread.
 
 mod backlog;
 mod board_script;
 mod board_stamp;
 mod branches;
+mod file_cache;
 mod files;
 mod git;
 mod github;
 mod installed_plugin;
-mod links;
 mod plan_file;
 mod plugin_root;
 mod processes;
@@ -35,7 +35,6 @@ pub use files::{Copies, FilesSource};
 pub use git::{Checkouts, Git, Ref, Worktree};
 pub use github::GithubSource;
 pub use installed_plugin::InstalledPlugin;
-pub use links::{LinksError, LinksSource};
 pub use plan_file::{is_plan_file, is_plan_folder, plan_folder, read_plans};
 pub use plugin_root::PluginRoots;
 pub use processes::{Processes, SystemProcesses};

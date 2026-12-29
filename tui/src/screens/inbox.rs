@@ -16,7 +16,7 @@ use super::board::NEW_CONVERSATION;
 use crate::{
     app::{App, Focus, Msg, PanelRow, Search},
     components::{Emphasis, EmptyState, Found, List, ListLine, ListMove, Panel, Row, Scroll},
-    domain::{InboxGroup, InboxWorkspace, PlanStep, Task, TaskState, ThreadLevel, WorkspaceId},
+    domain::{InboxGroup, InboxWorkspace, PlanStep, Task, TaskState, WorkspaceId},
     domain_components::{
         plan_step::{self, PlanStepRow, Stage},
         state_badge,
@@ -45,14 +45,14 @@ enum Entry<'a> {
     Gap,
     Workspace(&'a InboxWorkspace<'a>),
     Task(&'a InboxWorkspace<'a>, &'a Task),
-    /// A step of the plan of a task coded, weighing as much as its workspace's `level`, the
+    /// A step of the plan of a task coded, weighing as much as its workspace's `group`, the
     /// `last` one closing its tree guide.
     Step {
         task: &'a Task,
         step: &'a PlanStep,
         stage: Stage,
         last: bool,
-        level: ThreadLevel,
+        group: InboxGroup,
     },
     /// A line of a question, `indent` cells in.
     Question {
@@ -241,7 +241,7 @@ impl<'a> Inbox<'a> {
                 step,
                 stage,
                 last,
-                level,
+                group,
             } => {
                 let guide = if *last {
                     glyphs::TREE_LAST
@@ -249,7 +249,7 @@ impl<'a> Inbox<'a> {
                     glyphs::TREE_BRANCH
                 };
                 PlanStepRow::new(step, *stage, plan_step::marker(task, frame), guide)
-                    .at(*level)
+                    .at(*group)
                     .render(indented(area, STEP_INDENT), buf);
             }
             Entry::Question { indent, text } => Line::from(vec![
@@ -333,14 +333,9 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
         if asked.is_none() {
             entries.extend(question(DETAIL_INDENT));
         }
-        let level = match group.1 {
-            InboxGroup::Action => ThreadLevel::Attention,
-            InboxGroup::Running => ThreadLevel::Running,
-            InboxGroup::Waiting => ThreadLevel::Idle,
-        };
         for task in &listed.tasks {
             entries.push(Entry::Task(listed, task));
-            entries.extend(steps(task, level));
+            entries.extend(steps(task, group.1));
             if asked == Some(&task.key) {
                 entries.extend(question(QUESTION_INDENT));
             }
@@ -351,7 +346,7 @@ fn entries<'a>(workspaces: &'a [InboxWorkspace<'a>], width: u16) -> Vec<Entry<'a
 
 /// The steps left in the plan of `task` while a round codes it: the running one, then those
 /// after it.
-fn steps(task: &Task, level: ThreadLevel) -> Vec<Entry<'_>> {
+fn steps(task: &Task, group: InboxGroup) -> Vec<Entry<'_>> {
     let Some(plan) = &task.plan else {
         return Vec::new();
     };
@@ -365,7 +360,7 @@ fn steps(task: &Task, level: ThreadLevel) -> Vec<Entry<'_>> {
             step,
             stage,
             last: index == last,
-            level,
+            group,
         })
         .collect()
 }
@@ -488,7 +483,7 @@ fn panel_row(listed: &InboxWorkspace) -> PanelRow {
 mod tests {
     use super::*;
     use crate::{
-        app::{Flow, Mode, ThreadCursor, ThreadFocus, update},
+        app::{Flow, Mode, TasksCursor, ConversationFocus, update},
         screens::ActiveScreen,
         domain::{
             Mark, Plan, Project, Session, SessionId, SessionStatus, TaskId, TaskKey, Workspaces,
@@ -752,10 +747,10 @@ mod tests {
         );
         update(&mut app, open);
         assert_eq!(app.mode(), Mode::Conversation);
-        assert_eq!(app.thread_focus(), ThreadFocus::Tasks);
+        assert_eq!(app.conversation_focus(), ConversationFocus::Tasks);
         assert_eq!(
-            app.thread_cursor(),
-            Some(&ThreadCursor::Task(TaskKey::Number(TaskId(201))))
+            app.tasks_cursor(),
+            Some(&TasksCursor::Task(TaskKey::Number(TaskId(201))))
         );
         let esc = ActiveScreen::new(&app).on_key(KeyEvent::from(KeyCode::Esc));
         assert_eq!(esc, Some(Msg::Back));

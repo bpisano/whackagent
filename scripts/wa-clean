@@ -30,11 +30,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import session_links
+import git_tools
 import wa_config  # noqa: E402
 from wa_config import config_value
 
-git = session_links.git
+git = git_tools.git
 SETTLED = {"done", "canceled"}
 TOTALS = ("branches", "worktrees", "derived_data", "bytes")
 
@@ -42,7 +42,7 @@ TOTALS = ("branches", "worktrees", "derived_data", "bytes")
 class Repo:
     def __init__(self, cwd):
         self.cwd = os.path.realpath(cwd)
-        self.main = session_links.main_checkout(cwd)  # git runs here: never the worktree it may remove
+        self.main = git_tools.main_checkout(cwd)  # git runs here: never the worktree it may remove
         text = (Path(self.main) / ".whackagent" / "config.md").read_text()
         self.backend = config_value(text, "tasks", "backend", "files")
         self.prefix = config_value(text, "branch", "prefix", "wa/")

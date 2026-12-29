@@ -7,8 +7,11 @@ mod config;
 mod json_file;
 mod merge;
 mod project_sync;
+mod roots;
 mod trouble;
+mod unpushed;
 mod worker;
+mod worktree_list;
 
 pub use cache::{Cache, CacheError, Snapshot};
 pub use config::{SyncConfig, Ttls};

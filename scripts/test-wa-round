@@ -26,7 +26,7 @@ mkdir -p "$HOME"
 PLUGIN="$TMP/plugin/scripts"
 mkdir -p "$PLUGIN" "$TMP/bin" "$TMP/gh" "$TMP/board"
 cp scripts/wa-round "$PLUGIN/"
-for s in voice-check pr-check wa-build wa-worktree-seed wa_config.py session_links.py; do ln -s "$PWD/scripts/$s" "$PLUGIN/$s"; done
+for s in voice-check pr-check wa-build wa-worktree-seed wa_config.py git_tools.py; do ln -s "$PWD/scripts/$s" "$PLUGIN/$s"; done
 ROUND="$PLUGIN/wa-round"
 
 cat > "$PLUGIN/github-board" <<EOF

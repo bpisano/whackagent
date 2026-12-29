@@ -48,7 +48,7 @@ mod tests {
     use crate::{
         domain::{Backend, Machine, Project, PullRequest, SyncTrouble, TaskId, TaskKey, TaskState},
         sources::{
-            LinksSource, PluginRoots, RunError, Runner, SystemRunner, WorkspaceJournal,
+            PluginRoots, RunError, Runner, SystemRunner, WorkspaceJournal,
             testing::{self, AllAlive, FakeRunner, GitRepo},
         },
         sync::{Cache, Ttls},
@@ -180,7 +180,6 @@ mod tests {
                     prs: prs.to_owned(),
                 }),
                 processes: Arc::new(AllAlive),
-                links: LinksSource::in_home(self.home.path()),
                 journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls,
@@ -345,7 +344,6 @@ mod tests {
                 ),
                 runner: Arc::new(runner),
                 processes: Arc::new(AllAlive),
-                links: LinksSource::in_home(self.home.path()),
                 journal: WorkspaceJournal::in_home(self.home.path()),
                 machine: Machine::new("test-mbp"),
                 ttls,
@@ -582,7 +580,6 @@ mod tests {
             ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
-            links: LinksSource::in_home(fixture.home.path()),
             journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
@@ -688,7 +685,6 @@ mod tests {
             ),
             runner: Arc::clone(&runner) as Arc<dyn Runner>,
             processes: Arc::new(AllAlive),
-            links: LinksSource::in_home(fixture.home.path()),
             journal: WorkspaceJournal::in_home(fixture.home.path()),
             machine: Machine::new("test-mbp"),
             ttls: ttls(LONG, LONG),
@@ -850,7 +846,8 @@ mod tests {
             {"number": 10, "title": "Add collection", "state": "to-test"}]"#
             .to_owned())));
         // Merged an hour ago: a done task shows only while its merge is recent.
-        let merged_at = humantime::format_rfc3339_seconds(SystemTime::now() - Duration::from_hours(1));
+        let merged_at =
+            humantime::format_rfc3339_seconds(SystemTime::now() - Duration::from_hours(1));
         let prs = format!(
             r#"[{{"number": 17, "state": "MERGED", "isDraft": false,
             "headRefName": "wa/6-add-traits", "url": "u17", "mergedAt": "{merged_at}"}}]"#

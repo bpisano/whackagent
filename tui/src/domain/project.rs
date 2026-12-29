@@ -6,8 +6,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Backend, BatchTask, BatchTaskState, PluginVersions, Session, SessionLink, SessionStatus,
-    SyncTrouble, Task, TaskState, TitleSource, UpdateOffer,
+    Backend, PluginVersions, Session, SessionStatus, SyncTrouble, Task, TaskState, TitleSource,
+    UpdateOffer,
 };
 
 /// A repo with whackagent tasks or Claude sessions, shown as one tab.
@@ -25,9 +25,6 @@ pub struct Project {
     pub tasks: Vec<Task>,
     /// Claude sessions running in it.
     pub sessions: Vec<Session>,
-    /// Sessions of this machine that took or gave back the lock of one of its tasks.
-    #[serde(default)]
-    pub links: Vec<SessionLink>,
     /// Why a source of this run failed, the worst cause: the tasks shown are the last ones it
     /// gave. Never saved: a snapshot's failure says nothing about this run.
     #[serde(skip)]
@@ -53,7 +50,6 @@ impl Project {
             board: None,
             tasks: Vec::new(),
             sessions: Vec::new(),
-            links: Vec::new(),
             trouble: None,
             versions: None,
         }
@@ -84,58 +80,21 @@ impl Project {
                 .any(|task| matches!(task.state, TaskState::ToTest | TaskState::ToClose))
     }
 
-    /// What `session` is called: its conversation title, else the task it last worked on, such as
-    /// `#14 Link conversations to tasks`, else its folder.
+    /// What `session` is called: its conversation title, else the last task its `/wa-*` commands
+    /// name, such as `#14 Link conversations to tasks`, else its folder.
     #[must_use]
     pub fn session_title<'a>(&'a self, session: &'a Session) -> Cow<'a, str> {
         if session.title_source == TitleSource::Conversation {
             return Cow::Borrowed(&session.title);
         }
-        self.links
+        session
+            .named_tasks
             .iter()
-            .filter(|link| link.session == session.id)
-            .max_by_key(|link| link.at)
-            .and_then(|link| self.tasks.iter().find(|task| task.key == link.task))
+            .rev()
+            .find_map(|key| self.tasks.iter().find(|task| task.key == *key))
             .map_or(Cow::Borrowed(&session.title), |task| {
                 Cow::Owned(format!("{} {}", task.key, task.title))
             })
-    }
-
-    /// The tasks `session` works on, by key: those its links name (it or its agents claimed,
-    /// released, created, or were opened on them) and those its `/wa-*` commands name.
-    #[must_use]
-    pub fn session_tasks(&self, session: &Session) -> Vec<&Task> {
-        let mut tasks: Vec<&Task> = self
-            .tasks
-            .iter()
-            .filter(|task| {
-                session.named_tasks.contains(&task.key)
-                    || self
-                        .links
-                        .iter()
-                        .any(|link| link.session == session.id && link.task == task.key)
-            })
-            .collect();
-        tasks.sort_by(|left, right| left.key.cmp(&right.key));
-        tasks
-    }
-
-    /// The tasks the thread of `session` works on, by key: its autopilot's batch, each with
-    /// where the batch stands on it, else the tasks its links and its `/wa-*` commands name.
-    #[must_use]
-    pub fn thread_tasks(&self, session: &Session) -> Vec<(&Task, Option<BatchTaskState>)> {
-        let batch = BatchTask::batch(self, session);
-        if batch.is_empty() {
-            return self
-                .session_tasks(session)
-                .into_iter()
-                .map(|task| (task, None))
-                .collect();
-        }
-        batch
-            .into_iter()
-            .map(|task| (task.task, Some(task.state)))
-            .collect()
     }
 
     /// The whackagent update to offer, none when it is up to date or its update task exists.
@@ -166,83 +125,6 @@ mod tests {
     use crate::domain::{PrState, PullRequest, TaskId, TaskKey, TaskState};
 
     #[test]
-    fn a_task_a_session_created_is_among_its_tasks() {
-        let mut project = Project::new("/repo");
-        let task = |number| {
-            Task::new(
-                TaskKey::Number(TaskId(number)),
-                "Add inbox",
-                TaskState::Draft,
-            )
-        };
-        project.tasks = vec![task(14), task(15)];
-        project.links = vec![SessionLink {
-            task: TaskKey::Number(TaskId(15)),
-            event: crate::domain::LinkEvent::Create,
-            ..SessionLink::sample()
-        }];
-        let tasks: Vec<&TaskKey> = project
-            .session_tasks(&Session::sample())
-            .into_iter()
-            .map(|task| &task.key)
-            .collect();
-        assert_eq!(tasks, [&TaskKey::Number(TaskId(15))]);
-    }
-
-    fn named(keys: &[TaskKey]) -> Session {
-        Session {
-            named_tasks: keys.to_vec(),
-            ..Session::sample()
-        }
-    }
-
-    fn task_keys<'a>(project: &'a Project, session: &Session) -> Vec<&'a TaskKey> {
-        project
-            .session_tasks(session)
-            .into_iter()
-            .map(|task| &task.key)
-            .collect()
-    }
-
-    #[test]
-    fn a_task_its_command_names_is_among_its_tasks_without_link() {
-        let mut project = Project::new("/repo");
-        let slug = TaskKey::Slug("ajouter-sheet-circuit".to_owned());
-        project.tasks = vec![Task::new(
-            slug.clone(),
-            "Ajouter sheet circuit",
-            TaskState::Todo,
-        )];
-        assert_eq!(
-            task_keys(&project, &named(std::slice::from_ref(&slug))),
-            [&slug]
-        );
-    }
-
-    #[test]
-    fn named_and_linked_tasks_are_both_its_tasks_sorted() {
-        let mut project = with_task_14();
-        let named_key = TaskKey::Number(TaskId(134));
-        project.tasks.push(Task::new(
-            named_key.clone(),
-            "Shorten brief",
-            TaskState::Todo,
-        ));
-        assert_eq!(
-            task_keys(&project, &named(std::slice::from_ref(&named_key))),
-            [&TaskKey::Number(TaskId(14)), &named_key]
-        );
-    }
-
-    #[test]
-    fn a_name_matching_no_task_links_nothing() {
-        let mut project = with_task_14();
-        project.links.clear();
-        let session = named(&[TaskKey::Slug("nope".to_owned())]);
-        assert_eq!(project.session_tasks(&session), Vec::<&Task>::new());
-    }
-
-    #[test]
     fn a_snapshot_never_keeps_the_trouble() -> anyhow::Result<()> {
         let mut project = Project::new("/repo/weathr");
         project.trouble = Some(SyncTrouble::Offline);
@@ -254,11 +136,11 @@ mod tests {
         Ok(())
     }
 
-    fn untitled(id: &str) -> Session {
+    fn untitled(named_tasks: Vec<TaskKey>) -> Session {
         Session {
-            id: crate::domain::SessionId(id.to_owned()),
             title: "wt-14".to_owned(),
             title_source: TitleSource::Folder,
+            named_tasks,
             ..Session::sample()
         }
     }
@@ -270,7 +152,6 @@ mod tests {
             "Link conversations to tasks",
             TaskState::Coding,
         )];
-        project.links = vec![SessionLink::sample()];
         project
     }
 
@@ -289,7 +170,7 @@ mod tests {
 
     #[test]
     fn an_untitled_session_is_called_by_its_task() {
-        let session = untitled("s1");
+        let session = untitled(vec![TaskKey::Number(TaskId(14))]);
         assert_eq!(
             with_task_14().session_title(&session),
             "#14 Link conversations to tasks"
@@ -297,8 +178,8 @@ mod tests {
     }
 
     #[test]
-    fn an_untitled_session_without_task_is_called_by_its_folder() {
-        let session = untitled("s2");
+    fn an_untitled_session_naming_no_known_task_is_called_by_its_folder() {
+        let session = untitled(vec![TaskKey::Slug("nope".to_owned())]);
         assert_eq!(with_task_14().session_title(&session), "wt-14");
     }
 

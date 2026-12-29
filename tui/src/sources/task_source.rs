@@ -73,6 +73,15 @@ pub trait TaskSource: Send + Sync {
     /// # Errors
     /// [`SourceError`] when the source can't be read: the caller keeps its last tasks.
     fn list(&self, checkouts: &Checkouts) -> Result<Vec<Listed>, SourceError>;
+
+    /// [`Self::list`], or none when the source answers as it did on the last call: nothing to
+    /// merge.
+    ///
+    /// # Errors
+    /// [`SourceError`] as [`Self::list`].
+    fn list_changed(&self, checkouts: &Checkouts) -> Result<Option<Vec<Listed>>, SourceError> {
+        self.list(checkouts).map(Some)
+    }
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import session_links
+import git_tools
 import wa_config
 import workspaces
 
@@ -80,7 +80,7 @@ class Config:
     """The project's config, read once: paths, branch rules, build and verify settings."""
 
     def __init__(self, repo):
-        self.root = session_links.main_checkout(os.path.abspath(repo))
+        self.root = git_tools.main_checkout(os.path.abspath(repo))
         text = wa_config.config_text(self.root)
         if text is None:
             raise Stop("no .whackagent/config.md\n→ next: /wa-setup")
@@ -101,7 +101,7 @@ class Config:
         self.wiki = self.path(get("paths", "wiki", ".whackagent/wiki"))
         self.reports = self.path(get("paths", "reports", ".whackagent/reports"))
         self.conventions = self.path(get("paths", "conventions", ".whackagent/conventions"))
-        self.common = session_links.git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.common = git_tools.git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")
         base = get("branch", "base", "current")
         self.base = self.current_base() if base == "current" else base
         found = re.search(r"^discussion_language:[ \t]*([\w-]+)", text, re.M)
@@ -114,7 +114,7 @@ class Config:
     def current_base(self):
         """`branch.base: current`: where HEAD is. On a task or sprint branch, that branch's fork point: the base a
         run stored with it, else the default branch."""
-        here = session_links.git(self.root, "symbolic-ref", "--quiet", "--short", "HEAD") or "main"
+        here = git_tools.git(self.root, "symbolic-ref", "--quiet", "--short", "HEAD") or "main"
         prefixes = tuple(p for p in (self.prefix, self.sprint_prefix) if p)
         if not (self.per_task and here.startswith(prefixes)):
             return here
@@ -128,7 +128,7 @@ class Config:
             if base and not base.startswith(prefixes) and any(
                     here in (r.get("branch"), r.get("sprint_branch")) for r in state.get("tasks", {}).values()):
                 return base
-        remote = session_links.git(self.root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        remote = git_tools.git(self.root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
         return remote.removeprefix("origin/") if remote else "main"
 
     def path(self, value):
@@ -276,8 +276,8 @@ def task_text(cfg, path, branch=None):
     near = os.path.dirname(os.path.abspath(path))
     while not os.path.isdir(near):
         near = os.path.dirname(near)
-    top = session_links.git(near, "rev-parse", "--show-toplevel") or cfg.root
-    here = session_links.git(top, "symbolic-ref", "--quiet", "--short", "HEAD")
+    top = git_tools.git(near, "rev-parse", "--show-toplevel") or cfg.root
+    here = git_tools.git(top, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not cfg.board or not branch or here == branch:
         return open(path).read()
     rel = os.path.relpath(os.path.abspath(path), top)
@@ -346,7 +346,7 @@ def js(value):
 def phase_read(args):
     """The rules a skill reads, pasted at load: `file` whole, `file=Section,Section` partial.
     `store` = the file of `tasks.backend`. A missing file or section stops (lint-skills checks both)."""
-    root = session_links.main_checkout(os.getcwd())
+    root = git_tools.main_checkout(os.getcwd())
     backend = wa_config.config_value(wa_config.config_text(root) or "", "tasks", "backend", "files")
     out = []
     for spec in args.specs:
@@ -456,7 +456,7 @@ def journal(cfg, rec, before, after):
     TUI's timeline. Best effort: the state is written, an error only goes to stderr."""
     if before == after:
         return
-    task = int(rec["number"]) if rec.get("number") else session_links.task_key(Path(task_rel(cfg, rec)).stem)
+    task = int(rec["number"]) if rec.get("number") else git_tools.task_key(Path(task_rel(cfg, rec)).stem)
     error = workspaces.record("state", task, before=before or None, after=after, checkout=cfg.root)
     if error:
         print(f"wa-flow: {error}", file=sys.stderr)
@@ -897,8 +897,8 @@ def fork_of(folder, base):
     """Newest common ancestor of HEAD and the base, local or origin: a local base behind origin (or ahead,
     unpushed) never drags others' commits into the task's files."""
     name = base.removeprefix("origin/")
-    refs = [r for r in (name, f"origin/{name}") if session_links.git(folder, "rev-parse", "-q", "--verify", r + "^{commit}")]
-    return session_links.git(folder, "merge-base", "HEAD", *refs) if refs else None
+    refs = [r for r in (name, f"origin/{name}") if git_tools.git(folder, "rev-parse", "-q", "--verify", r + "^{commit}")]
+    return git_tools.git(folder, "merge-base", "HEAD", *refs) if refs else None
 
 
 def bullets(text):
@@ -979,7 +979,7 @@ def save_report(cfg, rec, report):
     """`{reports}/<key>.md` in the main checkout, the Branch line before the Status line."""
     if not report.strip():
         return None
-    where = rec["branch"] or session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD") or cfg.base
+    where = rec["branch"] or git_tools.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD") or cfg.base
     branch = f"branch: {where}, you're on it" if rec["mode"] == "in-place" else f"branch: {where}"
     if rec.get("stacked_on"):
         branch += f" · ⇡ stacked on {rec['stacked_on']}: finalize it first"
@@ -1063,7 +1063,7 @@ def tagged(cfg, rec, title):
         return title
     folder, base = rec.get("dir") or cfg.root, rec.get("base") or cfg.base
     point = fork_of(folder, base)
-    files = session_links.git(folder, "diff", "--name-only", point, "HEAD").split() if point else []
+    files = git_tools.git(folder, "diff", "--name-only", point, "HEAD").split() if point else []
     tags = []
     for path, tag in pairs:
         if any(f.startswith(path.strip()) for f in files) and tag.strip() not in tags:
@@ -1126,7 +1126,7 @@ def dirty_files(cfg):
 
 def build_test_branch(cfg, state, delivered):
     """git.md → Sprint test branch, plus the run variant. Returns the Branch line(s)."""
-    here = lambda: session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    here = lambda: git_tools.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not delivered:
         return ["no test branch: nothing delivered"]
     if not cfg.per_task:
@@ -1239,7 +1239,7 @@ def phase_finish(args):
     bad = voice("--ai", text)
     for line in bad:
         emit(f"⚠️ report {line}")
-    js({"report": path, "delivered": [r["key"] for r in delivered], "branch": session_links.git(
+    js({"report": path, "delivered": [r["key"] for r in delivered], "branch": git_tools.git(
         cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")})
     return 1 if bad else 0
 
@@ -1262,7 +1262,7 @@ def need_rec(state, key):
 
 
 def now_branch(cfg):
-    return session_links.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    return git_tools.git(cfg.root, "symbolic-ref", "--quiet", "--short", "HEAD")
 
 
 def impl_files(text):
@@ -1286,7 +1286,7 @@ def diff_id(cfg, rec):
     rev = next((r for r in ([rec["branch"], f"origin/{rec['branch']}"] if rec["branch"] else [])
                 if ROUND.has_ref(cfg.root, r)), "HEAD")
     folder = work_dir(cfg, rec)
-    parts = [session_links.git(cfg.root, "rev-parse", rev) or "",
+    parts = [git_tools.git(cfg.root, "rev-parse", rev) or "",
              run("git", "diff", "HEAD", "--", ".", *exclude, cwd=folder).stdout,
              run("git", "ls-files", "--others", "--exclude-standard", "--", ".", *exclude, cwd=folder).stdout]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:12]
@@ -1578,7 +1578,7 @@ def phase_close_finalize(args):
     if rec["outcome"] == "open" or (task.status != "to-close" and not rec.get("finalizing")):
         raise Stop(f"{rec['n']} not reviewed: state {task.status}, review it first")
     early = not cfg.pr_flow and cfg.get("commit", "auto_commit_after_validation", "false") == "true"
-    head = session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD")
+    head = git_tools.git(work_dir(cfg, rec), "rev-parse", "HEAD")
     if not cfg.pr_flow and early:
         rec["finalizing"] = True
         set_state(cfg, rec, home(cfg, rec), "done")
@@ -1589,7 +1589,7 @@ def phase_close_finalize(args):
     emit(*lines)
     first = lines[0] if lines else ""
     if code != 0:
-        if early and "in progress" not in first and session_links.git(work_dir(cfg, rec), "rev-parse", "HEAD") == head:
+        if early and "in progress" not in first and git_tools.git(work_dir(cfg, rec), "rev-parse", "HEAD") == head:
             set_state(cfg, rec, home(cfg, rec), "to-close")
             rec["finalizing"] = False
         if cfg.board and "in progress" not in first:  # store-github → Locks, review aborted: lock freed alone

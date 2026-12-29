@@ -216,8 +216,16 @@ impl StatefulWidget for TaskList<'_> {
         .spacing(spacing::STEP_GAP)
         .flex(Flex::Start)
         .split(page.buffer.area);
+        // Where the viewport will scroll to, told ahead on a copy: the blocks it won't show are
+        // not drawn, a long board costing no more than a short one.
+        let mut scroll = state.tasks;
+        let cursor = self.cursor.and_then(|row| list.line_of(row));
+        let top = scroll.follow(cursor, area.height, list.height());
+        let bottom = top.saturating_add(area.height);
         for (block, slot) in blocks.iter().zip(slots.iter()) {
-            page.draw_block(block, *slot);
+            if slot.top() < bottom && slot.bottom() > top {
+                page.draw_block(block, *slot);
+            }
         }
         let links =
             list.viewport(page.buffer, page.links, self.cursor)
