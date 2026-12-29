@@ -13,7 +13,7 @@ expression: "render::to_text(&app, TERMINAL)"
                                                                                 ┆     ● #12 Add Apple login
                                                                                 ┆
                                                                                 ┆
-                                                                                ┆  ·  autopilot 1.9            weathr
+                                                                                ┆  .  autopilot 1.9            weathr
                                                                                 ┆
                                                                                 ┆
                                                                                 ┆

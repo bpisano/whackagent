@@ -68,7 +68,7 @@ fn main() -> Result<()> {
             let (wake, wakes) = mpsc::channel();
             forward(msgs, wake.clone());
             let journal = journal_source(&home);
-            let launcher = WorkspaceLauncher::new(journal.clone());
+            let launcher = WorkspaceLauncher::new(journal.clone(), home.join(CLAUDE_HOME));
             let actions =
                 Actions::new(Arc::new(SystemRunner), plugins).with_launcher(launcher);
             let answers = sender.clone();
@@ -266,7 +266,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, io: &LoopIo) -> Result<Exit
             match conversation.as_mut().map(PtySession::pump) {
                 None | Some(Ok(Output::Quiet)) => {}
                 Some(Ok(Output::Changed)) => stale_frame = true,
-                Some(Ok(Output::Ended(0))) => msgs.push(Msg::Detach),
+                Some(Ok(Output::Ended(0))) => msgs.push(Msg::AttachClosed),
                 Some(Ok(Output::Ended(code))) => msgs.push(Msg::AttachFailed(code)),
                 Some(Err(error)) => {
                     fail(&mut app, &mut conversation, error);
@@ -455,7 +455,7 @@ fn hang_up_replaced(app: &App, conversation: &mut Option<PtySession>) {
 
 /// Takes the user to `target`.
 fn open(app: &App, target: SessionTarget, actions: &Actions, outbox: &Sender<Msg>) {
-    let launcher = actions.launcher().seeing(app.busy_jobs());
+    let launcher = actions.launcher().seeing(app.conversations());
     start(app, target, launcher, outbox);
 }
 
@@ -483,7 +483,7 @@ fn start(app: &App, target: SessionTarget, launcher: WorkspaceLauncher, outbox: 
 /// not archive their workspaces meanwhile. A journal that refuses shows as a notice, the changes
 /// still go.
 fn change(app: &mut App, changes: Vec<Change>, io: &LoopIo) {
-    let actions = io.actions.seeing(app.busy_jobs());
+    let actions = io.actions.seeing(app.conversations());
     for change in changes {
         if let Action::Restore { tasks } = &change.request.action {
             let tasks: Vec<TaskKey> = tasks.iter().map(|(task, _)| task.clone()).collect();
@@ -514,15 +514,23 @@ fn tell_answer(answer: Answer, outbox: &Sender<Msg>) {
 
 /// Runs `request` on its own thread, never blocking a frame. A failure comes back as a message; a
 /// board change asks for a fresh fetch, failed or not: what ran before the failure stays; an
-/// update, the job it started.
+/// update or a next step, the job it started.
 fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
-    let actions = actions.seeing(app.busy_jobs());
+    let actions = actions.seeing(app.conversations());
     thread::spawn(move || {
         let ran = actions.run(&request);
         let started = (request.action == Action::Update).then(|| Msg::UpdateStarted {
             root: request.root.clone(),
             job: ran.as_ref().ok().cloned().flatten(),
         });
+        let ended = match &request.action {
+            Action::Next(step) => Some(Msg::StepEnded {
+                root: request.root.clone(),
+                step: step.clone(),
+                job: ran.as_ref().ok().cloned().flatten(),
+            }),
+            _ => None,
+        };
         let failure = ran.err().map(|error| match &request.action {
             Action::Next(step) => Msg::StepFailed {
                 root: request.root.clone(),
@@ -532,7 +540,7 @@ fn act(actions: &Actions, app: &App, request: Request, outbox: Sender<Msg>) {
             _ => Msg::ActionFailed(error.to_string()),
         });
         let refresh = request.action.changes_board().then_some(Msg::Refresh);
-        for msg in started.into_iter().chain(failure).chain(refresh) {
+        for msg in [started, failure, ended, refresh].into_iter().flatten() {
             // The inbox only closes once the user quits: nobody is left to tell.
             outbox.send(msg).ok();
         }

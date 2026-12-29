@@ -53,6 +53,6 @@ pub use task_state::{TaskState, UnknownState};
 pub use undo::{ProjectTab, Reversible, TaskMove, UndoId, UndoStack};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
-    EntryId, EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
+    Conversations, EntryId, EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
     Urgency, ViewEntry, ViewTask, Workspace, WorkspaceId, WorkspaceView, Workspaces,
 };

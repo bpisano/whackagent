@@ -28,6 +28,10 @@ pub(crate) enum JournalEvent {
         session: Option<SessionId>,
         project: PathBuf,
     },
+    /// The command of the workspace's latest `launch` never reached its conversation.
+    LaunchFailed {
+        ws: WorkspaceId,
+    },
     /// The background job the TUI got for a workspace's session, which names that session.
     Job { ws: WorkspaceId, job: JobId },
     /// The user reopened the conversation of the workspace `from`, absorbed into `ws`.

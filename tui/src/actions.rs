@@ -25,14 +25,13 @@ pub use terminal_tab::FocusError;
 pub use workspace_launcher::{LaunchError, WorkspaceLauncher};
 
 use std::{
-    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use crate::{
     domain::{
-        Backend, ChangeId, JobId, JournalEvent, Launch, NextStep, TaskId, TaskKey, TaskState,
+        Backend, ChangeId, Conversations, JobId, JournalEvent, Launch, NextStep, TaskId, TaskKey, TaskState,
     },
     sources::{
         BoardScript, Checkouts, ConfigError, Copies, FilesSource, Git, JournalError, PluginRoots,
@@ -151,10 +150,10 @@ impl Actions {
         Self { launcher, ..self }
     }
 
-    /// The same, knowing the `busy` jobs, whose workspaces are never absorbed.
+    /// The same, knowing the conversations `seen`, as [`WorkspaceLauncher::seeing`].
     #[must_use]
-    pub fn seeing(&self, busy: BTreeSet<JobId>) -> Self {
-        self.clone().with_launcher(self.launcher.seeing(busy))
+    pub fn seeing(&self, seen: Conversations) -> Self {
+        self.clone().with_launcher(self.launcher.seeing(seen))
     }
 
     /// What starts its sessions in workspaces.
@@ -381,8 +380,8 @@ impl Actions {
         Ok(TaskFiles::new(source, checkouts, backlog))
     }
 
-    /// Starts `command` on `tasks` in a background session and a workspace of its own, to
-    /// attach it from the sessions panel. Its job, when `claude --bg` named it.
+    /// Runs `command` on `tasks` in the idle conversation holding them, else in a background
+    /// session and a workspace of its own. Its job, when `claude --bg` named it.
     fn launch(
         &self,
         command: &str,
@@ -390,9 +389,7 @@ impl Actions {
         root: &Path,
     ) -> Result<Option<JobId>, LaunchError> {
         self.launcher
-            .start(root, command, tasks, |workspace| {
-                background::start(self.runner.as_ref(), command, root, workspace)
-            })
+            .run(self.runner.as_ref(), root, command, tasks)
             .map(|printed| background::job_of(&printed))
     }
 }
@@ -1283,7 +1280,10 @@ mod tests {
     /// The journal in `folder`, and the actions telling it what they change.
     fn journaling(folder: &Path, runner: FakeRunner) -> (PathBuf, Actions) {
         let path = folder.join("workspaces.jsonl");
-        let launcher = WorkspaceLauncher::new(crate::sources::WorkspaceJournal::new(&path));
+        let launcher = WorkspaceLauncher::new(
+            crate::sources::WorkspaceJournal::new(&path),
+            folder,
+        );
         let actions = Actions::new(Arc::new(runner), fixed_plugin()).with_launcher(launcher);
         (path, actions)
     }
