@@ -53,14 +53,22 @@ pub(in crate::screens) const CLEAR_SELECTION: Shortcut = Shortcut::new("esc", "v
 const UPDATE: Shortcut = Shortcut::new(glyphs::ENTER, "mettre à jour");
 const SET_UP: Shortcut = Shortcut::new(glyphs::ENTER, "configurer");
 const REPLY: Shortcut = Shortcut::new(glyphs::ENTER, "répondre");
-const SHORTCUTS: [Slot; 7] = [
+const SHORTCUTS: [Slot; 8] = [
     Slot::Key(OPEN),
     Slot::Next,
     Slot::Plan,
     Slot::Key(NEW_CONVERSATION),
     Slot::Key(SPRINT),
     Slot::Key(CANCEL),
+    Slot::Key(ADD_PROJECT),
     Slot::Key(PROJECT),
+];
+/// While the project tabs have the keys.
+const TABS_SHORTCUTS: [Shortcut; 4] = [
+    Shortcut::new("← →", "projet"),
+    Shortcut::new("x", "retirer"),
+    ADD_PROJECT,
+    Shortcut::new("u", "annuler"),
 ];
 const HELP: Shortcut = Shortcut::new("?", "aide");
 const SELECTION_SHORTCUTS: [Slot; 4] = [
@@ -232,12 +240,16 @@ impl<'a> Footer<'a> {
                 Slot::Plan => self.planned.then_some(PLAN),
                 Slot::Key(CANCEL) if on_workspaces => Some(HIDE),
                 Slot::Key(SPRINT) if on_workspaces => None,
-                Slot::Key(PROJECT) if on_panel => None,
+                Slot::Key(PROJECT | ADD_PROJECT) if on_panel => None,
                 Slot::Key(OPEN) => self.enter(),
                 Slot::Key(shortcut) => Some(shortcut),
             })
             .collect();
-        if self.releasable {
+        if self.app.focus() == Focus::Projects {
+            offered = TABS_SHORTCUTS.to_vec();
+        } else if self.app.open_project().is_none() && !on_panel {
+            offered = vec![ADD_PROJECT];
+        } else if self.releasable {
             let after_cancel = offered
                 .iter()
                 .position(|&shortcut| shortcut == CANCEL)

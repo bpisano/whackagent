@@ -1,6 +1,5 @@
 ---
 source: src/screens/help.rs
-assertion_line: 404
 expression: backend
 ---
 "                                                                                "
@@ -18,8 +17,8 @@ expression: backend
 "    │ ⠋  en cours                o       plan                      │            "
 "    │ ○  to do                   n       nouvelle demande          │            "
 "    │ ✎  idée                    p       projet                    │            "
-"    │ ‖  interrompue             s       sprint                    │            "
-"    │ ⊗  tenue ailleurs          x       annuler                   │            "
+"    │ ‖  interrompue             +       ajouter un projet         │            "
+"    │ ⊗  tenue ailleurs          x       retirer le projet         │            "
 "    │ …                          …                                 │            "
 "    │ esc fermer                                                   │            "
 "    └──────────────────────────────────────────────────────────────┘            "

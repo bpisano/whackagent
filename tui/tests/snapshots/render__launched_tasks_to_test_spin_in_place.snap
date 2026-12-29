@@ -5,7 +5,7 @@ expression: "render::to_text(&app, LAUNCHED)"
 
  (･ᴥ･)  whackagent
 
-  weathr
+  weathr    +
 
      ⠋  #12 Add Apple login
      ⠋  #14 Add widgets
@@ -16,4 +16,4 @@ expression: "render::to_text(&app, LAUNCHED)"
 
 
 
- ↵ conversation   n nouvelle demande   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   n nouvelle demande   s sprint   x annuler   + ajouter un projet   ? aide

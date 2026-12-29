@@ -11,8 +11,8 @@ mod task_list;
 
 use footer::Footer;
 pub(super) use footer::{
-    ADD_PROJECT, BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
-    RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
+    ADD_PROJECT, BROWSE_SHORTCUTS, CANCEL, CLEAR_SELECTION, HIDE, NEW_CONVERSATION, OPEN, PICK,
+    PLAN, PROJECT, RELEASE, SEARCH_SHORTCUTS, SPRINT, TYPE_AGAIN, next_label,
 };
 use sections::{Offer, Sections};
 use task_list::TaskList;
@@ -1400,6 +1400,20 @@ mod tests {
         assert!(app.is_animating());
         let screen = format!("{}", snapshot(&app, 90, 8)?);
         assert!(screen.contains("⠋  Configurer whackagent"), "{screen}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_focused_tabs_offer_their_own_keys() -> anyhow::Result<()> {
+        let mut app = weathr_then_quiet();
+        press_all(&mut app, &[KeyCode::Up]);
+        assert_eq!(app.focus(), Focus::Projects);
+        let screen = format!("{}", snapshot(&app, 90, 8)?);
+        assert!(screen.contains("← → projet   x retirer   + ajouter un projet"), "{screen}");
+        assert_eq!(
+            crate::screens::ActiveScreen::new(&app).on_key(KeyCode::Char('x').into()),
+            Some(Msg::RemoveProject)
+        );
         Ok(())
     }
 

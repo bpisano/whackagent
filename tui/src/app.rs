@@ -2935,11 +2935,10 @@ mod tests {
 
     /// `/repo` without a config, `sessions` running in it.
     fn without_config(sessions: Vec<Session>) -> Project {
-        Project {
-            needs_setup: true,
-            sessions,
-            ..Project::new("/repo")
-        }
+        let mut project = Project::new("/repo");
+        project.needs_setup = true;
+        project.sessions = sessions;
+        project
     }
 
     /// The session of the setup's job, at `status`.

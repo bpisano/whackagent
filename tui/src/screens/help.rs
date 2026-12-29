@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use super::board::{
-    CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
+    ADD_PROJECT, CANCEL, CLEAR_SELECTION, HIDE, INSTALL_KEY, NEW_CONVERSATION, OPEN, PICK, PLAN, PROJECT,
     REFRESH_KEY, RELEASE, SPRINT,
 };
 use crate::{
@@ -125,13 +125,15 @@ impl Widget for Help {
 }
 
 /// The action keys, `install` last.
-fn actions(install: &str) -> [Shortcut<'_>; 12] {
+fn actions(install: &str) -> [Shortcut<'_>; 14] {
     [
         OPEN,
         Shortcut::new(glyphs::TAB, "étape suivante"),
         PLAN,
         NEW_CONVERSATION,
         PROJECT,
+        ADD_PROJECT,
+        Shortcut::new("x", "retirer le projet"),
         SPRINT,
         CANCEL,
         HIDE,
@@ -395,7 +397,7 @@ mod tests {
 
     #[test]
     fn moves_the_fewest_sections_under_the_states_when_shorter() -> anyhow::Result<()> {
-        let backend = draw(Help, 80, 26)?;
+        let backend = draw(Help, 80, 28)?;
         insta::assert_snapshot!(backend);
         Ok(())
     }

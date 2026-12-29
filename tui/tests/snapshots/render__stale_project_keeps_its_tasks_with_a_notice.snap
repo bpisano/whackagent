@@ -5,7 +5,7 @@ expression: "render::to_text(&app, TERMINAL)"
 
  (･ᴥ･)  whackagent                      ! board injoignable : gh non connecté · r réessayer   ⠋ synchro ███░░░░░░░  1/3
 
-  weathr                                                                        ┆  Inbox
+  weathr    +                                                                   ┆  Inbox
                                                                                 ┆
      ●  #12 Add Apple login                                                     ┆  Inbox vide.
                                                                                 ┆
@@ -30,4 +30,4 @@ expression: "render::to_text(&app, TERMINAL)"
                                                                                 ┆
                                                                                 ┆
 
- ↵ conversation   ⇥ close   n nouvelle demande   s sprint   x annuler   p projet   ? aide
+ ↵ conversation   ⇥ close   n nouvelle demande   s sprint   x annuler   + ajouter un projet   p projet   ? aide
