@@ -2,6 +2,34 @@
 
 Rust terminal app (`tui/`): task board left, inbox right third. Backends `files`, `github`; `tasks.backend: plane` → one line "backend non supporté". Sync, caches, CPU → [[tui-sync]].
 
+## Projects
+
+Tab bar = only projects user added. Sessions, transcripts never add tab: was crowded with every project and prototype. List = `tabs.json` (`domain/tabs.rs`).
+
+- Older `tabs.json` (no `chosen` marker): keeps roots with `.whackagent/config.md`, saved at once. Runs once; project added later without config stays.
+- `x` on focused tab removes project: files, sessions untouched; workspaces leave inbox, return when re-added. `u` puts tab back same place.
+- Dim `+` ends tab bar. No project → empty state offering `+`.
+
+### Import view
+
+`+` on board or tabs → full screen (`Mode::Import`), one scrolling column.
+
+- **Suggestions**: main checkouts with `.whackagent/config.md`, not added. Linked worktrees left out. None → no section.
+- **Dossiers**: home tree, all folded. Right side: `ajouté` or `.whackagent`.
+- `↵` folds / unfolds folder, adds suggestion. `→` `←` in / out. `+` adds row; on added one, opens its tab. Added → new tab open on its board.
+- Search: main screen's keys, on folder name. Suggestions never move or hide, only highlighted. Tree keeps found folders + dim path to them, even never opened. `↵` on found folder → leaves search, unfolds it.
+- One background home scan feeds tree, search, suggestions; results show as they come (`sources/folder_scan.rs`). Skipped: hidden, `~/Library`, `node_modules`, build outputs, symlinks, unreadable.
+- Out of scope: folders outside home, several adds at once, creating folder, mouse.
+- Code: `screens/import_project.rs`, `app/import.rs`, `domain/folders.rs`. Task #235.
+
+### Setup row
+
+Added project without config → gear row `Configurer whackagent` on top of board, where update row (`↻`) goes. Never both.
+
+- `↵` starts `/wa-setup` in project, opens its conversation at once: setup asks from start.
+- Left before end → row spins; `?` once turn ends without config (waits on user). `↵` reopens.
+- Config written → row goes, board loads.
+
 ## Workspace
 
 One TUI-launched session + its tasks, id `W15` (never shown). Truth = workspace journal, folded by `domain/workspaces.rs`; nothing inferred from sessions. Writers → [[scripts-and-hooks]].
@@ -40,7 +68,7 @@ Sending (`WorkspaceLauncher::run`, `domain/workspaces/launch.rs`):
 
 ## Inbox
 
-Root workspaces of all projects. No section labels, 2 blank lines between groups, order:
+Root workspaces of all added [projects](#projects). No section labels, 2 blank lines between groups, order:
 
 1. **Action needed**: question, blocked, held PR, to-test, to-close.
 2. **Running**.
@@ -73,13 +101,13 @@ One back stack of views. `esc` pops it, clearing selection first. Cursor kept pe
 
 - Same keys per object: `↵` open, `⇥` next step, `espace` pick, `x` cancel/archive, `m` move, `u` / `r` undo / redo, `?` help.
 - Typed multi-select: first pick sets type; other type → status `sélection : tâches seulement`. `espace` never moves cursor.
-- `←` `→` board ↔ inbox. `↑` on first board row → project tabs; `←` `→` / `[` `]` switch.
+- `←` `→` board ↔ inbox. `↑` on first board row → project tabs; `←` `→` / `[` `]` switch, `(` `)` move tab, `x` removes, `+` adds.
 - `ctrl+c` quits from anywhere.
 - Lists (board, inbox, panel) share `components/list.rs`: `↑↓` `jk` row by row, `{` `}` section to section, cursor on rows only, 2 lines off edge.
 
 ## Hint bar, prompt, search
 
-- **Hint bar** (`components::Toolbar`): bottom line, keys of what has cursor, status after. Failures and refusals speak there; successes silent.
+- **Hint bar** (`components::Toolbar`): bottom line, keys of what has cursor, status after. Failures, refusals speak there; successes silent.
 - **Prompt** (`screens/prompt.rs`): line above it, only while something waits on user. Everything dim except tasks concerned.
   - Merge confirm, the only one (costly, no undo): `? Merger PR #210 branch → main`; several → `Merger 3 PR #210 #211 #212 → main`. `↵` merges, `esc` cancels.
   - Search `/`: `Search : <query>█` + `N résultats` (none while empty). Matches yellow underlined, rest secondary.
@@ -89,7 +117,7 @@ One back stack of views. `esc` pops it, clearing selection first. Cursor kept pe
 
 Local actions (cancel, archive, move, next step, answer) show at once, spinner on task until real call (board script, `gh`) settles. Call fails → reverted, error in hint bar.
 
-- `u` undo, `r` redo: one in-memory stack for TUI (`domain/undo.rs`): cancel, archive, move, state change. Undo = inverse journal event + board call.
+- `u` undo, `r` redo: one in-memory stack for TUI (`domain/undo.rs`): cancel, archive, move, state change, project removal (not addition: `x` does it). Undo = inverse journal event + board call; removal: tab put back, `tabs.json` saved.
 - Undoing cancel also unarchives workspace; sync leaves it there while restore pending.
 - Board changes of one project run one after other; each task settles alone.
 - Picks of several projects: `m`, `⇥`, `s` refuse, `sélection : un seul projet à la fois`.

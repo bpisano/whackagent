@@ -1,6 +1,6 @@
 ---
 issue: 235
-status: to-test
+status: to-close
 wiki: "[[tui]]"
 note:
 created: 2026-12-29
@@ -79,6 +79,17 @@ Validated proto: `.whackagent/wiki/protos/235-add-project-import.html` (untracke
 - Two sync worker tests on pushed deliveries timed out in two early runs, cause not found, then green in every run since
 
 ## Review
+
+validation · 2026-12-29
+
+✅ fixed · tui/src/main.rs:133 — [correctness] `--render --live <project>` rewrote the shared snapshot without the other projects
+✅ fixed · tui/src/app.rs:1303 — [correctness] `x` then `u` forgot a running setup or update, a second one could start
+✅ fixed · tui/src/sync/collector.rs:470 — [correctness] an added linked worktree never got its sessions
+🟡 tui/src/app.rs:2313 — [correctness] `r` in a conversation can remove the project on screen → leave the conversation first
+🟡 tui/src/screens/board/footer.rs:71 — [correctness] tabs hint shows `u annuler` with nothing to undo → show it only with an action to undo
+🟡 tui/src/app.rs:1270 — [style] doc comments past the wrap width, also domain/tabs.rs:8, board/sections.rs:98 → rewrap
+
+diff: 197faac007c5
 
 ## Verification
 
