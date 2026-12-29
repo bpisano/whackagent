@@ -1,10 +1,11 @@
 //! Plain data the screens show: projects, tasks, sessions, tabs, where ↵ on a task leads and
-//! what ⇥ runs next, the workspaces folded from their journal, what `u` undoes and the tasks
-//! changed ahead of their board. No I/O but the local clock, no style.
+//! what ⇥ runs next, the workspaces folded from their journal, what `u` undoes, the tasks
+//! changed ahead of their board and the folders of the user's home. No I/O but the local clock, no style.
 
 mod autopilot_progress;
 mod backend;
 mod blockers;
+mod folders;
 mod launched;
 mod lock;
 mod next_step;
@@ -29,6 +30,7 @@ mod workspaces;
 pub use autopilot_progress::AutopilotProgress;
 pub use backend::{Backend, UnknownBackend};
 pub use blockers::Blockers;
+pub use folders::{Folder, FolderListing, FolderRow, Folders};
 pub use launched::Launched;
 pub use lock::{Holder, Lock, LockPhase, Machine};
 pub use next_step::{Launch, NextStep};
