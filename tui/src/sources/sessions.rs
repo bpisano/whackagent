@@ -41,14 +41,18 @@ struct SessionFile {
     status: String,
     #[serde(default)]
     kind: String,
+    #[serde(default)]
+    job_id: Option<JobId>,
     #[serde(skip)]
     modified: Option<SystemTime>,
 }
 
 impl SessionFile {
-    /// The id `claude attach` takes, none for a session in a terminal tab.
+    /// The id `claude attach` takes, none for a session in a terminal tab. `/clear` changes the
+    /// session's id, not its job's.
     fn job(&self) -> Option<JobId> {
-        (self.kind == BACKGROUND).then(|| self.session_id.job())
+        (self.kind == BACKGROUND)
+            .then(|| self.job_id.clone().unwrap_or_else(|| self.session_id.job()))
     }
 }
 
@@ -975,6 +979,22 @@ mod tests {
             .map(|session| session.status)
             .collect();
         assert_eq!(statuses, vec![SessionStatus::Idle]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cleared_session_keeps_its_job() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir_all(home.path().join("sessions"))?;
+        fs::write(
+            home.path().join("sessions/42.json"),
+            r#"{"pid": 42, "sessionId": "1449302a-4f8f", "jobId": "894d6b70", "kind": "bg", "cwd": "/wt/10-x"}"#,
+        )?;
+        let jobs: Vec<_> = list(home.path())?
+            .into_iter()
+            .map(|session| session.job)
+            .collect();
+        assert_eq!(jobs, [Some(SessionId("894d6b70".to_owned()).job())]);
         Ok(())
     }
 
