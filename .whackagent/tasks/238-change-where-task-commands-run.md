@@ -1,6 +1,6 @@
 ---
 issue: 238
-status: todo
+status: to-test
 wiki: [[tui]], [[scripts-and-hooks]]
 note: "#236 grilled in W5, then /wa-autopilot made W6 and /wa-close made W8: the user lost the conversation they started."
 created: 2026-12-29
@@ -33,8 +33,25 @@ created: 2026-12-29
 
 ## Implementation
 
+- Files: `README.md`, `tui/src/actions.rs`, `tui/src/actions/background.rs`, `tui/src/actions/open_session.rs`, `tui/src/actions/workspace_launcher.rs`, `tui/src/app.rs`, `tui/src/domain.rs`, `tui/src/domain/workspaces.rs`, `tui/src/domain/workspaces/journal_event.rs`, `tui/src/domain/workspaces/launch.rs`, `tui/src/domain/workspaces/view.rs`, `tui/src/main.rs`, `tui/src/sources/sessions.rs`
+- Build: ✅ wa check green
+- Tried by hand with Claude Code 2.1.358: `claude --bg --resume` on a live idle session starts a copy. `claude stop`, then resume without flags, keeps the same session id and WA_WORKSPACE. Passing --settings starts a copy, so flags go only to a conversation Claude kept no job folder for (after /clear).
+- The TUI itself was not run (verify.mode off): build, clippy and tests are the proof.
+- New journal event `launch-failed`: takes back the timeline entry of a command that never started.
+- A conversation just sent a command counts as busy until its transcript moves, so two quick launches never stop each other.
+- Conversation on screen when its command starts: it shows as starting, then attaches again.
+- Beyond the criteria: a conversation open in a terminal tab can't be sent a command, one ended over 7 days ago isn't listed: both get a new workspace. An archived holder comes back to the inbox. /wa-task on a draft follows the same rule.
+- Known limit: a /wa-close sent after a merge conflict closes the view of its conversation when that one is on screen.
+
 ## Review
 
 ## Verification
+
+- Idle W5, /wa-autopilot -> runs in W5, no new workspace, no move/absorb: test a_command_runs_in_the_idle_conversation_holding_its_task
+- /wa-close in W5 again, timeline keeps every command: same test (timeline lists both commands)
+- Holder working or waiting -> new workspace: test a_busy_conversation_or_one_in_a_tab_gets_no_command
+- Task held by no workspace -> new workspace: test tasks_of_no_workspace_or_of_several_get_a_new_one
+- Two tasks of two workspaces -> one new workspace: test tasks_of_two_workspaces_start_one_new_workspace
+- Resume fails -> error in the notice, workspace unchanged: test a_failed_resume_leaves_the_workspace_as_it_was
 
 ## Feedback
