@@ -129,7 +129,7 @@ impl<'a> Board<'a> {
     }
 
     /// The message `key` asks for while the project tabs have the keys: ←/→ or [/] open the next
-    /// project, (/) move it, ↓ goes back to the area the keys came from.
+    /// project, (/) move it, x removes it, ↓ goes back to the area the keys came from.
     #[must_use]
     pub fn on_tabs_key(&self, key: KeyEvent) -> Option<Msg> {
         if let Some(msg) = shared_key(key) {
@@ -147,6 +147,7 @@ impl<'a> Board<'a> {
             }
             KeyCode::Char('?') => Some(Msg::ShowHelp),
             KeyCode::Char('p') => self.project_details(),
+            KeyCode::Char('x') => self.app.open_project().map(|_| Msg::RemoveProject),
             KeyCode::Char('q') => Some(Msg::Quit),
             KeyCode::Char(INSTALL_KEY) => self.install_release(),
             _ => None,

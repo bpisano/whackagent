@@ -40,7 +40,7 @@ use whackagent::{
     render,
     saved_file::SavedFileError,
     screens::{ActiveScreen, ScreenState},
-    sources::{PluginRoots, SystemProcesses, SystemRunner, WorkspaceJournal},
+    sources::{self, PluginRoots, SystemProcesses, SystemRunner, WorkspaceJournal},
     sync::{Cache, SyncConfig, Ttls, Worker},
     terminal::{MouseCapture, OuterModes, Output, PtyError, PtySession},
 };
@@ -177,13 +177,20 @@ fn journal_source(home: &Path) -> WorkspaceJournal {
     env::var_os(JOURNAL_VAR).map_or_else(|| WorkspaceJournal::in_home(home), WorkspaceJournal::new)
 }
 
-/// The tabs as the user left them; none from a file an older build wrote.
+/// The tabs as the user left them; none from a file that can't be read as tabs. Those of an
+/// older build are saved again at once, as the user's own: they are sorted out only once.
 fn saved_tabs(preferences: &Preferences) -> Result<Tabs> {
-    match preferences.load() {
-        Ok(tabs) => Ok(tabs.unwrap_or_default()),
-        Err(SavedFileError::Format(_)) => Ok(Tabs::default()),
-        Err(error) => Err(error).context("reading the saved tabs"),
+    let saved = match preferences.load() {
+        Ok(tabs) => tabs.unwrap_or_default(),
+        Err(SavedFileError::Format(_)) => Tabs::default(),
+        Err(error) => return Err(error).context("reading the saved tabs"),
+    };
+    if saved.chosen {
+        return Ok(saved);
     }
+    let tabs = saved.into_chosen(sources::is_configured);
+    preferences.save(&tabs).context("saving the tabs")?;
+    Ok(tabs)
 }
 
 /// Everything that can wake the event loop.
@@ -595,16 +602,20 @@ fn draw(
 /// Writes to disk what `flow` says `app` changed, nothing for a flow that changed nothing.
 fn persist(app: &mut App, flow: &Flow, io: &LoopIo) {
     match flow {
-        Flow::SaveTabs => save_tabs(app, io.preferences),
+        Flow::SaveTabs => save_tabs(app, io),
         Flow::Archive(ids) => archive(app, io.journal, ids),
         Flow::Journal(action) => journal(app, io.journal, action),
         _ => {}
     }
 }
 
-/// Saves the tabs of `app`: a failure shows as a notice, the TUI keeps running.
-fn save_tabs(app: &mut App, preferences: &Preferences) {
-    if let Err(error) = preferences.save(&app.tabs()) {
+/// Saves the tabs of `app` and has the sync keep up to date their projects: a failure shows as a
+/// notice, the TUI keeps running.
+fn save_tabs(app: &mut App, io: &LoopIo) {
+    let tabs = app.tabs();
+    let saved = io.preferences.save(&tabs);
+    io.worker.track(tabs.order);
+    if let Err(error) = saved {
         update(
             app,
             Msg::ActionFailed(format!("onglets non enregistrés : {error}")),

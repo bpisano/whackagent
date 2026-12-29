@@ -193,11 +193,15 @@ pub fn workspaces(projects: &[Project]) -> Workspaces {
 
 /// The prototype's board: its projects, weathr open.
 pub fn proto_app() -> App {
+    let projects = projects();
     let mut app = App::loading().with_tabs(Tabs {
+        order: projects
+            .iter()
+            .map(|project| project.root().to_path_buf())
+            .collect(),
         open: Some(root("weathr")),
         ..Tabs::default()
     });
-    let projects = projects();
     update(&mut app, Msg::Workspaces(workspaces(&projects)));
     update(&mut app, Msg::Projects(projects));
     app

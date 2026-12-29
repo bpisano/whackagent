@@ -45,6 +45,12 @@ pub enum ConfigError {
     Backend(#[from] UnknownBackend),
 }
 
+/// Whether the folder at `root` has a whackagent config.
+#[must_use]
+pub fn is_configured(root: &Path) -> bool {
+    root.join(CONFIG).is_file()
+}
+
 impl ProjectConfig {
     /// The config of the project at `root`, none when it has no whackagent config.
     ///

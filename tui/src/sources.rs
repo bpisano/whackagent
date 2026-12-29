@@ -37,7 +37,7 @@ pub use installed_plugin::InstalledPlugin;
 pub use plan_file::{is_plan_file, is_plan_folder, plan_folder, read_plans};
 pub use plugin_root::PluginRoots;
 pub use processes::{Processes, SystemProcesses};
-pub use project_config::{ConfigError, ProjectConfig};
+pub use project_config::{ConfigError, ProjectConfig, is_configured};
 pub use pull_requests::{PrBranches, PullRequests};
 pub use releases::{REPO_URL, Releases};
 pub use runner::{RunError, Runner, SystemRunner};

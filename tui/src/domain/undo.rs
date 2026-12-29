@@ -16,6 +16,15 @@ pub struct TaskMove {
     pub to: Option<WorkspaceId>,
 }
 
+/// The tab of a project, and its place among the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTab {
+    /// The project's main checkout.
+    pub root: PathBuf,
+    /// Its place, the first tab's being 0.
+    pub at: usize,
+}
+
 /// An action the TUI can take back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reversible {
@@ -30,6 +39,10 @@ pub enum Reversible {
     Unarchive(Vec<WorkspaceId>),
     /// These tasks moved between workspaces.
     Move(Vec<TaskMove>),
+    /// This project's tab taken out.
+    RemoveProject(ProjectTab),
+    /// This project's tab put back at its place.
+    AddProject(ProjectTab),
 }
 
 impl Reversible {
@@ -51,6 +64,8 @@ impl Reversible {
                     })
                     .collect(),
             ),
+            Self::RemoveProject(tab) => Self::AddProject(tab.clone()),
+            Self::AddProject(tab) => Self::RemoveProject(tab.clone()),
         }
     }
 }
@@ -63,7 +78,11 @@ impl Reversible {
         match self {
             Self::Cancel(tasks) => Some((tasks, true)),
             Self::Restore(tasks) => Some((tasks, false)),
-            Self::Archive(_) | Self::Unarchive(_) | Self::Move(_) => None,
+            Self::Archive(_)
+            | Self::Unarchive(_)
+            | Self::Move(_)
+            | Self::RemoveProject(_)
+            | Self::AddProject(_) => None,
         }
     }
 
@@ -85,14 +104,15 @@ impl Reversible {
             Self::Cancel(tasks) | Self::Restore(tasks) => tasks.is_empty(),
             Self::Archive(ids) | Self::Unarchive(ids) => ids.is_empty(),
             Self::Move(moves) => moves.is_empty(),
+            Self::RemoveProject(_) | Self::AddProject(_) => false,
         }
     }
 
     /// The workspace journal lines telling it. The board scripts journal the task states, the
-    /// TUI only that it asks for canceled tasks back.
+    /// TUI only that it asks for canceled tasks back. The tabs are saved apart.
     pub(crate) fn journal(&self) -> Vec<JournalEvent> {
         match self {
-            Self::Cancel(_) => Vec::new(),
+            Self::Cancel(_) | Self::RemoveProject(_) | Self::AddProject(_) => Vec::new(),
             Self::Restore(tasks) => tasks
                 .iter()
                 .map(|(root, task)| JournalEvent::restoring(root, &task.key))

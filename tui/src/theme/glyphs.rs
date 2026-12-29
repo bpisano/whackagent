@@ -75,6 +75,8 @@ pub const TREE_RAIL_LAST: &str = "│  └─";
 pub const TREE_SPACE_BRANCH: &str = "   ├─";
 /// The last row two levels deep, its parent the last of its level.
 pub const TREE_SPACE_LAST: &str = "   └─";
+/// Adds a project, after the last tab.
+pub const ADD_TAB: &str = "+";
 /// More on the left: project tabs hidden, the previous hue.
 pub const CHEVRON_LEFT: &str = "‹";
 /// More on the right: project tabs hidden, the next hue.

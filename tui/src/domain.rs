@@ -48,7 +48,7 @@ pub use sync_trouble::SyncTrouble;
 pub use tabs::Tabs;
 pub use task::{Task, TaskId, TaskKey};
 pub use task_state::{TaskState, UnknownState};
-pub use undo::{Reversible, TaskMove, UndoId, UndoStack};
+pub use undo::{ProjectTab, Reversible, TaskMove, UndoId, UndoStack};
 pub(crate) use workspaces::JournalEvent;
 pub use workspaces::{
     EntryId, EntrySource, InboxGroup, InboxQuestion, InboxWorkspace, TimelineEntry, TimelineTask,
