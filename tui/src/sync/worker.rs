@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::mpsc::{self, Sender},
     thread,
 };
@@ -35,6 +36,12 @@ impl Worker {
         Ok(Self { events })
     }
 
+    /// Keeps up to date the projects at `roots`, and only them.
+    pub fn track(&self, roots: Vec<PathBuf>) {
+        // A stopped sync has nothing to keep up to date.
+        self.events.send(Event::Track(roots)).ok();
+    }
+
     /// Asks every source to run now.
     pub fn refresh(&self) {
         // A stopped sync has nothing to refresh.
@@ -59,7 +66,7 @@ mod tests {
     use std::{
         collections::BTreeMap,
         fs,
-        path::{Path, PathBuf},
+        path::Path,
         sync::{
             Arc, Mutex, PoisonError,
             atomic::{AtomicUsize, Ordering},
@@ -111,7 +118,7 @@ mod tests {
     }
 
     /// A GitHub-board project pushing to a bare `origin`, with task #10 claimed in a worktree
-    /// on its task branch, found from a Claude transcript.
+    /// on its task branch, added to the TUI.
     struct Delivery {
         home: TempDir,
         repo: GitRepo,
@@ -145,12 +152,6 @@ mod tests {
                 BRANCH,
                 &worktree.to_string_lossy(),
             ])?;
-            let transcripts = home.path().join(".claude/projects/-repo");
-            fs::create_dir_all(&transcripts)?;
-            fs::write(
-                transcripts.join("s1.jsonl"),
-                format!("{{\"cwd\":{:?}}}\n", repo.path()),
-            )?;
             Ok(Self {
                 home,
                 repo,
@@ -177,6 +178,7 @@ mod tests {
         ) -> anyhow::Result<(Worker, Receiver<Msg>)> {
             let (sender, inbox) = mpsc::channel();
             let config = SyncConfig {
+                projects: vec![self.repo.path().canonicalize()?],
                 claude_home: self.home.path().join(".claude"),
                 cache: Cache::in_home(self.home.path()),
                 plugins: PluginRoots::new(
@@ -261,7 +263,7 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(3);
     const LONG: Duration = Duration::from_secs(600);
 
-    /// A repo with one task file, found from a Claude transcript.
+    /// A repo with one task file, added to the TUI.
     struct Fixture {
         home: TempDir,
         repo: PathBuf,
@@ -284,12 +286,6 @@ mod tests {
                 _repo_dir: repo_dir,
             };
             fixture.write_task("coding")?;
-            let transcripts = fixture.home.path().join(".claude/projects/-repo");
-            fs::create_dir_all(&transcripts)?;
-            fs::write(
-                transcripts.join("s1.jsonl"),
-                format!("{{\"cwd\":{:?}}}\n", fixture.repo),
-            )?;
             Ok(fixture)
         }
 
@@ -345,6 +341,7 @@ mod tests {
         fn start(&self, runner: FakeRunner, ttls: Ttls) -> anyhow::Result<(Worker, Receiver<Msg>)> {
             let (sender, inbox) = mpsc::channel();
             let config = SyncConfig {
+                projects: vec![self.repo.clone()],
                 claude_home: self.home.path().join(".claude"),
                 cache: self.cache(),
                 plugins: PluginRoots::new(
@@ -400,7 +397,7 @@ mod tests {
     #[test]
     fn sends_the_cached_snapshot_first() -> anyhow::Result<()> {
         let fixture = Fixture::new("files")?;
-        let mut cached = Project::new("/cached/weathr");
+        let mut cached = Project::new(&fixture.repo);
         cached.trouble = Some(SyncTrouble::Offline);
         fixture
             .cache()
@@ -408,6 +405,75 @@ mod tests {
         let (_worker, inbox) = fixture.start(FakeRunner::answering("[]"), ttls(LONG))?;
         cached.trouble = None;
         assert_eq!(inbox.recv_timeout(WAIT)?, Msg::Projects(vec![cached]));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_added_projects_show_whatever_sessions_run() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        let cached = Project::new("/cached/weathr");
+        fixture.cache().save(&[cached], &BTreeMap::new())?;
+        let sessions = fixture.home.path().join(".claude/sessions");
+        fs::create_dir_all(&sessions)?;
+        fs::write(
+            sessions.join("1.json"),
+            r#"{"pid":1,"sessionId":"s1","cwd":"/elsewhere","kind":"interactive"}"#,
+        )?;
+        let (worker, inbox) = fixture.start(fixture.runner(answer("coding")), ttls(LONG))?;
+        let roots = |projects: &[Project]| -> Vec<PathBuf> {
+            projects.iter().map(|project| project.root().to_path_buf()).collect()
+        };
+        assert_eq!(inbox.recv_timeout(WAIT)?, Msg::Projects(Vec::new()));
+        let shown = wait_for(&inbox, |projects| !projects.is_empty())?;
+        assert_eq!(roots(&shown), std::slice::from_ref(&fixture.repo));
+        let added = tempfile::tempdir()?;
+        let added = added.path().canonicalize()?;
+        worker.track(vec![added.clone()]);
+        let shown = wait_for(&inbox, |projects| !roots(projects).contains(&fixture.repo))?;
+        assert_eq!(roots(&shown), [added]);
+        Ok(())
+    }
+
+    #[test]
+    fn without_any_project_the_first_sync_still_ends() -> anyhow::Result<()> {
+        let empty = tempfile::tempdir()?;
+        let (sender, inbox) = mpsc::channel();
+        let config = SyncConfig {
+            projects: Vec::new(),
+            claude_home: empty.path().join(".claude"),
+            cache: Cache::in_home(empty.path()),
+            plugins: PluginRoots::new(None, empty.path().join(".claude")),
+            runner: Arc::new(FakeRunner::answering("")),
+            processes: Arc::new(AllAlive),
+            journal: WorkspaceJournal::in_home(empty.path()),
+            machine: Machine::new("test-mbp"),
+            ttls: ttls(LONG),
+        };
+        let _worker = Worker::spawn(config, sender)?;
+        let mut sent = Vec::new();
+        while !(sent.contains(&Msg::Progress(None)) && sent.contains(&Msg::Projects(Vec::new()))) {
+            sent.push(inbox.recv_timeout(WAIT)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_config_written_later_loads_the_board() -> anyhow::Result<()> {
+        let fixture = Fixture::new("files")?;
+        let whackagent = fixture.repo.join(".whackagent");
+        fs::remove_dir_all(&whackagent)?;
+        let (_worker, inbox) = fixture.start(fixture.runner(answer("coding")), ttls(LONG))?;
+        wait_for(&inbox, |projects| {
+            projects.first().is_some_and(|project| project.needs_setup)
+        })?;
+        fs::create_dir_all(whackagent.join("tasks"))?;
+        thread::sleep(QUIET);
+        fs::write(whackagent.join("config.md"), "---\ntasks:\n  backend: github\n")?;
+        let shown = wait_for(&inbox, |projects| {
+            state_of(projects) == Some(TaskState::Coding)
+        })?;
+        assert!(!shown[0].needs_setup);
+        assert_eq!(shown[0].backend, Backend::Github);
         Ok(())
     }
 
@@ -624,6 +690,7 @@ mod tests {
         let runner = Arc::new(fixture.runner(Arc::new(Mutex::new(Ok(board_json("to-test"))))));
         let (sender, inbox) = mpsc::channel();
         let config = SyncConfig {
+            projects: vec![fixture.repo.clone()],
             claude_home: fixture.home.path().join(".claude"),
             cache: fixture.cache(),
             plugins: PluginRoots::new(
@@ -729,6 +796,7 @@ mod tests {
         let runner = Arc::new(fixture.runner(answer("coding")));
         let (sender, inbox) = mpsc::channel();
         let config = SyncConfig {
+            projects: vec![fixture.repo.clone()],
             claude_home: fixture.home.path().join(".claude"),
             cache: fixture.cache(),
             plugins: PluginRoots::new(

@@ -30,6 +30,9 @@ impl Default for Ttls {
 
 /// Where the sync reads and what it runs with.
 pub struct SyncConfig {
+    /// The main checkouts of the projects the user added: the only ones kept up to date, until
+    /// [`super::Worker::track`] changes them.
+    pub projects: Vec<PathBuf>,
     /// Claude's folder, `~/.claude`.
     pub claude_home: PathBuf,
     /// The snapshot shown at launch.

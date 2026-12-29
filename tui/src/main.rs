@@ -60,20 +60,21 @@ fn main() -> Result<()> {
         Command::Run => {
             let home = home()?;
             let preferences = Preferences::in_home(&home);
-            let app = App::loading().with_tabs(saved_tabs(&preferences)?);
+            let tabs = saved_tabs(&preferences)?;
+            let config = sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME)), &tabs);
+            let plugins = config.plugins.clone();
+            let app = App::loading().with_tabs(tabs);
             let (sender, msgs) = mpsc::channel();
             let (wake, wakes) = mpsc::channel();
             forward(msgs, wake.clone());
-            let plugins = PluginRoots::find(home.join(CLAUDE_HOME));
             let journal = journal_source(&home);
             let launcher = WorkspaceLauncher::new(journal.clone());
             let actions =
-                Actions::new(Arc::new(SystemRunner), plugins.clone()).with_launcher(launcher);
+                Actions::new(Arc::new(SystemRunner), plugins).with_launcher(launcher);
             let answers = sender.clone();
             let boards = BoardQueue::new(move |answer| tell_answer(answer, &answers));
             let installer = ReleaseInstaller::in_home(Arc::new(SystemRunner), &home);
-            let worker = Worker::spawn(sync_config(&home, plugins), sender.clone())
-                .context("starting the sync")?;
+            let worker = Worker::spawn(config, sender.clone()).context("starting the sync")?;
             let mut terminal = ratatui::init();
             restore_modes_on_panic();
             read_terminal(wake.clone());
@@ -125,17 +126,17 @@ fn main() -> Result<()> {
 }
 
 /// The app after the first sync: every project answered once or failed, or `LIVE_TIMEOUT`
-/// passed. Tabs as the user left them, only `project` kept when given.
+/// passed. Tabs as the user left them, only the one of the project named `project` when given.
 fn synced_app(project: Option<&str>) -> Result<App> {
     let home = home()?;
+    let mut tabs = saved_tabs(&Preferences::in_home(&home))?;
+    tabs.order
+        .retain(|root| project.is_none_or(|name| Project::new(root).name() == name));
+    let config = sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME)), &tabs);
     let (sender, inbox) = mpsc::channel();
-    let _worker = Worker::spawn(
-        sync_config(&home, PluginRoots::find(home.join(CLAUDE_HOME))),
-        sender,
-    )
-    .context("starting the sync")?;
+    let _worker = Worker::spawn(config, sender).context("starting the sync")?;
     let deadline = Instant::now() + LIVE_TIMEOUT;
-    let mut app = App::loading().with_tabs(saved_tabs(&Preferences::in_home(&home))?);
+    let mut app = App::loading().with_tabs(tabs);
     let mut settled = false;
     loop {
         let wait = if settled {
@@ -144,12 +145,6 @@ fn synced_app(project: Option<&str>) -> Result<App> {
             deadline.saturating_duration_since(Instant::now())
         };
         let msg = match inbox.recv_timeout(wait) {
-            Ok(Msg::Projects(projects)) => Msg::Projects(
-                projects
-                    .into_iter()
-                    .filter(|shown| project.is_none_or(|name| shown.name() == name))
-                    .collect(),
-            ),
             Ok(msg) => msg,
             Err(RecvTimeoutError::Timeout) => return Ok(app),
             Err(RecvTimeoutError::Disconnected) => bail!("the sync stopped"),
@@ -163,8 +158,10 @@ fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("reading HOME")?))
 }
 
-fn sync_config(home: &Path, plugins: PluginRoots) -> SyncConfig {
+/// What the sync reads and how often, for the projects of `tabs`.
+fn sync_config(home: &Path, plugins: PluginRoots, tabs: &Tabs) -> SyncConfig {
     SyncConfig {
+        projects: tabs.order.clone(),
         claude_home: home.join(CLAUDE_HOME),
         cache: Cache::in_home(home),
         plugins,
