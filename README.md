@@ -88,6 +88,7 @@ A real bench spends tokens on your subscription.
 - `/wa-setup`: sets up the project
 - `/wa-task <idea>`: turns an idea into a clear task
 - `/wa-draft <idea>`: notes an idea for later
+- `/wa-proto <idea>`: mocks up a screen you can click
 - `/wa-autopilot <tasks>`: codes one task or several, each in its worktree
 - `/wa-feedback <notes>`: fixes what you saw while testing
 - `/wa-close <tasks>`: reviews, shoots the screens, writes the PR and the wiki, finishes the tasks

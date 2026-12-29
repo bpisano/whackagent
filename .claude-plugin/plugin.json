@@ -20,6 +20,7 @@
     "./skills/wa-setup",
     "./skills/wa-draft",
     "./skills/wa-task",
+    "./skills/wa-proto",
     "./skills/wa-feedback",
     "./skills/wa-close",
     "./skills/wa-autopilot",
